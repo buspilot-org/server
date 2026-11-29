@@ -2,8 +2,10 @@
      Supabase Auth sends this for signInWithOtp to an existing user ("Magic
      Link" template). The console asks for the 6-digit code, so the email shows
      the code, not a link. config.toml applies it locally and on the hosted
-     project. Keep it plain: inline styles, no images, no tracking, no links
-     other than the site URLs as text. "60 minutes" matches otp_expiry = 3600.
+     project. Keep it plain: inline styles, one image (the logo, served by the
+     website from https://buspilot.org/email/, readable as alt text when
+     images are blocked), no tracking, no links other than the site URLs as
+     text. "60 minutes" matches otp_expiry = 3600.
      This comment is a Go template comment, so it is not sent. */ -}}
 <!doctype html>
 <html lang="ja">
@@ -21,7 +23,7 @@
           <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 560px; background-color: #FFFFFF; border: 1px solid #E1E4E0; border-radius: 8px;">
             <tr>
               <td style="padding: 24px 24px 8px 24px;">
-                <p style="margin: 0 0 16px 0; font-size: 13px; font-weight: 700; color: #00555B;">Buspilot Office · バスパイロット オフィス</p>
+                <img src="https://buspilot.org/email/buspilot-lockup.png" width="185" height="46" alt="Buspilot バスパイロット" style="display: block; margin: 0 0 16px 0; border: 0; outline: none; text-decoration: none; font-size: 13px; font-weight: 700; color: #00555B;">
 
                 <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロット オフィスのログインコード</span><br>
                   <span lang="en">Your Buspilot Office sign-in code</span></h1>

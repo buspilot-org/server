@@ -73,7 +73,7 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 
 ### Staff sign-in email
 
-`supabase/templates/magic_link.html` puts the code (`{{ .Token }}`) into the Buspilot Office sign-in email (subject `Buspilot Office ログインコード / Sign-in code`), in Japanese and English. `config.toml` uses it locally and on the hosted project. Keep it plain so spam filters don't take it for phishing: a heading before the code, how long the code is valid (60 minutes, `otp_expiry`), who sends it and why, inline styles only, no images, no tracking and no links other than the site URLs as text. Supabase's SMTP mailer sends HTML only, without a plain-text part.
+`supabase/templates/magic_link.html` puts the code (`{{ .Token }}`) into the Buspilot Office sign-in email (subject `Buspilot Office ログインコード / Sign-in code`), in Japanese and English. `config.toml` uses it locally and on the hosted project. Keep it plain so spam filters don't take it for phishing: a heading before the code, how long the code is valid (60 minutes, `otp_expiry`), who sends it and why, inline styles only, one image (the logo lockup, served by buspilot-org/website at `https://buspilot.org/email/buspilot-lockup.png`, with alt text for clients that block images), no tracking and no links other than the site URLs as text. Supabase's SMTP mailer sends HTML only, without a plain-text part.
 
 ## Hosted project (demo)
 
