@@ -171,6 +171,19 @@ Deno.test("answers take the same minimum time with or without an invitation emai
   const refused = fakeDeps({ add: new DepError("no", "42501") });
   await handleInvite(post(VALID), refused.deps);
   assertEquals(refused.calls.slept, [MIN_ANSWER_MS - 50]);
+  const bad = fakeDeps();
+  await handleInvite(post({ ...VALID, role: "boss" }), bad.deps);
+  assertEquals(bad.calls.slept, [MIN_ANSWER_MS]);
+  // A slow email: rounded up to the next step, not answered at once.
+  const slow = fakeDeps({ add: ["no_account", "added"] });
+  let c = 0;
+  slow.deps.now = () => c;
+  slow.deps.invite = () => {
+    c += MIN_ANSWER_MS + 500;
+    return Promise.resolve("id");
+  };
+  await handleInvite(post(VALID), slow.deps);
+  assertEquals(slow.calls.slept, [MIN_ANSWER_MS - 500]);
 });
 
 Deno.test("operator name falls back to the other language", async () => {

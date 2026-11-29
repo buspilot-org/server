@@ -20,8 +20,10 @@
 //                                     15 in the project, per hour) or the Auth
 //                                     email limit; try later
 //
-// Answers to signed-in callers take at least MIN_ANSWER_MS, so the time the
-// invitation email takes does not show whether the address had an account.
+// Answers to signed-in callers are rounded up to whole MIN_ANSWER_MS steps,
+// so the time the invitation email takes does not show whether the address
+// had an account. One hint remains: if the project's Auth email limit is used
+// up (it is shared with sign-in codes), only new addresses get 429.
 //   500 { error: "failed" }
 //
 // The handler takes its dependencies as arguments so it can be tested without
@@ -64,7 +66,7 @@ export interface Deps {
   now?(): number;
 }
 
-/** No answer to a signed-in caller comes sooner than this. */
+/** Answers to signed-in callers take a whole multiple of this. */
 export const MIN_ANSWER_MS = 3000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -145,7 +147,8 @@ export async function handleInvite(req: Request, deps: Deps): Promise<Response> 
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const started = now();
   const res = await invite(req, deps, userId);
-  const wait = MIN_ANSWER_MS - (now() - started);
+  const elapsed = now() - started;
+  const wait = Math.max(1, Math.ceil(elapsed / MIN_ANSWER_MS)) * MIN_ANSWER_MS - elapsed;
   if (wait > 0) await sleep(wait);
   return res;
 }

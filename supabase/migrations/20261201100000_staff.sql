@@ -34,8 +34,10 @@
 --   add_staff_by_email() is not callable by the API roles: it looks up
 --   accounts by email. The answer to the owner, what list_staff shows and
 --   the quota below are the same for new and existing accounts; the Edge
---   Function also answers no sooner than a fixed time, so the invitation
---   email does not show in the response time.
+--   Function also rounds its answer time up to whole 3-second steps, so the
+--   invitation email does not show in the response time. One hint remains:
+--   if the project's Auth email limit is used up, only new addresses fail
+--   (429), because only they need an email.
 -- - At most 10 added people per operator and 15 in the whole project per
 --   hour (private.staff_invite_log, counts only, kept for a day): invitation
 --   emails share the project's hourly email limit (30) with sign-in codes.
@@ -107,19 +109,27 @@ alter table public.staff_role
   );
 
 comment on column public.staff_role.display_name is
-  'Name the operator''s owners gave this person (set_staff_display_name, invite-staff). Shown until the person has signed in since being added and has a name of their own.';
+  'Name the operator''s owners gave this person (set_staff_display_name, invite-staff). Shown until the person has used this operator (seen_at) with a name of their own.';
 
 -- When the person first used this operator (Office, a shift, a checklist).
 alter table public.staff_role add column seen_at timestamptz;
 comment on column public.staff_role.seen_at is
   'When the person first used this operator (opened it in Office, joined a shift or ran a checklist). Until then list_staff shows the name the operator gave, not the person''s own.';
 
--- People who have signed in before count as having used their operators.
+-- People who have signed in since being added count as having used the
+-- operator.
 update public.staff_role sr
    set seen_at = sr.created_at
   from auth.users u
  where u.id = sr.user_id
-   and u.last_sign_in_at is not null;
+   and u.last_sign_in_at >= sr.created_at;
+
+-- The engine reloads staff access on changes of who has which role, not on
+-- names or seen_at (live_api migration).
+drop trigger notify_live_change on public.staff_role;
+create trigger notify_live_change
+  after insert or delete or truncate or update of operator_id, user_id, role on public.staff_role
+  for each statement execute function private.notify_live_change();
 
 -- Owners update roles and delete through RLS; everything else is the server's.
 revoke insert, update on public.staff_role from authenticated;
