@@ -119,7 +119,7 @@ select is(
 );
 select is(
   (select required::text || '/' || blocks_start::text from public.checklist_item where id = pg_temp.item('shift_start', 'reading')),
-  'false/false', 'the reading is optional and never blocks'
+  'false/true', 'the reading is optional (it blocks only above 0.00: 16_alcohol_reanswer_reading_test.sql)'
 );
 
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
