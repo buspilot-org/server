@@ -186,7 +186,7 @@ Per position, the engine works out the vehicle's phase. `vehicle_state.phase` st
 
 ## Recent positions and the trip track archive
 
-Migration `20261203100000_positions.sql` (server#41). Without the Traccar server, the engine keeps its own, small and short position history:
+Migration `20261203110000_positions.sql` (server#41). Without the Traccar server, the engine keeps its own, small and short position history:
 
 | What | Table | Written | Kept | Who reads it |
 |---|---|---|---|---|
