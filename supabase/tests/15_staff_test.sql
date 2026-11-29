@@ -1,13 +1,15 @@
--- Staff names and invitations (20261201100000_staff.sql): staff_profile RLS,
--- list_staff, set_staff_display_name, add_staff_by_email (with the hourly
--- invitation quota), the copy of metadata names and the profile clean-up.
+-- Staff names and invitations (20261201100000_staff.sql): staff_profile (own
+-- names) and staff_role.display_name (names an operator gives), list_staff,
+-- set_staff_display_name, add_staff_by_email with the invitation quotas, the
+-- staff_role column privileges, the copy of metadata names and the clean-up.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(72);
+select plan(77);
 
 -- Operator A: owner O (a1), editor E (e1), drivers D (d1) and P (d2, also drives for B).
 -- Operator B: owner X (b1).
--- Not staff yet: c1 (no name), c3 (named themself elsewhere), c2 (nobody).
+-- Not staff yet: c1 (no name), c3 (own name from earlier, signed in a day
+-- ago), c2 (nobody), c4 (deleted), f1 (anonymous rider with an email).
 -- Within one transaction now() is constant, so "signed in at now()" counts
 -- as signed in since being added.
 insert into auth.users (id, email, is_anonymous, last_sign_in_at, deleted_at) values
@@ -32,13 +34,13 @@ insert into public.staff_role (operator_id, user_id, role) values
   ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d2', 'driver'),
   ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000b1', 'owner'),
   ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000d2', 'driver');
-insert into public.staff_profile (user_id, display_name, set_by_self, set_at_operator) values
-  ('b1500000-0000-4000-8000-0000000000a1', 'Owner Ota', true, null),
-  ('b1500000-0000-4000-8000-0000000000e1', 'Editor Endo', true, null),
-  ('b1500000-0000-4000-8000-0000000000d2', 'Both Baba', false, 'a1500000-0000-4000-8000-000000000002'),
-  ('b1500000-0000-4000-8000-0000000000c3', 'Private Name', true, null);
+insert into public.staff_profile (user_id, display_name) values
+  ('b1500000-0000-4000-8000-0000000000a1', 'Owner Ota'),
+  ('b1500000-0000-4000-8000-0000000000e1', 'Editor Endo'),
+  ('b1500000-0000-4000-8000-0000000000d2', 'Both Baba'),
+  ('b1500000-0000-4000-8000-0000000000c3', 'Private Name');
 
--- Table and privileges ---------------------------------------------------------
+-- Tables and privileges --------------------------------------------------------
 select throws_ok(
   $$ insert into public.staff_profile (user_id, display_name) values ('b1500000-0000-4000-8000-0000000000d1', ' padded ') $$,
   '23514', null, 'names are stored trimmed'
@@ -46,6 +48,11 @@ select throws_ok(
 select throws_ok(
   $$ insert into public.staff_profile (user_id, display_name) values ('b1500000-0000-4000-8000-0000000000d1', repeat('x', 61)) $$,
   '23514', null, 'names have at most 60 characters'
+);
+select throws_ok(
+  $$ update public.staff_role set display_name = 'a' || chr(10) || 'b'
+      where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
+  '23514', null, 'operator-given names follow the same rules'
 );
 select ok(not has_function_privilege('anon', 'public.list_staff(uuid)', 'execute'), 'anon cannot call list_staff');
 select ok(not has_function_privilege('anon', 'public.set_staff_display_name(uuid, text, uuid)', 'execute'), 'anon cannot call set_staff_display_name');
@@ -64,10 +71,29 @@ select ok(
   not has_function_privilege('authenticated', 'private.import_metadata_display_names()', 'execute'),
   'signed-in users cannot run the metadata import'
 );
+select ok(
+  has_column_privilege('authenticated', 'public.staff_role', 'role', 'update')
+  and not has_column_privilege('authenticated', 'public.staff_role', 'created_at', 'update')
+  and not has_column_privilege('authenticated', 'public.staff_role', 'display_name', 'update')
+  and not has_column_privilege('authenticated', 'public.staff_role', 'user_id', 'update'),
+  'owners may change a role, but not created_at, the name or the person'
+);
 
--- staff_profile RLS: only one's own row ----------------------------------------
+-- Owners cannot backdate a role to reveal names (list_staff uses created_at).
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ update public.staff_role set created_at = '2000-01-01'
+      where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
+  '42501', null, 'owners cannot change created_at'
+);
+select throws_ok(
+  $$ insert into public.staff_role (operator_id, user_id, role, created_at)
+     values ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000c2', 'driver', '2000-01-01') $$,
+  '42501', null, 'owners cannot insert a role with their own created_at'
+);
+
+-- staff_profile RLS: only one's own row ----------------------------------------
 select results_eq(
   $$ select display_name from public.staff_profile $$,
   $$ values ('Owner Ota'::text) $$,
@@ -83,7 +109,7 @@ select results_eq(
        ('b1500000-0000-4000-8000-0000000000e1', 'editor', 'Editor Endo', 'editor-staff@example.test', false, true, false),
        ('b1500000-0000-4000-8000-0000000000d2', 'driver', 'Both Baba', 'both-staff@example.test', false, true, false),
        ('b1500000-0000-4000-8000-0000000000d1', 'driver', null, 'driver-staff@example.test', false, false, true) $$,
-  'owners see everyone with names, emails, sign-in state and whether they may rename'
+  'owners see everyone with names, emails, sign-in state and whether a name they give would show'
 );
 select throws_ok(
   $$ select * from public.list_staff('a1500000-0000-4000-8000-000000000002') $$,
@@ -135,22 +161,25 @@ select throws_ok(
 );
 reset role;
 
--- set_staff_display_name -------------------------------------------------------
+-- set_staff_display_name: own names --------------------------------------------
 set local role authenticated;
--- Driver D names themself.
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 select is(
   public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', '  Daichi   Doi '),
   'Daichi Doi', 'staff set their own name (white space collapsed)'
 );
 select results_eq(
-  $$ select display_name, set_by_self from public.staff_profile $$,
-  $$ values ('Daichi Doi'::text, true) $$,
-  '… and read it back, marked as their own'
+  $$ select display_name from public.staff_profile $$,
+  $$ values ('Daichi Doi'::text) $$,
+  '… and read it back'
+);
+select is(
+  (select display_name from public.list_staff('a1500000-0000-4000-8000-000000000001')),
+  'Daichi Doi', '… and always see it themselves'
 );
 select throws_ok(
   $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d2', 'Hacked', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'drivers cannot rename others'
+  '42501', null, 'drivers cannot name others'
 );
 select throws_ok(
   $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', repeat('x', 61)) $$,
@@ -160,77 +189,86 @@ select throws_ok(
   $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'a' || chr(7) || 'b') $$,
   '22023', null, 'names with control characters are refused'
 );
-
--- Editors cannot rename others.
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'editors cannot rename others'
-);
-
--- Owner of A.
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'owners cannot overwrite a name the person chose'
-);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d2', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'owners cannot overwrite a name another operator gave'
-);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000c2', 'Nobody', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'non-staff cannot be named'
-);
-
--- D clears their name; then the owner may name them.
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
-select is(public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', '   '), null, 'a blank name clears it');
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi') $$,
-  '42501', null, 'owners must say for which operator they rename'
-);
-select is(
-  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi', 'a1500000-0000-4000-8000-000000000001'),
-  'Doi', 'owners name staff without a name'
-);
-select is(
-  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi D.', 'a1500000-0000-4000-8000-000000000001'),
-  'Doi D.', '… and change a name set at their operator'
-);
-select results_eq(
-  $$ select display_name, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
-      where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
-  $$ values ('Doi D.'::text, true) $$,
-  '… which shows at once (set at this operator), and stays editable'
-);
-
--- Owner of B cannot rename staff of A only, or a name set at A.
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000b1", "role": "authenticated"}', true);
-select throws_ok(
-  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
-  '42501', null, 'owners cannot rename staff of other operators'
-);
-select is(
-  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d2', 'Baba Bunta', 'a1500000-0000-4000-8000-000000000002'),
-  'Baba Bunta', 'owners change the name they gave'
-);
-
--- The person can always change their own name, whoever set it.
-select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
-select is(public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Daichi'), 'Daichi', 'staff can always rename themselves');
-
--- Non-staff cannot name themselves.
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000c2", "role": "authenticated"}', true);
 select throws_ok(
   $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000c2', 'Nobody') $$,
   '42501', null, 'non-staff cannot set a name for themselves'
 );
 
--- The shift RPCs read the profile.
+-- set_staff_display_name: names an operator gives ------------------------------
+select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
+  '42501', null, 'editors cannot name others'
+);
+
+select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi') $$,
+  '42501', null, 'owners must say for which operator they name someone'
+);
+select throws_ok(
+  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000c2', 'Nobody', 'a1500000-0000-4000-8000-000000000001') $$,
+  '42501', null, 'non-staff cannot be named'
+);
+select is(
+  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi', 'a1500000-0000-4000-8000-000000000001'),
+  'Doi', 'owners give a name'
+);
+select results_eq(
+  $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
+      where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
+  $$ values ('Doi'::text, false, true) $$,
+  'until the person has signed in here, the given name shows (not their own)'
+);
 reset role;
-select is(private.staff_display_name('b1500000-0000-4000-8000-0000000000d2'), 'Baba Bunta', 'staff_display_name reads staff_profile');
+select is(
+  (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000d1'),
+  'Daichi Doi', '… and the person''s own name is untouched'
+);
+set local role authenticated;
+select is(
+  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d2', 'Pat', 'a1500000-0000-4000-8000-000000000001'),
+  'Pat', 'owners may give a name to someone who has their own'
+);
+select results_eq(
+  $$ select display_name, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
+      where user_id = 'b1500000-0000-4000-8000-0000000000d2' $$,
+  $$ values ('Both Baba'::text, false) $$,
+  '… but once they signed in here, their own name shows and renaming is off'
+);
+
+-- Owner of B: only B's names.
+select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000b1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000001') $$,
+  '42501', null, 'owners cannot name staff of other operators'
+);
+select throws_ok(
+  $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Renamed', 'a1500000-0000-4000-8000-000000000002') $$,
+  '42501', null, '… nor people who are not their staff'
+);
+select is(
+  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d2', 'Baba Bunta', 'a1500000-0000-4000-8000-000000000002'),
+  'Baba Bunta', 'owners name their own staff'
+);
+reset role;
+select is(
+  (select display_name from public.staff_role
+    where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000d2'),
+  'Pat', '… without touching the name another operator gave'
+);
+set local role authenticated;
+
+select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select is(
+  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', '   ', 'a1500000-0000-4000-8000-000000000001'),
+  null, 'a blank name clears the given name'
+);
+reset role;
+
+-- The shift RPCs read the person's own name.
+select is(private.staff_display_name('b1500000-0000-4000-8000-0000000000d2'), 'Both Baba', 'staff_display_name reads staff_profile');
 
 -- add_staff_by_email (service role) --------------------------------------------
 set local role service_role;
@@ -274,56 +312,44 @@ select is(
     'b1500000-0000-4000-8000-0000000000a1', ' Chie  Chiba '),
   'added', 'an existing account is added (email matched case-insensitively)'
 );
-select is(
-  (select role::text from public.staff_role
-    where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000c1'),
-  'editor', '… with the chosen role'
-);
 select results_eq(
-  $$ select display_name, set_by_self, set_at_operator::text from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000c1' $$,
-  $$ values ('Chie Chiba'::text, false, 'a1500000-0000-4000-8000-000000000001'::text) $$,
-  '… and the given name, as set at this operator'
+  $$ select role::text, display_name from public.staff_role
+      where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000c1' $$,
+  $$ values ('editor'::text, 'Chie Chiba'::text) $$,
+  '… with the chosen role and the given name'
 );
 select is(
   public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'not-yet-staff@example.test', 'owner',
     'b1500000-0000-4000-8000-0000000000a1', 'Other Name'),
   'already_staff', 'adding existing staff reports already_staff'
 );
-select is(
-  (select role::text from public.staff_role
-    where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000c1'),
-  'editor', '… and leaves the role unchanged'
+select results_eq(
+  $$ select role::text, display_name from public.staff_role
+      where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000c1' $$,
+  $$ values ('editor'::text, 'Chie Chiba'::text) $$,
+  '… and leaves role and name unchanged'
 );
-select is(
-  (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000c1'),
-  'Chie Chiba', '… and does not overwrite the name'
-);
--- c3 named themself elsewhere and has not signed in since.
 select is(
   public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'private-staff@example.test', 'driver',
     'b1500000-0000-4000-8000-0000000000a1', 'Given Name'),
-  'added', 'a person with their own name is added'
-);
-select is(
-  (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000c3'),
-  'Private Name', '… and keeps it'
+  'added', 'a person with a name of their own is added the same way'
 );
 reset role;
 
--- What adding someone shows (no account probing) -------------------------------
+-- What adding someone shows: nothing about the account ------------------------
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select results_eq(
-  $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
-      where user_id = 'b1500000-0000-4000-8000-0000000000c3' $$,
-  $$ values (null::text, false, false) $$,
-  'an added person''s own name and earlier sign-ins stay hidden until they sign in here'
+  $$ select user_id::text, display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
+      where user_id in ('b1500000-0000-4000-8000-0000000000c1', 'b1500000-0000-4000-8000-0000000000c3')
+      order by display_name $$,
+  $$ values ('b1500000-0000-4000-8000-0000000000c1', 'Chie Chiba'::text, false, true),
+            ('b1500000-0000-4000-8000-0000000000c3', 'Given Name'::text, false, true) $$,
+  'with or without a name of their own and earlier sign-ins, added people look the same'
 );
-select results_eq(
-  $$ select display_name, signed_in from public.list_staff('a1500000-0000-4000-8000-000000000001')
-      where user_id = 'b1500000-0000-4000-8000-0000000000c1' $$,
-  $$ values ('Chie Chiba'::text, false) $$,
-  'a name given at this operator shows at once'
+select is(
+  public.set_staff_display_name('b1500000-0000-4000-8000-0000000000c3', 'Renamed', 'a1500000-0000-4000-8000-000000000001'),
+  'Renamed', '… and owners can rename both'
 );
 reset role;
 update auth.users set last_sign_in_at = clock_timestamp() + interval '1 second'
@@ -331,37 +357,44 @@ update auth.users set last_sign_in_at = clock_timestamp() + interval '1 second'
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select results_eq(
-  $$ select display_name, signed_in from public.list_staff('a1500000-0000-4000-8000-000000000001')
+  $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000c3' $$,
-  $$ values ('Private Name'::text, true) $$,
-  'after they sign in, their name shows'
+  $$ values ('Private Name'::text, true, false) $$,
+  'after they sign in, their own name shows'
 );
 reset role;
 
--- Invitation quota: 10 new addresses per operator and hour ---------------------
--- Three no_account answers above already count.
+-- Invitation quotas: 10 per operator, 15 in the project, per hour ---------------
+-- Three no_account answers above already count for A.
 set local role service_role;
 select is(
   (select count(*)::int from (
      select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-' || i || '@example.test', 'driver',
        'b1500000-0000-4000-8000-0000000000a1') as r
        from generate_series(1, 7) i) x where r = 'no_account'),
-  7, 'up to 10 new addresses per hour'
+  7, 'up to 10 new addresses per operator and hour'
 );
 select throws_ok(
   $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-11@example.test', 'driver',
        'b1500000-0000-4000-8000-0000000000a1') $$,
-  'BP429', null, 'the 11th new address within an hour is refused'
+  'BP429', null, 'the 11th new address of an operator within an hour is refused'
 );
 select is(
-  public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'driver-staff@example.test', 'driver',
+  public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'both-staff@example.test', 'driver',
     'b1500000-0000-4000-8000-0000000000a1'),
   'already_staff', 'existing accounts are not limited by the quota'
 );
 select is(
-  public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-12@example.test', 'driver',
-    'b1500000-0000-4000-8000-0000000000b1'),
-  'no_account', 'the quota is per operator'
+  (select count(*)::int from (
+     select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b' || i || '@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000b1') as r
+       from generate_series(1, 5) i) x where r = 'no_account'),
+  5, 'other operators have their own quota'
+);
+select throws_ok(
+  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b6@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000b1') $$,
+  'BP429', null, 'but the whole project stops at 15 new addresses per hour'
 );
 select is(
   public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'driver-staff@example.test', 'driver',
@@ -370,7 +403,7 @@ select is(
 );
 select is(
   (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000d1'),
-  'Daichi', '… without overwriting their name'
+  'Daichi Doi', '… without touching their own name'
 );
 reset role;
 select is(
@@ -394,10 +427,9 @@ select is(
   (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-000000000101'),
   repeat('a', 59), 'long names are cut to 60 characters and trimmed'
 );
-select results_eq(
-  $$ select display_name, set_by_self from public.staff_profile where user_id = 'b1500000-0000-4000-8000-000000000102' $$,
-  $$ values ('Meta Two'::text, true) $$,
-  '"name" is used without "display_name", cleaned, as the person''s own'
+select is(
+  (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-000000000102'),
+  'Meta Two', '"name" is used without "display_name", cleaned'
 );
 select is(
   (select raw_user_meta_data from auth.users where id = 'b1500000-0000-4000-8000-000000000101'),
@@ -406,6 +438,10 @@ select is(
 select is(
   (select raw_user_meta_data ->> 'display_name' from auth.users where id = 'b1500000-0000-4000-8000-000000000103'),
   'Not staff', 'metadata of non-staff is left alone'
+);
+select is(
+  (select raw_user_meta_data ->> 'display_name' from auth.users where id = 'b1500000-0000-4000-8000-000000000104'),
+  '   ', 'metadata that was not copied is left alone'
 );
 select is(
   (select count(*)::int from public.staff_profile where user_id in ('b1500000-0000-4000-8000-000000000103', 'b1500000-0000-4000-8000-000000000104')),
