@@ -115,8 +115,10 @@ insert into public.trip (id, operator_id, gtfs_id, pattern_id, service_calendar_
    'd0000000-0000-4000-8000-000000000301', 'd0000000-0000-4000-8000-000000000501', 8 * 3600 + 10 * 60,
    '{"en": "School", "ja": "学校"}');
 
-insert into public.vehicle (id, operator_id, name, traccar_device_id, capacity)
-values ('d0000000-0000-4000-8000-000000000701', 'd0000000-0000-4000-8000-000000000001', 'Bus 1', '23273424', 29);
+-- No sign-in: the demo phone sends as the vehicle's own Traccar device
+-- (shifts: 20261130100000_shifts.sql).
+insert into public.vehicle (id, operator_id, name, traccar_device_id, capacity, sign_in_required)
+values ('d0000000-0000-4000-8000-000000000701', 'd0000000-0000-4000-8000-000000000001', 'Bus 1', '23273424', 29, false);
 
 -- Bus 1 runs both morning trips.
 update public.trip set vehicle_id = 'd0000000-0000-4000-8000-000000000701'
