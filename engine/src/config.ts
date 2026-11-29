@@ -198,6 +198,14 @@ export interface AppConfig {
 
 const MIN_SECRET_LENGTH = 32;
 
+/** A whole number ≥ 0 (e.g. no trip window before the start). */
+function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a whole number ≥ 0`);
+  return Number(raw);
+}
+
 function int(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
   if (raw === undefined || raw === '') return fallback;
@@ -232,8 +240,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...defaultThresholds,
     vehicleStateIntervalS: int(env, 'VEHICLE_STATE_INTERVAL_SECONDS', defaultThresholds.vehicleStateIntervalS),
     // Trip windows are also the privacy windows (engine/README.md).
-    tripWindowBeforeS: int(env, 'TRIP_WINDOW_BEFORE_MINUTES', defaultThresholds.tripWindowBeforeS / 60) * 60,
-    tripWindowAfterS: int(env, 'TRIP_WINDOW_AFTER_MINUTES', defaultThresholds.tripWindowAfterS / 60) * 60,
+    tripWindowBeforeS: nonNegativeInt(env, 'TRIP_WINDOW_BEFORE_MINUTES', defaultThresholds.tripWindowBeforeS / 60) * 60,
+    tripWindowAfterS: nonNegativeInt(env, 'TRIP_WINDOW_AFTER_MINUTES', defaultThresholds.tripWindowAfterS / 60) * 60,
     atStartStopM: int(env, 'AT_START_STOP_RADIUS_METERS', defaultThresholds.atStartStopM),
   };
   const supabaseUrl = (env.SUPABASE_URL ?? '').replace(/\/+$/, '') || null;

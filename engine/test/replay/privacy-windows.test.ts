@@ -15,7 +15,7 @@ import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import type { RouteView, StopView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
-import { ROUTE, Scenario, TZ, Track, VEHICLE } from './harness.ts';
+import { DEVICE_2, ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2 } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, stopId, TokenSigner } from './live.ts';
 import { STOP_M, germanSchool } from './routes.ts';
 
@@ -159,12 +159,12 @@ describe('privacy windows: a scheduled trip, phase by phase', () => {
     assert.equal(trip.atStartStop, null);
     assert.equal((await tripOf(t, ETA_MEMBER)).vehicle, null, 'arrival-only riders never see coordinates');
 
-    // 5. After the end (last stop 07:4x), inside the window (until 08:15): office keeps coordinates; riders none.
+    // 5. After the end, inside the window (end + 30 min, at most to 08:15): office keeps coordinates; riders none.
     await s.feed(track.fixes.slice(startIdx + 3));
     assert.equal(s.store.instance(TRIP).status, 'completed');
     const endedAt = s.store.instance(TRIP).endedAt;
     assert.ok(endedAt);
-    await at(s, local('08:10'), { x: 800, y: 600 }, 20);
+    await at(s, new Date(endedAt.getTime() + 25 * 60_000), { x: 800, y: 600 }, 20);
     vs = stored(s);
     assert.equal(vs.phase, 'after_trip');
     assert.equal(vs.tripInstanceId, TRIP);
@@ -236,8 +236,12 @@ describe('privacy windows: a scheduled trip, phase by phase', () => {
     const s = t.s;
     await at(s, local('07:20'), NEAR_FIRST_STOP);
     assert.ok(s.engine.atStartStop(TRIP));
-    // Leaves the stop area (100 m away, not along the route): before_start.
-    await at(s, local('07:21'), { x: -100, y: 0 }, 10);
+    // Within the exit margin (atStartStopM + 25 m): still there (GPS jitter at the edge).
+    await at(s, local('07:20', 30), { x: -(s.thresholds.atStartStopM + 15), y: 0 });
+    assert.ok(s.engine.atStartStop(TRIP));
+    assert.equal(s.engine.atStartStop(TRIP)?.since.getTime(), local('07:20').getTime(), 'since kept');
+    // Leaves the stop area (150 m away, not along the route): before_start.
+    await at(s, local('07:21'), { x: -150, y: 0 }, 10);
     assert.equal(s.engine.atStartStop(TRIP), undefined);
     assert.equal(stored(s).phase, 'before_start');
     // Back, then silent for longer than staleAfterS.
@@ -278,6 +282,67 @@ describe('privacy windows: a scheduled trip, phase by phase', () => {
     await s.tickAt(local('09:00'));
     assert.equal(stored(s).phase, 'off_duty');
     assert.equal(stored(s).position, null);
+  });
+});
+
+describe('privacy windows: review findings', () => {
+  const TRIP_B = '00000000-0000-4000-8000-0000000007c2';
+
+  it('a tick clears coordinates after a trip although another trip of the operator (any vehicle) is due', async () => {
+    const s = await Scenario.create(germanSchool([
+      { id: TRIP, serviceDate: DATE, start: '07:30' },
+      { id: TRIP_B, serviceDate: DATE, start: '08:30', vehicleId: null }, // window 08:15–09:15
+    ]));
+    await s.feed(run(s, local('07:29')).fixes);
+    assert.equal(stored(s).phase, 'after_trip');
+    const endedAt = s.store.instance(TRIP).endedAt;
+    assert.ok(endedAt);
+    await s.tickAt(new Date(Math.max(endedAt.getTime() + 31 * 60_000, local('08:16').getTime())));
+    assert.equal(stored(s).phase, 'off_duty');
+    assert.equal(stored(s).position, null);
+  });
+
+  it('a tick clears coordinates after a trip although the vehicle\'s own next trip is due', async () => {
+    const s = await Scenario.create(germanSchool([
+      { id: TRIP, serviceDate: DATE, start: '07:30' },
+      { id: TRIP_B, serviceDate: DATE, start: '08:20' }, // window 08:05–09:05
+    ]));
+    await s.feed(run(s, local('07:29')).fixes);
+    const endedAt = s.store.instance(TRIP).endedAt;
+    assert.ok(endedAt);
+    await s.tickAt(new Date(endedAt.getTime() + 31 * 60_000));
+    assert.equal(stored(s).position, null);
+    assert.equal(stored(s).phase, 'off_duty');
+    // The next fix says where the vehicle is: before trip B, without coordinates.
+    await at(s, new Date(endedAt.getTime() + 32 * 60_000), DEPOT);
+    assert.equal(stored(s).phase, 'before_start');
+    assert.equal(stored(s).tripInstanceId, TRIP_B);
+  });
+
+  it('back to back: at the next trip\'s first stop right after a trip, "at the first stop" wins over after_trip', async () => {
+    const s = await Scenario.create(germanSchool([
+      { id: TRIP, serviceDate: DATE, start: '07:30' },
+      { id: TRIP_B, serviceDate: DATE, start: '08:00' }, // window from 07:45
+    ]));
+    await s.feed(run(s, local('07:29')).fixes);
+    assert.equal(s.store.instance(TRIP).status, 'completed');
+    await at(s, local('07:55'), NEAR_FIRST_STOP);
+    assert.equal(stored(s).phase, 'at_start_stop');
+    assert.equal(stored(s).tripInstanceId, TRIP_B);
+    assert.equal(stored(s).position, null);
+    assert.equal(s.engine.atStartStop(TRIP_B)?.sequence, 1);
+  });
+
+  it('two vehicles at the first stop of a trip any vehicle may run: the latest is shown; gone once one runs it', async () => {
+    const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30', vehicleId: null }]));
+    await at(s, local('07:20'), NEAR_FIRST_STOP);
+    await s.feed([{ t: local('07:20', 20), xy: { x: 10, y: 10 }, speedKmh: 0, deviceId: DEVICE_2 }]);
+    assert.equal(s.engine.atStartStop(TRIP)?.vehicleId, VEHICLE_2);
+    await at(s, local('07:20', 40), NEAR_FIRST_STOP);
+    assert.equal(s.engine.atStartStop(TRIP)?.vehicleId, VEHICLE);
+    await s.feed(run(s, local('07:29')).fixes.slice(0, 30));
+    assert.equal(s.store.instance(TRIP).status, 'active');
+    assert.equal(s.engine.atStartStop(TRIP), undefined, 'the trip is running');
   });
 });
 
@@ -341,6 +406,26 @@ describe('privacy windows: live trips', () => {
     await s.tickAt(local('09:51'));
     assert.equal(stored(s).phase, 'off_duty');
     assert.equal(stored(s).position, null);
+  });
+
+  it('a trip without planned times keeps coordinates only 30 min after it ended (its window runs to the end of the day)', async () => {
+    const s = await Scenario.create(germanSchool([]));
+    s.clock.set(local('06:00'));
+    s.addLiveTrip({ id: 'L4', serviceDate: DATE, createdAt: local('08:00'), stops: [{ sequence: 1, at: STOP1 }, { sequence: 2, at: STOP5 }] });
+    await s.reload();
+    const t = new Track(s.shape, local('09:00'), { startXY: STOP1, intervalS: 30 });
+    t.dwell(60).goTo(STOP5, 20).dwell(120).goTo({ x: 800, y: 1200 }, 20).dwell(60);
+    await s.feed(t.fixes);
+    assert.equal(s.store.instance('L4').status, 'completed');
+    const endedAt = s.store.instance('L4').endedAt;
+    assert.ok(endedAt);
+    await at(s, new Date(endedAt.getTime() + 20 * 60_000), { x: 900, y: 1300 }, 20);
+    assert.equal(stored(s).phase, 'after_trip');
+    await at(s, new Date(endedAt.getTime() + 35 * 60_000), { x: 900, y: 1400 }, 20);
+    assert.equal(stored(s).phase, 'off_duty');
+    assert.equal(stored(s).position, null);
+    await at(s, local('18:00'), { x: 900, y: 1500 }, 20);
+    assert.equal(stored(s).phase, 'off_duty', 'not until the end of the service day');
   });
 
   it('a trip on a pattern without a start time: at its first stop before departure, then on the trip', async () => {

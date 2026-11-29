@@ -31,12 +31,17 @@ alter table public.vehicle_state
   add column at_stop_id uuid,
   add column last_trip_ended_at timestamptz;
 
--- Rows written before this migration: a row linked to a trip is on that
--- trip; every other row loses its coordinates now.
+-- Rows written before this migration: a row linked to a trip that is still
+-- active is on that trip; every other row (also one linked to a trip that
+-- ended, and rows of vehicles the engine no longer loads) loses its trip
+-- link and coordinates now.
+update public.vehicle_state vs
+   set phase = case
+         when exists (select 1 from public.trip_instance ti where ti.id = vs.trip_instance_id and ti.status = 'active') then 'on_trip'
+         else 'off_duty'
+       end;
 update public.vehicle_state
-   set phase = case when trip_instance_id is null then 'off_duty' else 'on_trip' end;
-update public.vehicle_state
-   set location = null, speed_kmh = null, heading = null, accuracy_m = null
+   set trip_instance_id = null, location = null, speed_kmh = null, heading = null, accuracy_m = null
  where phase = 'off_duty';
 
 alter table public.vehicle_state

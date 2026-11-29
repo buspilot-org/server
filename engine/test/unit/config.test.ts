@@ -17,6 +17,7 @@ describe('config', () => {
     assert.equal(c.thresholds.tripWindowAfterS, 1200);
     assert.equal(c.thresholds.atStartStopM, 100);
     assert.throws(() => loadConfig({ ...base, TRIP_WINDOW_AFTER_MINUTES: '-5' }), /TRIP_WINDOW_AFTER_MINUTES/);
+    assert.equal(loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '0' }).thresholds.tripWindowBeforeS, 0, 'no window before the start');
   });
 
   it('requires a long, URL-safe secret and a database URL', () => {
