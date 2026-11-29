@@ -8,7 +8,7 @@ Server side of [Buspilot](https://buspilot.org), a bus tracking service for priv
 | `engine/` | Service that receives vehicle positions (OsmAnd protocol from the crew app), assigns positions to trips, tracks progress along the route, stop events, ETAs, arrival alerts by push, and the live API for the rider app and public pages (see [engine/README.md](engine/README.md)) |
 | `deploy/` | Docker Compose deployment of the engine with a Cloudflare tunnel (see [deploy/README.md](deploy/README.md)) |
 
-Positions come straight from the crew app (the [Traccar Client SDK](https://github.com/traccar/traccar-client-sdk), OsmAnd protocol) to the engine; the Traccar server is no longer in the path (its JSON forwarding is still accepted, deprecated, for the demo). The engine turns them into trip state; Supabase stores schedules, trip state, access and content, 48 hours of raw positions and one simplified track per trip that ran.
+Positions come straight from the crew app (the [Traccar Client SDK](https://github.com/traccar/traccar-client-sdk), OsmAnd protocol) to the engine; the Traccar server is no longer in the path. The engine turns them into trip state; Supabase stores schedules, trip state, access and content, 48 hours of raw positions and one simplified track per trip that ran.
 
 ## Local development
 
@@ -55,7 +55,7 @@ Migrations in `supabase/migrations/` create the schema (Postgres + PostGIS), row
 - **Slugs**: `route.slug` and `stop.slug` (optional, unique per operator, lower case with hyphens) name public pages: `buspilot.org/r/<operator.slug>/<route.slug>` and `buspilot.org/s/<operator.slug>/<stop.slug>`.
 - **The engine** writes live state (trip progress, stop events, vehicle state every ~30 s, alerts, vehicle events) with the service role, and is notified of access changes on channel `buspilot_live` (statement triggers on memberships, audiences, staff, routes, stops and trips).
 
-`seed.sql` adds a fictional demo school in Kobe with one route (a loop that serves one stop twice), two trips, a vehicle for Traccar device `23273424`, and the invite code `DEMO-KOBE-2026`. To try the admin side locally, sign up a user in Studio and give it a role:
+`seed.sql` adds a fictional demo school in Kobe with one route (a loop that serves one stop twice), two trips, a vehicle with the fixed device ID `23273424` (too short for `/v1/positions`, which ignores IDs under 16 characters), and the invite code `DEMO-KOBE-2026`. To try the admin side locally, sign up a user in Studio and give it a role:
 
 ```sql
 insert into public.staff_role (operator_id, user_id, role)
@@ -109,7 +109,7 @@ Anonymous sign-ins on, email confirmation off, sign-ups allowed and the 6-digit 
 
 ## Engine
 
-The engine (`engine/`, TypeScript on Node.js 26 LTS) receives positions from the crew app (`/v1/positions`, OsmAnd protocol; Traccar's JSON forwarding is deprecated), matches them to the running trip and writes trip progress, stop events, ETAs and the vehicle state to Postgres. It also creates each day's trip instances from the calendars, sends arrival alerts through Firebase Cloud Messaging (set `FCM_SERVICE_ACCOUNT_FILE` to the Firebase service account key; without it, alerts are off), and serves live positions and ETAs to the rider app and the public pages (`/v1/live/…` with the Supabase access token, `/v1/public/…` for public routes; set `SUPABASE_URL`). Riders never get positions from Supabase or Traccar.
+The engine (`engine/`, TypeScript on Node.js 26 LTS) receives positions from the crew app (`/v1/positions`, OsmAnd protocol), matches them to the running trip and writes trip progress, stop events, ETAs and the vehicle state to Postgres. It also creates each day's trip instances from the calendars, sends arrival alerts through Firebase Cloud Messaging (set `FCM_SERVICE_ACCOUNT_FILE` to the Firebase service account key; without it, alerts are off), and serves live positions and ETAs to the rider app and the public pages (`/v1/live/…` with the Supabase access token, `/v1/public/…` for public routes; set `SUPABASE_URL`). Riders never get positions from Supabase or Traccar.
 
 ```bash
 cd engine

@@ -178,7 +178,7 @@ describe('live trips against the seeded database', () => {
       clock.set(new Date(f.t.getTime() + 1000));
       const ll = plane.toLonLat(f.xy);
       await engine.handlePosition({
-        deviceId: DEVICE, positionId: null, fixTime: f.t, lon: ll.lon, lat: ll.lat,
+        deviceId: DEVICE, fixTime: f.t, lon: ll.lon, lat: ll.lat,
         speedKmh: f.speedKmh, course: f.course ?? null, accuracyM: 5, valid: true,
       });
     }

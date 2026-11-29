@@ -1,11 +1,11 @@
-# Buspilot engine on a single host (srv01), next to Traccar.
+# Buspilot engine on a single host (srv01).
 # Step by step: README.md in this folder.
 #
 #   cp .env.example .env                                         # fill in
 #   cp data/cloudflared/config.example.yml data/cloudflared/config.yml
 #   docker compose up -d --build
 #
-# Host-specific additions (the FCM key, the shared network with Traccar) go in
+# Host-specific additions (the FCM key) go in
 # compose.override.yaml, which Compose merges automatically and git ignores:
 # see compose.override.example.yaml.
 
@@ -24,8 +24,7 @@ services:
     image: buspilot-engine:local
     env_file:
       - .env
-    # No published port: the engine is reached only through the tunnel
-    # (and, optionally, from Traccar over a shared Docker network).
+    # No published port: the engine is reached only through the tunnel.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
       interval: 30s
@@ -53,8 +52,8 @@ services:
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
     image: cloudflare/cloudflared:2026.11.2
     # Info level logs no paths of successful requests. Failed ones (engine not
-    # reachable, e.g. during an update) are logged with the full URL, which
-    # contains the Traccar secret: see "Secret in logs" in README.md.
+    # reachable, e.g. during an update) are logged with the full URL: see
+    # "What reaches the logs" in README.md.
     command: tunnel --no-autoupdate --loglevel info --config /etc/cloudflared/config.yml run
     volumes:
       - ./data/cloudflared:/etc/cloudflared:ro

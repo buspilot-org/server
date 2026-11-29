@@ -28,7 +28,7 @@ type App = ReturnType<typeof createApp>;
 
 function appFor(s: Scenario, logs: string[] = []): App {
   return createApp({
-    engine: s.engine, traccarSecret: null, log: createLogger('debug', (l) => logs.push(l)), nowMs: () => s.clock.now().getTime(),
+    engine: s.engine, log: createLogger('debug', (l) => logs.push(l)), nowMs: () => s.clock.now().getTime(),
   });
 }
 
@@ -64,7 +64,7 @@ async function send(s: Scenario, app: App, fixes: readonly Fix[], opts: { latenc
 }
 
 describe('replay through the OsmAnd endpoint', () => {
-  it('a full trip: same stop events as Traccar forwarding, kept positions only on and after the trip', async () => {
+  it('a full trip: same stop events as direct engine feeding, kept positions only on and after the trip', async () => {
     const s = await scenario();
     const logs: string[] = [];
     const app = appFor(s, logs);
