@@ -92,7 +92,7 @@ describe('automatic shift end', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: null }), s), 'idle');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: min(-600) }), s), 'idle', 'a fix from before the shift');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(150), lastSeenAt: min(40) }), s), null);
-    assert.equal(shiftEndDue(shift(), ctx({ now: min(160), lastSeenAt: min(40), tripLeftToday: true }), s), 'idle', 'also with a trip left');
+    assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeftToday: true }), s), null, 'not while a trip is left (parked between runs)');
   });
 
   it('the operator\'s settings apply', () => {

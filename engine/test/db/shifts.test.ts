@@ -14,7 +14,7 @@ const DEMO_BUS = 'd0000000-0000-4000-8000-000000000701';
 const VEHICLE = 'd0000000-0000-4000-8000-0000000007f1';
 const PLAN = 'd0000000-0000-4000-8000-0000000007f2';
 const USER = 'd0000000-0000-4000-8000-0000000007f3';
-const PHONE = 'PHONE-DB-TEST';
+const PHONE = 'PHONE-DB-TEST-0000000';
 
 const store = new PgStore(DATABASE_URL, { max: 3 });
 const sql = store.sql;
@@ -57,8 +57,8 @@ describe('PgStore: shifts', () => {
     const unlisten = await store.listenShiftChanges(() => { notified++; }, () => undefined);
     try {
       const [shift] = await sql<{ id: string }[]>`
-        insert into public.shift (operator_id, vehicle_id, planned_shift_id, tracking_device_id, started_at, started_by)
-        values (${OPERATOR}, ${VEHICLE}, ${PLAN}, ${PHONE}, '2027-02-28T22:05:00Z', ${USER})
+        insert into public.shift (operator_id, vehicle_id, vehicle_name, planned_shift_id, tracking_device_id, started_at, started_by)
+        values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${PLAN}, ${PHONE}, '2027-02-28T22:05:00Z', ${USER})
         returning id`;
       assert.ok(shift);
       await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at)
@@ -67,7 +67,7 @@ describe('PgStore: shifts', () => {
       const open = (await store.loadShifts()).find((s) => s.id === shift.id);
       assert.deepEqual(open, {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE,
-        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'),
+        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), vehicleActive: true,
       });
       assert.ok((await store.loadSnapshot(new Date('2027-03-01T00:00:00Z'))).shifts.some((s) => s.id === shift.id));
 

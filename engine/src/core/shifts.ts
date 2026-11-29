@@ -12,7 +12,8 @@
  *
  * A shift ends automatically (`ended_how = 'automatic'`) when its vehicle
  * runs no trip and
- * - sent no position for `idleEndS` (since the shift started), or
+ * - no trip of the vehicle is left that day, and it sent no position for
+ *   `idleEndS` (since the shift started), or
  * - its last trip that day ended more than `endMarginS` ago and no other
  *   trip of the vehicle is left that day, or
  * - its planned end passed more than `endMarginS` ago and no other trip of
@@ -100,7 +101,7 @@ export interface ShiftContext {
   tripRunning: boolean;
   /** When the vehicle's last trip ended, if it ended during this shift. */
   lastTripEndedAt: Date | null;
-  /** A trip of the vehicle is still to come today. */
+  /** A trip the vehicle may run is still to come today (its own, or one any vehicle of the operator may run). */
   tripLeftToday: boolean;
 }
 
@@ -109,9 +110,10 @@ export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: Shift
   if (ctx.tripRunning) return null;
   const now = ctx.now.getTime();
   const seen = Math.max(shift.startedAt.getTime(), ctx.lastSeenAt?.getTime() ?? 0);
-  if (now - seen >= settings.idleEndS * 1000) return 'idle';
   if (now - shift.startedAt.getTime() >= MAX_SHIFT_S * 1000) return 'too_long';
+  // A phone may go quiet while parked between the morning and afternoon runs.
   if (ctx.tripLeftToday) return null;
+  if (now - seen >= settings.idleEndS * 1000) return 'idle';
   const margin = settings.endMarginS * 1000;
   if (ctx.lastTripEndedAt !== null && ctx.lastTripEndedAt >= shift.startedAt && now >= ctx.lastTripEndedAt.getTime() + margin) {
     return 'after_last_trip';

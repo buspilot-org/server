@@ -112,13 +112,15 @@ export interface ShiftRow {
   startedAt: Date;
   /** `planned_shift.ends_at` of the plan it follows. */
   plannedEndAt: Date | null;
+  /** The vehicle is active (a shift on an inactive vehicle routes no positions, but still ends automatically). */
+  vehicleActive: boolean;
 }
 
 export interface SnapshotRows {
   operators: OperatorRow[];
   /** Active vehicles. */
   vehicles: VehicleRow[];
-  /** Open shifts of active vehicles. */
+  /** Open shifts (also on inactive vehicles: they still end automatically). */
   shifts: ShiftRow[];
   shapes: ShapeRow[];
   patterns: PatternRow[];

@@ -24,7 +24,7 @@ async function setup(): Promise<Scenario> {
 function shiftOf(s: Scenario, o: Partial<ShiftRow> = {}): ShiftRow {
   return {
     id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE,
-    startedAt: new Date(s.tripStart('T1').getTime() - 10 * 60_000), plannedEndAt: null, ...o,
+    startedAt: new Date(s.tripStart('T1').getTime() - 10 * 60_000), plannedEndAt: null, vehicleActive: true, ...o,
   };
 }
 
@@ -98,14 +98,38 @@ describe('shifts: automatic end', () => {
     assert.deepEqual(after, ['unknown_device']);
   });
 
-  it('stays open before the day\'s last trip, ends without positions for the idle time', async () => {
-    const s = await setup();
-    const startedAt = new Date(s.tripStart('T1').getTime() - 100 * 60_000);
+  it('stays open while a trip is left that day, also one any vehicle may run, even without positions', async () => {
+    const s = await Scenario.create(exampleRoute([
+      { id: 'T1', serviceDate: DATE, start: '07:30' },
+      { id: 'T2', serviceDate: DATE, start: '15:00', vehicleId: null },
+    ]));
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+    await s.restart();
+    await startShift(s);
+    await s.feed(phone(exampleRun(s, 'T1').fixes));
+    const endedAt = s.engine.trips.get('T1')?.progress.endedAt;
+    assert.ok(endedAt);
+    await s.tickAt(new Date(endedAt.getTime() + 180 * 60_000));
+    assert.deepEqual(s.store.endedShifts, [], 'the afternoon trip T2 is left');
+  });
+
+  it('ends without positions for the idle time once no trip is left', async () => {
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: '2026-11-29', start: '07:30' }]));
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+    await s.restart();
+    const startedAt = new Date('2026-11-30T00:00:00Z'); // 09:00 JST, T1 was yesterday
     await startShift(s, { startedAt });
     await s.tickAt(new Date(startedAt.getTime() + 119 * 60_000));
     assert.deepEqual(s.store.endedShifts, []);
     await s.tickAt(new Date(startedAt.getTime() + 120 * 60_000));
     assert.equal(s.store.endedShifts.length, 1);
+  });
+
+  it('a shift on a vehicle created after the last snapshot tracks at once (full reload)', async () => {
+    const s = await setup();
+    s.store.rows.vehicles.push({ id: 'veh-new', operatorId: OPERATOR, deviceId: null, signInRequired: true, lastFixAt: null, phase: null });
+    await startShift(s, { vehicleId: 'veh-new' });
+    assert.equal(s.engine.vehicleForDevice(PHONE)?.id, 'veh-new');
   });
 
   it('a shift ended elsewhere (end_shift) stops tracking at the next shift reload', async () => {

@@ -324,6 +324,12 @@ export class Engine {
     if (cache.stopsWithoutDist > 0) {
       this.#log.warn('pattern stops without dist_along_shape are projected by the engine', { count: cache.stopsWithoutDist });
     }
+    const ignored = [...cache.vehicles.values()].filter((v) => v.signInRequired && v.deviceId !== null).length;
+    if (ignored > 0) {
+      // Their own device is ignored outside shifts (shifts.ts): an installed
+      // tracker needs sign_in_required = false.
+      this.#log.warn('vehicles with a Traccar device that require sign-in: the device is ignored outside shifts', { count: ignored });
+    }
     if (cache.skippedPatterns.length > 0) {
       this.#log.warn('patterns without shape or stops are ignored', { count: cache.skippedPatterns.length });
     }
@@ -343,6 +349,12 @@ export class Engine {
   async reloadShifts(): Promise<void> {
     const load = ++this.#shiftLoads;
     const rows = await this.#store.loadShifts();
+    // A shift on an active vehicle the snapshot does not have yet (created
+    // after the last reload): reload everything, so its phone tracks now.
+    if (this.#cache && rows.some((r) => r.vehicleActive && !this.#cache?.vehicles.has(r.vehicleId))) {
+      await this.reload();
+      return;
+    }
     this.#applyShifts(load, rows.map(openShift));
     this.metrics.lastShiftReloadAt = this.#clock.now().toISOString();
   }
@@ -458,13 +470,22 @@ export class Engine {
     }
   }
 
-  /** Ends open shifts that are due (shifts.ts, shiftEndDue): `ended_how = 'automatic'`. */
+  /**
+   * Ends open shifts that are due (shifts.ts, shiftEndDue): `ended_how =
+   * 'automatic'`. Queued per vehicle and decided again there, so a position
+   * that starts a trip meanwhile keeps the shift open.
+   */
   #endShifts(now: Date, jobs: Promise<unknown>[]): void {
-    for (const shift of this.#shifts) {
+    const due = (shift: OpenShift): ReturnType<typeof shiftEndDue> => {
       const op = this.#cache?.operators.get(shift.operatorId);
-      const reason = shiftEndDue(shift, this.#shiftContext(shift, now, op?.timezone ?? 'Asia/Tokyo'), op?.shift ?? defaultShiftSettings);
-      if (reason === null) continue;
-      jobs.push((async () => {
+      return shiftEndDue(shift, this.#shiftContext(shift, now, op?.timezone ?? 'Asia/Tokyo'), op?.shift ?? defaultShiftSettings);
+    };
+    for (const shift of this.#shifts) {
+      if (due(shift) === null) continue;
+      jobs.push(this.#enqueue(shift.vehicleId, async () => {
+        if (!this.#shifts.some((s) => s.id === shift.id)) return;
+        const reason = due(shift);
+        if (reason === null) return;
         const ended = await this.#store.endShift(shift.id, now);
         this.#shifts = this.#shifts.filter((s) => s.id !== shift.id);
         this.#rebuildRouting();
@@ -472,7 +493,7 @@ export class Engine {
           this.metrics.shiftsEndedAutomatically++;
           this.#log.info('shift ended automatically', { shiftId: shift.id, vehicleId: shift.vehicleId, reason });
         }
-      })());
+      }));
     }
   }
 
@@ -481,7 +502,10 @@ export class Engine {
     const today = localDate(now, timezone);
     let tripLeftToday = false;
     for (const tr of this.#trips.values()) {
-      if (tr.progress.status !== 'planned' || (tr.progress.vehicleId ?? tr.scheduledVehicleId) !== vehicleId) continue;
+      if (tr.progress.status !== 'planned' || tr.instance.operatorId !== shift.operatorId) continue;
+      // Its own trips, and trips any vehicle of the operator may run.
+      const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
+      if (runner !== null && runner !== vehicleId) continue;
       if (tr.instance.serviceDate === today && now <= tripWindow(tr, this.#t).to) {
         tripLeftToday = true;
         break;
