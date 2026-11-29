@@ -1,4 +1,4 @@
--- Positions without the Traccar server (20261203100000_positions.sql,
+-- Positions without the Traccar server (20261203110000_positions.sql,
 -- server#41): recent_position (engine only, 48 hours), the trip track
 -- archive (trigger, simplification, stop times, shift), RLS and retention.
 --
