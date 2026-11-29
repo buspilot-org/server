@@ -197,10 +197,10 @@ export interface TripRuntime {
   progress: TripProgress;
 }
 
-/** A position, after parsing Traccar's payload. */
+/** A position, after parsing the OsmAnd request (osmand.ts) or Traccar's payload (traccar.ts). */
 export interface PositionInput {
   deviceId: string;
-  /** Traccar position ID, if Traccar stored the position before forwarding. */
+  /** Traccar position ID, if Traccar stored the position before forwarding; null for OsmAnd. */
   positionId: number | null;
   fixTime: Date;
   lon: number;
@@ -257,6 +257,26 @@ export interface VehicleOffDutyWrite {
   lastTripEndedAt: Date | null;
 }
 
+/**
+ * A position whose coordinates may be kept (on_trip, after_trip), for
+ * `recent_position` (48 hours: engine restarts and the trip track archive).
+ */
+export interface RecentPositionWrite {
+  operatorId: string;
+  vehicleId: string;
+  fixTime: Date;
+  /** The open shift whose phone sent it; null for a vehicle's fixed device. */
+  shiftId: string | null;
+  deviceId: string;
+  phase: 'on_trip' | 'after_trip';
+  tripInstanceId: string | null;
+  lon: number;
+  lat: number;
+  speedKmh: number;
+  heading: number | null;
+  accuracyM: number | null;
+}
+
 export interface TripWrite {
   id: string;
   status: TripStatus;
@@ -301,11 +321,13 @@ export interface Writes {
   vehicleState: VehicleStateWrite | null;
   /** Ticks only: the vehicle's windows closed; clear its coordinates (off_duty). */
   vehicleOffDuty?: VehicleOffDutyWrite | null;
+  /** Positions only, in the phases with coordinates; written before the trip row (the archive trigger reads it). */
+  recentPosition?: RecentPositionWrite | null;
   trip: TripWrite | null;
   stopEvents: StopEventWrite[];
   etas: EtaWrite[];
 }
 
 export function isEmpty(w: Writes): boolean {
-  return w.release === null && w.vehicleState === null && (w.vehicleOffDuty ?? null) === null && w.trip === null && w.stopEvents.length === 0 && w.etas.length === 0;
+  return w.release === null && w.vehicleState === null && (w.vehicleOffDuty ?? null) === null && (w.recentPosition ?? null) === null && w.trip === null && w.stopEvents.length === 0 && w.etas.length === 0;
 }

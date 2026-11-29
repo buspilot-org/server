@@ -83,7 +83,7 @@ async function start(): Promise<void> {
 }
 
 const app = createApp({
-  engine, traccarSecret: config.traccarSecret, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
+  engine, traccarSecret: config.traccarSecret, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

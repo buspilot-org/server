@@ -1,7 +1,7 @@
 {
   "name": "buspilot-engine",
   "version": "0.1.0",
-  "description": "Buspilot engine: turns Traccar positions into trip progress, stop events and ETAs",
+  "description": "Buspilot engine: turns vehicle positions into trip progress, stop events and ETAs",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",

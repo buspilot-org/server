@@ -17,7 +17,7 @@
  */
 import postgres from 'postgres';
 import type { AlertStore, DeliveryClaim, I18nText, Subscription } from '../alerts/types.ts';
-import type { StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
+import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
@@ -105,10 +105,19 @@ export class PgStore implements Store, AlertStore, LiveStore {
       sql<{
         id: string; operator_id: string; traccar_device_id: string | null; sign_in_required: boolean;
         recorded_at: Date | null; phase: VehiclePhase | null;
+        rp_fix_time: Date | null; rp_lon: number | null; rp_lat: number | null;
       }[]>`
-        select v.id, v.operator_id, v.traccar_device_id, v.sign_in_required, vs.recorded_at, vs.phase
+        select v.id, v.operator_id, v.traccar_device_id, v.sign_in_required, vs.recorded_at, vs.phase,
+               rp.fix_time as rp_fix_time,
+               extensions.st_x(rp.location::extensions.geometry) as rp_lon,
+               extensions.st_y(rp.location::extensions.geometry) as rp_lat
           from public.vehicle v
           left join public.vehicle_state vs on vs.vehicle_id = v.id
+          -- Restart: the newest kept position (vehicle_state is throttled).
+          left join lateral (
+            select r.fix_time, r.location from public.recent_position r
+             where r.vehicle_id = v.id order by r.fix_time desc limit 1
+          ) rp on true
          where v.active`,
       sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
         select id, operator_id,
@@ -205,6 +214,8 @@ export class PgStore implements Store, AlertStore, LiveStore {
       vehicles: vehicles.map((v) => ({
         id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
         lastFixAt: v.recorded_at, phase: v.phase,
+        lastPosition: v.rp_fix_time === null || v.rp_lon === null || v.rp_lat === null
+          ? null : { at: v.rp_fix_time, lon: v.rp_lon, lat: v.rp_lat },
       })),
       shifts,
       shapes: shapes.map((s) => ({ id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m })),
@@ -268,7 +279,7 @@ export class PgStore implements Store, AlertStore, LiveStore {
             // a stop): no trip start in this write either, only the vehicle state.
             releasedRow = row ? { status: row.status, vehicleId: row.vehicle_id } : null;
             w = {
-              ...w, trip: null, stopEvents: [], etas: [],
+              ...w, trip: null, stopEvents: [], etas: [], recentPosition: null,
               vehicleState: w.vehicleState === null ? null : offDutyState(w.vehicleState),
             };
           }
@@ -291,6 +302,10 @@ export class PgStore implements Store, AlertStore, LiveStore {
       const queries: postgres.PendingQuery<postgres.Row[]>[] = [];
       const vs = w.vehicleState;
       if (vs) queries.push(vehicleStateQuery(sql, vs, v));
+      // Before the trip row: completing the trip archives its track (trigger
+      // archive_track), which reads recent_position.
+      const rp = w.recentPosition ?? null;
+      if (rp) queries.push(recentPositionQuery(sql, rp, v));
       const off = w.vehicleOffDuty ?? null;
       if (off) {
         queries.push(sql`
@@ -485,6 +500,29 @@ export class PgStore implements Store, AlertStore, LiveStore {
  * of no vehicle yet. Without that link the row is written off_duty: no trip,
  * no stop, no coordinates.
  */
+/**
+ * A kept position (recent_position), only with the trip linked as for
+ * vehicle_state: on_trip, a trip this vehicle runs; after_trip, a trip it
+ * ran. Without that link (another vehicle runs the trip) nothing is written,
+ * as vehicle_state is then written off_duty without coordinates.
+ */
+function recentPositionQuery(sql: postgres.TransactionSql, rp: RecentPositionWrite, v: string): postgres.PendingQuery<postgres.Row[]> {
+  const cond = rp.phase === 'on_trip'
+    ? sql`ti.vehicle_id = ${v} and ti.status in ('planned', 'active')`
+    : sql`ti.vehicle_id = ${v}`;
+  return sql`
+    insert into public.recent_position
+      (operator_id, vehicle_id, fix_time, shift_id, device_id, phase, trip_instance_id, location, speed_kmh, heading, accuracy_m)
+    select ti.operator_id, ${v}, ${rp.fixTime}::timestamptz,
+           (select s.id from public.shift s where s.id = ${rp.shiftId}::uuid and s.operator_id = ti.operator_id),
+           ${rp.deviceId}, ${rp.phase}, ti.id,
+           extensions.st_setsrid(extensions.st_makepoint(${rp.lon}, ${rp.lat}), 4326)::extensions.geography,
+           ${rp.speedKmh}::real, ${rp.heading}::real, ${rp.accuracyM}::real
+      from public.trip_instance ti
+     where ti.id = ${rp.tripInstanceId}::uuid and ${cond}
+    on conflict (vehicle_id, fix_time) do nothing`;
+}
+
 function vehicleStateQuery(sql: postgres.TransactionSql, vs: VehicleStateWrite, v: string): postgres.PendingQuery<postgres.Row[]> {
   const tid = vs.tripInstanceId;
   const cond = vs.phase === 'on_trip'

@@ -32,6 +32,9 @@ const sql = store.sql;
 let savedVehicleState: Record<string, unknown>[] = [];
 
 async function cleanup(): Promise<void> {
+  // Kept positions and archived tracks of the test dates (2027), from any DB test.
+  await sql`delete from public.recent_position where fix_time >= '2027-01-01'`;
+  await sql`delete from public.trip_track where service_date >= '2027-01-01'`;
   await sql`delete from public.trip_instance where service_date in ('2027-03-01', '2027-03-02')`;
   await sql`delete from public.vehicle_state where vehicle_id = ${VEHICLE}`;
 }
@@ -179,6 +182,34 @@ describe('PgStore and engine against the seeded database', () => {
     assert.equal(vs.phase, 'after_trip');
     assert.equal(vs.trip_instance_id, inst.id);
     assert.equal(vs.has_location, true);
+
+    // recent_position: every fix from the trip start on, once (the retried
+    // ones were duplicates), none from before departure.
+    const [trip] = await sql<{ started_at: Date; ended_at: Date }[]>`select started_at, ended_at from public.trip_instance where id = ${inst.id}`;
+    assert.ok(trip);
+    const kept = await sql<{ fix_time: Date; phase: string; trip_instance_id: string; shift_id: string | null; device_id: string }[]>`
+      select fix_time, phase, trip_instance_id, shift_id, device_id from public.recent_position
+       where vehicle_id = ${VEHICLE} and fix_time between '2027-02-28' and '2027-03-03' order by fix_time`;
+    assert.equal(kept.length, fixes.filter((f) => f.t >= trip.started_at).length);
+    assert.ok(kept.every((r) => r.trip_instance_id === inst.id && r.device_id === DEVICE && r.shift_id === null));
+    assert.ok(kept.some((r) => r.phase === 'after_trip'));
+
+    // The trip track archive, written by the trigger when the trip completed.
+    const [track] = await sql<{ position_count: number; npoints: number; m0: number; m1: number; stops: { stop_id: string; state: string }[]; shift_id: string | null; vehicle_name: string }[]>`
+      select position_count, extensions.st_npoints(track) as npoints,
+             extensions.st_m(extensions.st_startpoint(track)) as m0, extensions.st_m(extensions.st_endpoint(track)) as m1,
+             stops, shift_id, vehicle_name
+        from public.trip_track where trip_instance_id = ${inst.id}`;
+    assert.ok(track, 'archived on completion');
+    const onTrip = fixes.filter((f) => f.t >= trip.started_at && f.t <= trip.ended_at);
+    assert.equal(track.position_count, onTrip.length, 'the positions from start to end');
+    assert.ok(track.npoints >= 4 && track.npoints < track.position_count / 2, `simplified (${track.npoints} of ${track.position_count} points)`);
+    assert.equal(track.m0 * 1000, onTrip[0]?.t.getTime());
+    assert.equal(track.m1 * 1000, trip.ended_at.getTime());
+    assert.deepEqual(track.stops.map((x) => x.state), Array(6).fill('departed'));
+    assert.ok(track.stops.every((x) => typeof x.stop_id === 'string'), 'with the stops of the pattern');
+    assert.equal(track.shift_id, null, 'a vehicle without sign-in: no shift');
+    assert.equal(track.vehicle_name, 'Bus 1');
   });
 
   it('writes are idempotent and never move backwards', async () => {

@@ -225,8 +225,16 @@ export class Engine {
     // still be processed again after a restart; that changes nothing either
     // (forward-only writes, exactly-once alert claims).
     const processed = new Map<string, Date>();
+    const lastPositions = new Map<string, { at: Date; lon: number; lat: number }>();
     for (const v of rows.vehicles) {
       if (v.lastFixAt) processed.set(v.id, v.lastFixAt);
+      // recent_position holds every kept fix (vehicle_state is throttled).
+      const lp = v.lastPosition ?? null;
+      if (lp) {
+        lastPositions.set(v.id, lp);
+        const known = processed.get(v.id);
+        if (!known || known < lp.at) processed.set(v.id, lp.at);
+      }
       // After a restart: what vehicle_state holds, so a vehicle whose windows
       // closed meanwhile gets its coordinates cleared by the next tick.
       if (v.lastFixAt && v.phase && !this.#stateWritten.has(v.id)) {
@@ -251,6 +259,13 @@ export class Engine {
         // After a restart: the last fix of the vehicle, not only the last accepted one.
         const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId)?.at;
         if (progress.status === 'active' && vehicleFix && (!progress.lastFixAt || vehicleFix > progress.lastFixAt)) progress.lastFixAt = vehicleFix;
+        // ... and where it was (recent_position), so the course from the
+        // movement since the previous fix works across the restart.
+        const lp = progress.vehicleId === null ? undefined : lastPositions.get(progress.vehicleId);
+        const plane = cache.operators.get(instance.operatorId)?.plane;
+        if (progress.status === 'active' && progress.lastFixXY === null && lp && plane && progress.lastFixAt && lp.at >= progress.lastFixAt) {
+          progress.lastFixXY = plane.toXY(lp);
+        }
         this.#trips.set(instance.id, { instance, scheduledVehicleId, progress });
         continue;
       }
@@ -392,6 +407,11 @@ export class Engine {
     this.metrics.positionsUnknownDevice++;
   }
 
+  /** Counts a position of a known device dropped before processing (no usable fix, too old). */
+  noteInvalidPosition(): void {
+    this.metrics.positionsInvalid++;
+  }
+
   /**
    * Processes one position. Unknown devices are dropped at once; nothing
    * about them (not even the device ID) is logged or stored.
@@ -409,7 +429,8 @@ export class Engine {
       return 'unknown_device';
     }
     const vehicle = r.vehicle;
-    return this.#enqueue(vehicle.id, () => this.#process(vehicle, p));
+    const shiftId = r.kind === 'shift' ? r.shift.id : null;
+    return this.#enqueue(vehicle.id, () => this.#process(vehicle, p, shiftId));
   }
 
   /**
@@ -691,7 +712,7 @@ export class Engine {
     tr.progress = u.next;
   }
 
-  async #process(vehicle: Vehicle, p: PositionInput): Promise<PositionOutcome> {
+  async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null): Promise<PositionOutcome> {
     const t = this.#t;
     const last = this.#lastFix.get(vehicle.id);
     if (last && ((p.positionId !== null && p.positionId === last.positionId) || p.fixTime <= last.at)) {
@@ -841,6 +862,15 @@ export class Engine {
         lastTripEndedAt: this.#lastTripEnded(vehicle.id, updates),
       };
       writes.vehicleState = state;
+    }
+    // Every position whose coordinates may be kept goes to recent_position
+    // (48 hours): engine restarts and the trip track archive. Not throttled.
+    if (ph.phase === 'on_trip' || ph.phase === 'after_trip') {
+      writes.recentPosition = {
+        operatorId: vehicle.operatorId, vehicleId: vehicle.id, fixTime: at, shiftId, deviceId: p.deviceId,
+        phase: ph.phase, tripInstanceId: ph.tripInstanceId,
+        lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM,
+      };
     }
 
     let tripApplied = true;

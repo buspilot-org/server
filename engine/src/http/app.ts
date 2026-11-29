@@ -1,9 +1,12 @@
 /**
  * HTTP API:
  *
- * - `POST /v1/traccar/positions/:secret`: Traccar JSON forwarding. The secret
- *   is in the path because Traccar only sends `forward.header` with the
- *   global URL (engine.md, "Forwarding only Buspilot devices").
+ * - `GET|POST /v1/positions`: positions straight from the crew app (OsmAnd
+ *   protocol, positions.ts).
+ * - `POST /v1/traccar/positions/:secret` (deprecated, only with
+ *   TRACCAR_FORWARD_SECRET): Traccar JSON forwarding, while the demo still
+ *   goes through Traccar. The secret is in the path because Traccar only
+ *   sends `forward.header` with the global URL. To be removed (server#41).
  * - `GET /healthz`
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
  *
@@ -22,6 +25,8 @@ import { errorMessage } from '../log.ts';
 import { PayloadError, parseTraccarPosition, traccarDeviceId } from '../traccar.ts';
 import type { LiveDeps } from './live.ts';
 import { registerLiveRoutes } from './live.ts';
+import type { PositionLimits } from './positions.ts';
+import { defaultPositionLimits, registerPositionRoutes } from './positions.ts';
 
 /** Constant-time comparison (hashing first makes the lengths equal). */
 export function secretMatches(given: string, expected: string): boolean {
@@ -32,8 +37,15 @@ export function secretMatches(given: string, expected: string): boolean {
 
 export interface AppDeps {
   engine: Engine;
-  traccarSecret: string;
+  /** Deprecated Traccar forwarding; null: the route is off (404). */
+  traccarSecret: string | null;
   log: Logger;
+  /** OsmAnd endpoint limits (default: defaultPositionLimits). */
+  positionLimits?: PositionLimits;
+  /** Lowercase header with the client IP from a trusted proxy; null: no per-IP limits. */
+  clientIpHeader?: string | null;
+  /** Wall clock in ms for the OsmAnd endpoint (tests). */
+  nowMs?: () => number;
   /** Extra health checks, e.g. a database ping. */
   checkDatabase?: () => Promise<void>;
   /** Alert counters for /healthz (absent when push is not configured). */
@@ -51,11 +63,18 @@ export function createApp(deps: AppDeps): Hono {
   const { engine, log } = deps;
   const app = new Hono();
 
-  app.post(
+  registerPositionRoutes(app, {
+    engine, log, limits: deps.positionLimits ?? defaultPositionLimits, clientIpHeader: deps.clientIpHeader ?? null,
+    ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+  });
+
+  const traccarSecret = deps.traccarSecret;
+  if (traccarSecret !== null) app.post(
     '/v1/traccar/positions/:secret',
     bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: 'payload too large' }, 413) }),
     async (c) => {
-      if (!secretMatches(c.req.param('secret'), deps.traccarSecret)) {
+      c.header('Deprecation', 'true');
+      if (!secretMatches(c.req.param('secret'), traccarSecret)) {
         return c.json({ error: 'unauthorized' }, 401);
       }
       if (!engine.loaded) return c.json({ error: 'not ready' }, 503);

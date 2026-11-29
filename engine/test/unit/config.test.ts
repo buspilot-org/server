@@ -30,4 +30,16 @@ describe('config', () => {
     assert.equal(loadConfig({ ...base, ALERT_DELAY_MINUTES: '0' }).alerts.delayThresholdS, 0);
     assert.equal(loadConfig(base).push, null, 'no service account: alerts off');
   });
+
+  it('the Traccar secret is optional (deprecated route off); OsmAnd limits are configurable', () => {
+    const c = loadConfig({ DATABASE_URL: 'postgres://x' });
+    assert.equal(c.traccarSecret, null);
+    assert.equal(c.positions.perDevice.perSecond, 5);
+    assert.equal(c.positions.maxPastFixS, 48 * 3600);
+    const d = loadConfig({ ...base, POSITIONS_RATE_PER_DEVICE: '2', POSITIONS_BURST_PER_IP: '50', POSITIONS_MAX_AGE_HOURS: '24' });
+    assert.equal(d.positions.perDevice.perSecond, 2);
+    assert.equal(d.positions.perIp.burst, 50);
+    assert.equal(d.positions.maxPastFixS, 24 * 3600);
+    assert.throws(() => loadConfig({ ...base, POSITIONS_RATE_PER_IP: '0' }), /POSITIONS_RATE_PER_IP/);
+  });
 });
