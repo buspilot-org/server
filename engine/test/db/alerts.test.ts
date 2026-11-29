@@ -56,7 +56,7 @@ describe('alerts against the seeded database', () => {
     await sql`insert into auth.users (id, is_anonymous) select unnest(${Object.values(DEV)}::uuid[]), true`;
     await sql`
       insert into public.device (id, push_token, platform, language) values
-        (${DEV.member}, 'fid-member', 'android', 'de'),
+        (${DEV.member}, 'fid-member', 'android', 'en-US'),
         (${DEV.noToken}, null, 'android', 'ja'),
         (${DEV.revoked}, 'fid-revoked', 'android', 'ja'),
         (${DEV.outsider}, 'fid-outsider', 'android', 'ja')`;
@@ -92,7 +92,7 @@ describe('alerts against the seeded database', () => {
     const s = subs.find((x) => x.id === SUB.member);
     assert.ok(s);
     assert.equal(s.pushToken, 'fid-member');
-    assert.equal(s.language, 'de');
+    assert.equal(s.language, 'en-US');
     assert.equal(s.timezone, 'Asia/Tokyo');
     assert.equal(s.routeId, ROUTE);
     assert.equal(s.routeShortName, 'A');
@@ -144,7 +144,7 @@ describe('alerts against the seeded database', () => {
     const [first] = sent;
     assert.ok(first);
     assert.equal(first.target, 'fid-member');
-    assert.match(first.payload.notification.body, /^Der Bus erreicht Motomachi in etwa 4 Min\.$/);
+    assert.match(first.payload.notification.body, /^The bus arrives at Motomachi in about 4 min\.$/);
     const rows = await sql<{ subscription_id: string; kind: string; result: string }[]>`
       select subscription_id, kind::text as kind, result from public.alert_delivery
        where trip_instance_id = ${tripInstanceId} and kind = 'approaching'`;

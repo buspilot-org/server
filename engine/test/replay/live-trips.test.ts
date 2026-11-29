@@ -428,9 +428,9 @@ describe('precedence on one vehicle', () => {
 describe('live trip with planned stops (itinerary)', () => {
   it('stop events in order, progress, completion; alerts for subscribers of its planned stops', async () => {
     const s = await Scenario.create(exampleRoute([]), {}, {
-      subscriptions: [liveSub('A', 2), liveSub('B', 3, { trigger: 'stops', triggerValue: 1, language: 'de' })],
+      subscriptions: [liveSub('A', 2), liveSub('B', 3, { trigger: 'stops', triggerValue: 1, language: 'ja' })],
     });
-    s.addLiveTrip({ id: 'L2', serviceDate: DATE, stops: tourStops, title: { ja: '京都ツアー', en: 'Kyoto tour', de: 'Kyoto-Tour' } });
+    s.addLiveTrip({ id: 'L2', serviceDate: DATE, stops: tourStops, title: { ja: '京都ツアー', en: 'Kyoto tour' } });
     await s.reload();
     await s.feed(tourRun(s).fixes);
     assert.deepEqual(s.transitions('L2'), ['1:arrived', '1:departed', '2:arrived', '2:departed', '3:arrived']);
@@ -443,7 +443,7 @@ describe('live trip with planned stops (itinerary)', () => {
     assert.equal(a.payload.data.pattern_id, '');
     assert.equal(a.payload.data.route_id, '');
     assert.equal(a.payload.data.trip_kind, 'live');
-    assert.equal(b?.payload.notification.title, 'Kyoto-Tour');
+    assert.equal(b?.payload.notification.title, '京都ツアー');
     assert.equal(s.store.deliveries.length, 2);
     // Exactly once: the same positions again after a restart send nothing more.
     await s.restart();
