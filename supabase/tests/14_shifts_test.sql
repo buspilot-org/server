@@ -16,7 +16,7 @@ select plan(93);
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1400000-0000-4000-8000-0000000000a1', 'owner-s@example.test', false, '{}'),
   ('b1400000-0000-4000-8000-0000000000e1', 'editor-s@example.test', false, '{}'),
-  ('b1400000-0000-4000-8000-0000000000d1', 'd1-s@example.test', false, '{"display_name": "Tanaka"}'),
+  ('b1400000-0000-4000-8000-0000000000d1', 'd1-s@example.test', false, '{}'),
   ('b1400000-0000-4000-8000-0000000000d2', 'd2-s@example.test', false, '{}'),
   ('b1400000-0000-4000-8000-0000000000d3', 'd3-s@example.test', false, '{}'),
   ('b1400000-0000-4000-8000-0000000000c1', 'a-s@example.test', false, '{}'),
@@ -35,6 +35,8 @@ insert into public.staff_role (operator_id, user_id, role) values
   ('a1400000-0000-4000-8000-000000000001', 'b1400000-0000-4000-8000-0000000000d3', 'driver'),
   ('a1400000-0000-4000-8000-000000000001', 'b1400000-0000-4000-8000-0000000000c1', 'driver'),
   ('a1400000-0000-4000-8000-000000000002', 'b1400000-0000-4000-8000-0000000000d9', 'owner');
+insert into public.staff_profile (user_id, display_name) values
+  ('b1400000-0000-4000-8000-0000000000d1', 'Tanaka');
 insert into public.vehicle (id, operator_id, name, traccar_device_id, sign_in_required) values
   ('a1410000-0000-4000-8000-000000000001', 'a1400000-0000-4000-8000-000000000001', 'V1', null, true),
   ('a1410000-0000-4000-8000-000000000002', 'a1400000-0000-4000-8000-000000000001', 'V2', 'TRK-0002-000000000', false),

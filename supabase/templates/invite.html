@@ -1,0 +1,61 @@
+{{- /* Staff invitation for Buspilot Office ("Invite user" template).
+     The invite-staff Edge Function sends it through Supabase Auth
+     (inviteUserByEmail) when an owner adds a person whose email has no
+     account yet. Staff sign in with an email code, so this email has no
+     link and no code: it says who added them and where to sign in. The
+     sign-in page then sends the usual code email (magic_link.html).
+     .Data.invited_to_ja / .Data.invited_to_en carry the operator's name
+     (the function clears them from the user metadata afterwards).
+     Same style as magic_link.html. This comment is not sent. */ -}}
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="supported-color-schemes" content="light">
+    <title>Buspilot Office への招待 / Invitation to Buspilot Office</title>
+  </head>
+  <body style="margin: 0; padding: 0; background-color: #F6F7F5; color: #1B2633; font-family: 'Hiragino Maru Gothic ProN', 'Hiragino Sans', 'BIZ UDPGothic', 'Noto Sans JP', system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.7;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F6F7F5;">
+      <tr>
+        <td align="center" style="padding: 24px 12px;">
+          <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width: 100%; max-width: 560px; background-color: #FFFFFF; border: 1px solid #E1E4E0; border-radius: 8px;">
+            <tr>
+              <td style="padding: 24px 24px 8px 24px;">
+                <img src="https://buspilot.org/email/buspilot-lockup.png" width="185" height="46" alt="Buspilot · バスパイロット" style="display: block; margin: 0 0 16px 0; border: 0; outline: none; text-decoration: none; font-size: 13px; font-weight: 700; color: #00555B;">
+
+                <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロット オフィスへの招待</span><br>
+                  <span lang="en">You are invited to Buspilot Office</span></h1>
+              </td>
+            </tr>
+
+            <tr>
+              <td lang="ja" style="padding: 8px 24px 0 24px;">
+                <p style="margin: 0 0 8px 0;">{{ with .Data.invited_to_ja }}「{{ . }}」の{{ end }}スタッフとして、バスパイロット オフィスに追加されました。</p>
+                <p style="margin: 0 0 8px 0;">ログインするには、{{ .SiteURL }} を開いて、このメールアドレスを入力してください。ログインコードをメールでお送りします。パスワードはいりません。</p>
+                <p style="margin: 0 0 16px 0;">心当たりがない場合は、このメールを無視してください。ログインしなければ、何も起こりません。</p>
+              </td>
+            </tr>
+
+            <tr>
+              <td lang="en" style="padding: 0 24px; border-top: 1px solid #E1E4E0;">
+                <p style="margin: 16px 0 8px 0;">Hello, you have been added to Buspilot Office as a staff member{{ with .Data.invited_to_en }} of {{ . }}{{ end }}.</p>
+                <p style="margin: 0 0 8px 0;">To sign in, open {{ .SiteURL }} and enter this email address. We will send you a sign-in code by email. You do not need a password.</p>
+                <p style="margin: 0 0 16px 0;">If you did not expect this, you can ignore this email. Nothing happens unless you sign in.</p>
+              </td>
+            </tr>
+
+            <tr>
+              <td style="padding: 16px 24px 24px 24px; border-top: 1px solid #E1E4E0; font-size: 13px; line-height: 1.6; color: #4A5666;">
+                <p lang="ja" style="margin: 0 0 8px 0;">このメールは、バスパイロット オフィスの管理者がこのメールアドレス（{{ .Email }}）をスタッフとして追加したため、バスパイロットから自動送信しています。このメールは送信専用です。ご不明な点は、追加した事業者にお問い合わせください。</p>
+                <p lang="en" style="margin: 0 0 12px 0;">Buspilot sent this email automatically because an administrator in Buspilot Office added this address ({{ .Email }}) as staff. This address does not receive replies. If you have questions, please contact the organisation that added you.</p>
+                <p style="margin: 0;">Buspilot · バスパイロット · https://buspilot.org</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
