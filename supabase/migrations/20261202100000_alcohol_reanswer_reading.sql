@@ -9,10 +9,17 @@
 --    cleared them, so Office shows "answered again" instead of a manager's
 --    confirmation. Both records stay. The full legal check is unchanged:
 --    another owner or editor confirms.
+--    Only a later run clears an earlier one, and only when the later run
+--    really asked the short question. start_shift is unchanged: it sees the
+--    cleared record as confirmed (its comment "a new passing run does not
+--    unblock" now holds for the full check only).
 -- 2. Reading: expected at most 0 and blocks the start, for both kinds and
---    moments, also when the answer was "no alcohol". It stays optional: an
---    unanswered reading passes (submit_checklist makes this one exception to
---    "an unanswered blocking item fails").
+--    moments, also when the person answered "I have not drunk" or "no
+--    alcohol detected". It stays optional: an unanswered reading passes
+--    (submit_checklist makes this one exception to "an unanswered blocking
+--    item fails"). The backfill applies the rule to existing alcohol checks
+--    on purpose (the user's decision), also where an editor had changed the
+--    reading's expectation; a help text an editor wrote is kept.
 
 alter table public.checklist_record
   add column cleared_by_record_id uuid references public.checklist_record (id) on delete set null;
@@ -27,10 +34,10 @@ comment on column public.checklist_record.cleared_by_record_id is
 update public.checklist_item i
    set expected = '{"max": 0}',
        blocks_start = true,
-       help = case c.template_kind
+       help = case when i.help is not null then i.help else case c.template_kind
          when 'short' then '{"ja": "アルコール検知器がある場合だけ。0.00より大きいと乗務を開始できません", "en": "Only if you have an alcohol detector. Above 0.00, the shift cannot start"}'::jsonb
          else '{"ja": "0.00より大きいと乗務を開始できません", "en": "Above 0.00, the shift cannot start"}'::jsonb
-       end
+       end end
   from public.checklist c
  where c.id = i.checklist_id
    and c.template = 'alcohol_check'
@@ -117,6 +124,7 @@ declare
   v_unknown text;
   v_type text;
   v_id uuid;
+  v_checked_at timestamptz;
 begin
   select * into v_list from public.checklist c where c.id = p_checklist_id;
   if v_uid is null or v_list.id is null or not private.is_staff(v_list.operator_id) then
@@ -184,7 +192,8 @@ begin
       -- Exception: the alcohol check's detector reading (no detector, no
       -- reading); a reading given above 0.00 still fails and blocks.
       v_ok := not v_item.blocks_start
-        or (v_list.template is not distinct from 'alcohol_check' and v_item.key is not distinct from 'reading');
+        or (v_list.template is not distinct from 'alcohol_check' and v_item.key is not distinct from 'reading'
+            and v_item.kind = 'number');
     else
       v_type := 'string';
       if v_item.kind = 'yes_no' then
@@ -229,7 +238,7 @@ begin
     p_trip_instance_id, v_uid, private.staff_display_name(v_uid), v_device, v_answers,
     cardinality(v_failed) = 0, v_blocking, clock_timestamp()
   )
-  returning id into v_id;
+  returning id, checked_at into v_id, v_checked_at;
 
   -- Short alcohol check (self-declaration): a passing run clears the
   -- caller's earlier failed short runs of the last 24 hours that failed on
@@ -237,9 +246,11 @@ begin
   -- Both records stay; the earlier one points to this one. The full legal
   -- check keeps the rule that someone else confirms.
   if v_list.template = 'alcohol_check' and v_list.template_kind = 'short' and v_list.moment = 'shift_start'
-     and cardinality(v_failed) = 0 then
+     and cardinality(v_failed) = 0
+     -- What was asked, not the checklist row (the kind may change meanwhile).
+     and v_answers @> '[{"key": "no_alcohol"}]' then
     update public.checklist_record r
-       set confirmed_by = v_uid, confirmed_at = now(), cleared_by_record_id = v_id
+       set confirmed_by = v_uid, confirmed_at = v_checked_at, cleared_by_record_id = v_id
      where r.operator_id = v_list.operator_id
        and r.user_id = v_uid
        and r.template = 'alcohol_check'
@@ -248,6 +259,7 @@ begin
        and r.blocking_failed
        and r.confirmed_at is null
        and r.checked_at > now() - private.shift_start_block_max_age()
+       and r.checked_at < v_checked_at
        and not exists (
          select 1 from jsonb_array_elements(r.answers) a
           where a ->> 'key' is distinct from 'no_alcohol' and a -> 'ok' = 'false'::jsonb

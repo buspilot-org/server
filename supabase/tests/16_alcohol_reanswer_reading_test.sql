@@ -6,7 +6,7 @@
 --   operator S: editor E, drivers D1, D2, D3; vehicle V1 (all three drive it)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(31);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1600000-0000-4000-8000-0000000000e1', 'editor-s16@example.test', false, '{}'),
@@ -114,6 +114,43 @@ select is(
   null, '… it waits for an owner or editor'
 );
 
+-- A "no" together with a reading above 0.00 is not cleared either, and a
+-- failed run does not clear anything.
+select set_config('request.jwt.claims', '{"sub": "b1600000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
+select lives_ok(format('select public.confirm_checklist_record(%L)', (select val ->> 'id' from t where key = 'pos')), 'the editor confirms D2''s reading');
+select set_config('request.jwt.claims', '{"sub": "b1600000-0000-4000-8000-0000000000d2", "role": "authenticated"}', true);
+insert into t select 'nopos', pg_temp.short(false, 0.20);
+insert into t select 'no2', pg_temp.short(false);
+insert into t select 'pos2', pg_temp.short(true, 0.01);
+select is(
+  (select count(*)::int from public.checklist_record
+    where id in ((select (val ->> 'id')::uuid from t where key = 'nopos'), (select (val ->> 'id')::uuid from t where key = 'no2'))
+      and confirmed_at is null),
+  2, 'a failed answer (reading above 0.00) clears nothing'
+);
+select lives_ok($$select pg_temp.short(true)$$, 'D2 answers "yes" again');
+select is(
+  (select string_agg(key || ':' || (confirmed_at is not null)::text, ',' order by key) from t
+     join public.checklist_record r on r.id = (t.val ->> 'id')::uuid where key in ('nopos', 'no2')),
+  'no2:true,nopos:false', '… clearing the plain "no" but not the "no" with a reading above 0.00'
+);
+
+-- After-driving: a short "no" never blocks the next start and is not cleared.
+select set_config('request.jwt.claims', '{"sub": "b1600000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+select pg_temp.short(true);
+insert into t select 's2', public.start_shift('a1610000-0000-4000-8000-000000000001', 'PHONE-S16-D1-00000');
+insert into t select 'endno', public.submit_checklist(pg_temp.list('shift_end'), 'a1610000-0000-4000-8000-000000000001',
+  jsonb_build_object((select id from public.checklist_item where checklist_id = pg_temp.list('shift_end') and key = 'no_alcohol'), false),
+  (select (val -> 'shift' ->> 'id')::uuid from t where key = 's2'));
+select is(
+  (select (val ->> 'blocking_failed') || '/' || (select (confirmed_at is null)::text from public.checklist_record where id = (t.val ->> 'id')::uuid) from t where key = 'endno'),
+  'true/true', 'after driving: "no" is recorded as failed and waits for someone'
+);
+select lives_ok(
+  format('select public.end_shift(%L)', (select val -> 'shift' ->> 'id' from t where key = 's2')),
+  '… (shift ended)'
+);
+
 -- Answering again clears only your own "no".
 select set_config('request.jwt.claims', '{"sub": "b1600000-0000-4000-8000-0000000000d3", "role": "authenticated"}', true);
 insert into t select 'no3', pg_temp.short(false);
@@ -143,6 +180,7 @@ select is((select val ->> 'blocking_failed' from t where key = 'fpos'), 'true', 
 insert into t select 'fdet', pg_temp.full(true);
 select is((select val ->> 'blocking_failed' from t where key = 'fdet'), 'true', 'full: "alcohol detected" blocks');
 insert into t select 'fok', pg_temp.full(false, 0);
+select is((pg_temp.full(false) ->> 'passed'), 'true', 'full: no reading is fine too');
 select is((select val ->> 'passed' from t where key = 'fok'), 'true', 'full: a clean check passes');
 select is(
   (select count(*)::int from public.checklist_record
