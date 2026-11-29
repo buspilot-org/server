@@ -21,6 +21,9 @@ as $$
   select value ~ '^bpv-[0-9a-f]{32}$'
 $$;
 
+-- Private helpers are not executable by PUBLIC (01_constraints_test).
+revoke execute on function private.is_vehicle_phone_id(text) from public;
+
 -- Returns the vehicle's phone ID, creating it if the vehicle has none.
 --
 -- - No ID yet: a new random one.
