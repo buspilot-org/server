@@ -7,6 +7,7 @@ import {
   type Deps,
   handleInvite,
   type InviteRequest,
+  MIN_ANSWER_MS,
   parseInviteRequest,
 } from "./handler.ts";
 
@@ -14,7 +15,8 @@ const OP = "d0000000-0000-4000-8000-000000000001";
 const OWNER = "a0000000-0000-4000-8000-000000000001";
 
 interface Calls {
-  add: Array<{ req: InviteRequest; by: string }>;
+  add: Array<{ req: InviteRequest; by: string; after: boolean }>;
+  slept: number[];
   invite: Array<{ email: string; data: Record<string, string> }>;
   cleared: string[];
   logs: string[];
@@ -26,18 +28,21 @@ function fakeDeps(opts: {
   invite?: DepError;
   name?: { ja?: string; en?: string };
 } = {}): { deps: Deps; calls: Calls } {
-  const calls: Calls = { add: [], invite: [], cleared: [], logs: [] };
+  const calls: Calls = { add: [], invite: [], cleared: [], logs: [], slept: [] };
+  let clock = 0;
   const results = Array.isArray(opts.add) ? [...opts.add] : ["added" as AddResult];
   const deps: Deps = {
     getUserId: (token) => Promise.resolve(token === "good" ? (opts.user === undefined ? OWNER : opts.user) : null),
-    addStaff: (req, by) => {
-      calls.add.push({ req, by });
+    addStaff: (req, by, after) => {
+      calls.add.push({ req, by, after });
+      clock += 50;
       if (opts.add instanceof DepError) return Promise.reject(opts.add);
       return Promise.resolve(results.shift() ?? "added");
     },
     operatorName: () => Promise.resolve(opts.name ?? { ja: "北野デモ国際学校", en: "Kitano Demo School" }),
     invite: (email, data) => {
       calls.invite.push({ email, data });
+      clock += 800;
       if (opts.invite) return Promise.reject(opts.invite);
       return Promise.resolve("new-user-id");
     },
@@ -47,6 +52,12 @@ function fakeDeps(opts: {
     },
     log: (m) => {
       calls.logs.push(m);
+    },
+    now: () => clock,
+    sleep: (ms) => {
+      calls.slept.push(ms);
+      clock += ms;
+      return Promise.resolve();
     },
   };
   return { deps, calls };
@@ -147,7 +158,19 @@ Deno.test("new address: invite email, then added (same answer as for an existing
     data: { invited_to_ja: "北野デモ国際学校", invited_to_en: "Kitano Demo School" },
   }]);
   assertEquals(calls.cleared, ["new-user-id"]);
-  assertEquals(calls.add.length, 2);
+  assertEquals(calls.add.map((a) => a.after), [false, true]);
+});
+
+Deno.test("answers take the same minimum time with or without an invitation email", async () => {
+  const existing = fakeDeps({ add: ["added"] });
+  await handleInvite(post(VALID), existing.deps);
+  const fresh = fakeDeps({ add: ["no_account", "added"] });
+  await handleInvite(post(VALID), fresh.deps);
+  assertEquals(existing.calls.slept, [MIN_ANSWER_MS - 50]);
+  assertEquals(fresh.calls.slept, [MIN_ANSWER_MS - 900]);
+  const refused = fakeDeps({ add: new DepError("no", "42501") });
+  await handleInvite(post(VALID), refused.deps);
+  assertEquals(refused.calls.slept, [MIN_ANSWER_MS - 50]);
 });
 
 Deno.test("operator name falls back to the other language", async () => {

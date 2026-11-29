@@ -16,11 +16,12 @@
 //   401 { error: "not_signed_in" }
 //   403 { error: "not_allowed" }     not an owner of the operator
 //   405 { error: "method_not_allowed" }
-//   429 { error: "rate_limited" }    too many invitations (10 new addresses per
-//                                     operator and hour) or the Auth email
-//                                     limit; try later. Only new addresses can
-//                                     hit it, which hints that the address had
-//                                     no account (owners only).
+//   429 { error: "rate_limited" }    too many people added (10 per operator,
+//                                     15 in the project, per hour) or the Auth
+//                                     email limit; try later
+//
+// Answers to signed-in callers take at least MIN_ANSWER_MS, so the time the
+// invitation email takes does not show whether the address had an account.
 //   500 { error: "failed" }
 //
 // The handler takes its dependencies as arguments so it can be tested without
@@ -48,8 +49,8 @@ export class DepError extends Error {
 export interface Deps {
   /** The signed-in, non-anonymous user for this access token, or null. */
   getUserId(accessToken: string): Promise<string | null>;
-  /** public.add_staff_by_email with the service role. */
-  addStaff(req: InviteRequest, invitedBy: string): Promise<AddResult>;
+  /** public.add_staff_by_email with the service role (afterInvite: the second call, not counted). */
+  addStaff(req: InviteRequest, invitedBy: string, afterInvite: boolean): Promise<AddResult>;
   /** The operator's name as { ja, en } (either may be missing). */
   operatorName(operatorId: string): Promise<{ ja?: string; en?: string }>;
   /** Sends Supabase's invite email; resolves to the new user's id. */
@@ -57,7 +58,14 @@ export interface Deps {
   /** Removes the invite-only keys from the new user's metadata. */
   clearInviteData(userId: string): Promise<void>;
   log(message: string, details?: Record<string, unknown>): void;
+  /** Waits (tests pass a fake). */
+  sleep?(ms: number): Promise<void>;
+  /** Milliseconds now (tests pass a fake). */
+  now?(): number;
 }
+
+/** No answer to a signed-in caller comes sooner than this. */
+export const MIN_ANSWER_MS = 3000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -133,6 +141,16 @@ export async function handleInvite(req: Request, deps: Deps): Promise<Response> 
   const userId = token ? await deps.getUserId(token) : null;
   if (!userId) return json(401, { error: "not_signed_in" });
 
+  const now = deps.now ?? (() => Date.now());
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const started = now();
+  const res = await invite(req, deps, userId);
+  const wait = MIN_ANSWER_MS - (now() - started);
+  if (wait > 0) await sleep(wait);
+  return res;
+}
+
+async function invite(req: Request, deps: Deps, userId: string): Promise<Response> {
   let body: unknown;
   try {
     body = await req.json();
@@ -144,7 +162,7 @@ export async function handleInvite(req: Request, deps: Deps): Promise<Response> 
   const input = parsed.value;
 
   try {
-    let result = await deps.addStaff(input, userId);
+    let result = await deps.addStaff(input, userId, false);
     if (result === "no_account") {
       // Only owners get here: add_staff_by_email checked the role first.
       const name = await deps.operatorName(input.operatorId);
@@ -169,7 +187,7 @@ export async function handleInvite(req: Request, deps: Deps): Promise<Response> 
         // Someone created the account in the meantime: add it below.
         if (!(err instanceof DepError && err.code === "email_exists")) throw err;
       }
-      result = await deps.addStaff(input, userId);
+      result = await deps.addStaff(input, userId, true);
       if (result === "no_account") throw new DepError("account missing after invite");
     }
     return json(200, { status: result });

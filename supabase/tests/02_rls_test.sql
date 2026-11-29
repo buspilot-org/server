@@ -467,16 +467,22 @@ update public.membership set revoked_at = now()
 -- owner
 select set_config('request.jwt.claims', '{"sub": "e0000000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 
-select lives_ok(
+-- Owners add staff through the invite-staff Edge Function only
+-- (20261201100000_staff.sql), not by inserting user ids.
+select throws_ok(
   $$ insert into public.staff_role (operator_id, user_id, role)
      values ('a0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-0000000000a4', 'driver') $$,
-  'owner can add staff'
+  '42501', null, 'owner cannot insert staff roles directly'
 );
+reset role;
+insert into public.staff_role (operator_id, user_id, role)
+values ('a0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-0000000000a4', 'driver');
 select throws_ok(
   $$ insert into public.staff_role (operator_id, user_id, role)
      values ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000001', 'driver') $$,
   '23514', null, 'an anonymous rider cannot become staff'
 );
+set local role authenticated;
 select throws_ok(
   $$ insert into public.staff_role (operator_id, user_id, role)
      values ('b0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-0000000000a1', 'owner') $$,

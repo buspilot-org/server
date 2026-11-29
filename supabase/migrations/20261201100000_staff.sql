@@ -7,10 +7,11 @@
 --   removed from the metadata, which is no longer read (people can change it
 --   without any checks).
 -- - A name the operator gives: staff_role.display_name, per operator, set by
---   the operator's owners (at invitation or later). It never leaves that
---   operator.
+--   the operator's owners (at invitation or later). Only that operator's
+--   staff (and the person, through their own staff_role row) see it.
 -- - Shown at an operator (list_staff): the person's own name once they have
---   signed in since being added there; before that, the name the operator
+--   used that operator (staff_role.seen_at: they opened it in Office, joined
+--   a shift or ran a checklist there); before that, the name the operator
 --   gave. So adding an arbitrary address shows neither whether it has an
 --   account nor the name the person uses elsewhere, and owners never write a
 --   name other operators see.
@@ -31,17 +32,19 @@
 --   the email has no account yet, the function invites it with Supabase's
 --   invite email and calls add_staff_by_email() again.
 --   add_staff_by_email() is not callable by the API roles: it looks up
---   accounts by email. The answer to the owner and what list_staff shows are
---   the same for new and existing accounts. (A refused invitation because of
---   the email quota still hints that the address had no account.)
--- - At most 10 new addresses per operator and 15 in the whole project per
+--   accounts by email. The answer to the owner, what list_staff shows and
+--   the quota below are the same for new and existing accounts; the Edge
+--   Function also answers no sooner than a fixed time, so the invitation
+--   email does not show in the response time.
+-- - At most 10 added people per operator and 15 in the whole project per
 --   hour (private.staff_invite_log, counts only, kept for a day): invitation
 --   emails share the project's hourly email limit (30) with sign-in codes.
 --
 -- staff_role
--- - Owners keep managing staff_role directly (RLS "owners manage staff"),
---   but may now only insert (operator_id, user_id, role) and update role:
---   created_at decides what list_staff shows, so it must stay the server's.
+-- - Owners keep changing roles and removing staff directly (RLS "owners
+--   manage staff"), but may only update role: staff are added through
+--   invite-staff (which counts and checks), and created_at, seen_at and the
+--   name are the server's.
 
 -- -----------------------------------------------------------------------------
 -- Names
@@ -106,10 +109,20 @@ alter table public.staff_role
 comment on column public.staff_role.display_name is
   'Name the operator''s owners gave this person (set_staff_display_name, invite-staff). Shown until the person has signed in since being added and has a name of their own.';
 
--- Owners write staff_role through RLS; created_at and display_name are the
--- server's (list_staff relies on created_at).
+-- When the person first used this operator (Office, a shift, a checklist).
+alter table public.staff_role add column seen_at timestamptz;
+comment on column public.staff_role.seen_at is
+  'When the person first used this operator (opened it in Office, joined a shift or ran a checklist). Until then list_staff shows the name the operator gave, not the person''s own.';
+
+-- People who have signed in before count as having used their operators.
+update public.staff_role sr
+   set seen_at = sr.created_at
+  from auth.users u
+ where u.id = sr.user_id
+   and u.last_sign_in_at is not null;
+
+-- Owners update roles and delete through RLS; everything else is the server's.
 revoke insert, update on public.staff_role from authenticated;
-grant insert (operator_id, user_id, role) on public.staff_role to authenticated;
 grant update (role) on public.staff_role to authenticated;
 
 -- Copies the names staff kept in Auth user metadata so far (display_name,
@@ -203,6 +216,54 @@ create trigger staff_profile_drop_unused
   for each row execute function private.staff_profile_drop_unused();
 
 -- -----------------------------------------------------------------------------
+-- seen_at: the person has used the operator
+-- -----------------------------------------------------------------------------
+
+-- Office calls this when the signed-in person opens an operator.
+create function public.mark_operator_seen(p_operator_id uuid)
+returns void
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  update public.staff_role sr
+     set seen_at = now()
+   where sr.operator_id = p_operator_id
+     and sr.user_id = (select auth.uid())
+     and sr.seen_at is null
+$$;
+
+comment on function public.mark_operator_seen(uuid) is
+  'Marks that the signed-in person has used this operator (Office calls it on opening the operator). From then on list_staff shows their own name there.';
+
+-- Joining a shift or running a checklist (vehicle app) counts too.
+create function private.mark_staff_seen()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.user_id is not null then
+    update public.staff_role sr
+       set seen_at = now()
+     where sr.operator_id = new.operator_id
+       and sr.user_id = new.user_id
+       and sr.seen_at is null;
+  end if;
+  return null;
+end;
+$$;
+
+create trigger mark_staff_seen
+  after insert on public.shift_crew
+  for each row execute function private.mark_staff_seen();
+create trigger mark_staff_seen
+  after insert on public.checklist_record
+  for each row execute function private.mark_staff_seen();
+
+-- -----------------------------------------------------------------------------
 -- set_staff_display_name
 -- -----------------------------------------------------------------------------
 
@@ -272,13 +333,13 @@ comment on function public.set_staff_display_name(uuid, text, uuid) is
 -- -----------------------------------------------------------------------------
 
 -- The staff of an operator.
--- - Owners: everyone, with email, whether they have signed in since being
---   added (signed_in), and whether a name the owner gives would show
+-- - Owners: everyone, with email, whether they have used this operator yet
+--   (signed_in, from seen_at), and whether a name the owner gives would show
 --   (can_rename: not once the person shows their own name).
 -- - Editors: everyone, names only (their own email too).
 -- - Drivers: only themselves.
--- display_name: the person's own name once they have signed in since being
--- added (always for oneself), else the name the operator gave.
+-- display_name: the person's own name once they have used this operator
+-- (always for oneself), else the name the operator gave.
 -- Not staff of the operator: 42501.
 create function public.list_staff(p_operator_id uuid)
 returns table (
@@ -316,7 +377,7 @@ begin
            sr.display_name as given_name,
            u.email::text as email,
            sr.user_id = v_uid as me,
-           coalesce(u.last_sign_in_at >= sr.created_at, false) as active_here,
+           sr.seen_at is not null as active_here,
            sp.display_name as own_name
       from public.staff_role sr
       join auth.users u on u.id = sr.user_id
@@ -351,7 +412,7 @@ comment on function public.list_staff(uuid) is
 -- add_staff_by_email (service role only; used by the invite-staff Edge Function)
 -- -----------------------------------------------------------------------------
 
--- New addresses invited: only for the hourly quotas.
+-- People added (new or existing accounts): only for the hourly quotas.
 create table private.staff_invite_log (
   operator_id uuid not null references public.operator (id) on delete cascade,
   invited_at timestamptz not null default now()
@@ -362,17 +423,20 @@ alter table private.staff_invite_log enable row level security;
 -- Adds the account with this email to the operator with the role, and the
 -- name the operator gives (if any).
 -- p_invited_by must be an owner of the operator (the Edge Function passes the
--- verified caller).
--- Returns 'added', 'already_staff' (role and name unchanged) or 'no_account'
--- (counted against the hourly invitation quotas).
+-- verified caller). p_after_invite: the Edge Function's second call, right
+-- after it invited the address (not counted again).
+-- Returns 'added', 'already_staff' (role and name unchanged) or
+-- 'no_account'. The quota is checked before the address is looked up, and
+-- 'added' and 'no_account' count alike, so it shows nothing about accounts.
 -- Errors: 42501 inviter is not an owner; 22023 bad email or name;
--- BP429 too many invitations in the last hour.
+-- BP429 too many people added in the last hour.
 create function public.add_staff_by_email(
   p_operator_id uuid,
   p_email text,
   p_role public.staff_role_kind,
   p_invited_by uuid,
-  p_display_name text default null
+  p_display_name text default null,
+  p_after_invite boolean default false
 )
 returns text
 language plpgsql
@@ -403,6 +467,18 @@ begin
       using errcode = 'invalid_parameter_value';
   end if;
 
+  if not coalesce(p_after_invite, false) then
+    -- One lock for the whole project, so the counts are exact.
+    perform pg_advisory_xact_lock(hashtextextended('staff-invite', 0));
+    delete from private.staff_invite_log where invited_at < now() - interval '1 day';
+    if (select count(*) from private.staff_invite_log l
+         where l.operator_id = p_operator_id and l.invited_at > now() - interval '1 hour') >= 10
+       or (select count(*) from private.staff_invite_log l
+         where l.invited_at > now() - interval '1 hour') >= 15 then
+      raise exception 'too many people added in the last hour' using errcode = 'BP429';
+    end if;
+  end if;
+
   select u.id into v_user
     from auth.users u
    where lower(u.email) = v_email
@@ -412,17 +488,10 @@ begin
    limit 1;
 
   if v_user is null then
-    -- The caller will send an invitation email: count it (one lock for the
-    -- whole project, so the global count is exact).
-    perform pg_advisory_xact_lock(hashtextextended('staff-invite', 0));
-    delete from private.staff_invite_log where invited_at < now() - interval '1 day';
-    if (select count(*) from private.staff_invite_log l
-         where l.operator_id = p_operator_id and l.invited_at > now() - interval '1 hour') >= 10
-       or (select count(*) from private.staff_invite_log l
-         where l.invited_at > now() - interval '1 hour') >= 15 then
-      raise exception 'too many invitations in the last hour' using errcode = 'BP429';
+    if not coalesce(p_after_invite, false) then
+      insert into private.staff_invite_log (operator_id) values (p_operator_id);
     end if;
-    insert into private.staff_invite_log (operator_id) values (p_operator_id);
+    -- The caller sends an invitation email, then calls again.
     return 'no_account';
   end if;
 
@@ -433,11 +502,15 @@ begin
   on conflict (operator_id, user_id) do nothing;
   get diagnostics v_inserted = row_count;
 
+  if v_inserted = 1 and not coalesce(p_after_invite, false) then
+    insert into private.staff_invite_log (operator_id) values (p_operator_id);
+  end if;
+
   return case when v_inserted = 1 then 'added' else 'already_staff' end;
 end;
 $$;
 
-comment on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text) is
+comment on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text, boolean) is
   'Service role only (invite-staff Edge Function): adds the account with this email as staff if p_invited_by owns the operator. Returns added, already_staff or no_account.';
 
 -- -----------------------------------------------------------------------------
@@ -450,9 +523,12 @@ grant execute on function public.set_staff_display_name(uuid, text, uuid) to aut
 revoke execute on function public.list_staff(uuid) from public, anon;
 grant execute on function public.list_staff(uuid) to authenticated;
 
-revoke execute on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text)
+revoke execute on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text, boolean)
   from public, anon, authenticated;
-grant execute on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text)
+grant execute on function public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text, boolean)
   to service_role;
+
+revoke execute on function public.mark_operator_seen(uuid) from public, anon;
+grant execute on function public.mark_operator_seen(uuid) to authenticated;
 
 revoke execute on all functions in schema private from public;

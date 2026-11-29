@@ -19,13 +19,14 @@ const deps: Deps = {
     return data.user.id;
   },
 
-  async addStaff(req, invitedBy) {
+  async addStaff(req, invitedBy, afterInvite) {
     const { data, error } = await admin.rpc("add_staff_by_email", {
       p_operator_id: req.operatorId,
       p_email: req.email,
       p_role: req.role,
       p_invited_by: invitedBy,
       p_display_name: req.displayName,
+      p_after_invite: afterInvite,
     });
     if (error) throw new DepError(error.message, error.code);
     return data;

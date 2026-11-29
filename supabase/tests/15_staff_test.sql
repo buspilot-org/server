@@ -4,14 +4,15 @@
 -- staff_role column privileges, the copy of metadata names and the clean-up.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(77);
+-- The quota counts the last hour; start from an empty log (rolled back).
+delete from private.staff_invite_log;
+select plan(84);
 
 -- Operator A: owner O (a1), editor E (e1), drivers D (d1) and P (d2, also drives for B).
 -- Operator B: owner X (b1).
 -- Not staff yet: c1 (no name), c3 (own name from earlier, signed in a day
 -- ago), c2 (nobody), c4 (deleted), f1 (anonymous rider with an email).
--- Within one transaction now() is constant, so "signed in at now()" counts
--- as signed in since being added.
+-- O, E, P and X have used their operators (seen_at); D has not.
 insert into auth.users (id, email, is_anonymous, last_sign_in_at, deleted_at) values
   ('b1500000-0000-4000-8000-0000000000a1', 'owner-staff@example.test', false, now(), null),
   ('b1500000-0000-4000-8000-0000000000e1', 'editor-staff@example.test', false, now(), null),
@@ -27,13 +28,13 @@ insert into auth.users (id, email, is_anonymous, last_sign_in_at, deleted_at) va
 insert into public.operator (id, slug, name) values
   ('a1500000-0000-4000-8000-000000000001', 'staff-test-a', '{"en": "A"}'),
   ('a1500000-0000-4000-8000-000000000002', 'staff-test-b', '{"en": "B"}');
-insert into public.staff_role (operator_id, user_id, role) values
-  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000a1', 'owner'),
-  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000e1', 'editor'),
-  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d1', 'driver'),
-  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d2', 'driver'),
-  ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000b1', 'owner'),
-  ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000d2', 'driver');
+insert into public.staff_role (operator_id, user_id, role, seen_at) values
+  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000a1', 'owner', now()),
+  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000e1', 'editor', now()),
+  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d1', 'driver', null),
+  ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d2', 'driver', now()),
+  ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000b1', 'owner', now()),
+  ('a1500000-0000-4000-8000-000000000002', 'b1500000-0000-4000-8000-0000000000d2', 'driver', now());
 insert into public.staff_profile (user_id, display_name) values
   ('b1500000-0000-4000-8000-0000000000a1', 'Owner Ota'),
   ('b1500000-0000-4000-8000-0000000000e1', 'Editor Endo'),
@@ -57,11 +58,11 @@ select throws_ok(
 select ok(not has_function_privilege('anon', 'public.list_staff(uuid)', 'execute'), 'anon cannot call list_staff');
 select ok(not has_function_privilege('anon', 'public.set_staff_display_name(uuid, text, uuid)', 'execute'), 'anon cannot call set_staff_display_name');
 select ok(
-  not has_function_privilege('authenticated', 'public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text)', 'execute'),
+  not has_function_privilege('authenticated', 'public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text, boolean)', 'execute'),
   'signed-in users cannot call add_staff_by_email'
 );
 select ok(
-  not has_function_privilege('anon', 'public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text)', 'execute'),
+  not has_function_privilege('anon', 'public.add_staff_by_email(uuid, text, public.staff_role_kind, uuid, text, boolean)', 'execute'),
   'anon cannot call add_staff_by_email'
 );
 select ok(not has_table_privilege('anon', 'public.staff_profile', 'select'), 'anon cannot read staff_profile');
@@ -71,26 +72,29 @@ select ok(
   not has_function_privilege('authenticated', 'private.import_metadata_display_names()', 'execute'),
   'signed-in users cannot run the metadata import'
 );
+select ok(not has_function_privilege('anon', 'public.mark_operator_seen(uuid)', 'execute'), 'anon cannot call mark_operator_seen');
+select ok(not has_table_privilege('authenticated', 'public.staff_role', 'insert'), 'staff are added through invite-staff, not by inserting user ids');
 select ok(
   has_column_privilege('authenticated', 'public.staff_role', 'role', 'update')
   and not has_column_privilege('authenticated', 'public.staff_role', 'created_at', 'update')
   and not has_column_privilege('authenticated', 'public.staff_role', 'display_name', 'update')
+  and not has_column_privilege('authenticated', 'public.staff_role', 'seen_at', 'update')
   and not has_column_privilege('authenticated', 'public.staff_role', 'user_id', 'update'),
-  'owners may change a role, but not created_at, the name or the person'
+  'owners may change a role, but not created_at, seen_at, the name or the person'
 );
 
 -- Owners cannot backdate a role to reveal names (list_staff uses created_at).
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select throws_ok(
-  $$ update public.staff_role set created_at = '2000-01-01'
+  $$ update public.staff_role set seen_at = now()
       where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
-  '42501', null, 'owners cannot change created_at'
+  '42501', null, 'owners cannot mark someone as having used the operator'
 );
 select throws_ok(
   $$ insert into public.staff_role (operator_id, user_id, role, created_at)
      values ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000c2', 'driver', '2000-01-01') $$,
-  '42501', null, 'owners cannot insert a role with their own created_at'
+  '42501', null, 'owners cannot insert roles directly'
 );
 
 -- staff_profile RLS: only one's own row ----------------------------------------
@@ -219,7 +223,7 @@ select results_eq(
   $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
   $$ values ('Doi'::text, false, true) $$,
-  'until the person has signed in here, the given name shows (not their own)'
+  'until the person has used this operator, the given name shows (not their own)'
 );
 reset role;
 select is(
@@ -235,7 +239,7 @@ select results_eq(
   $$ select display_name, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000d2' $$,
   $$ values ('Both Baba'::text, false) $$,
-  '… but once they signed in here, their own name shows and renaming is off'
+  '… but once they have used it, their own name shows and renaming is off'
 );
 
 -- Owner of B: only B's names.
@@ -351,51 +355,22 @@ select is(
   public.set_staff_display_name('b1500000-0000-4000-8000-0000000000c3', 'Renamed', 'a1500000-0000-4000-8000-000000000001'),
   'Renamed', '… and owners can rename both'
 );
-reset role;
-update auth.users set last_sign_in_at = clock_timestamp() + interval '1 second'
- where id = 'b1500000-0000-4000-8000-0000000000c3';
-set local role authenticated;
+-- A sign-in elsewhere does not count; opening this operator does.
+select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000c3", "role": "authenticated"}', true);
+select lives_ok($$ select public.mark_operator_seen('a1500000-0000-4000-8000-000000000002') $$, 'marking an operator one is not staff of does nothing');
+select lives_ok($$ select public.mark_operator_seen('a1500000-0000-4000-8000-000000000001') $$, 'staff mark the operator they open');
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select results_eq(
   $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000c3' $$,
   $$ values ('Private Name'::text, true, false) $$,
-  'after they sign in, their own name shows'
+  'after they have used this operator, their own name shows'
 );
 reset role;
 
--- Invitation quotas: 10 per operator, 15 in the project, per hour ---------------
--- Three no_account answers above already count for A.
+-- Quotas: 10 people added per operator, 15 in the project, per hour --------
+-- Counted so far for A: three no_account and two added (c1, c3).
 set local role service_role;
-select is(
-  (select count(*)::int from (
-     select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-' || i || '@example.test', 'driver',
-       'b1500000-0000-4000-8000-0000000000a1') as r
-       from generate_series(1, 7) i) x where r = 'no_account'),
-  7, 'up to 10 new addresses per operator and hour'
-);
-select throws_ok(
-  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-11@example.test', 'driver',
-       'b1500000-0000-4000-8000-0000000000a1') $$,
-  'BP429', null, 'the 11th new address of an operator within an hour is refused'
-);
-select is(
-  public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'both-staff@example.test', 'driver',
-    'b1500000-0000-4000-8000-0000000000a1'),
-  'already_staff', 'existing accounts are not limited by the quota'
-);
-select is(
-  (select count(*)::int from (
-     select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b' || i || '@example.test', 'driver',
-       'b1500000-0000-4000-8000-0000000000b1') as r
-       from generate_series(1, 5) i) x where r = 'no_account'),
-  5, 'other operators have their own quota'
-);
-select throws_ok(
-  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b6@example.test', 'driver',
-       'b1500000-0000-4000-8000-0000000000b1') $$,
-  'BP429', null, 'but the whole project stops at 15 new addresses per hour'
-);
 select is(
   public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'driver-staff@example.test', 'driver',
     'b1500000-0000-4000-8000-0000000000b1', 'Overwrite'),
@@ -405,11 +380,57 @@ select is(
   (select display_name from public.staff_profile where user_id = 'b1500000-0000-4000-8000-0000000000d1'),
   'Daichi Doi', '… without touching their own name'
 );
-reset role;
 select is(
-  (select count(*)::int from private.staff_invite_log where operator_id = 'a1500000-0000-4000-8000-000000000001'),
-  10, 'the log holds only the counted invitations'
+  (select count(*)::int from (
+     select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-' || i || '@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000a1') as r
+       from generate_series(1, 5) i) x where r = 'no_account'),
+  5, 'up to 10 people per operator and hour'
 );
+select throws_ok(
+  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'quota-11@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000a1') $$,
+  'BP429', null, 'the 11th new address of an operator within an hour is refused'
+);
+select throws_ok(
+  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'nobody-staff@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000a1') $$,
+  'BP429', null, '… and so is an existing account (the quota shows nothing about accounts)'
+);
+select is(
+  public.add_staff_by_email('a1500000-0000-4000-8000-000000000001', 'nobody-staff@example.test', 'driver',
+    'b1500000-0000-4000-8000-0000000000a1', null, true),
+  'added', 'the call right after an invitation is not counted again'
+);
+select is(
+  (select count(*)::int from (
+     select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b' || i || '@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000b1') as r
+       from generate_series(1, 4) i) x where r = 'no_account'),
+  4, 'other operators have their own quota'
+);
+select throws_ok(
+  $$ select public.add_staff_by_email('a1500000-0000-4000-8000-000000000002', 'quota-b5@example.test', 'driver',
+       'b1500000-0000-4000-8000-0000000000b1') $$,
+  'BP429', null, 'but the whole project stops at 15 per hour'
+);
+reset role;
+select results_eq(
+  $$ select operator_id::text, count(*)::int from private.staff_invite_log group by 1 order by 1 $$,
+  $$ values ('a1500000-0000-4000-8000-000000000001', 10), ('a1500000-0000-4000-8000-000000000002', 5) $$,
+  'the log holds only the counted additions'
+);
+
+-- seen_at from the vehicle app: a checklist record counts --------------------
+insert into public.checklist_record (operator_id, user_id, checklist_name, vehicle_name, moment, answers, passed, blocking_failed)
+values ('a1500000-0000-4000-8000-000000000001', 'b1500000-0000-4000-8000-0000000000d1', '{"en": "Check"}', 'V',
+        'shift_start', '[]', true, false);
+select isnt(
+  (select seen_at from public.staff_role
+    where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000d1'),
+  null, 'running a checklist marks the operator as used'
+);
+select has_trigger('public', 'shift_crew', 'mark_staff_seen', 'joining a shift marks it too');
 
 -- Copy of names from Auth user metadata ----------------------------------------
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
