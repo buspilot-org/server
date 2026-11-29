@@ -34,7 +34,12 @@ comment on column public.checklist_record.cleared_by_record_id is
 update public.checklist_item i
    set expected = '{"max": 0}',
        blocks_start = true,
-       help = case when i.help is not null then i.help else case c.template_kind
+       -- A help text an editor wrote is kept; the built-in one is replaced.
+       help = case
+         when i.help is not null
+              and i.help <> '{"ja": "アルコール検知器がある場合だけ", "en": "Only if you have an alcohol detector"}'::jsonb
+           then i.help
+         else case c.template_kind
          when 'short' then '{"ja": "アルコール検知器がある場合だけ。0.00より大きいと乗務を開始できません", "en": "Only if you have an alcohol detector. Above 0.00, the shift cannot start"}'::jsonb
          else '{"ja": "0.00より大きいと乗務を開始できません", "en": "Above 0.00, the shift cannot start"}'::jsonb
        end end
