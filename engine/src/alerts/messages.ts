@@ -4,19 +4,19 @@
  *
  * - `data`: IDs, the kind and the ETA, all strings, so the app can open the
  *   route at the stop and build its own text. No positions, ever.
- * - `notification`: a ready text in the device's language (ja, en, de;
+ * - `notification`: a ready text in the device's language (ja or en;
  *   others get English, no language Japanese), so Android shows it while the
  *   app is in the background without any app code.
  */
 import type { TripKind } from '../core/types.ts';
 import type { AlertVariant, I18nText, PushPayload, Subscription } from './types.ts';
 
-export type Lang = 'ja' | 'en' | 'de';
+export type Lang = 'ja' | 'en';
 
 export function languageOf(tag: string | null): Lang {
   if (tag === null || tag === '') return 'ja';
   const base = tag.toLowerCase().split('-')[0];
-  return base === 'ja' || base === 'de' ? base : 'en';
+  return base === 'ja' ? 'ja' : 'en';
 }
 
 /** Text in `lang`, else English, Japanese, or any. */
@@ -76,31 +76,28 @@ export function notificationText(m: MessageInput): { title: string; body: string
   switch (m.variant) {
     case 'approaching':
       body = min === null
-        ? { ja: `バスが${stop}に近づいています。`, en: `The bus is approaching ${stop}.`, de: `Der Bus nähert sich ${stop}.` }[lang]
-        : { ja: `バスはあと約${min}分で${stop}に到着します。`, en: `The bus arrives at ${stop} in about ${min} min.`, de: `Der Bus erreicht ${stop} in etwa ${min} Min.` }[lang];
+        ? { ja: `バスが${stop}に近づいています。`, en: `The bus is approaching ${stop}.` }[lang]
+        : { ja: `バスはあと約${min}分で${stop}に到着します。`, en: `The bus arrives at ${stop} in about ${min} min.` }[lang];
       break;
     case 'arrived':
-      body = { ja: `バスが${stop}に到着しました。`, en: `The bus is at ${stop}.`, de: `Der Bus ist an der Haltestelle ${stop}.` }[lang];
+      body = { ja: `バスが${stop}に到着しました。`, en: `The bus is at ${stop}.` }[lang];
       break;
     case 'passed':
-      body = { ja: `バスは${stop}に停車せずに通過しました。`, en: `The bus passed ${stop} without stopping.`, de: `Der Bus ist ohne Halt an ${stop} vorbeigefahren.` }[lang];
+      body = { ja: `バスは${stop}に停車せずに通過しました。`, en: `The bus passed ${stop} without stopping.` }[lang];
       break;
     case 'delayed':
       body = {
         ja: `バスは約${delayMin ?? 0}分遅れています。${stop}には${at ?? ''}ごろ到着予定です。`,
         en: `The bus is running about ${delayMin ?? 0} min late. Expected at ${stop} around ${at ?? ''}.`,
-        de: `Der Bus hat etwa ${delayMin ?? 0} Min. Verspätung. Ankunft an ${stop} gegen ${at ?? ''}.`,
       }[lang];
       break;
     case 'cancelled':
       body = m.tripKind === 'live' ? {
         ja: 'この運行は中止になりました。',
         en: 'This trip is cancelled.',
-        de: 'Diese Fahrt fällt aus.',
       }[lang] : {
         ja: `${month}月${day}日 ${start}発の便は運休です。`,
         en: `The ${start} trip on ${day}/${month} is cancelled.`,
-        de: `Die Fahrt um ${start} am ${day}.${month}. fällt aus.`,
       }[lang];
       break;
   }

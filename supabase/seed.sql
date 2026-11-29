@@ -16,9 +16,9 @@ insert into public.operator (id, slug, name, timezone, languages, default_visibi
 values (
   'd0000000-0000-4000-8000-000000000001',
   'demo-kobe',
-  '{"en": "Kitano Demo International School", "ja": "北野デモ国際学校", "de": "Kitano Demo International School"}',
+  '{"en": "Kitano Demo International School", "ja": "北野デモ国際学校"}',
   'Asia/Tokyo',
-  '{en,ja,de}',
+  '{ja,en}',
   'invited_eta'
 );
 

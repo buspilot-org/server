@@ -43,11 +43,11 @@ describe('alerts: "N minutes before"', () => {
 
   it('the message has IDs and the ETA, a localised text, and no position', async () => {
     const s = await Scenario.create(exampleRoute(T1), {}, {
-      subscriptions: [subscription('A', 4, { language: 'ja' }), subscription('B', 4, { language: 'de-AT' }), subscription('C', 4, { language: 'fr' })],
+      subscriptions: [subscription('A', 4, { language: 'ja' }), subscription('B', 4, { language: 'en-GB' }), subscription('C', 4, { language: 'fr' })],
     });
     await s.feed(exampleRun(s, 'T1').fixes);
-    const [ja, de, fr] = ['A', 'B', 'C'].map((id) => s.sender.sent.find((m) => m.payload.data.subscription_id === id));
-    assert.ok(ja && de && fr);
+    const [ja, en, fr] = ['A', 'B', 'C'].map((id) => s.sender.sent.find((m) => m.payload.data.subscription_id === id));
+    assert.ok(ja && en && fr);
     assert.equal(ja.target, 'fid-A');
     const d = ja.payload.data;
     assert.equal(d.kind, 'approaching');
@@ -61,7 +61,7 @@ describe('alerts: "N minutes before"', () => {
     for (const key of Object.keys(d)) assert.doesNotMatch(key, /lat|lon|location|position|speed|heading/);
     assert.match(ja.payload.notification.body, /^バスはあと約[45]分で停留所4に到着します。$/);
     assert.equal(ja.payload.notification.title, '朝便A');
-    assert.match(de.payload.notification.body, /^Der Bus erreicht Stop 4 in etwa [45] Min\.$/);
+    assert.match(en.payload.notification.body, /^The bus arrives at Stop 4 in about [45] min\.$/);
     assert.match(fr.payload.notification.body, /^The bus arrives at Stop 4 in about [45] min\.$/);
     assert.equal(ja.payload.android.notification.channel_id, 'arrival_alerts');
     assert.equal(ja.payload.android.notification.tag, 'T1:4');

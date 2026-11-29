@@ -12,8 +12,8 @@
 // CSV format (checked 2026-11-26): Shift_JIS, header
 // "国民の祝日・休日月日,国民の祝日・休日名称", rows like "2027/3/22,休日".
 // The Cabinet Office publishes the next year's holidays each February.
-// English and German names come from NAMES below; an unknown name stops the
-// script, so a new holiday gets its translations before it is stored.
+// English names come from NAMES below; an unknown name stops the script, so
+// a new holiday gets its translation before it is stored.
 
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -21,24 +21,24 @@ import { pathToFileURL } from 'node:url';
 export const CSV_URL = 'https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv';
 
 export const NAMES = {
-  '元日': { en: "New Year's Day", de: 'Neujahr' },
-  '成人の日': { en: 'Coming of Age Day', de: 'Tag der Volljährigkeit' },
-  '建国記念の日': { en: 'National Foundation Day', de: 'Staatsgründungstag' },
-  '天皇誕生日': { en: "Emperor's Birthday", de: 'Geburtstag des Kaisers' },
-  '春分の日': { en: 'Vernal Equinox Day', de: 'Frühlingsanfang' },
-  '昭和の日': { en: 'Shōwa Day', de: 'Shōwa-Tag' },
-  '憲法記念日': { en: 'Constitution Memorial Day', de: 'Verfassungstag' },
-  'みどりの日': { en: 'Greenery Day', de: 'Tag des Grüns' },
-  'こどもの日': { en: "Children's Day", de: 'Kindertag' },
-  '海の日': { en: 'Marine Day', de: 'Tag des Meeres' },
-  '山の日': { en: 'Mountain Day', de: 'Tag der Berge' },
-  '敬老の日': { en: 'Respect for the Aged Day', de: 'Tag der Achtung vor dem Alter' },
-  '秋分の日': { en: 'Autumnal Equinox Day', de: 'Herbstanfang' },
-  'スポーツの日': { en: 'Sports Day', de: 'Tag des Sports' },
-  '文化の日': { en: 'Culture Day', de: 'Tag der Kultur' },
-  '勤労感謝の日': { en: 'Labour Thanksgiving Day', de: 'Tag des Dankes für die Arbeit' },
+  '元日': { en: "New Year's Day" },
+  '成人の日': { en: 'Coming of Age Day' },
+  '建国記念の日': { en: 'National Foundation Day' },
+  '天皇誕生日': { en: "Emperor's Birthday" },
+  '春分の日': { en: 'Vernal Equinox Day' },
+  '昭和の日': { en: 'Shōwa Day' },
+  '憲法記念日': { en: 'Constitution Memorial Day' },
+  'みどりの日': { en: 'Greenery Day' },
+  'こどもの日': { en: "Children's Day" },
+  '海の日': { en: 'Marine Day' },
+  '山の日': { en: 'Mountain Day' },
+  '敬老の日': { en: 'Respect for the Aged Day' },
+  '秋分の日': { en: 'Autumnal Equinox Day' },
+  'スポーツの日': { en: 'Sports Day' },
+  '文化の日': { en: 'Culture Day' },
+  '勤労感謝の日': { en: 'Labour Thanksgiving Day' },
   // Substitute holiday (振替休日) and bridge day (国民の休日) are both "休日".
-  '休日': { en: 'Substitute or bridge holiday', de: 'Ersatz- oder Brückenfeiertag' },
+  '休日': { en: 'Substitute or bridge holiday' },
 };
 
 export function parseCsv(text, years) {

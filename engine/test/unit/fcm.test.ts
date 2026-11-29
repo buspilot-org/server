@@ -153,10 +153,10 @@ describe('push messages', () => {
     tripStart: new Date('2026-11-24T07:30:00+09:00'), eta: new Date(now.getTime() + 290_000), delayS: null, deliveryId: 'd1', now, ttlS: 1800,
   };
 
-  it('language: ja, en or de from the device tag; Japanese without one', () => {
+  it('language: ja or en from the device tag (others get English); Japanese without one', () => {
     assert.equal(languageOf(null), 'ja');
     assert.equal(languageOf('ja-JP'), 'ja');
-    assert.equal(languageOf('de'), 'de');
+    assert.equal(languageOf('de'), 'en');
     assert.equal(languageOf('pt-BR'), 'en');
     assert.equal(pick({ ja: '北野', de: 'Kitano' }, 'en'), '北野');
     assert.equal(pick({ fr: 'x' }, 'ja'), 'x');
@@ -170,9 +170,11 @@ describe('push messages', () => {
     assert.equal(t('approaching', 'en', { eta: null }), 'The bus is approaching Stop 4.');
     assert.equal(t('approaching', 'en', { eta: new Date(now.getTime() + 10_000) }), 'The bus arrives at Stop 4 in about 1 min.');
     assert.equal(t('arrived', 'ja'), 'バスが停留所4に到着しました。');
-    assert.equal(t('passed', 'de'), 'Der Bus ist ohne Halt an Stop 4 vorbeigefahren.');
-    assert.equal(t('delayed', 'de', { delayS: 720 }), 'Der Bus hat etwa 12 Min. Verspätung. Ankunft an Stop 4 gegen 07:39.');
-    assert.equal(t('cancelled', 'de'), 'Die Fahrt um 07:30 am 24.11. fällt aus.');
+    assert.equal(t('passed', 'en'), 'The bus passed Stop 4 without stopping.');
+    assert.equal(t('delayed', 'en', { delayS: 720 }), 'The bus is running about 12 min late. Expected at Stop 4 around 07:39.');
+    assert.equal(t('cancelled', 'en'), 'The 07:30 trip on 24/11 is cancelled.');
+    assert.equal(t('cancelled', 'ja'), '11月24日 07:30発の便は運休です。');
+    assert.equal(t('passed', 'de'), 'The bus passed Stop 4 without stopping.', 'German devices get English');
   });
 
   it('payload: string data, channel, TTL and collapse keys', () => {
