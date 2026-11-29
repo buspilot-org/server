@@ -33,6 +33,7 @@ Useful commands:
 npx supabase migration new <name>   # new empty migration in supabase/migrations/
 npx supabase db reset               # recreate the local database from migrations + seed
 npx supabase test db                # run database tests (pgTAP) in supabase/tests/
+(cd supabase/functions/invite-staff && deno test)   # Edge Function unit tests (needs Deno 2)
 npx supabase stop
 ```
 
@@ -41,6 +42,8 @@ npx supabase stop
 Migrations in `supabase/migrations/` create the schema (Postgres + PostGIS), row-level security, a daily retention job (pg_cron) and the reference data for Japanese national holidays. Tests in `supabase/tests/` are pgTAP.
 
 - **Identities** are Supabase Auth users: staff sign in with an email one-time code and get a role per operator in `staff_role` (`owner`, `editor`, `driver`); rider devices sign in anonymously and get a `device` row with the same ID.
+- **Staff** are added by owners in Buspilot Office through the `invite-staff` Edge Function (`supabase/functions/invite-staff`): `POST /functions/v1/invite-staff` with `{ operator_id, email, role, display_name? }` and the owner's access token. An address with an account gets the role; a new address gets Supabase's invite email (`supabase/templates/invite.html`, Japanese and English, no link and no code: it says who added them and to sign in at the site URL with the email code). The answer is `{ "status": "added" }` in both cases, or `already_staff` (role unchanged). The function calls `add_staff_by_email()`, which only the service role may run.
+- **Staff names** live in `staff_profile` (one display name per person, 1–60 characters). The person themself and the owners of an operator they work for change it with `set_staff_display_name(p_user_id, p_display_name)` (null or blank clears it). `list_staff(p_operator_id)` returns `user_id`, `role`, `display_name`, `email`, `is_me`, `signed_in`, `added_at`: owners see everyone with emails and whether they have signed in yet; editors see everyone's names but only their own email; drivers see only themselves. The profile is deleted with the person's last staff role.
 - **Drivers** see the trips of their vehicles (`driver_vehicle`, set by owners and editors) and trips any vehicle may run; owners and editors see everything of their operator.
 - **Riders** join an audience with an invite code: `select * from redeem_invite_code('XXXXX-XXXXX')` (RPC). Editors create codes with `create_invite_code(audience_id)` (only the hash is stored) and revoke them with `revoke_invite_code(id, revoke_memberships)` (one transaction). For a lost sheet, `reissue_invite_code(id)` returns a new code with the same label, expiry and max uses and revokes the old one; riders who already joined stay (revoked or expired codes are refused; a used-up code gets a fresh quota).
 - **Route visibility** (`public`, `invited_map`, `invited_eta`) decides what a rider sees: arrival times only, or also the map (shape, stop locations, vehicle position). Stop locations are read through the `stop_location` view, not `stop.location`; arrival-time-only riders get the location of the stops they follow (a subscription) for a mini map, at most the first two distinct stops per operator within 30 days, nothing else.
@@ -74,6 +77,8 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 
 ### Staff sign-in email
 
+Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `Buspilot Office への招待 / Invitation to Buspilot Office`) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
+
 `supabase/templates/magic_link.html` puts the code (`{{ .Token }}`) into the Buspilot Office sign-in email (subject `Buspilot Office ログインコード / Sign-in code`), in Japanese and English. `config.toml` uses it locally and on the hosted project. Keep it plain so spam filters don't take it for phishing: a heading before the code, how long the code is valid (60 minutes, `otp_expiry`), who sends it and why, inline styles only, one image (the logo lockup, served by buspilot-org/website at `https://buspilot.org/email/buspilot-lockup.png`, with alt text for clients that block images), no tracking and no links other than the site URLs as text. Supabase's SMTP mailer sends HTML only, without a plain-text part.
 
 ## Hosted project (demo)
@@ -83,13 +88,13 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 | Project | `buspilot-demo`, ref `xamiinjzlreewnxrwvhx` |
 | Plan, region | Free, Tokyo (`ap-northeast-1`), Postgres 17 |
 
-**Deploys.** The Supabase GitHub integration deploys `main` (working directory `.`): merging a pull request applies its new migrations, and the db, api, auth and storage settings of `supabase/config.toml` with the `[remotes.demo]` overrides on top (for example site URL, redirect URLs, email frequency, pooler size, TOTP, no vector buckets, no seed). The site URL is the admin console, `https://office.buspilot.org`; there are no extra redirect URLs, because staff sign in with a code entered in the console, not a link. Emails sent from the dashboard (invite, reset) link to the site URL. `seed.sql` never runs on the hosted project. Before merging a change to `config.toml`, check what it would change (read-only):
+**Deploys.** The Supabase GitHub integration deploys `main` (working directory `.`): merging a pull request applies its new migrations, deploys the Edge Functions declared in `config.toml` (`[functions.<name>]`; only changed ones are uploaded), and the db, api, auth and storage settings of `supabase/config.toml` with the `[remotes.demo]` overrides on top (for example site URL, redirect URLs, email frequency, pooler size, TOTP, no vector buckets, no seed). The site URL is the admin console, `https://office.buspilot.org`; there are no extra redirect URLs, because staff sign in with a code entered in the console, not a link. Emails sent from the dashboard (invite, reset) link to the site URL. `seed.sql` never runs on the hosted project. Before merging a change to `config.toml`, check what it would change (read-only):
 
 ```bash
 npx supabase config diff --remote=xamiinjzlreewnxrwvhx
 ```
 
-`config diff` compares the email template subject but not the body: after a deploy that changes `supabase/templates/`, check Authentication → Emails → Magic Link (the body must contain `{{ .Token }}`). Don't run `config push` or `db push` by hand; merging deploys, so run `npx supabase db reset` and `npx supabase test db` before merging (there is no CI).
+`config diff` compares the email template subject but not the body: after a deploy that changes `supabase/templates/`, check Authentication → Emails → Magic Link (the body must contain `{{ .Token }}`) and → Invite user (the Buspilot invitation, no "Accept the invite" link). Don't run `config push` or `db push` by hand; merging deploys, so run `npx supabase db reset` and `npx supabase test db` before merging (there is no CI).
 
 **Set by hand in the dashboard** (not in `config.toml`, so the integration leaves them alone):
 

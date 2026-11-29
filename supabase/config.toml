@@ -260,6 +260,13 @@ otp_expiry = 3600
 subject = "Buspilot Office ログインコード / Sign-in code"
 content_path = "./supabase/templates/magic_link.html"
 
+# Owners add staff in Buspilot Office (invite-staff Edge Function). A new
+# address gets this email: who added them and where to sign in, no link and no
+# code (they then sign in with the code email above).
+[auth.email.template.invite]
+subject = "Buspilot Office への招待 / Invitation to Buspilot Office"
+content_path = "./supabase/templates/invite.html"
+
 # Uncomment to customize email template
 # [auth.email.template.invite]
 # subject = "You have been invited"
@@ -407,6 +414,13 @@ deno_version = 2
 
 # [edge_runtime.secrets]
 # secret_key = "env(SECRET_VALUE)"
+
+# Owners add staff by email (Buspilot Office). Needs a signed-in caller; the
+# function checks that the caller owns the operator.
+[functions.invite-staff]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/invite-staff/index.ts"
 
 [analytics]
 enabled = false

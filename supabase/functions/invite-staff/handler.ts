@@ -1,0 +1,172 @@
+// invite-staff: owners add a person to their operator by email (server#32).
+//
+// POST { operator_id, email, role, display_name? } with the caller's access
+// token. The caller must be an owner of the operator (checked in
+// add_staff_by_email). If the email has an account, it gets the staff role.
+// If not, Supabase Auth invites it (the "invite" email template, sent through
+// the project's SMTP) and the new account gets the role. Staff then sign in
+// with an email code as usual; there are no passwords.
+//
+// Responses (JSON):
+//   200 { status: "added" }          added (new or existing account; the
+//                                     answer is the same, so it does not show
+//                                     whether the address has an account)
+//   200 { status: "already_staff" }  already staff of this operator; role unchanged
+//   400 { error: "invalid_request", field }
+//   401 { error: "not_signed_in" }
+//   403 { error: "not_allowed" }     not an owner of the operator
+//   405 { error: "method_not_allowed" }
+//   429 { error: "rate_limited" }    Auth email rate limit; try later
+//   500 { error: "failed" }
+//
+// The handler takes its dependencies as arguments so it can be tested without
+// a database (handler_test.ts); index.ts wires the real clients.
+
+export const ROLES = ["owner", "editor", "driver"] as const;
+export type Role = typeof ROLES[number];
+
+export interface InviteRequest {
+  operatorId: string;
+  email: string;
+  role: Role;
+  displayName: string | null;
+}
+
+export type AddResult = "added" | "already_staff" | "no_account";
+
+/** Error from a dependency, with the Postgres or Auth error code if known. */
+export class DepError extends Error {
+  constructor(message: string, readonly code?: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+export interface Deps {
+  /** The signed-in, non-anonymous user for this access token, or null. */
+  getUserId(accessToken: string): Promise<string | null>;
+  /** public.add_staff_by_email with the service role. */
+  addStaff(req: InviteRequest, invitedBy: string): Promise<AddResult>;
+  /** The operator's name as { ja, en } (either may be missing). */
+  operatorName(operatorId: string): Promise<{ ja?: string; en?: string }>;
+  /** Sends Supabase's invite email; resolves to the new user's id. */
+  invite(email: string, data: Record<string, string>): Promise<string>;
+  /** Removes the invite-only keys from the new user's metadata. */
+  clearInviteData(userId: string): Promise<void>;
+  log(message: string, details?: Record<string, unknown>): void;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+export const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+  });
+}
+
+type Parsed = { ok: true; value: InviteRequest } | { ok: false; field: string };
+
+/** Validates the request body. Emails are trimmed and lower-cased. */
+export function parseInviteRequest(body: unknown): Parsed {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, field: "body" };
+  }
+  const b = body as Record<string, unknown>;
+  if (typeof b.operator_id !== "string" || !UUID.test(b.operator_id)) {
+    return { ok: false, field: "operator_id" };
+  }
+  const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
+  if (!EMAIL.test(email) || email.length > 254) {
+    return { ok: false, field: "email" };
+  }
+  if (typeof b.role !== "string" || !(ROLES as readonly string[]).includes(b.role)) {
+    return { ok: false, field: "role" };
+  }
+  let displayName: string | null = null;
+  if (b.display_name !== undefined && b.display_name !== null) {
+    if (typeof b.display_name !== "string") return { ok: false, field: "display_name" };
+    const name = b.display_name.replace(/\s+/g, " ").trim();
+    // deno-lint-ignore no-control-regex
+    if ([...name].length > 60 || /[\u0000-\u001f\u007f]/.test(name)) {
+      return { ok: false, field: "display_name" };
+    }
+    displayName = name === "" ? null : name;
+  }
+  return {
+    ok: true,
+    value: { operatorId: b.operator_id, email, role: b.role as Role, displayName },
+  };
+}
+
+function errorResponse(err: unknown, deps: Deps): Response {
+  if (err instanceof DepError) {
+    if (err.code === "42501") return json(403, { error: "not_allowed" });
+    if (err.code === "22023") return json(400, { error: "invalid_request", field: "body" });
+    if (err.status === 429 || err.code === "over_email_send_rate_limit") {
+      return json(429, { error: "rate_limited" });
+    }
+  }
+  deps.log("invite-staff failed", {
+    message: err instanceof Error ? err.message : String(err),
+    code: err instanceof DepError ? err.code : undefined,
+  });
+  return json(500, { error: "failed" });
+}
+
+export async function handleInvite(req: Request, deps: Deps): Promise<Response> {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
+  if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
+
+  const auth = req.headers.get("Authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const userId = token ? await deps.getUserId(token) : null;
+  if (!userId) return json(401, { error: "not_signed_in" });
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return json(400, { error: "invalid_request", field: "body" });
+  }
+  const parsed = parseInviteRequest(body);
+  if (!parsed.ok) return json(400, { error: "invalid_request", field: parsed.field });
+  const input = parsed.value;
+
+  try {
+    let result = await deps.addStaff(input, userId);
+    if (result === "no_account") {
+      // Only owners get here: add_staff_by_email checked the role first.
+      const name = await deps.operatorName(input.operatorId);
+      const data: Record<string, string> = {};
+      const ja = name.ja ?? name.en;
+      const en = name.en ?? name.ja;
+      if (ja) data.invited_to_ja = ja;
+      if (en) data.invited_to_en = en;
+      try {
+        const newId = await deps.invite(input.email, data);
+        try {
+          await deps.clearInviteData(newId);
+        } catch (err) {
+          deps.log("invite-staff could not clear invite metadata", {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } catch (err) {
+        // Someone created the account in the meantime: add it below.
+        if (!(err instanceof DepError && err.code === "email_exists")) throw err;
+      }
+      result = await deps.addStaff(input, userId);
+      if (result === "no_account") throw new DepError("account missing after invite");
+    }
+    return json(200, { status: result });
+  } catch (err) {
+    return errorResponse(err, deps);
+  }
+}
