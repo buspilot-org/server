@@ -63,6 +63,14 @@ alter table public.checklist_item
 alter table public.checklist_item
   add constraint checklist_item_prefill_key_check check (prefill is null or key is not null);
 
+-- Existing alcohol checks (all full) prefill the method and the detector.
+update public.checklist_item i
+   set prefill = 'last_answer'
+  from public.checklist c
+ where c.id = i.checklist_id
+   and c.template = 'alcohol_check'
+   and i.key in ('method', 'detector');
+
 comment on column public.checklist_item.prefill is
   'last_answer: the app fills in the caller''s last answer to this key (public.checklist_prefill); the person can change it.';
 
@@ -73,16 +81,20 @@ alter table public.checklist_record
 
 update public.checklist_record set template_kind = 'full' where template = 'alcohol_check';
 
+-- The kind comes from the answers themselves (the short check's question
+-- key), not from the checklist row: if the kind changes while someone runs
+-- the check, the record still says what was actually asked.
 create function private.set_checklist_record_template_kind()
 returns trigger
 language plpgsql
-security definer
 set search_path = ''
 as $$
 begin
-  if new.checklist_id is not null then
-    select c.template_kind into new.template_kind from public.checklist c where c.id = new.checklist_id;
-  end if;
+  new.template_kind := case
+    when new.template is distinct from 'alcohol_check' then null
+    when new.answers @> '[{"key": "no_alcohol"}]' then 'short'
+    else 'full'
+  end;
   return new;
 end;
 $$;
@@ -94,6 +106,18 @@ create trigger set_template_kind
 -- -----------------------------------------------------------------------------
 -- Items of each kind
 -- -----------------------------------------------------------------------------
+
+-- The short check's shift-start question.
+create function private.alcohol_check_short_question(p_hours integer)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'ja', format('%s時間以内にお酒を飲んでいません', p_hours),
+    'en', format('I have not drunk alcohol in the last %s hours', p_hours))
+$$;
 
 -- Replaces the items of one alcohol check checklist with those of a kind.
 -- Records keep their own copies of the questions, so old records stay as
@@ -113,9 +137,7 @@ begin
     insert into public.checklist_item (operator_id, checklist_id, position, key, label, help, kind, required, expected, options, blocks_start, prefill) values
       (p_operator_id, p_checklist_id, 10, 'no_alcohol',
        case p_moment
-         when 'shift_start' then jsonb_build_object(
-           'ja', format('%s時間以内にお酒を飲んでいません', p_hours),
-           'en', format('I have not drunk alcohol in the last %s hours', p_hours))
+         when 'shift_start' then private.alcohol_check_short_question(p_hours)
          else '{"ja": "乗務中にお酒を飲んでいません", "en": "I did not drink alcohol during this shift"}'::jsonb
        end,
        null, 'yes_no', true, 'true', null, true, null),
@@ -173,11 +195,13 @@ drop function public.create_alcohol_check_template(uuid);
 -- p_hours        short kind: N in "not drunk in the last N hours" (1-48);
 --                null keeps the operator's setting
 --
--- Saves the kind and hours on the operator, creates the moments that have no
--- alcohol check checklist yet, and rebuilds the items of existing ones whose
--- kind or hours changed (their active flag, vehicles and order stay; a name
--- still at a built-in default follows the kind). Calling it again with the
--- same settings changes nothing. Owners and editors, or the service role
+-- Saves the kind and hours on the operator (the hours also while the kind is
+-- full, for later), creates the moments that have no alcohol check checklist
+-- yet, and rebuilds the items of existing ones whose kind changed (new item
+-- IDs; their active flag, vehicles and order stay; a name still at a
+-- built-in default follows the kind). For the short kind a change of hours
+-- only rewords the shift-start question (same item IDs). Calling it again
+-- with the same settings changes nothing. Owners and editors, or the service role
 -- (onboarding).
 -- Returns the IDs of the checklists created.
 -- Errors: 42501 not allowed, 22023 unknown operator or invalid kind/hours.
@@ -199,7 +223,6 @@ declare
   v_list public.checklist;
   v_id uuid;
   v_created uuid[] := '{}';
-  v_old_hours integer;
 begin
   if (select auth.uid()) is not null and not private.can_edit(p_operator_id) then
     raise exception 'not allowed' using errcode = 'insufficient_privilege';
@@ -217,8 +240,7 @@ begin
 
   v_kind := coalesce(p_kind, v_operator.alcohol_check_kind);
   v_hours := coalesce(p_hours, v_operator.alcohol_check_hours);
-  v_old_hours := v_operator.alcohol_check_hours;
-  if v_kind is distinct from v_operator.alcohol_check_kind or v_hours is distinct from v_old_hours then
+  if v_kind is distinct from v_operator.alcohol_check_kind or v_hours is distinct from v_operator.alcohol_check_hours then
     update public.operator
        set alcohol_check_kind = v_kind, alcohol_check_hours = v_hours
      where id = p_operator_id;
@@ -239,9 +261,7 @@ begin
         perform private.build_alcohol_check_items(p_operator_id, v_id, v_moment, v_kind, v_hours);
         v_created := v_created || v_id;
       end if;
-    elsif v_list.template_kind is distinct from v_kind
-          -- Only the short shift-start question shows the hours.
-          or (v_kind = 'short' and v_moment = 'shift_start' and v_hours <> v_old_hours) then
+    elsif v_list.template_kind is distinct from v_kind then
       update public.checklist
          set template_kind = v_kind,
              name = case
@@ -251,6 +271,13 @@ begin
              end
        where id = v_list.id;
       perform private.build_alcohol_check_items(p_operator_id, v_list.id, v_moment, v_kind, v_hours);
+    elsif v_kind = 'short' and v_moment = 'shift_start' then
+      -- Only the short shift-start question shows the hours: change its
+      -- words, keep the item IDs (a driver may have the check open).
+      update public.checklist_item i
+         set label = private.alcohol_check_short_question(v_hours)
+       where i.checklist_id = v_list.id and i.key = 'no_alcohol'
+         and i.label is distinct from private.alcohol_check_short_question(v_hours);
     end if;
     v_list := null;
   end loop;
@@ -341,5 +368,6 @@ grant execute on function
 revoke execute on function
   private.set_checklist_record_template_kind(),
   private.build_alcohol_check_items(uuid, uuid, public.checklist_moment, text, integer),
-  private.alcohol_check_name(public.checklist_moment, text)
+  private.alcohol_check_name(public.checklist_moment, text),
+  private.alcohol_check_short_question(integer)
   from public, anon, authenticated;

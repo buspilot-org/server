@@ -7,7 +7,7 @@
 --   operator O: owner DO
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(43);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1500000-0000-4000-8000-0000000000a1', 'owner-s15@example.test', false, '{}'),
@@ -96,6 +96,15 @@ select is(
   'short/Alcohol self-check before driving', '… of the short kind'
 );
 select is(pg_temp.keys('shift_start'), 'no_alcohol,reading', '… with one question and an optional reading');
+insert into t select 'same', to_jsonb(pg_temp.item('shift_start', 'no_alcohol'));
+select is(
+  cardinality(public.create_alcohol_check_template('a1500000-0000-4000-8000-000000000001', 'short', 8)),
+  0, 'the same setting again creates nothing'
+);
+select is(
+  pg_temp.item('shift_start', 'no_alcohol')::text, (select val #>> '{}' from t where key = 'same'),
+  '… and rebuilds nothing'
+);
 select is(
   (select label ->> 'en' from public.checklist_item where id = pg_temp.item('shift_start', 'no_alcohol')),
   'I have not drunk alcohol in the last 8 hours', '… naming the hours'
@@ -136,6 +145,7 @@ select is(
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 insert into t select 'start_list', to_jsonb(pg_temp.list('shift_start'));
 insert into t select 'end_item', to_jsonb(pg_temp.item('shift_end', 'no_alcohol'));
+insert into t select 'start_item', to_jsonb(pg_temp.item('shift_start', 'no_alcohol'));
 select is(
   cardinality(public.create_alcohol_check_template('a1500000-0000-4000-8000-000000000001', null, 12)),
   0, 'changing the hours creates nothing'
@@ -145,6 +155,10 @@ select is(
   'I have not drunk alcohol in the last 12 hours', '… and updates the question'
 );
 select is(pg_temp.list('shift_start')::text, (select val #>> '{}' from t where key = 'start_list'), '… on the same checklist');
+select is(
+  pg_temp.item('shift_start', 'no_alcohol')::text, (select val #>> '{}' from t where key = 'start_item'),
+  '… keeping the item ID (a driver may have the check open)'
+);
 select is(
   pg_temp.item('shift_end', 'no_alcohol')::text, (select val #>> '{}' from t where key = 'end_item'),
   '… leaving the after-work question (no hours) as it was'
@@ -197,6 +211,10 @@ select is(
   jsonb_build_object(pg_temp.item('shift_end', 'method'), 'video', pg_temp.item('shift_end', 'detector'), 'Model X'),
   'the after-work check prefills the method and the detector from the morning'
 );
+select is(
+  (select template_kind from public.checklist_record where user_id = 'b1500000-0000-4000-8000-0000000000d1' order by checked_at desc limit 1),
+  'full', 'the full record is stored as full'
+);
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d2", "role": "authenticated"}', true);
 select is(public.checklist_prefill(pg_temp.list('shift_start')), '{}'::jsonb, 'another driver gets only their own answers');
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d9", "role": "authenticated"}', true);
@@ -218,6 +236,17 @@ select is(
   'a removed option is not prefilled'
 );
 reset role;
+
+-- The service role (onboarding, no user) may set it; an unknown operator is refused.
+select set_config('request.jwt.claims', '', true);
+select lives_ok(
+  $$select public.create_alcohol_check_template('a1500000-0000-4000-8000-000000000002', 'short', 10)$$,
+  'the service role sets up another operator'
+);
+select throws_ok(
+  $$select public.create_alcohol_check_template('a15fffff-0000-4000-8000-000000000009')$$,
+  '22023', null, 'an unknown operator'
+);
 
 -- -----------------------------------------------------------------------------
 -- Constraints
