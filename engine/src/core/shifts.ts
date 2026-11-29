@@ -1,0 +1,121 @@
+/**
+ * Shifts (server#27, internal concept drivers-vehicles-shifts.md): which
+ * vehicle a Traccar device's position belongs to, and when a shift ends by
+ * itself.
+ *
+ * - A phone tracks only during an open shift: device → open shift → vehicle.
+ *   Positions with a fix time before the shift started are not the shift's
+ *   (a phone sending buffered positions from before check-in).
+ * - Installed trackers and dedicated phones send as the vehicle's own
+ *   `traccar_device_id` on a vehicle with `sign_in_required = false`.
+ * - Anything else is ignored: nothing about the device is kept.
+ *
+ * A shift ends automatically (`ended_how = 'automatic'`) when its vehicle
+ * runs no trip and
+ * - sent no position for `idleEndS` (since the shift started), or
+ * - its last trip that day ended more than `endMarginS` ago and no other
+ *   trip of the vehicle is left that day, or
+ * - its planned end passed more than `endMarginS` ago and no other trip of
+ *   the vehicle is left that day, or
+ * - it has been open for MAX_SHIFT_S (a forgotten shift on a phone that
+ *   keeps sending).
+ */
+import type { Vehicle } from './types.ts';
+
+export interface OpenShift {
+  id: string;
+  operatorId: string;
+  vehicleId: string;
+  /** The tracking phone (Traccar uniqueId); null = no phone tracks. */
+  deviceId: string | null;
+  startedAt: Date;
+  /** End of the planned shift it follows, if any. */
+  plannedEndAt: Date | null;
+}
+
+export interface ShiftSettings {
+  /** After the last trip (or the planned end) plus this, the shift ends (s). */
+  endMarginS: number;
+  /** Without positions for this long, the shift ends (s). */
+  idleEndS: number;
+}
+
+/** Longest a shift stays open while no trip runs (s). */
+export const MAX_SHIFT_S = 16 * 3600;
+
+export const defaultShiftSettings: ShiftSettings = { endMarginS: 30 * 60, idleEndS: 120 * 60 };
+
+/** How positions are routed to vehicles: rebuilt on every vehicle or shift reload. */
+export interface DeviceRouting {
+  /** Open shifts with a tracking phone, by device ID. */
+  shiftsByDevice: ReadonlyMap<string, OpenShift>;
+  /** Vehicles without sign-in, by their own Traccar device ID. */
+  fallbackByDevice: ReadonlyMap<string, Vehicle>;
+  vehiclesById: ReadonlyMap<string, Vehicle>;
+}
+
+export type Resolution =
+  | { kind: 'shift'; vehicle: Vehicle; shift: OpenShift }
+  | { kind: 'fixed'; vehicle: Vehicle }
+  | { kind: 'none' };
+
+/**
+ * The vehicle a device's position belongs to. An open shift wins over a
+ * vehicle's own device ID. With `fixTime`, a position from before the
+ * shift started is not the shift's.
+ */
+export function resolveDevice(routing: DeviceRouting, deviceId: string, fixTime?: Date): Resolution {
+  const shift = routing.shiftsByDevice.get(deviceId);
+  if (shift) {
+    const vehicle = routing.vehiclesById.get(shift.vehicleId);
+    if (vehicle && (fixTime === undefined || fixTime >= shift.startedAt)) return { kind: 'shift', vehicle, shift };
+    return { kind: 'none' };
+  }
+  const vehicle = routing.fallbackByDevice.get(deviceId);
+  return vehicle ? { kind: 'fixed', vehicle } : { kind: 'none' };
+}
+
+/** Builds the routing from the active vehicles and the open shifts. */
+export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenShift>): DeviceRouting {
+  const vehiclesById = new Map<string, Vehicle>();
+  const fallbackByDevice = new Map<string, Vehicle>();
+  for (const v of vehicles) {
+    vehiclesById.set(v.id, v);
+    if (!v.signInRequired && v.deviceId !== null) fallbackByDevice.set(v.deviceId, v);
+  }
+  const shiftsByDevice = new Map<string, OpenShift>();
+  for (const s of shifts) {
+    if (s.deviceId !== null && vehiclesById.has(s.vehicleId)) shiftsByDevice.set(s.deviceId, s);
+  }
+  return { shiftsByDevice, fallbackByDevice, vehiclesById };
+}
+
+export type ShiftEndReason = 'idle' | 'after_last_trip' | 'planned_end' | 'too_long';
+
+export interface ShiftContext {
+  now: Date;
+  /** The vehicle's last position (any source), if known. */
+  lastSeenAt: Date | null;
+  /** The vehicle runs a trip now. */
+  tripRunning: boolean;
+  /** When the vehicle's last trip ended, if it ended during this shift. */
+  lastTripEndedAt: Date | null;
+  /** A trip of the vehicle is still to come today. */
+  tripLeftToday: boolean;
+}
+
+/** Why the shift should end now, or null to keep it open. */
+export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: ShiftSettings): ShiftEndReason | null {
+  if (ctx.tripRunning) return null;
+  const now = ctx.now.getTime();
+  const seen = Math.max(shift.startedAt.getTime(), ctx.lastSeenAt?.getTime() ?? 0);
+  if (now - seen >= settings.idleEndS * 1000) return 'idle';
+  if (now - shift.startedAt.getTime() >= MAX_SHIFT_S * 1000) return 'too_long';
+  if (ctx.tripLeftToday) return null;
+  const margin = settings.endMarginS * 1000;
+  if (ctx.lastTripEndedAt !== null && ctx.lastTripEndedAt >= shift.startedAt && now >= ctx.lastTripEndedAt.getTime() + margin) {
+    return 'after_last_trip';
+  }
+  if (shift.plannedEndAt !== null && now >= shift.plannedEndAt.getTime() + margin) return 'planned_end';
+  return null;
+}

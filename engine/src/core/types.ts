@@ -1,4 +1,5 @@
 import type { LocalPlane, Polyline, XY } from '../geo/plane.ts';
+import type { ShiftSettings } from './shifts.ts';
 
 export type StopState = 'upcoming' | 'approaching' | 'arrived' | 'departed' | 'passed';
 export type TripStatus = 'planned' | 'active' | 'completed' | 'cancelled';
@@ -25,13 +26,17 @@ export interface Operator {
   id: string;
   timezone: string;
   plane: LocalPlane;
+  /** When shifts end automatically (operator settings). */
+  shift: ShiftSettings;
 }
 
 export interface Vehicle {
   id: string;
   operatorId: string;
-  /** Traccar `uniqueId`. */
-  deviceId: string;
+  /** The vehicle's own Traccar `uniqueId` (installed tracker, dedicated phone); null if it has none. */
+  deviceId: string | null;
+  /** True: positions only from the phone of an open shift; false: from `deviceId`. */
+  signInRequired: boolean;
 }
 
 export interface PatternStop {

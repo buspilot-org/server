@@ -27,6 +27,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `TRACCAR_FORWARD_SECRET` | – | At least 32 URL-safe characters (`openssl rand -hex 32`) |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | |
 | `CACHE_RELOAD_SECONDS` | `300` | Safety-net reload of vehicles, shapes, patterns and trip instances |
+| `SHIFT_RELOAD_SECONDS` | `30` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift changes also arrive by LISTEN |
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
 | `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
 | `LOG_LEVEL` | `info` | JSON lines on stdout |
@@ -60,7 +61,7 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 
 | | |
 |---|---|
-| `POST /v1/traccar/positions/:secret` | Traccar JSON position forwarding (`PositionData`: `{position, device}`). `200` processed / duplicate / invalid, `202` device is not a Buspilot vehicle (dropped), `400` malformed, `401` wrong secret, `503` not ready or the database write failed (Traccar retries) |
+| `POST /v1/traccar/positions/:secret` | Traccar JSON position forwarding (`PositionData`: `{position, device}`). `200` processed / duplicate / invalid / outside_shift, `202` device is not a Buspilot vehicle (dropped), `400` malformed, `401` wrong secret, `503` not ready or the database write failed (Traccar retries) |
 | `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices on the Traccar server), alert counters (`alerts`: sent, failed, expired, push tokens cleared; `null` when push is off) and the live API (`live`: loaded, fresh, age of the access data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
 
@@ -70,7 +71,7 @@ The Traccar server is shared with other devices, so positions are forwarded per 
 
 1. `traccar.xml` (needs a restart): `forward.type = json`, `forward.url` present but **empty**, `forward.retry.enable = true`. Devices without a URL are not forwarded.
 2. A Traccar group "Buspilot" with the attribute `forward.url = https://<engine>/v1/traccar/positions/<TRACCAR_FORWARD_SECRET>`. The secret is in the path because Traccar only sends `forward.header` with the global URL. Rotate it by changing the attribute and the environment variable.
-3. Every Buspilot vehicle's device goes into that group, and `vehicle.traccar_device_id` holds the device's Traccar identifier (`uniqueId`).
+3. Every Buspilot device goes into that group: installed trackers and dedicated phones (their Traccar identifier, `uniqueId`, is `vehicle.traccar_device_id` of a vehicle with `sign_in_required = false`), and the phones drivers sign in on (their identifier is registered per shift, see "Shifts"). How phones get into the group is the vehicle app's onboarding (vehicle-app#15).
 
 The engine still drops positions of devices it does not know, before reading anything else from them: nothing about them is stored or logged.
 
@@ -78,7 +79,7 @@ The secret is part of the URL path: make sure a reverse proxy, tunnel or load ba
 
 ## How a position is processed
 
-1. **Accept or drop**: unknown device → `202`, counted, nothing else. Positions of one vehicle are processed one at a time, in order.
+1. **Accept or drop**: the device's vehicle is the vehicle of its open shift, else a vehicle without sign-in whose own device it is ("Shifts"). Any other device → `202`, counted, nothing else; a shift phone's position fixed before the shift started → `200` with `{"result": "outside_shift"}`, counted, nothing else. Positions of one vehicle are processed one at a time, in order.
 2. **Deduplicate**: same Traccar position ID, or a fix time not newer than the last one (also after a restart: `vehicle_state.recorded_at` or the active trip's `progress_at`, whichever is newer). Invalid fixes and fixes far in the future are dropped.
 3. **Trip assigner**: the vehicle's active trip instance, or a planned one whose window is open (scheduled start − 15 min … scheduled end + 30 min) for this vehicle: `trip_instance.vehicle_id` if staff set one for the day, else the trip's default `trip.vehicle_id`, else any vehicle of the operator. A trip starts when the bus moves in route direction on the first kilometre of the route (two fixes, at least 30 m, currently moving). A bus parked at the first stop does not start a trip (holidays); once it pulls away, the first stop counts as arrived (at the time the bus was first seen standing there inside the trip window). If several trips could start, the one whose schedule fits the position best wins. **No trip → no stop events.** A cancellation, a driver start or a vehicle change made in the database is picked up at the next cache reload. Live trips go first and follow their own rules ([Live trips](#live-trips)).
 4. **Route matcher**: shapes are projected once to metres (a local plane per operator; distances scaled to the PostGIS geodesic length). Each fix is matched only inside a window from progress − 30 m to + 1.5 km (more after a gap); progress only increases. Where the route passes the same place twice:
@@ -102,6 +103,29 @@ The secret is part of the URL path: make sure a reverse proxy, tunnel or load ba
 On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A restarted engine continues active trips from the database.
 
 A periodic tick (every `TICK_SECONDS`) completes active trips whose window has closed, clears the stored coordinates of vehicles whose windows all closed without a new position, and ends "at the first stop" once its last fix is older than 2 minutes.
+
+## Shifts
+
+A phone belongs to nobody in particular: a person signs in on any phone and starts a **shift** on a vehicle (internal concept `drivers-vehicles-shifts.md`, server#27). Positions stay tied to the vehicle; the person is only on the shift (`shift_crew`).
+
+**Which vehicle a position belongs to** (`src/core/shifts.ts`):
+
+1. The device is the tracking phone of an open shift (`shift.tracking_device_id`, `ended_at` null): the shift's vehicle. A position fixed before the shift started is dropped (buffered positions from before check-in).
+2. Else the device is the own device (`traccar_device_id`) of a vehicle with `sign_in_required = false`: an installed tracker or dedicated phone.
+3. Else the position is dropped and counted (`positionsUnknownDevice`). A vehicle that requires sign-in ignores its old device ID outside a shift: no tracking outside shifts.
+
+An open shift wins over a vehicle's own device ID. The database allows one open shift per vehicle and one open shift per tracking phone, and refuses a vehicle's tracker ID as a shift phone (`public.start_shift`). The migration set `sign_in_required = false` on every vehicle that already had a `traccar_device_id`, so existing phones keep working until the vehicle app has sign-in.
+
+**Reloads.** Open shifts are reloaded on every change (LISTEN `buspilot_shift`, a trigger on `shift`) and every `SHIFT_RELOAD_SECONDS`, so a phone tracks as soon as its shift starts and stops when it ends. Vehicles (and `sign_in_required`) come with the snapshot, every `CACHE_RELOAD_SECONDS`.
+
+**Automatic end** (`ended_how = 'automatic'`, checked every tick). Never while the vehicle runs a trip. Otherwise when:
+
+- the vehicle sent no position for `operator.shift_idle_end_minutes` (default 120), counted from the shift start at the earliest;
+- its last trip that day ended more than `operator.shift_end_margin_minutes` (default 30) ago and no trip of the vehicle is left that day (a planned trip with the vehicle, on today's service date, whose window has not closed);
+- the planned shift's end passed more than the margin ago and no trip is left that day;
+- it has been open for 16 hours (a forgotten shift on a phone that keeps sending).
+
+The crew leave at the same time. Privacy windows still apply during a shift: a shift allows a phone to send, not the engine to store its position.
 
 ## Privacy windows
 
@@ -367,5 +391,8 @@ npm run test:db   # integration test against the local Supabase database
 - `test/db/`: the seed's loop against the real database: trip instance creation, projection compared with PostGIS, a full trip with a restart, idempotent writes; alert subscriptions with access as RLS decides it, and exactly-once claims with two engines on two connections at the same time.
 
 ## Not yet
+
+Shifts: shifts without a person for vehicles without sign-in (the engine does not create them), staff notifications when a shift-start check blocks the start, using a planned shift's trips (instead of all the vehicle's trips that day) for the automatic end.
+
 
 Ending a live trip from the admin console or driver app (only cancel exists; the engine completes it at the last stop or when its window closes), alerts to staff, departure reminders, per-operator alert thresholds, the vehicle events endpoint, Realtime broadcast, backfill from Traccar's REST API after downtime, the Supabase outage journal, driver overrides (`trip_start` / `trip_end`), national holidays in calendars (`skip_national_holidays`), per-operator thresholds.

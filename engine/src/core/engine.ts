@@ -21,16 +21,18 @@ import type { PersistResult, Store } from '../store/store.ts';
 import type { StartStreak } from './assigner.ts';
 import {
   activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, releasedProgress, scheduledInstance, startCandidates,
-  takeoverEligible, windowOpen,
+  takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
-import { alignStops, buildCache, progressFromRow } from './cache.ts';
+import { alignStops, buildCache, openShift, progressFromRow } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
-import { secondsBetween } from './time.ts';
+import type { DeviceRouting, OpenShift } from './shifts.ts';
+import { buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
+import { localDate, secondsBetween } from './time.ts';
 import type {
   TripStatus,
   PositionInput,
@@ -51,11 +53,23 @@ export interface Clock {
 
 export const systemClock: Clock = { now: () => new Date() };
 
-export type PositionOutcome = 'unknown_device' | 'duplicate' | 'invalid' | 'processed';
+/**
+ * unknown_device: neither the phone of an open shift nor a vehicle's own
+ * tracker; outside_shift: the phone of an open shift, but fixed before the
+ * shift started.
+ */
+export type PositionOutcome = 'unknown_device' | 'outside_shift' | 'duplicate' | 'invalid' | 'processed';
 
 export interface EngineMetrics {
   positionsProcessed: number;
+  /** Positions of a device that is neither in an open shift nor a vehicle without sign-in (shifts.ts). */
   positionsUnknownDevice: number;
+  /** Positions of a shift's phone fixed before the shift started. */
+  positionsOutsideShift: number;
+  /** Shifts the engine ended (after the last trip, the planned end, or without positions). */
+  shiftsEndedAutomatically: number;
+  /** Open shifts with a tracking phone. */
+  trackingShifts: number;
   positionsDuplicate: number;
   positionsInvalid: number;
   positionsFailed: number;
@@ -63,6 +77,7 @@ export interface EngineMetrics {
   concurrentTripUpdates: number;
   lastPositionAt: string | null;
   lastReloadAt: string | null;
+  lastShiftReloadAt: string | null;
 }
 
 /**
@@ -150,15 +165,26 @@ export class Engine {
   readonly #stateWritten = new Map<string, StateWritten>();
   /** Vehicles at the first stop of a trip before departure, by vehicle. */
   readonly #atStart = new Map<string, AtStartStop>();
+  /** Open shifts (shifts.ts), from the snapshot or the more frequent shift reload. */
+  #shifts: OpenShift[] = [];
+  /** Device → vehicle routing from the cached vehicles and #shifts. */
+  #routing: DeviceRouting = buildRouting([], []);
+  /** Shift loads started / the newest applied: an older load never replaces a newer one. */
+  #shiftLoads = 0;
+  #shiftLoadApplied = 0;
   readonly metrics: EngineMetrics = {
     positionsProcessed: 0,
     positionsUnknownDevice: 0,
+    positionsOutsideShift: 0,
+    shiftsEndedAutomatically: 0,
+    trackingShifts: 0,
     positionsDuplicate: 0,
     positionsInvalid: 0,
     positionsFailed: 0,
     concurrentTripUpdates: 0,
     lastPositionAt: null,
     lastReloadAt: null,
+    lastShiftReloadAt: null,
   };
 
   constructor(opts: { store: Store; thresholds: Thresholds; clock?: Clock; log: Logger; observer?: TripObserver; observers?: TripObserver[] }) {
@@ -189,6 +215,7 @@ export class Engine {
    * After a restart every trip starts from its database row.
    */
   async reload(): Promise<void> {
+    const load = ++this.#shiftLoads;
     const rows = await this.#store.loadSnapshot(this.#clock.now());
     const cache = buildCache(rows);
     // The newest fix already processed per vehicle, for deduplication after a
@@ -291,6 +318,7 @@ export class Engine {
     this.#releaseRefused.clear();
     this.#pendingTakeover.clear();
     this.#cache = cache;
+    this.#applyShifts(load, cache.shifts);
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#notify((o) => { o.tripsReloaded(this.#trips.values()); });
     if (cache.stopsWithoutDist > 0) {
@@ -300,15 +328,51 @@ export class Engine {
       this.#log.warn('patterns without shape or stops are ignored', { count: cache.skippedPatterns.length });
     }
     this.#log.info('cache loaded', {
-      vehicles: cache.vehiclesByDevice.size,
+      vehicles: cache.vehicles.size,
+      openShifts: this.#shifts.length,
       patterns: cache.patterns.size,
       tripInstances: cache.instances.size,
     });
   }
 
-  /** Looks up a Traccar device; unknown devices are not Buspilot vehicles. */
+  /**
+   * Reloads the open shifts only (on a shift change notification and
+   * periodically), so a phone tracks as soon as its shift starts and stops
+   * when it ends.
+   */
+  async reloadShifts(): Promise<void> {
+    const load = ++this.#shiftLoads;
+    const rows = await this.#store.loadShifts();
+    this.#applyShifts(load, rows.map(openShift));
+    this.metrics.lastShiftReloadAt = this.#clock.now().toISOString();
+  }
+
+  #applyShifts(load: number, shifts: OpenShift[]): void {
+    if (load > this.#shiftLoadApplied) {
+      this.#shiftLoadApplied = load;
+      this.#shifts = shifts;
+    }
+    this.#rebuildRouting();
+  }
+
+  #rebuildRouting(): void {
+    this.#routing = buildRouting(this.#cache?.vehicles.values() ?? [], this.#shifts);
+    this.metrics.trackingShifts = this.#routing.shiftsByDevice.size;
+  }
+
+  /** Open shifts, for tests and health output. */
+  get openShifts(): readonly OpenShift[] {
+    return this.#shifts;
+  }
+
+  /**
+   * The vehicle a Traccar device sends for: the vehicle of the device's open
+   * shift, else a vehicle without sign-in whose own device it is
+   * (shifts.ts). Other devices are not Buspilot vehicles (now).
+   */
   vehicleForDevice(deviceId: string): Vehicle | undefined {
-    return this.#cache?.vehiclesByDevice.get(deviceId);
+    const r = resolveDevice(this.#routing, deviceId);
+    return r.kind === 'none' ? undefined : r.vehicle;
   }
 
   /** Counts a dropped position of a device that is not a Buspilot vehicle. Nothing else is kept. */
@@ -323,11 +387,16 @@ export class Engine {
    * Traccar retries.
    */
   async handlePosition(p: PositionInput): Promise<PositionOutcome> {
-    const vehicle = this.vehicleForDevice(p.deviceId);
-    if (!vehicle) {
+    const r = resolveDevice(this.#routing, p.deviceId, p.fixTime);
+    if (r.kind === 'none') {
+      if (this.#routing.shiftsByDevice.has(p.deviceId)) {
+        this.metrics.positionsOutsideShift++;
+        return 'outside_shift';
+      }
       this.noteUnknownDevice();
       return 'unknown_device';
     }
+    const vehicle = r.vehicle;
     return this.#enqueue(vehicle.id, () => this.#process(vehicle, p));
   }
 
@@ -376,6 +445,7 @@ export class Engine {
         this.#notify((o) => o.vehicleCleared?.(vehicleId));
       }));
     }
+    this.#endShifts(now, jobs);
     // "At the first stop" goes once its last fix is stale or the trip is no longer planned.
     for (const [vehicleId, a] of this.#atStart) {
       if (secondsBetween(a.at, now) <= this.#t.staleAfterS && this.#trips.get(a.tripInstanceId)?.progress.status === 'planned') continue;
@@ -388,14 +458,51 @@ export class Engine {
     }
   }
 
+  /** Ends open shifts that are due (shifts.ts, shiftEndDue): `ended_how = 'automatic'`. */
+  #endShifts(now: Date, jobs: Promise<unknown>[]): void {
+    for (const shift of this.#shifts) {
+      const op = this.#cache?.operators.get(shift.operatorId);
+      const reason = shiftEndDue(shift, this.#shiftContext(shift, now, op?.timezone ?? 'Asia/Tokyo'), op?.shift ?? defaultShiftSettings);
+      if (reason === null) continue;
+      jobs.push((async () => {
+        const ended = await this.#store.endShift(shift.id, now);
+        this.#shifts = this.#shifts.filter((s) => s.id !== shift.id);
+        this.#rebuildRouting();
+        if (ended) {
+          this.metrics.shiftsEndedAutomatically++;
+          this.#log.info('shift ended automatically', { shiftId: shift.id, vehicleId: shift.vehicleId, reason });
+        }
+      })());
+    }
+  }
+
+  #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
+    const vehicleId = shift.vehicleId;
+    const today = localDate(now, timezone);
+    let tripLeftToday = false;
+    for (const tr of this.#trips.values()) {
+      if (tr.progress.status !== 'planned' || (tr.progress.vehicleId ?? tr.scheduledVehicleId) !== vehicleId) continue;
+      if (tr.instance.serviceDate === today && now <= tripWindow(tr, this.#t).to) {
+        tripLeftToday = true;
+        break;
+      }
+    }
+    return {
+      now,
+      lastSeenAt: this.#lastFix.get(vehicleId)?.at ?? null,
+      tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
+      lastTripEndedAt: this.#lastTripEnded(vehicleId, new Map()),
+      tripLeftToday,
+    };
+  }
+
   #notifyAtStart(tripInstanceId: string): void {
     const tr = this.#trips.get(tripInstanceId);
     if (tr) this.#notify((o) => o.atStartStopChanged?.(tr.instance));
   }
 
   #vehicleById(vehicleId: string): Vehicle | undefined {
-    for (const v of this.#cache?.vehiclesByDevice.values() ?? []) if (v.id === vehicleId) return v;
-    return undefined;
+    return this.#routing.vehiclesById.get(vehicleId);
   }
 
   /** Whether a window that allows coordinates is open: the running trip's, or after a trip the vehicle ran. */

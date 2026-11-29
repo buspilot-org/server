@@ -12,7 +12,7 @@ import type { I18nText, StopState, TripStatus, VehicleStateWrite, Writes } from 
 import { offDutyState, phaseHasPosition, stopStateRank } from '../../src/core/types.ts';
 import { LocalPlane, Polyline, distance, type XY } from '../../src/geo/plane.ts';
 import { silentLogger } from '../../src/log.ts';
-import type { InstanceRow, PersistResult, SnapshotRows, Store } from '../../src/store/store.ts';
+import type { InstanceRow, PersistResult, ShiftRow, SnapshotRows, Store } from '../../src/store/store.ts';
 
 export const TZ = 'Asia/Tokyo';
 export const OPERATOR = 'op-1';
@@ -236,6 +236,21 @@ export class MemoryStore implements Store, AlertStore {
     return Promise.resolve();
   }
 
+  /** Shifts the engine ended, in order. */
+  endedShifts: { id: string; at: Date }[] = [];
+
+  loadShifts(): Promise<ShiftRow[]> {
+    return Promise.resolve(structuredClone(this.rows.shifts));
+  }
+
+  endShift(shiftId: string, at: Date): Promise<boolean> {
+    const before = this.rows.shifts.length;
+    this.rows.shifts = this.rows.shifts.filter((s) => s.id !== shiftId);
+    if (this.rows.shifts.length === before) return Promise.resolve(false);
+    this.endedShifts.push({ id: shiftId, at });
+    return Promise.resolve(true);
+  }
+
   createTripInstances(): Promise<number> {
     return Promise.resolve(0);
   }
@@ -365,11 +380,13 @@ export class Scenario {
       return [q.lon, q.lat];
     };
     this.store = new MemoryStore({
-      operators: [{ id: OPERATOR, timezone: TZ }],
+      operators: [{ id: OPERATOR, timezone: TZ, shiftEndMarginS: 30 * 60, shiftIdleEndS: 120 * 60 }],
+      // Installed trackers (no sign-in): positions as the vehicle's own device.
       vehicles: [
-        { id: VEHICLE, operatorId: OPERATOR, deviceId: DEVICE, lastFixAt: null, phase: null },
-        { id: VEHICLE_2, operatorId: OPERATOR, deviceId: DEVICE_2, lastFixAt: null, phase: null },
+        { id: VEHICLE, operatorId: OPERATOR, deviceId: DEVICE, signInRequired: false, lastFixAt: null, phase: null },
+        { id: VEHICLE_2, operatorId: OPERATOR, deviceId: DEVICE_2, signInRequired: false, lastFixAt: null, phase: null },
       ],
+      shifts: [],
       shapes: [{ id: 'shape-1', operatorId: OPERATOR, coordinates: def.shape.map(ll), lengthM: this.shape.length }],
       patterns: [{ id: PATTERN, operatorId: OPERATOR, routeId: ROUTE, shapeId: 'shape-1' }],
       patternStops: def.stops.map((s) => {

@@ -21,7 +21,7 @@ import type { StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } f
 import { offDutyState } from '../core/types.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
-import type { InstanceRow, PersistResult, PlannedStopRow, SnapshotRows, Store } from './store.ts';
+import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, Store } from './store.ts';
 
 type Sql = postgres.Sql;
 
@@ -54,15 +54,59 @@ export class PgStore implements Store, AlertStore, LiveStore {
     return listenLiveChanges(this.sql, onChange, onConnect);
   }
 
+  async loadShifts(): Promise<ShiftRow[]> {
+    const rows = await this.sql<{
+      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string | null; started_at: Date; planned_end_at: Date | null;
+    }[]>`
+      select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, ps.ends_at as planned_end_at
+        from public.shift s
+        join public.vehicle v on v.id = s.vehicle_id
+        left join public.planned_shift ps on ps.id = s.planned_shift_id
+       where s.ended_at is null and v.active`;
+    return rows.map((r) => ({
+      id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at, plannedEndAt: r.planned_end_at,
+    }));
+  }
+
+  async endShift(shiftId: string, at: Date): Promise<boolean> {
+    const rows = await this.sql<{ id: string }[]>`
+      with ended as (
+        update public.shift
+           set ended_at = greatest(${at}::timestamptz, started_at), ended_how = 'automatic'
+         where id = ${shiftId} and ended_at is null
+        returning id, ended_at
+      ), crew as (
+        update public.shift_crew c
+           set left_at = greatest(e.ended_at, c.joined_at)
+          from ended e
+         where c.shift_id = e.id and c.left_at is null
+      )
+      select id from ended`;
+    return rows.length > 0;
+  }
+
+  /** LISTEN for shift changes (channel buspilot_shift, 20261130100000_shifts.sql). */
+  async listenShiftChanges(onChange: () => void, onConnect: () => void): Promise<() => Promise<void>> {
+    const req = await this.sql.listen('buspilot_shift', () => { onChange(); }, () => { onConnect(); });
+    return () => req.unlisten();
+  }
+
   async loadSnapshot(now: Date): Promise<SnapshotRows> {
     const sql = this.sql;
-    const [operators, vehicles, shapes, patterns, patternStops, instances, live] = await Promise.all([
-      sql<{ id: string; timezone: string }[]>`select id, timezone from public.operator`,
-      sql<{ id: string; operator_id: string; traccar_device_id: string; recorded_at: Date | null; phase: VehiclePhase | null }[]>`
-        select v.id, v.operator_id, v.traccar_device_id, vs.recorded_at, vs.phase
+    const [shifts, operators, vehicles, shapes, patterns, patternStops, instances, live] = await Promise.all([
+      this.loadShifts(),
+      sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
+        select id, timezone, shift_end_margin_minutes, shift_idle_end_minutes from public.operator`,
+      // Every active vehicle: a vehicle without its own device runs through
+      // the phone of an open shift.
+      sql<{
+        id: string; operator_id: string; traccar_device_id: string | null; sign_in_required: boolean;
+        recorded_at: Date | null; phase: VehiclePhase | null;
+      }[]>`
+        select v.id, v.operator_id, v.traccar_device_id, v.sign_in_required, vs.recorded_at, vs.phase
           from public.vehicle v
           left join public.vehicle_state vs on vs.vehicle_id = v.id
-         where v.active and v.traccar_device_id is not null`,
+         where v.active`,
       sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
         select id, operator_id,
                (extensions.st_asgeojson(geom::extensions.geometry)::json -> 'coordinates') as coordinates,
@@ -152,8 +196,14 @@ export class PgStore implements Store, AlertStore, LiveStore {
     }
 
     return {
-      operators: operators.map((o) => ({ id: o.id, timezone: o.timezone })),
-      vehicles: vehicles.map((v) => ({ id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, lastFixAt: v.recorded_at, phase: v.phase })),
+      operators: operators.map((o) => ({
+        id: o.id, timezone: o.timezone, shiftEndMarginS: o.shift_end_margin_minutes * 60, shiftIdleEndS: o.shift_idle_end_minutes * 60,
+      })),
+      vehicles: vehicles.map((v) => ({
+        id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
+        lastFixAt: v.recorded_at, phase: v.phase,
+      })),
+      shifts,
       shapes: shapes.map((s) => ({ id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m })),
       patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id })),
       patternStops: patternStops.map((s) => ({
