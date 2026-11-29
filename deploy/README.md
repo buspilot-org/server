@@ -1,6 +1,6 @@
 # Deploying the engine
 
-The engine runs on a single host with Docker Compose, next to Traccar, and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The pattern is the same as `karida-org/meshtastic-hub` and `/srv/traccar` on srv01: the repository is cloned on the server and Compose builds the image from source.
+The engine runs on a single host with Docker Compose and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The pattern is the same as `karida-org/meshtastic-hub` and `/srv/traccar` on srv01: the repository is cloned on the server and Compose builds the image from source.
 
 ```text
 Crew app (OsmAnd) ───────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/positions ──▶ Supabase (session pooler)
@@ -83,7 +83,7 @@ nano .env
 - `DATABASE_URL`: the hosted project's **session pooler** (Supabase dashboard → Connect → Session pooler, port 5432), user `postgres.<project-ref>`. Not the transaction pooler on port 6543: `LISTEN` receives nothing there.
 - `SUPABASE_URL`: `https://<project-ref>.supabase.co`.
 - `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP` stays as it is: every public request comes through the tunnel. It also enables the per-IP rate limit on positions.
-- An older `.env` may still have `TRACCAR_FORWARD_SECRET` (the Traccar route, removed in server#53): the engine ignores it; delete the line. Likewise drop a `traccar` network from `compose.override.yaml` if you added one.
+- An older `.env` may still have `TRACCAR_FORWARD_SECRET` (the Traccar route, removed in server#53): the engine ignores it; delete the line. Likewise drop a `traccar` network from `compose.override.yaml` if you added one, and remove any `forward.url` pointing to the engine from Traccar (Traccar would keep retrying a `404`).
 
 **Push (arrival alerts), later.** Put the Firebase service account key on the host, readable only by the container user (see [engine/README.md](../engine/README.md#firebase-service-account) for how to create the key):
 

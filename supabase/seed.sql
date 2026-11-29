@@ -10,7 +10,7 @@
 --   route     d0000000-0000-4000-8000-000000000101
 --   pattern   d0000000-0000-4000-8000-000000000301
 --   audience  d0000000-0000-4000-8000-000000000601
---   vehicle   d0000000-0000-4000-8000-000000000701 (Traccar device 23273424)
+--   vehicle   d0000000-0000-4000-8000-000000000701 (fixed device ID 23273424)
 
 insert into public.operator (id, slug, name, timezone, languages, default_visibility)
 values (
@@ -115,8 +115,9 @@ insert into public.trip (id, operator_id, gtfs_id, pattern_id, service_calendar_
    'd0000000-0000-4000-8000-000000000301', 'd0000000-0000-4000-8000-000000000501', 8 * 3600 + 10 * 60,
    '{"en": "School", "ja": "学校"}');
 
--- No sign-in: the demo phone sends as the vehicle's own Traccar device
--- (shifts: 20261130100000_shifts.sql).
+-- No sign-in: a dedicated phone would send with the vehicle's fixed device ID
+-- (shifts: 20261130100000_shifts.sql). 23273424 is shorter than 16 characters,
+-- so /v1/positions ignores it; give a phone a bpv- + 32 hex ID to send.
 insert into public.vehicle (id, operator_id, name, traccar_device_id, capacity, sign_in_required)
 values ('d0000000-0000-4000-8000-000000000701', 'd0000000-0000-4000-8000-000000000001', 'Bus 1', '23273424', 29, false);
 
