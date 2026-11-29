@@ -26,7 +26,7 @@ docker run --env-file .env -p 8080:8080 buspilot-engine
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | |
 | `CACHE_RELOAD_SECONDS` | `300` | Safety-net reload of vehicles, shapes, patterns and trip instances |
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
-| `TICK_SECONDS` | `30` | Completes active trips whose window has closed |
+| `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
 | `LOG_LEVEL` | `info` | JSON lines on stdout |
 | `FCM_SERVICE_ACCOUNT_FILE` | – | Path to the Firebase service account key (JSON) for push. Without it (or `FCM_SERVICE_ACCOUNT_JSON`), alerts are off |
 | `FCM_SERVICE_ACCOUNT_JSON` | – | The same key as JSON in the variable (e.g. from a secret store); set one of the two |
@@ -42,7 +42,9 @@ docker run --env-file .env -p 8080:8080 buspilot-engine
 | `LIVE_CLIENT_IP_HEADER` | – | Header with the client IP set by the proxy in front of the engine, e.g. `CF-Connecting-IP` behind Cloudflare. Only set it if every request comes through that proxy (otherwise clients can forge it). Enables the per-IP stream limit |
 | `LIVE_STREAMS_PER_IP` | `20` | Open streams per client IP (only with `LIVE_CLIENT_IP_HEADER`). Anonymous accounts cost nothing, so the per-user limit alone does not keep one client from taking every slot |
 | `LIVE_HEARTBEAT_SECONDS` | `20` | Comment line on open streams |
-| `VEHICLE_STATE_INTERVAL_SECONDS` | `30` | `vehicle_state` (admin console) is written at most this often per vehicle |
+| `VEHICLE_STATE_INTERVAL_SECONDS` | `30` | `vehicle_state` (admin console) is written at most this often per vehicle inside a trip window; off duty at most every 5 minutes (last seen only) |
+| `TRIP_WINDOW_BEFORE_MINUTES`, `TRIP_WINDOW_AFTER_MINUTES` | `15`, `30` | Trip window: a trip may start from this long before its start and is closed this long after its end. The window is also the [privacy window](#privacy-windows) |
+| `AT_START_STOP_RADIUS_METERS` | `75` | Before departure, inside the window, the bus counts as "at the first stop" within this straight-line distance of it ([Privacy windows](#privacy-windows)) |
 
 Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaultThresholds`) with a comment for each; they are global for now.
 
@@ -90,11 +92,40 @@ The secret is part of the URL path: make sure a reverse proxy, tunnel or load ba
    More than 100 m from the route for more than 60 s → off route: progress kept, ETAs held, three fixes on the route to come back. Between 50 m and 100 m from the route the engine holds (neither on route nor off route).
 5. **Stop state machine**: `arrived` within 30 m of the stop along the route and below 5 km/h (the nearest stop only); `departed` when the bus is beyond the stop + 20 m; `passed` beyond the stop + 50 m without having arrived. Arriving at a stop closes all earlier stops. The final stop is departed when the bus is 50 m away from it for two fixes. States only move forward; when all stops are final, the trip is completed. `approaching` is per subscriber and left to the alert dispatcher.
 6. **ETA v1**: scheduled arrival + current delay (delay at the current progress, interpolated between stops), never earlier than the remaining distance at 60 km/h. While the bus stands at a stop, waiting until the scheduled departure is no delay, and an early bus does not make ETAs early. Written when an ETA moves by 30 s or more.
-7. **Persist** trip progress, stop events, ETAs and the vehicle state in one transaction. The vehicle state (for the admin console) only every 30 s per vehicle, and at once when the trip starts or ends, the bus goes off route or comes back, after more than 2 minutes without a position, and with every stop event; riders get positions from the live API, not from Supabase. A position that changes nothing else is not written at all. Writes are idempotent and forward-only, so a retried position or a replay changes nothing. The in-memory state is only updated after the write succeeded; a failed write answers `503` and Traccar retries.
-8. **Alerts** (below) are evaluated on the written state, in the background: they never delay or fail a position.
-9. **Live API** (below): the state just written and the position are published to open streams.
+7. **Privacy window**: the vehicle's phase for this position ([Privacy windows](#privacy-windows)): on a trip, after a trip until its window closes, before a due trip (at its first stop or not), or off duty. Only on and after a trip are coordinates kept; otherwise the position is dropped here, after it served deduplication and trip start detection, and only the phase, the first stop or the time the vehicle was last seen remain.
+8. **Persist** trip progress, stop events, ETAs and the vehicle state in one transaction. The vehicle state (for the admin console) only every 30 s per vehicle (off duty every 5 minutes), and at once when the phase or its trip changes, the bus goes off route or comes back, after more than 2 minutes without a position, and with every stop event; riders get positions from the live API, not from Supabase. A position that changes nothing else is not written at all. Writes are idempotent and forward-only, so a retried position or a replay changes nothing. The in-memory state is only updated after the write succeeded; a failed write answers `503` and Traccar retries.
+9. **Alerts** (below) are evaluated on the written state, in the background: they never delay or fail a position.
+10. **Live API** (below): the state just written, the position (on a trip only) and "at the first stop" are published to open streams.
 
 On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A restarted engine continues active trips from the database.
+
+A periodic tick (every `TICK_SECONDS`) completes active trips whose window has closed, clears the stored coordinates of vehicles whose windows all closed without a new position, and ends "at the first stop" once its last fix is older than 2 minutes.
+
+## Privacy windows
+
+A vehicle's position is stored and shown **only inside a trip window** (decided 2026-11-29, [server#17](https://github.com/buspilot-org/server/issues/17)). This matters most when a driver tracks with their own phone and forgets to stop after service. The trip windows that decide when a trip may run are the privacy windows:
+
+- **Scheduled trips**: scheduled start − 15 min … scheduled end + 30 min (`TRIP_WINDOW_BEFORE_MINUTES`, `TRIP_WINDOW_AFTER_MINUTES`).
+- **Live trips** (a school excursion is a live trip with a start and a destination time): from the first planned time − 15 min (without one, from when it was saved) to the last planned time + 30 min (without one, the end of its service day; a live trip on a pattern, once started, its start + the pattern's running time + 30 min), and **never after `visible_until`**.
+
+Per position, the engine works out the vehicle's phase. `vehicle_state.phase` stores it (migration `20261129200000_privacy_windows.sql`); the database refuses coordinates in any other phase than `on_trip` and `after_trip`, whatever writes the row.
+
+| Phase | When | `vehicle_state` | Live API (riders and staff) |
+|---|---|---|---|
+| `off_duty` | No window of the vehicle is open | `recorded_at` (last seen, at most every 5 min) and `last_trip_ended_at`; no location, speed, heading or accuracy; no trip | nothing |
+| `before_start` | A trip the vehicle may start is due (window open, not started), the bus is not at its first stop | no location; `trip_instance_id` = that trip when it is the vehicle's own (not for a trip any vehicle may run) | the trip as planned |
+| `at_start_stop` | As `before_start`, but within `AT_START_STOP_RADIUS_METERS` (75 m, straight line) of the trip's first stop | `trip_instance_id` and `at_stop_id` (the first stop), no location | `atStartStop: { sequence, since }` on the trip (every access level: the stop identifies the place, no coordinates), `atStartStop: true` on that stop's arrival |
+| `on_trip` | The vehicle runs the trip | location, speed, heading, accuracy as before; `trip_instance_id` | as before: the position at map level only, while active, on route and fresh |
+| `after_trip` | A trip the vehicle ran (completed or cancelled) whose window is still open (end + grace) | location as before; `trip_instance_id` = that trip | nothing (the trip is over) |
+
+- The radius is a bit more than the 50 m within which a parked bus counts as standing at the first stop for the trip start, as buses wait in a bay or lay-by near the pole. The first stop is the pattern's first stop or a live trip's first planned stop; a position-only live trip has none.
+- Live trips with planned times or with none start when their window opens (staff planned them for this vehicle, [Live trips](#live-trips)), so they are `on_trip` from then on; `at_start_stop` applies to trips that start on movement (scheduled trips, live trips on a pattern).
+- Several trips due: the vehicle's own live trips first, then scheduled trips set for it, then trips any vehicle may run, earliest first. Several vehicles at the first stop of a trip any vehicle may run: the live API shows the latest.
+- A trip the database does not give this vehicle for the phase (another vehicle runs it, staff moved or cancelled it) is not linked, and the row is written `off_duty` instead.
+- When the windows close without a new position (the phone stopped sending, or the trip ended), the next tick clears the coordinates (`off_duty`, `recorded_at` unchanged). After a restart the engine reads the phase from `vehicle_state`, so this also happens for a window that closed while it was down.
+- Positions outside every window are still deduplicated and used to detect a trip start (in memory only); they are not stored, not logged, and not kept by the live API (which forgets a vehicle's last fix once it is off its trip).
+
+**Office** (admin console, buspilot-org/office#18): read `phase` instead of inferring from `trip_instance_id`. Outside `on_trip` and `after_trip`, `location` is `null`; show "off duty · last trip ended HH:MM" from `last_trip_ended_at` (operator time zone) and "last seen" from `recorded_at`, and "at <stop>" from `at_stop_id` (`at_start_stop`).
 
 ## Live trips
 
@@ -231,6 +262,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 - A route a user may not see, an unknown ID and a malformed ID all answer `404` (never `403`), so a private route's existence is not revealed. Public endpoints only know `public`, active routes.
 - **Arrival-time-only** viewers (`access: "eta"`) get stop states and ETAs, never the bus position, and stop locations only for the first two stops they follow per operator (the mini map), like `stop_location`.
 - **Map** viewers (`access: "map"`: public routes, `invited_map` with `can_see_map`, a live trip's audience with map, staff) get the bus position only while the trip is active, the bus is on route and its position is fresh (less than 2 minutes old), and stop locations.
+- Before departure, inside the trip window, a planned trip says that the bus is at its first stop (`atStartStop`), to every viewer of the trip, without coordinates ([Privacy windows](#privacy-windows)).
 - Live trips are visible to their audiences (`trip_instance_audience`) and, if they have a route, to the route's audiences; after `visible_until` to nobody.
 - Membership, audience, staff, schedule and trip changes apply within about two seconds: the database notifies the engine on channel `buspilot_live` with the table name, and the engine reloads only that part (at most every 2 s). Everything is reloaded every `LIVE_RELOAD_SECONDS`; subscriptions (which followed stops get a mini-map location) only then, as they change often. An open stream whose viewer loses access ends with `not_found`.
 - If the engine cannot reload access data for `LIVE_MAX_AGE_SECONDS` (database unreachable), member endpoints answer `503` and open streams end with `unavailable`; public endpoints keep working. The live API loads on its own after start: until then (or if its snapshot fails, e.g. before the migration is applied) it answers `503` while positions, trips and alerts work as usual.
@@ -260,6 +292,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
     "offRoute": false,    // active and off route: ETAs held, no position
     "delayS": 120,        // ETA − scheduled arrival at the next stop
     "vehicle": null,      // map level only: { "lon", "lat", "heading", "speedKmh", "accuracyM", "recordedAt" }
+    "atStartStop": null,  // planned trips: { "sequence": 1, "since": "…" } while the bus waits at the first stop (no coordinates)
     "stops": [{
       "sequence": 2,
       "stop": { "id": "…", "slug": "kitano-zaka", "name": { "ja": "北野坂", "en": "Kitano-zaka" }, "location": null },  // [lon, lat] where allowed
@@ -272,7 +305,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 }
 ```
 
-`/v1/live/trips/:id` returns `{ v, generatedAt, operator, route, trip }` (`route` is `null` when the viewer may not see the route, e.g. a tour's audience). Stop endpoints return `{ v, generatedAt, operator, stop, routes, arrivals }`; each arrival has the trip ID, kind, trip status, route ID, headsign, `sequence` (a loop visits a stop twice), state, scheduled and expected times, `tracked`, `stale`, `offRoute` and `delayS`. Translatable texts are objects keyed by language, as in the database. Ignore fields you do not know; a breaking change raises `v`.
+`/v1/live/trips/:id` returns `{ v, generatedAt, operator, route, trip }` (`route` is `null` when the viewer may not see the route, e.g. a tour's audience). Stop endpoints return `{ v, generatedAt, operator, stop, routes, arrivals }`; each arrival has the trip ID, kind, trip status, route ID, headsign, `sequence` (a loop visits a stop twice), state, scheduled and expected times, `tracked`, `stale`, `offRoute`, `delayS` and `atStartStop` (the bus waits at this first stop of a planned trip). Translatable texts are objects keyed by language, as in the database. Ignore fields you do not know; a breaking change raises `v`.
 
 ### Polling, caching and streams
 
@@ -321,6 +354,7 @@ npm run test:db   # integration test against the local Supabase database
 - `test/replay/` (scenarios): synthetic tracks with a fake clock and an in-memory store: the German School loop (passing near stop N+2 before N+1, also standing with GPS pulled onto the later pass), a stop served twice on a loop (with and without `dist_along_shape`), a skipped stop, excursions outside any trip, a bus parked at the first stop, GPS jumps, detours off the route, a tracker reporting every minute, two trips of the same pattern back to back, two vehicles on a trip any vehicle may run, cancellation and vehicle reassignment in the database, an engine restart mid-trip, a failed database write, and ETAs.
 - `test/unit/live-*.test.ts`: access token verification (JWKS, rotation, outage, rejected algorithms and claims), the access rules case by case, and the serialisation (scheduled times, delay, positions only from the linked trip, followed-stop locations, the stop window).
 - `test/replay/live-api.test.ts`: the live API over HTTP on replayed trips: arrival-time and map members, stale and off route, the trip end, public routes and stops, 401/404, a revoked membership, a failed reload, failing closed after `LIVE_MAX_AGE_SECONDS`, per-table reloads, starting while the live snapshot fails, a loop's stop visited twice, a live trip with planned stops; Server-Sent Events (updates, heartbeat, per-user, per-IP and total limits, access lost, shutdown, token expiry, early abort); the `vehicle_state` throttle. `test/unit/live-streams.test.ts`: clients that stop reading are dropped.
+- `test/replay/privacy-windows.test.ts`: privacy windows phase by phase, with `vehicle_state` and live API responses (eta and map members): before the window, inside it before the start (near the first stop and not), on the trip, after the end, after the window; off-duty throttle; a tick clearing coordinates (also after a restart, and for a phone that stopped sending mid-trip); "at the first stop" ending when the bus leaves or goes stale; the radius; a trip any vehicle may run; a live trip with start and destination times (nothing after `visible_until`), one ended at its destination, one on a pattern. `test/db/privacy-windows.test.ts`: the same writes through PgStore (the first stop resolved, refused links written off duty, the tick's clear); pgTAP `13_privacy_windows_test.sql`: the database refuses coordinates outside a trip.
 - `test/db/live-parity.test.ts`: for the seed and a fixture operator (all visibilities, live trips with audiences and planned stops or on a pattern, members, staff, drivers, a revoked membership, followed and released stops), every viewer's route, trip and stop level and stop location equals what RLS returns for the same user, and trip views name a pattern's stops exactly when RLS shows that pattern's stops.
 - `test/unit/itinerary.test.ts`, `test/unit/assigner.test.ts`: live trips along planned stops (a tour that starts and ends at the hotel, a later stop's circle entered first, a red light next to it, a revisit before its planned time, a long planned stay with GPS jitter, driving past a stop, skips, progress, ETAs), trip windows and precedence.
 - `test/replay/live-trips.test.ts`: live trips through the engine and the dispatcher: on a pattern (auto start, stop events created, ETAs from the actual start, pattern subscribers alerted with the trip title), precedence against a scheduled trip on the same vehicle (a timed live trip and a scheduled trip due at once, an untimed live trip yielding: the scheduled trip runs first, waiting through the window of a trip the bus never drives, not held back by a trip any vehicle may run; takeover of an early-started untimed live trip (06:00 saved, 06:30 depot fix, 07:30 school run: released, `vehicle_state` unlinked, restarted after the run, no alert twice; position only; a trip that reached a stop or a timed one is not taken over); a running trip not pre-empted, no scheduled start during a live trip, other vehicles), a timed trip's window, planned-stop subscriptions (approaching, stops before, delayed, exactly once across a restart), planned stops edited while running, cancellation, `visible_until`, position only.
