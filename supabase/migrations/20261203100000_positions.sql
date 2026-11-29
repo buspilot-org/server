@@ -157,6 +157,8 @@ set search_path = ''
 as $$
 declare
   ti public.trip_instance;
+  v_vehicle uuid;
+  v_started timestamptz;
   v_name text;
   v_shift uuid;
   v_ended timestamptz;
@@ -168,16 +170,27 @@ begin
   if not found or ti.status not in ('completed', 'cancelled') or ti.started_at is null or ti.vehicle_id is null then
     return;
   end if;
-  v_ended := greatest(coalesce(ti.ended_at, now()), ti.started_at);
+  -- A rebuild keeps the window and vehicle of the first build (staff may
+  -- change the trip later, or end it without ended_at: now() would keep
+  -- growing the window).
+  select tt.vehicle_id, tt.started_at, tt.ended_at into v_vehicle, v_started, v_ended
+    from public.trip_track tt where tt.trip_instance_id = ti.id;
+  if not found then
+    v_vehicle := ti.vehicle_id;
+    v_started := ti.started_at;
+    v_ended := greatest(coalesce(ti.ended_at, now()), ti.started_at);
+  elsif v_vehicle is null then
+    return;  -- the vehicle was deleted: nothing to build from
+  end if;
 
-  select v.name into v_name from public.vehicle v where v.id = ti.vehicle_id;
+  select v.name into v_name from public.vehicle v where v.id = v_vehicle;
 
   -- The shift whose phone sent most of the trip's positions; without any,
   -- the shift open on the vehicle when the trip ran (the latest that overlaps).
   select rp.shift_id into v_shift
     from public.recent_position rp
-   where rp.vehicle_id = ti.vehicle_id
-     and rp.fix_time between ti.started_at and v_ended
+   where rp.vehicle_id = v_vehicle
+     and rp.fix_time between v_started and v_ended
      and rp.shift_id is not null
    group by rp.shift_id
    order by count(*) desc, max(rp.fix_time) desc
@@ -186,9 +199,9 @@ begin
     select s.id into v_shift
       from public.shift s
      where s.operator_id = ti.operator_id
-       and s.vehicle_id = ti.vehicle_id
+       and s.vehicle_id = v_vehicle
        and s.started_at <= v_ended
-       and (s.ended_at is null or s.ended_at >= ti.started_at)
+       and (s.ended_at is null or s.ended_at >= v_started)
      order by s.started_at desc
      limit 1;
   end if;
@@ -204,8 +217,8 @@ begin
            order by rp.fix_time)
     into v_count, v_line
     from public.recent_position rp
-   where rp.vehicle_id = ti.vehicle_id
-     and rp.fix_time between ti.started_at and v_ended;
+   where rp.vehicle_id = v_vehicle
+     and rp.fix_time between v_started and v_ended;
 
   if v_count < 2 then
     v_line := null;
@@ -235,12 +248,12 @@ begin
      vehicle_id, vehicle_name, shift_id, started_at, ended_at, track, position_count, stops)
   values
     (ti.operator_id, ti.id, ti.kind, ti.service_date, ti.route_id, ti.pattern_id, ti.title, ti.status,
-     ti.vehicle_id, coalesce(v_name, ''), v_shift, ti.started_at, v_ended, v_line, v_count, v_stops)
+     v_vehicle, coalesce(v_name, ''), v_shift, v_started, v_ended, v_line, v_count, v_stops)
+  -- Only what positions and stop events change; the trip's copies, vehicle
+  -- and window stay as first built.
   on conflict (trip_instance_id) do update set
     status = excluded.status,
-    vehicle_name = excluded.vehicle_name,
     shift_id = excluded.shift_id,
-    ended_at = excluded.ended_at,
     track = excluded.track,
     position_count = excluded.position_count,
     stops = excluded.stops,
@@ -311,7 +324,12 @@ begin
                       and rp.fix_time between tt.started_at and tt.ended_at
                       and rp.received_at > tt.built_at)
   loop
-    perform private.archive_trip_track(v_trip.trip_instance_id);
+    -- One track that fails must not stop the deletes below (retention).
+    begin
+      perform private.archive_trip_track(v_trip.trip_instance_id);
+    exception when others then
+      raise warning 'trip track not rebuilt for trip instance %: %', v_trip.trip_instance_id, sqlerrm;
+    end;
   end loop;
 
   delete from public.recent_position where fix_time < now() - interval '48 hours';

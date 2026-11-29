@@ -23,19 +23,9 @@ import { bodyLimit } from 'hono/body-limit';
 import type { Engine } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import { osmandDeviceId, parseOsmAnd } from '../osmand.ts';
+import { MIN_DEVICE_ID_LENGTH, osmandDeviceId, parseOsmAnd } from '../osmand.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
-
-/**
- * Shortest device ID taken on this unauthenticated route: the ID is the
- * credential. Shift phone IDs are at least this long anyway
- * (`private.is_tracking_device_id`; crew-app IDs are `bpv-` + 32 hex); a
- * shorter, guessable fixed device ID (`vehicle.traccar_device_id`, e.g. an
- * IMEI or `bus-1`) is treated as unknown here. Such devices can still send
- * through the deprecated Traccar route.
- */
-export const MIN_DEVICE_ID_LENGTH = 16;
 
 export interface PositionLimits {
   perDevice: RateLimit;

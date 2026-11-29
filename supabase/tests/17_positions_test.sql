@@ -11,7 +11,7 @@
 --   positions; L3 on V1, planned (never ran). L1 and L2 run during SH1.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(37);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1700000-0000-4000-8000-0000000000a1', 'owner-p@example.test', false, '{}'),
@@ -204,6 +204,18 @@ select is(
 select ok(
   (select built_at = now() from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000001'),
   '… and the track is marked as built again'
+);
+
+-- A rebuild keeps the window and vehicle of the first build, even if staff
+-- change the trip afterwards.
+update public.trip_instance set started_at = now() - interval '30 minutes', ended_at = now()
+ where id = 'a1740000-0000-4000-8000-000000000001';
+select private.archive_trip_track('a1740000-0000-4000-8000-000000000001');
+select results_eq(
+  $$select position_count, started_at = now() - interval '60 minutes' from public.trip_track
+     where trip_instance_id = 'a1740000-0000-4000-8000-000000000001'$$,
+  $$values (85, true)$$,
+  'a rebuild keeps the first build''s window'
 );
 
 -- A trip whose bus only stood still keeps a line (first and last point).

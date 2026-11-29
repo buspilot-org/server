@@ -169,7 +169,7 @@ describe('POST /v1/positions', () => {
     assert.equal(s.store.persistCalls, 0);
   });
 
-    it('a known device without a usable fix, or with one older than 48 hours: 200, counted, nothing stored', async () => {
+  it('a known device without a usable fix, or with one older than 48 hours: 200, counted, nothing stored', async () => {
     const { s, app, logs } = await setup();
     assert.equal((await post(app, sdkForm({ lat: null, lon: null }))).status, 200);
     assert.equal((await post(app, sdkForm({ timestamp: String(FIX_S - 49 * 3600) }))).status, 200);

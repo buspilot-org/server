@@ -46,6 +46,7 @@ import type {
   Writes,
 } from './types.ts';
 import { isEmpty, phaseHasPosition } from './types.ts';
+import { MIN_DEVICE_ID_LENGTH } from '../osmand.ts';
 
 export interface Clock {
   now(): Date;
@@ -344,6 +345,12 @@ export class Engine {
       // Their own device is ignored outside shifts (shifts.ts): an installed
       // tracker needs sign_in_required = false.
       this.#log.warn('vehicles with a Traccar device that require sign-in: the device is ignored outside shifts', { count: ignored });
+    }
+    const tooShort = [...cache.vehicles.values()].filter((v) => !v.signInRequired && v.deviceId !== null && v.deviceId.length < MIN_DEVICE_ID_LENGTH).length;
+    if (tooShort > 0) {
+      // Guessable: /v1/positions treats them as unknown (osmand.ts); only the
+      // deprecated Traccar route takes them.
+      this.#log.warn(`vehicles whose fixed device ID is shorter than ${MIN_DEVICE_ID_LENGTH} characters: /v1/positions ignores them`, { count: tooShort });
     }
     if (cache.skippedPatterns.length > 0) {
       this.#log.warn('patterns without shape or stops are ignored', { count: cache.skippedPatterns.length });

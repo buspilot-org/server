@@ -163,4 +163,26 @@ describe('replay through the OsmAnd endpoint', () => {
     assert.ok(rows.length > 0);
     assert.ok(rows.every((r) => r.shiftId === 'shift-1' && r.deviceId === phone));
   });
+
+  it('the window closes while the phone is offline: the late queue is kept after the trip (the track is rebuilt from it)', async () => {
+    const s = await scenario();
+    const app = appFor(s);
+    const fixes = normalRun(s, 'T1').fixes;
+    const cut = fixes.findIndex((f) => f.t.getTime() >= s.tripStart('T1').getTime() + 4 * 60_000);
+    await send(s, app, fixes.slice(0, cut));
+    // Offline; the trip window closes (scheduled end + 30 min) and the tick completes the trip.
+    await s.tickAt(new Date(s.tripStart('T1').getTime() + 60 * 60_000));
+    const trip = s.store.instance('T1');
+    assert.equal(trip.status, 'completed');
+    const endedAt = trip.endedAt;
+    assert.ok(endedAt);
+    const kept = s.store.recentPositions.length;
+    // The queue arrives later, in order: fixes from during the trip.
+    s.clock.set(new Date(endedAt.getTime() + 5 * 60_000));
+    const statuses = await send(s, app, fixes.slice(cut), { latencyS: (endedAt.getTime() - (fixes[cut]?.t.getTime() ?? 0)) / 1000 + 300 });
+    assert.ok(statuses.every((x) => x === 200));
+    const late = s.store.recentPositions.slice(kept);
+    assert.equal(late.length, fixes.length - cut, 'every late fix is kept');
+    assert.ok(late.every((r) => r.phase === 'after_trip' && r.tripInstanceId === 'T1' && r.fixTime < endedAt), 'inside the trip\'s time, linked to it');
+  });
 });
