@@ -43,8 +43,8 @@ interface CheckBody {
   };
 }
 
-async function setup(extras: Partial<LiveExtras> = {}, push = true) {
-  const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));
+async function setup(extras: Partial<LiveExtras> = {}, push = true, tripVehicle?: string | null) {
+  const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30', ...(tripVehicle === undefined ? {} : { vehicleId: tripVehicle }) }]));
   const live = new MemoryLiveStore(s, extras);
   const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: 7 * 24 * 3600 });
   s.observers.push(hub);
@@ -83,6 +83,7 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
     assert.deepEqual(body.vehicle.position, { status: 'none', receivedAt: null, fixAt: null, ageS: null, fixAgeS: null, from: null });
     assert.equal(body.vehicle.trip.status, 'later');
     assert.equal(body.vehicle.trip.tripInstanceId, TRIP);
+    assert.equal((body.vehicle.trip as { forVehicle?: string }).forVehicle, 'own');
     assert.equal(body.vehicle.trip.startsAt, s.tripStart(TRIP).toISOString());
     assert.ok(body.vehicle.trip.routeName, 'route name from the live directory');
     assert.equal(body.vehicle.riders.status, 'not_visible');
@@ -113,6 +114,16 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
     s.clock.set(s.tripStart(TRIP));
     const body = await (await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).json() as CheckBody;
     assert.equal(body.vehicle.riders.reason, 'no_members');
+  });
+
+  it('a trip any vehicle may run is due for every vehicle without one, marked "any"', async () => {
+    const { s, get } = await setup({}, true, null);
+    s.clock.set(s.tripStart(TRIP));
+    for (const v of [VEHICLE, VEHICLE_2]) {
+      const body = await (await get(`/v1/staff/vehicles/${v}/check`, EDITOR)).json() as CheckBody;
+      assert.equal(body.vehicle.trip.status, 'due');
+      assert.equal((body.vehicle.trip as { forVehicle?: string }).forVehicle, 'any');
+    }
   });
 
   it('push off: Buspilot itself degraded', async () => {

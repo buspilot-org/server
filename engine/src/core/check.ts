@@ -34,7 +34,7 @@ export type TripCheck =
 export type NoTripReason = 'no_trip_today' | 'no_trip_left_today' | 'other_vehicles';
 
 /** The vehicle a planned trip is for (null = any vehicle of the operator). */
-function tripVehicle(tr: TripRuntime): string | null {
+export function tripVehicle(tr: TripRuntime): string | null {
   return tr.progress.vehicleId ?? (tr.instance.kind === 'live' ? null : tr.scheduledVehicleId);
 }
 

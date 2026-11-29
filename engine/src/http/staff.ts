@@ -16,7 +16,7 @@ import type { Context, Next } from 'hono';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { PositionCheck, RidersCheck, TripCheck } from '../core/check.ts';
-import { ridersCheck } from '../core/check.ts';
+import { ridersCheck, tripVehicle } from '../core/check.ts';
 import type { Engine } from '../core/engine.ts';
 import type { Vehicle } from '../core/types.ts';
 import type { Claims, TokenVerifier } from '../live/auth.ts';
@@ -70,13 +70,17 @@ function positionJson(p: PositionCheck): object {
   return { status: p.status, receivedAt: iso(p.receivedAt), fixAt: iso(p.fixAt), ageS: p.ageS, fixAgeS: p.fixAgeS, from: p.from };
 }
 
-function tripJson(t: TripCheck, hub: LiveHub | undefined): object {
+function tripJson(t: TripCheck, vehicleId: string, hub: LiveHub | undefined): object {
   if (t.status === 'none') return { status: 'none', reason: t.reason };
   const i = t.trip.instance;
+  // own: set for this vehicle (or running on it); any: any vehicle of the
+  // operator may run it, so it is due for every vehicle without a trip.
+  const forVehicle = t.status === 'running' || tripVehicle(t.trip) === vehicleId ? 'own' : 'any';
   const route = i.routeId === null ? undefined : hub?.context()?.dir.routes.get(i.routeId);
   return {
     status: t.status,
     reason: null,
+    forVehicle,
     tripInstanceId: i.id,
     kind: i.kind,
     routeId: i.routeId,
@@ -159,7 +163,7 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
       id: vehicle.id,
       followed: true,
       position: positionJson(check.position),
-      trip: tripJson(check.trip, hub),
+      trip: tripJson(check.trip, vehicle.id, hub),
       riders: ridersOf(check.trip, hub, now),
     };
   };

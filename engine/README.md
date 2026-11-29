@@ -182,6 +182,7 @@ Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is r
     "trip": {
       "status": "due",         // running | due (window open) | later (today) | none
       "reason": null,          // with none: no_trip_today | no_trip_left_today | other_vehicles
+      "forVehicle": "own",     // own (set for this vehicle, or running on it) | any (any vehicle of the operator may run it)
       "tripInstanceId": "…", "kind": "scheduled", "routeId": "…", "patternId": "…",
       "routeName": { "ja": "…", "en": "…" }, "routeShortName": "A", "title": null,
       "startsAt": "…", "endsAt": "…", "startedAt": null
