@@ -83,6 +83,7 @@ Deno.test("parseInviteRequest validates and normalises", () => {
   assertEquals(parseInviteRequest({ ...VALID, display_name: "x".repeat(61) }), { ok: false, field: "display_name" });
   assertEquals(parseInviteRequest({ ...VALID, display_name: "a\u0007b" }), { ok: false, field: "display_name" });
   assertEquals(parseInviteRequest({ ...VALID, display_name: 5 }), { ok: false, field: "display_name" });
+  assertEquals(parseInviteRequest({ ...VALID, display_name: "a\u0085b" }), { ok: false, field: "display_name" });
   // 60 Japanese characters are fine (counted as characters, not bytes).
   assertEquals(parseInviteRequest({ ...VALID, display_name: "あ".repeat(60) }).ok, true);
 });
@@ -171,6 +172,23 @@ Deno.test("not an owner: 403", async () => {
   assertEquals(res.status, 403);
   assertEquals(await res.json(), { error: "not_allowed" });
   assertEquals(calls.invite.length, 0);
+});
+
+Deno.test("invitation quota: 429", async () => {
+  const { deps, calls } = fakeDeps({ add: new DepError("too many", "BP429") });
+  const res = await handleInvite(post(VALID), deps);
+  assertEquals(res.status, 429);
+  assertEquals(await res.json(), { error: "rate_limited" });
+  assertEquals(calls.invite.length, 0);
+});
+
+Deno.test("long operator names are cut to 60 characters in the email", async () => {
+  const { deps, calls } = fakeDeps({
+    add: ["no_account", "added"],
+    name: { ja: "長".repeat(80), en: "  Short   name " },
+  });
+  await handleInvite(post(VALID), deps);
+  assertEquals(calls.invite[0].data, { invited_to_ja: "長".repeat(60), invited_to_en: "Short name" });
 });
 
 Deno.test("email rate limit: 429", async () => {

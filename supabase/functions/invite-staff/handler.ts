@@ -16,7 +16,11 @@
 //   401 { error: "not_signed_in" }
 //   403 { error: "not_allowed" }     not an owner of the operator
 //   405 { error: "method_not_allowed" }
-//   429 { error: "rate_limited" }    Auth email rate limit; try later
+//   429 { error: "rate_limited" }    too many invitations (10 new addresses per
+//                                     operator and hour) or the Auth email
+//                                     limit; try later. Only new addresses can
+//                                     hit it, which hints that the address had
+//                                     no account (owners only).
 //   500 { error: "failed" }
 //
 // The handler takes its dependencies as arguments so it can be tested without
@@ -94,7 +98,7 @@ export function parseInviteRequest(body: unknown): Parsed {
     if (typeof b.display_name !== "string") return { ok: false, field: "display_name" };
     const name = b.display_name.replace(/\s+/g, " ").trim();
     // deno-lint-ignore no-control-regex
-    if ([...name].length > 60 || /[\u0000-\u001f\u007f]/.test(name)) {
+    if ([...name].length > 60 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
       return { ok: false, field: "display_name" };
     }
     displayName = name === "" ? null : name;
@@ -109,7 +113,7 @@ function errorResponse(err: unknown, deps: Deps): Response {
   if (err instanceof DepError) {
     if (err.code === "42501") return json(403, { error: "not_allowed" });
     if (err.code === "22023") return json(400, { error: "invalid_request", field: "body" });
-    if (err.status === 429 || err.code === "over_email_send_rate_limit") {
+    if (err.code === "BP429" || err.status === 429 || err.code === "over_email_send_rate_limit") {
       return json(429, { error: "rate_limited" });
     }
   }
@@ -145,8 +149,11 @@ export async function handleInvite(req: Request, deps: Deps): Promise<Response> 
       // Only owners get here: add_staff_by_email checked the role first.
       const name = await deps.operatorName(input.operatorId);
       const data: Record<string, string> = {};
-      const ja = name.ja ?? name.en;
-      const en = name.en ?? name.ja;
+      // Owners can rename their operator: keep the name short in the email.
+      const short = (v?: string) =>
+        v === undefined ? undefined : [...v.replace(/\s+/g, " ").trim()].slice(0, 60).join("") || undefined;
+      const ja = short(name.ja) ?? short(name.en);
+      const en = short(name.en) ?? short(name.ja);
       if (ja) data.invited_to_ja = ja;
       if (en) data.invited_to_en = en;
       try {
