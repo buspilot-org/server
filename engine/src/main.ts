@@ -85,6 +85,7 @@ async function start(): Promise<void> {
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader },
+  staff: { store, pushConfigured: alerts !== null },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info('listening', { port: info.port });

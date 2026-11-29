@@ -1,0 +1,199 @@
+/**
+ * System check for staff (server#31): can riders see this vehicle?
+ *
+ * - `GET /v1/staff/vehicles/:vehicleId/check`: one vehicle, for the crew app's
+ *   check before a drive. Owners and editors of the operator, the crew of the
+ *   vehicle's open shift, and drivers set for the vehicle.
+ * - `GET /v1/staff/operators/:operatorId/status`: every active vehicle of the
+ *   operator, for Office's status view. Owners and editors.
+ *
+ * Supabase access token in `Authorization: Bearer …` (staff accounts, not
+ * anonymous rider devices). Answers are status codes only (README "System
+ * check"); the apps turn them into words. Unknown vehicles and vehicles the
+ * caller may not check both answer 404.
+ */
+import type { Context, Next } from 'hono';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import type { PositionCheck, RidersCheck, TripCheck } from '../core/check.ts';
+import { ridersCheck } from '../core/check.ts';
+import type { Engine } from '../core/engine.ts';
+import type { Vehicle } from '../core/types.ts';
+import type { Claims, TokenVerifier } from '../live/auth.ts';
+import { AuthError } from '../live/auth.ts';
+import type { LiveHub } from '../live/hub.ts';
+import type { Logger } from '../log.ts';
+import { errorMessage } from '../log.ts';
+import type { StaffStore } from '../store/store.ts';
+import type { RateLimit } from './rate-limit.ts';
+import { RateLimiter } from './rate-limit.ts';
+
+export interface StaffDeps {
+  engine: Engine;
+  store: StaffStore;
+  /** null: SUPABASE_URL is not set; these endpoints answer 503. */
+  verifier: TokenVerifier | null;
+  /** The live API's access data (rider reach); absent: riders `unknown`. */
+  hub?: LiveHub;
+  /** Push is configured (FCM service account). */
+  pushConfigured: boolean;
+  checkDatabase?: () => Promise<void>;
+  log: Logger;
+  /** Requests per user (default 2/s, burst 30). */
+  limit?: RateLimit;
+  nowMs?: () => number;
+}
+
+type Env = { Variables: { claims: Claims } };
+
+/** IDs are UUIDs in the database (the store refuses others); the route only bounds them. */
+const ID = /^[0-9a-z-]{1,64}$/;
+const NO_STORE = 'no-store';
+
+/** Buspilot itself: positions are taken, the database answers, rider data is fresh, push works. */
+export interface ServiceCheck {
+  status: 'ok' | 'degraded';
+  /** The engine has loaded its vehicles and trips. */
+  positions: 'ok' | 'not_ready';
+  database: 'ok' | 'unreachable';
+  /** The live API's names and access data. */
+  riderData: 'fresh' | 'stale' | 'not_loaded';
+  /** Arrival alerts (push notifications). */
+  push: 'available' | 'off';
+}
+
+function iso(d: Date | null): string | null {
+  return d === null ? null : d.toISOString();
+}
+
+function positionJson(p: PositionCheck): object {
+  return { status: p.status, receivedAt: iso(p.receivedAt), fixAt: iso(p.fixAt), ageS: p.ageS, from: p.from };
+}
+
+function tripJson(t: TripCheck, hub: LiveHub | undefined): object {
+  if (t.status === 'none') return { status: 'none', reason: t.reason };
+  const i = t.trip.instance;
+  const route = i.routeId === null ? undefined : hub?.context()?.dir.routes.get(i.routeId);
+  return {
+    status: t.status,
+    reason: null,
+    tripInstanceId: i.id,
+    kind: i.kind,
+    routeId: i.routeId,
+    patternId: i.pattern?.id ?? null,
+    // Operator data (names as staff entered them), not text from the engine.
+    routeName: route?.name ?? null,
+    routeShortName: route?.shortName ?? null,
+    title: i.title,
+    startsAt: i.startAt.toISOString(),
+    endsAt: i.endAt.toISOString(),
+    startedAt: iso(t.trip.progress.startedAt),
+  };
+}
+
+function ridersOf(t: TripCheck, hub: LiveHub | undefined, now: Date): RidersCheck {
+  if (t.status === 'none') return ridersCheck(null, false);
+  const ctx = hub?.context();
+  if (!ctx || !hub?.fresh) return ridersCheck(null, true);
+  const i = t.trip.instance;
+  return ridersCheck(ctx.dir.access.riderReach(i.id, i.routeId, i.pattern?.id ?? null, i.kind, i.visibleUntil, now), true);
+}
+
+export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
+  const { engine, store, hub, log } = deps;
+  const limiter = new RateLimiter(deps.limit ?? { perSecond: 2, burst: 30 });
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  const staff = new Hono<Env>();
+
+  // Office calls from the browser; no cookies are used.
+  staff.use('/v1/staff/*', cors({ origin: '*', allowMethods: ['GET'], allowHeaders: ['Authorization'], maxAge: 600 }));
+
+  staff.use('/v1/staff/*', async (c: Context<Env>, next: Next) => {
+    if (c.req.method === 'OPTIONS') return next();
+    c.header('Cache-Control', NO_STORE);
+    if (!deps.verifier) return c.json({ error: 'not configured' }, 503);
+    const m = /^Bearer ([^\s]+)$/i.exec(c.req.header('Authorization') ?? '');
+    if (!m?.[1]) {
+      c.header('WWW-Authenticate', 'Bearer');
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+    let claims: Claims;
+    try {
+      claims = await deps.verifier.verify(m[1]);
+    } catch (err) {
+      if (!(err instanceof AuthError)) log.error('token verification failed', { error: errorMessage(err) });
+      c.header('WWW-Authenticate', 'Bearer error="invalid_token"');
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+    // Rider devices are anonymous accounts: never staff.
+    if (claims.isAnonymous) return c.json({ error: 'not found' }, 404);
+    const wait = limiter.take(claims.sub, nowMs());
+    if (wait > 0) {
+      c.header('Retry-After', String(Math.ceil(wait)));
+      return c.json({ error: 'too many requests' }, 429);
+    }
+    c.set('claims', claims);
+    return next();
+  });
+
+  const service = async (): Promise<ServiceCheck> => {
+    let database: ServiceCheck['database'] = 'ok';
+    if (deps.checkDatabase) {
+      try {
+        await deps.checkDatabase();
+      } catch {
+        database = 'unreachable';
+      }
+    }
+    const positions = engine.loaded ? 'ok' : 'not_ready';
+    const riderData = !hub?.loaded ? 'not_loaded' : hub.fresh ? 'fresh' : 'stale';
+    const push = deps.pushConfigured ? 'available' : 'off';
+    const ok = positions === 'ok' && database === 'ok' && riderData === 'fresh' && push === 'available';
+    return { status: ok ? 'ok' : 'degraded', positions, database, riderData, push };
+  };
+
+  const vehicleJson = (vehicle: Vehicle, openShiftId: string | null, now: Date): object => {
+    const check = engine.vehicleCheck(vehicle, openShiftId);
+    if (!check) return { id: vehicle.id, followed: false };
+    return {
+      id: vehicle.id,
+      followed: true,
+      position: positionJson(check.position),
+      trip: tripJson(check.trip, hub),
+      riders: ridersOf(check.trip, hub, now),
+    };
+  };
+
+  staff.get('/v1/staff/vehicles/:vehicleId/check', async (c) => {
+    const id = c.req.param('vehicleId').toLowerCase();
+    if (!ID.test(id)) return c.json({ error: 'not found' }, 404);
+    const access = await store.vehicleAccess(c.get('claims').sub, id);
+    if (!access?.allowed) return c.json({ error: 'not found' }, 404);
+    const now = new Date(nowMs());
+    const vehicle = engine.vehicle(id);
+    return c.json({
+      v: 1,
+      generatedAt: now.toISOString(),
+      service: await service(),
+      shift: access.openShiftId === null ? null : { id: access.openShiftId },
+      // Not followed: an inactive vehicle, or the engine has not loaded it yet.
+      vehicle: vehicle ? vehicleJson(vehicle, access.openShiftId, now) : { id, followed: false },
+    });
+  });
+
+  staff.get('/v1/staff/operators/:operatorId/status', async (c) => {
+    const id = c.req.param('operatorId').toLowerCase();
+    if (!ID.test(id)) return c.json({ error: 'not found' }, 404);
+    if (!await store.canEditOperator(c.get('claims').sub, id)) return c.json({ error: 'not found' }, 404);
+    const now = new Date(nowMs());
+    const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).map((s) => [s.vehicleId, s.id]));
+    return c.json({
+      v: 1,
+      generatedAt: now.toISOString(),
+      service: await service(),
+      vehicles: engine.vehiclesOf(id).map((v) => ({ ...vehicleJson(v, shifts.get(v.id) ?? null, now), shiftId: shifts.get(v.id) ?? null })),
+    });
+  });
+
+  app.route('/', staff);
+}

@@ -66,6 +66,7 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 | `POST /v1/positions` (also `GET`) | Positions from the crew app and other OsmAnd senders, see [Positions](#positions-osmand). `200 {"result":"ok"}` taken or dropped on purpose (the same answer for unknown devices), `400` no device ID, `429` rate limit (`Retry-After`), `503` not ready or the database write failed (the phone resends) |
 | `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices that send to `/v1/positions`), alert counters (`alerts`: sent, failed, expired, push tokens cleared; `null` when push is off) and the live API (`live`: loaded, fresh, age of the access data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
+| `GET /v1/staff/vehicles/:id/check`, `GET /v1/staff/operators/:id/status` | System check for the crew app and Office, see [System check](#system-check) |
 
 ## Positions (OsmAnd)
 
@@ -142,6 +143,66 @@ An open shift wins over a vehicle's own device ID. The database allows one open 
 - it has been open for 16 hours (a forgotten shift on a phone that keeps sending).
 
 Shifts on inactive vehicles route no positions but still end this way. The crew leave at the same time; the decision is queued with the vehicle's positions, so a trip that starts meanwhile keeps the shift open. Privacy windows still apply during a shift: a shift allows a phone to send, not the engine to store its position.
+
+## System check
+
+"Can riders see this bus?" before a drive (server#31): the crew app's check screen (vehicle-app#18) and Office's status view (office#22) ask the engine, which knows what no table holds: the position a phone sent seconds ago, the trip it will match, and whether riders can see that trip. Code: `src/core/check.ts`, `src/http/staff.ts`.
+
+**Endpoints** (Supabase access token of a staff account in `Authorization: Bearer …`; anonymous rider accounts get `404`; `SUPABASE_URL` must be set, else `503`; `Cache-Control: no-store`; 2 requests per second per user, burst 30, else `429`; CORS open, no cookies):
+
+| | Who | |
+|---|---|---|
+| `GET /v1/staff/vehicles/:vehicleId/check` | Owners and editors of the vehicle's operator, the crew of its open shift (not left), drivers set for the vehicle (`driver_vehicle`) | One vehicle, for the crew app |
+| `GET /v1/staff/operators/:operatorId/status` | Owners and editors | Every active vehicle of the operator, for Office |
+
+Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is read from the database on each request; the rest comes from memory.
+
+**Response** (`v: 1`). **Status codes only**: the apps turn them into words, the engine never sends text for people (route names and live trip titles are operator data, as entered).
+
+```jsonc
+{
+  "v": 1,
+  "generatedAt": "2026-12-01T22:31:05.000Z",
+  "service": {                 // Buspilot itself
+    "status": "ok",            // ok | degraded (any of the following not as shown)
+    "positions": "ok",         // ok | not_ready (vehicles and trips not loaded yet)
+    "database": "ok",          // ok | unreachable
+    "riderData": "fresh",      // fresh | stale | not_loaded (the live API's access data)
+    "push": "available"        // available | off (no FCM service account: no arrival alerts)
+  },
+  "shift": { "id": "…" },      // the vehicle's open shift, or null (check endpoint only)
+  "vehicle": {
+    "id": "…",
+    "followed": true,          // false: inactive, or not loaded yet (then nothing else)
+    "position": {
+      "status": "received",    // received (within 120 s) | old | none (nothing since the engine started)
+      "receivedAt": "…", "fixAt": "…", "ageS": 3,
+      "from": "this_shift"     // this_shift | other_shift | fixed_device | null
+    },
+    "trip": {
+      "status": "due",         // running | due (window open) | later (today) | none
+      "reason": null,          // with none: no_trip_today | no_trip_left_today | other_vehicles
+      "tripInstanceId": "…", "kind": "scheduled", "routeId": "…", "patternId": "…",
+      "routeName": { "ja": "…", "en": "…" }, "routeShortName": "A", "title": null,
+      "startsAt": "…", "endsAt": "…", "startedAt": null
+    },
+    "riders": {
+      "status": "visible",     // visible | not_visible | no_trip | unknown (rider data not loaded or stale)
+      "reason": null,          // with not_visible: route_inactive | trip_hidden | no_audience | no_members
+      "public": false, "audiences": 1, "members": 24, "followers": 9
+    }
+  }
+}
+```
+
+The status endpoint answers `{ v, generatedAt, service, vehicles: [ vehicle + "shiftId" ] }`.
+
+- **Position**: the last position the engine received for the vehicle from the phone of its open shift or its fixed device ID (a duplicate counts: the phone reached Buspilot), with the time it arrived. Memory only, so `none` after an engine restart until the next position. A crew app's "test position" shows as `received` with `from: this_shift` within seconds; a bus phone that stays in the vehicle (fixed device ID) as `fixed_device`. Positions the engine drops (unknown devices, before the shift started) never count.
+- **Trip**: as the engine assigns trips ([How a position is processed](#how-a-position-is-processed), step 3): the running trip, else a due one (the vehicle's own live trips, then scheduled trips set for it, then trips any vehicle may run, earliest first), else the next one today (operator's local date) whose window has not opened, else `none` with the reason.
+- **Riders**: the trip is `visible` when its route is public, or an audience with access to it (the active route's audiences, or a live trip's own) has at least one member device. Counts only, no identities: `members` = devices with an active membership in those audiences, `followers` = devices with a subscription to a stop of the trip (its pattern, or the live trip).
+- **Saved with the shift**: the crew app saves what its check showed with `public.record_shift_check(shift_id, result)` (migration `20261205100000_system_check.sql`, table `shift_check`, one row per shift, status codes only); Office reads it next to this endpoint.
+
+**Background shift check** (server#33): `public.tracking_shift_open(device_id)` (same migration) tells the crew app's background service, which has only the publishable key, whether its phone's shift is still open; when it is not, the app stops sending. `true` only while an open shift tracks with that ID; nothing else is revealed.
 
 ## Privacy windows
 

@@ -5,6 +5,7 @@
  *   protocol, positions.ts, which also lists its answers).
  * - `GET /healthz`
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
+ * - the system check for staff (`/v1/staff/…`, see staff.ts)
  */
 import { Hono } from 'hono';
 import type { AlertMetrics } from '../alerts/dispatcher.ts';
@@ -15,6 +16,8 @@ import type { LiveDeps } from './live.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
 import { defaultPositionLimits, registerPositionRoutes } from './positions.ts';
+import type { StaffDeps } from './staff.ts';
+import { registerStaffRoutes } from './staff.ts';
 
 export interface AppDeps {
   engine: Engine;
@@ -31,6 +34,8 @@ export interface AppDeps {
   alertMetrics?: () => AlertMetrics;
   /** The live API (absent: no /v1/live and /v1/public routes). */
   live?: LiveDeps;
+  /** The system check for staff (absent: no /v1/staff routes). */
+  staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
 }
 
 /** Health counters only (no subscription count: not public). */
@@ -88,6 +93,13 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   if (deps.live) registerLiveRoutes(app, deps.live);
+  if (deps.staff) {
+    registerStaffRoutes(app, {
+      ...deps.staff, engine, log, verifier: deps.live?.verifier ?? null,
+      ...(deps.live ? { hub: deps.live.hub } : {}),
+      ...(deps.checkDatabase ? { checkDatabase: deps.checkDatabase } : {}),
+    });
+  }
 
   app.notFound((c) => c.json({ error: 'not found' }, 404));
   app.onError((err, c) => {

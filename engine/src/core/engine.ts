@@ -24,6 +24,8 @@ import {
   takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
+import type { PositionCheck, Received, TripCheck } from './check.ts';
+import { positionCheck, tripCheck } from './check.ts';
 import { alignStops, buildCache, openShift, progressFromRow } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, updateItinerary } from './itinerary.ts';
@@ -128,6 +130,8 @@ export class Engine {
   #cache: Cache | null = null;
   readonly #trips = new Map<string, TripRuntime>();
   readonly #lastFix = new Map<string, Date>();
+  /** The last position received per vehicle, for the system check (check.ts); memory only. */
+  readonly #received = new Map<string, Received>();
   /** Start streaks per vehicle, by trip instance. */
   readonly #streaks = new Map<string, Map<string, StartStreak>>();
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -442,6 +446,32 @@ export class Engine {
     return r.kind === 'none' ? undefined : r.vehicle;
   }
 
+  /** An active vehicle the engine follows, by ID. */
+  vehicle(vehicleId: string): Vehicle | undefined {
+    return this.#cache?.vehicles.get(vehicleId);
+  }
+
+  /** The operator's active vehicles the engine follows. */
+  vehiclesOf(operatorId: string): Vehicle[] {
+    return [...(this.#cache?.vehicles.values() ?? [])].filter((v) => v.operatorId === operatorId);
+  }
+
+  /** The operator's time zone, if loaded. */
+  operatorTimezone(operatorId: string): string | undefined {
+    return this.#cache?.operators.get(operatorId)?.timezone;
+  }
+
+  /** System check (check.ts): the last position received for the vehicle and the trip it runs now or next. */
+  vehicleCheck(vehicle: Vehicle, openShiftId: string | null): { position: PositionCheck; trip: TripCheck } | null {
+    const timezone = this.operatorTimezone(vehicle.operatorId);
+    if (timezone === undefined) return null;
+    const now = this.#clock.now();
+    return {
+      position: positionCheck(this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
+      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t),
+    };
+  }
+
   /** Counts a dropped position of a device that is not a Buspilot vehicle. Nothing else is kept. */
   noteUnknownDevice(): void {
     this.metrics.positionsUnknownDevice++;
@@ -470,6 +500,9 @@ export class Engine {
     }
     const vehicle = r.vehicle;
     const shiftId = r.kind === 'shift' ? r.shift.id : null;
+    // The phone reached Buspilot (system check), also for a duplicate (the
+    // SDK's heartbeat repeats the last fix).
+    this.#received.set(vehicle.id, { receivedAt: this.#clock.now(), fixAt: p.fixTime, shiftId });
     return this.#enqueue(vehicle.id, () => this.#process(vehicle, p, shiftId));
   }
 

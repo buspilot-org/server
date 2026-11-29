@@ -15,6 +15,7 @@
  *
  * `uid` is the signed-in user (auth.uid()), or null for a visitor (anon).
  */
+import type { RiderReach } from '../core/check.ts';
 import type { Level, LiveInstanceRow, LiveSnapshot, StaffRole, Visibility } from './types.ts';
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -201,6 +202,39 @@ export class AccessIndex {
       s.patternId !== null ? this.patternAccess(uid, s.patternId) >= 1
         : s.tripInstanceId !== null && this.tripAccess(uid, s.tripInstanceId, now) >= 1
     ));
+  }
+
+  /**
+   * How many riders a trip reaches (system check, server#31): counts only.
+   * Mirrors tripAccess for riders: a public active route, audiences of the
+   * active route, and a live trip's own audiences (until visible_until).
+   */
+  riderReach(instanceId: string, routeId: string | null, patternId: string | null, kind: 'scheduled' | 'live', visibleUntil: Date | null, now: Date): RiderReach {
+    const route = routeId === null ? undefined : this.#routes.get(routeId);
+    const routeActive = route?.active ?? false;
+    const audiences = new Set<string>();
+    if (route && routeActive && routeId !== null) for (const ar of this.#audienceRoutes.get(routeId) ?? []) audiences.add(ar.audienceId);
+    if (kind === 'live') for (const ta of this.#tripAudiences.get(instanceId) ?? []) audiences.add(ta.audienceId);
+    let members = 0;
+    if (audiences.size > 0) {
+      for (const set of this.#member.values()) {
+        for (const a of set) {
+          if (audiences.has(a)) { members++; break; }
+        }
+      }
+    }
+    let followers = 0;
+    for (const subs of this.#subs.values()) {
+      if (subs.some((s) => (patternId !== null && s.patternId === patternId) || s.tripInstanceId === instanceId)) followers++;
+    }
+    return {
+      routeActive,
+      public: routeActive && route?.visibility === 'public',
+      audiences: audiences.size,
+      members,
+      followers,
+      hidden: visibleUntil !== null && visibleUntil <= now,
+    };
   }
 
   /** A row in public.stop_location for this user. */

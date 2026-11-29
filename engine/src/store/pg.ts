@@ -21,11 +21,13 @@ import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleS
 import { offDutyState } from '../core/types.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
-import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from './store.ts';
+import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess, VehicleDeviceRow } from './store.ts';
 
 type Sql = postgres.Sql;
 
-export class PgStore implements Store, AlertStore, LiveStore {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class PgStore implements Store, AlertStore, LiveStore, StaffStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -36,6 +38,39 @@ export class PgStore implements Store, AlertStore, LiveStore {
       // current_date in UTC (private.stop_access), as the snapshot query does.
       connection: { application_name: 'buspilot-engine', TimeZone: 'UTC' },
     });
+  }
+
+  async vehicleAccess(userId: string, vehicleId: string): Promise<VehicleAccess | null> {
+    if (!UUID.test(vehicleId) || !UUID.test(userId)) return null;
+    const [row] = await this.sql<{ operator_id: string; shift_id: string | null; allowed: boolean }[]>`
+      select v.operator_id, s.id as shift_id,
+             exists (
+               select 1 from public.staff_role sr
+                where sr.operator_id = v.operator_id and sr.user_id = ${userId}::uuid and sr.role in ('owner', 'editor')
+             )
+             or exists (
+               select 1 from public.shift_crew c
+                 join public.staff_role sr on sr.operator_id = c.operator_id and sr.user_id = c.user_id
+                where c.shift_id = s.id and c.user_id = ${userId}::uuid and c.left_at is null
+             )
+             or exists (
+               select 1 from public.driver_vehicle dv
+                where dv.operator_id = v.operator_id and dv.vehicle_id = v.id and dv.user_id = ${userId}::uuid
+             ) as allowed
+        from public.vehicle v
+        left join public.shift s on s.vehicle_id = v.id and s.ended_at is null
+       where v.id = ${vehicleId}::uuid`;
+    return row ? { operatorId: row.operator_id, openShiftId: row.shift_id, allowed: row.allowed } : null;
+  }
+
+  async canEditOperator(userId: string, operatorId: string): Promise<boolean> {
+    if (!UUID.test(operatorId) || !UUID.test(userId)) return false;
+    const [row] = await this.sql<{ ok: boolean }[]>`
+      select exists (
+        select 1 from public.staff_role
+         where operator_id = ${operatorId}::uuid and user_id = ${userId}::uuid and role in ('owner', 'editor')
+      ) as ok`;
+    return row?.ok ?? false;
   }
 
   async ping(): Promise<void> {

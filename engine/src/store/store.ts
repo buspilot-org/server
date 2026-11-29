@@ -185,3 +185,19 @@ export interface Store {
   ping(): Promise<void>;
   close(): Promise<void>;
 }
+
+/** Who may ask for a vehicle's system check (server#31, src/http/staff.ts). */
+export interface VehicleAccess {
+  operatorId: string;
+  /** The vehicle's open shift, if any. */
+  openShiftId: string | null;
+  /** Owners and editors of the operator, the crew of the open shift, and drivers set for the vehicle. */
+  allowed: boolean;
+}
+
+export interface StaffStore {
+  /** Null: no such vehicle. */
+  vehicleAccess(userId: string, vehicleId: string): Promise<VehicleAccess | null>;
+  /** The user is an owner or editor of the operator. */
+  canEditOperator(userId: string, operatorId: string): Promise<boolean>;
+}
