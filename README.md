@@ -6,6 +6,7 @@ Server side of [Buspilot](https://buspilot.org), a bus tracking service for priv
 |---|---|
 | `supabase/` | Supabase project: `config.toml`, SQL migrations (schema, PostGIS, row-level security), seed data for a demo operator |
 | `engine/` | Service next to Traccar: assigns positions to trips, tracks progress along the route, stop events, ETAs, arrival alerts by push, and the live API for the rider app and public pages (see [engine/README.md](engine/README.md)) |
+| `deploy/` | Docker Compose deployment of the engine with a Cloudflare tunnel (see [deploy/README.md](deploy/README.md)) |
 
 Positions come from a [Traccar](https://www.traccar.org) server. The engine turns them into trip state; Supabase stores schedules, trip state, access and content.
 
@@ -114,7 +115,7 @@ npm run test:db        # integration test against the local database (after npx 
 node --env-file=.env src/main.ts
 ```
 
-Details, configuration and the Traccar setup: [engine/README.md](engine/README.md).
+Details, configuration and the Traccar setup: [engine/README.md](engine/README.md). Deployment on a server (Docker Compose, Cloudflare tunnel): [deploy/README.md](deploy/README.md).
 
 ## Contributing
 
