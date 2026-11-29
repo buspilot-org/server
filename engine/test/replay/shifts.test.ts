@@ -187,6 +187,54 @@ describe('shifts: a bus phone connected or replaced in Office (server#50)', () =
     assert.equal(s.engine.vehicleForDevice(NEW)?.id, VEHICLE_2);
   });
 
+  it('switching sign-in off lets the vehicle\'s own phone track at the next shift reload', async () => {
+    const s = await fixedPhone();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, signInRequired: true } : v));
+    await s.engine.reloadShifts();
+    assert.equal(s.engine.vehicleForDevice(OLD), undefined, 'sign-in required: the own phone is ignored');
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, signInRequired: false } : v));
+    await s.engine.reloadShifts();
+    assert.equal(s.engine.vehicleForDevice(OLD)?.id, VEHICLE);
+  });
+
+  it('a vehicle deactivated elsewhere stops tracking at the next shift reload', async () => {
+    const s = await fixedPhone();
+    s.store.rows.vehicles = s.store.rows.vehicles.filter((v) => v.id !== VEHICLE);
+    await s.engine.reloadShifts();
+    assert.equal(s.engine.vehicleForDevice(OLD), undefined);
+  });
+
+  it('a reload asked for while an older one runs runs again, so the older snapshot does not win', async () => {
+    const s = await fixedPhone();
+    const stale = await s.store.loadSnapshot();
+    const real = s.store.loadSnapshot.bind(s.store);
+    let release!: () => void;
+    let first = true;
+    s.store.loadSnapshot = (...args) => {
+      if (!first) return real(...args);
+      first = false;
+      return new Promise((resolve) => { release = () => { resolve(stale); }; });
+    };
+    const timer = s.engine.reload(); // read before the phone was replaced
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: NEW } : v));
+    const notified = s.engine.reloadShifts();
+    release();
+    await Promise.all([timer, notified]);
+    assert.equal(s.engine.vehicleForDevice(NEW)?.id, VEHICLE);
+    assert.equal(s.engine.vehicleForDevice(OLD), undefined);
+  });
+
+  it('when the snapshot fails, the shifts of the same reload still take effect', async () => {
+    const s = await fixedPhone();
+    s.store.rows.vehicles.push({ id: 'veh-new', operatorId: OPERATOR, deviceId: null, signInRequired: true, lastFixAt: null, phase: null });
+    s.store.rows.shifts.push({
+      id: 'shift-x', operatorId: OPERATOR, vehicleId: VEHICLE_2, deviceId: 'PHONE-SATO-0000000001', startedAt: new Date(0), plannedEndAt: null, vehicleActive: true,
+    });
+    s.store.loadSnapshot = () => Promise.reject(new Error('timeout'));
+    await assert.rejects(s.engine.reloadShifts(), /timeout/);
+    assert.equal(s.engine.vehicleForDevice('PHONE-SATO-0000000001')?.id, VEHICLE_2);
+  });
+
   it('without a device change, a shift reload does not reload the snapshot', async () => {
     const s = await fixedPhone();
     let snapshots = 0;

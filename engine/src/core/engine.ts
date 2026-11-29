@@ -171,6 +171,8 @@ export class Engine {
   /** Device → vehicle routing from the cached vehicles and #shifts. */
   #routing: DeviceRouting = buildRouting([], []);
   /** Shift loads started / the newest applied: an older load never replaces a newer one. */
+  #reloading: Promise<void> | null = null;
+  #reloadRequests = 0;
   #shiftLoads = 0;
   #shiftLoadApplied = 0;
   readonly metrics: EngineMetrics = {
@@ -216,6 +218,23 @@ export class Engine {
    * After a restart every trip starts from its database row.
    */
   async reload(): Promise<void> {
+    // One reload at a time; a call while one runs gets one more run after it
+    // (the running one may have read the database before the change that
+    // asked for it, e.g. a bus phone replaced in Office), so an older
+    // snapshot never overwrites a newer one.
+    this.#reloadRequests++;
+    if (this.#reloading) return this.#reloading;
+    this.#reloading = (async () => {
+      for (;;) {
+        const seen = this.#reloadRequests;
+        await this.#reloadOnce();
+        if (this.#reloadRequests === seen) break;
+      }
+    })().finally(() => { this.#reloading = null; });
+    return this.#reloading;
+  }
+
+  async #reloadOnce(): Promise<void> {
     const load = ++this.#shiftLoads;
     const rows = await this.#store.loadSnapshot(this.#clock.now());
     const cache = buildCache(rows);
@@ -376,8 +395,15 @@ export class Engine {
     // phone connected or replaced in Office, server#50): reload everything,
     // so the new phone tracks now and a replaced one stops.
     if (this.#cache && (rows.some((r) => r.vehicleActive && !this.#cache?.vehicles.has(r.vehicleId)) || this.#devicesChanged(devices))) {
-      await this.reload();
-      return;
+      try {
+        await this.reload();
+        return;
+      } catch (err) {
+        // The snapshot failed (it is retried at the next shift reload): the
+        // shifts loaded here still take effect.
+        this.#applyShifts(load, rows.map(openShift));
+        throw err;
+      }
     }
     this.#applyShifts(load, rows.map(openShift));
     this.metrics.lastShiftReloadAt = this.#clock.now().toISOString();

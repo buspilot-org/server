@@ -5,7 +5,7 @@
 -- operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(24);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e1800000-0000-4000-8000-000000000001', 'owner-phoneid@example.test', false),
@@ -26,7 +26,12 @@ insert into public.staff_role (operator_id, user_id, role) values
 -- A vehicle without ID, one with an installed tracker's short ID.
 insert into public.vehicle (id, operator_id, name, traccar_device_id, sign_in_required) values
   ('c1800000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', '2号車', null, false),
-  ('c1800000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', '3号車', '358240051111110', false);
+  ('c1800000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', '3号車', '358240051111110', false),
+  ('c1800000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000001', '4号車', null, true);
+
+-- The driver drives 4号車 (sign-in required).
+insert into public.driver_vehicle (operator_id, user_id, vehicle_id) values
+  ('d0000000-0000-4000-8000-000000000001', 'e1800000-0000-4000-8000-000000000003', 'c1800000-0000-4000-8000-000000000003');
 
 -- Refused callers ----------------------------------------------------------------
 select ok(
@@ -150,6 +155,15 @@ select set_config('request.jwt.claims', '{"sub": "e1800000-0000-4000-8000-000000
 select matches(
   public.issue_vehicle_phone_id('c1800000-0000-4000-8000-000000000002', true),
   '^bpv-[0-9a-f]{32}$', 'with replace, the tracker''s ID gives way to a phone ID'
+);
+reset role;
+
+-- A bus phone's ID can't be used as a shift phone (start_shift) -------------------
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1800000-0000-4000-8000-000000000003", "role": "authenticated"}', true);
+select throws_ok(
+  format('select public.start_shift(%L, %L)', 'c1800000-0000-4000-8000-000000000003', (select id from second_id)),
+  'P0001', 'this device ID cannot be used for tracking', 'a driver cannot start a shift with a bus phone''s ID'
 );
 reset role;
 
