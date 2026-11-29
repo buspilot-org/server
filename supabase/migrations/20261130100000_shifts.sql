@@ -253,6 +253,14 @@ security definer
 set search_path = ''
 as $$
 begin
+  -- The whole operator is being deleted: its shifts go with it.
+  if not exists (select 1 from public.operator o where o.id = old.operator_id) then
+    return old;
+  end if;
+  update public.shift_crew c
+     set left_at = greatest(now(), c.joined_at)
+    from public.shift s
+   where s.id = c.shift_id and s.vehicle_id = old.id and s.ended_at is null and c.left_at is null;
   update public.shift
      set ended_at = greatest(now(), started_at), ended_how = 'by_hand', ended_by = (select auth.uid())
    where vehicle_id = old.id and ended_at is null;
@@ -657,6 +665,15 @@ immutable
 set search_path = ''
 as $$ select interval '1 hour' $$;
 
+-- A failed blocking shift-start check holds this long (on every vehicle of
+-- the operator) unless an owner or editor confirms it first.
+create function private.shift_start_block_max_age()
+returns interval
+language sql
+immutable
+set search_path = ''
+as $$ select interval '24 hours' $$;
+
 -- Starts a shift of the caller on a vehicle (vehicle app, morning check-in).
 --
 -- p_vehicle_id        the vehicle
@@ -694,12 +711,13 @@ as $$ select interval '1 hour' $$;
 --                      active shift-start checklists of this vehicle the
 --                      caller has not run on it in the last hour
 --   blocked            nothing changed: {"status", "records": [ids]}: a
---                      shift-start check of the caller on this vehicle in the
---                      last hour failed an item that blocks the start (e.g.
---                      alcohol detected), and no owner or editor has
---                      confirmed that record yet (confirm_checklist_record:
---                      the manager has seen it and clears it). Until then a
---                      new passing run does not unblock.
+--                      shift-start check of the caller (on any vehicle of the
+--                      operator) in the last 24 hours failed an item that
+--                      blocks the start (e.g. alcohol detected), and no other
+--                      owner or editor has confirmed that record yet
+--                      (confirm_checklist_record: the manager has seen it and
+--                      clears it). Until then a new passing run does not
+--                      unblock, on this vehicle or another.
 -- Shift-start records the caller made on this vehicle in the last hour are
 -- linked to the new shift.
 -- Errors: 42501 not allowed (also for an unknown vehicle, or a takeover of
@@ -770,15 +788,24 @@ begin
     end if;
   end if;
 
-  select * into v_open from public.shift s
-   where s.vehicle_id = p_vehicle_id and s.ended_at is null
+  -- The vehicle's and the phone's open shifts, locked in ID order (two
+  -- crossed takeovers must not deadlock), then read again.
+  perform 1 from public.shift s
+   where s.ended_at is null
+     and (s.vehicle_id = p_vehicle_id or (v_device is not null and s.tracking_device_id = v_device))
+   order by s.id
      for update;
+  select * into v_open from public.shift s
+   where s.vehicle_id = p_vehicle_id and s.ended_at is null;
   if v_device is not null then
     select * into v_dev_open from public.shift s
      where s.tracking_device_id = v_device and s.ended_at is null
-       and s.id is distinct from v_open.id
-       for update;
-    -- (A phone is bound to one operator, so this shift is of the same one.)
+       and s.id is distinct from v_open.id;
+    -- A phone released by an editor may still be in another operator's
+    -- open shift: the same generic error.
+    if v_dev_open.id is not null and v_dev_open.operator_id <> v_vehicle.operator_id then
+      raise exception 'this device ID cannot be used for tracking';
+    end if;
     if v_dev_open.id is not null and not private.can_drive(v_dev_open.operator_id, v_dev_open.vehicle_id) then
       raise exception 'not allowed to take over the shift this phone tracks in' using errcode = 'insufficient_privilege';
     end if;
@@ -811,19 +838,6 @@ begin
        )
      order by c.sort_order, c.id
   loop
-    -- A blocking failure holds until an owner or editor confirms it.
-    v_blocked := v_blocked || array(
-      select r.id
-        from public.checklist_record r
-       where r.checklist_id = v_check.id
-         and r.user_id = v_uid
-         and r.vehicle_id = p_vehicle_id
-         and r.shift_id is null
-         and r.checked_at > now() - private.shift_start_check_max_age()
-         and r.blocking_failed
-         and r.confirmed_at is null
-       order by r.checked_at
-    );
     select r.id into v_last
       from public.checklist_record r
      where r.checklist_id = v_check.id
@@ -841,6 +855,19 @@ begin
     end if;
     v_last := null;
   end loop;
+  -- A blocking failure holds until an owner or editor confirms it, on every
+  -- vehicle of the operator.
+  v_blocked := array(
+    select r.id
+      from public.checklist_record r
+     where r.operator_id = v_vehicle.operator_id
+       and r.user_id = v_uid
+       and r.moment = 'shift_start'
+       and r.blocking_failed
+       and r.confirmed_at is null
+       and r.checked_at > now() - private.shift_start_block_max_age()
+     order by r.checked_at
+  );
   if cardinality(v_blocked) > 0 then
     return jsonb_build_object('status', 'blocked', 'records', to_jsonb(v_blocked));
   end if;
@@ -862,7 +889,12 @@ begin
       insert into public.tracking_device (device_id, operator_id)
       values (v_device, v_vehicle.operator_id)
       on conflict (device_id) do update set last_used_at = now()
-        where public.tracking_device.operator_id = excluded.operator_id;
+        where public.tracking_device.operator_id = excluded.operator_id
+      returning operator_id into v_device_operator;
+      if v_device_operator is distinct from v_vehicle.operator_id then
+        -- Another operator bound it a moment ago.
+        raise exception 'this device ID cannot be used for tracking';
+      end if;
     end if;
 
     insert into public.shift (operator_id, vehicle_id, vehicle_name, planned_shift_id, tracking_device_id, started_by, takeover_of)
@@ -985,7 +1017,8 @@ comment on function public.join_shift(uuid) is
 -- Who: staff of the operator.
 -- Returns {"id", "passed", "blocking_failed", "failed_items": [item ids]}.
 -- A failed blocking item on a shift-start check makes start_shift answer
--- `blocked` until a new run passes.
+-- `blocked` (on every vehicle, for 24 hours) until another owner or editor
+-- confirms the record.
 -- Errors: 42501 not allowed, 22023 invalid answers or arguments.
 create function public.submit_checklist(
   p_checklist_id uuid,
@@ -1139,7 +1172,10 @@ comment on function public.submit_checklist(uuid, uuid, jsonb, uuid, uuid, text)
   'Records one run of a checklist by the caller (answers keyed by item ID). Returns id, passed, blocking_failed, failed_items.';
 
 -- An owner or editor (the safe driving manager) confirms a record. Confirming
--- again keeps the first confirmation. Returns {"id", "confirmed_by",
+-- again keeps the first confirmation. Confirming a failed blocking check
+-- clears it for start_shift; nobody confirms their own failed check. (Office
+-- should show failed checks apart, so a routine "confirm all" does not clear
+-- one unseen.) Returns {"id", "confirmed_by",
 -- "confirmed_at"}.
 create function public.confirm_checklist_record(p_record_id uuid)
 returns jsonb
@@ -1150,10 +1186,15 @@ as $$
 declare
   v_uid uuid := (select auth.uid());
   v_operator_id uuid;
+  v_user_id uuid;
+  v_blocking boolean;
   v_result jsonb;
 begin
-  select r.operator_id into v_operator_id from public.checklist_record r where r.id = p_record_id for update;
-  if v_uid is null or v_operator_id is null or not private.can_edit(v_operator_id) then
+  select r.operator_id, r.user_id, r.blocking_failed into v_operator_id, v_user_id, v_blocking
+    from public.checklist_record r where r.id = p_record_id for update;
+  if v_uid is null or v_operator_id is null or not private.can_edit(v_operator_id)
+     -- A failed blocking check is cleared by someone else.
+     or (v_blocking and v_user_id = v_uid) then
     raise exception 'not allowed to confirm this record' using errcode = 'insufficient_privilege';
   end if;
   update public.checklist_record
@@ -1313,6 +1354,13 @@ begin
    using public.operator o
    where o.id = ps.operator_id
      and ps.service_date < (now() at time zone o.timezone)::date - o.shift_log_retention_days;
+
+  -- Phone bindings not used for as long as the shift log is kept.
+  delete from public.tracking_device td
+   using public.operator o
+   where o.id = td.operator_id
+     and td.last_used_at < now() - make_interval(days => o.shift_log_retention_days)
+     and not exists (select 1 from public.shift s where s.tracking_device_id = td.device_id and s.ended_at is null);
 end;
 $$;
 

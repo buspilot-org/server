@@ -11,7 +11,7 @@
 --   vehicles of O: VO (tracker TRK-OTHER…), VO2 (sign-in); owner DO of O
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(89);
+select plan(93);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1400000-0000-4000-8000-0000000000a1', 'owner-s@example.test', false, '{}'),
@@ -407,11 +407,27 @@ select throws_ok(
   '42501', null, 'a driver cannot confirm a record'
 );
 
+-- A new failure blocks on every vehicle: a passing check on V2 does not help.
+insert into t select 'r3', public.submit_checklist(pg_temp.list('shift_start'), 'a1410000-0000-4000-8000-000000000001', pg_temp.answers('shift_start', true));
+select lives_ok(
+  $$select public.submit_checklist(pg_temp.list('shift_start'), 'a1410000-0000-4000-8000-000000000002', pg_temp.answers('shift_start', false))$$,
+  'D1 passes the check on V2'
+);
+select is(
+  (public.start_shift('a1410000-0000-4000-8000-000000000002', null, null, true) ->> 'status'),
+  'blocked', 'the failure on V1 still blocks a start on V2'
+);
+
 select set_config('request.jwt.claims', '{"sub": "b1400000-0000-4000-8000-0000000000d2", "role": "authenticated"}', true);
 select is((select count(*)::int from public.checklist_record), 0, 'D2 sees no records of others');
 
 select set_config('request.jwt.claims', '{"sub": "b1400000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
-select is((select count(*)::int from public.checklist_record), 2, 'the editor sees all records');
+select is((select count(*)::int from public.checklist_record), 4, 'the editor sees all records');
+select throws_ok(
+  format('select public.confirm_checklist_record(%L)',
+    public.submit_checklist(pg_temp.list('shift_start'), 'a1410000-0000-4000-8000-000000000004', pg_temp.answers('shift_start', true)) ->> 'id'),
+  '42501', null, 'nobody confirms their own failed check'
+);
 select is(
   (public.confirm_checklist_record((select (val ->> 'id')::uuid from t where key = 'r2')) ->> 'confirmed_by'),
   'b1400000-0000-4000-8000-0000000000e1', 'the editor confirms a record'
@@ -475,6 +491,14 @@ select is(
 select is(
   (select count(*)::int from public.shift where operator_id = 'a1400000-0000-4000-8000-000000000001'),
   4, 'recent shifts stay'
+);
+
+-- Deleting an operator with an open shift (made in this transaction).
+insert into public.shift (operator_id, vehicle_id, vehicle_name) values
+  ('a1400000-0000-4000-8000-000000000002', 'a1410000-0000-4000-8000-000000000005', 'VO2');
+select lives_ok(
+  $$delete from public.operator where id = 'a1400000-0000-4000-8000-000000000002'$$,
+  'an operator with an open shift can be deleted'
 );
 
 select * from finish();
