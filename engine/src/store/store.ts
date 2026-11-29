@@ -24,6 +24,12 @@ export interface VehicleRow {
   lastFixAt: Date | null;
   /** `vehicle_state.phase`, or null without a row. */
   phase: VehiclePhase | null;
+  /**
+   * The newest position in `recent_position` (kept 48 hours), for restarts:
+   * deduplication (vehicle_state is throttled) and the route matcher's
+   * previous fix of an active trip.
+   */
+  lastPosition?: { at: Date; lon: number; lat: number } | null;
 }
 
 export interface ShapeRow {

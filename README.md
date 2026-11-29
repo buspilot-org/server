@@ -5,10 +5,10 @@ Server side of [Buspilot](https://buspilot.org), a bus tracking service for priv
 | Folder | Content |
 |---|---|
 | `supabase/` | Supabase project: `config.toml`, SQL migrations (schema, PostGIS, row-level security), seed data for a demo operator |
-| `engine/` | Service next to Traccar: assigns positions to trips, tracks progress along the route, stop events, ETAs, arrival alerts by push, and the live API for the rider app and public pages (see [engine/README.md](engine/README.md)) |
+| `engine/` | Service that receives vehicle positions (OsmAnd protocol from the crew app), assigns positions to trips, tracks progress along the route, stop events, ETAs, arrival alerts by push, and the live API for the rider app and public pages (see [engine/README.md](engine/README.md)) |
 | `deploy/` | Docker Compose deployment of the engine with a Cloudflare tunnel (see [deploy/README.md](deploy/README.md)) |
 
-Positions come from a [Traccar](https://www.traccar.org) server. The engine turns them into trip state; Supabase stores schedules, trip state, access and content.
+Positions come straight from the crew app (the [Traccar Client SDK](https://github.com/traccar/traccar-client-sdk), OsmAnd protocol) to the engine; the Traccar server is no longer in the path (its JSON forwarding is still accepted, deprecated, for the demo). The engine turns them into trip state; Supabase stores schedules, trip state, access and content, 48 hours of raw positions and one simplified track per trip that ran.
 
 ## Local development
 
@@ -109,18 +109,18 @@ Anonymous sign-ins on, email confirmation off, sign-ups allowed and the 6-digit 
 
 ## Engine
 
-The engine (`engine/`, TypeScript on Node.js 26 LTS) receives positions from Traccar's JSON forwarding, matches them to the running trip and writes trip progress, stop events, ETAs and the vehicle state to Postgres. It also creates each day's trip instances from the calendars, sends arrival alerts through Firebase Cloud Messaging (set `FCM_SERVICE_ACCOUNT_FILE` to the Firebase service account key; without it, alerts are off), and serves live positions and ETAs to the rider app and the public pages (`/v1/live/…` with the Supabase access token, `/v1/public/…` for public routes; set `SUPABASE_URL`). Riders never get positions from Supabase or Traccar.
+The engine (`engine/`, TypeScript on Node.js 26 LTS) receives positions from the crew app (`/v1/positions`, OsmAnd protocol; Traccar's JSON forwarding is deprecated), matches them to the running trip and writes trip progress, stop events, ETAs and the vehicle state to Postgres. It also creates each day's trip instances from the calendars, sends arrival alerts through Firebase Cloud Messaging (set `FCM_SERVICE_ACCOUNT_FILE` to the Firebase service account key; without it, alerts are off), and serves live positions and ETAs to the rider app and the public pages (`/v1/live/…` with the Supabase access token, `/v1/public/…` for public routes; set `SUPABASE_URL`). Riders never get positions from Supabase or Traccar.
 
 ```bash
 cd engine
 npm install
-cp .env.example .env   # set TRACCAR_FORWARD_SECRET
+cp .env.example .env   # set DATABASE_URL
 npm run check          # lint, typecheck, unit and replay tests
 npm run test:db        # integration test against the local database (after npx supabase db reset)
 node --env-file=.env src/main.ts
 ```
 
-Details, configuration and the Traccar setup: [engine/README.md](engine/README.md). Deployment on a server (Docker Compose, Cloudflare tunnel): [deploy/README.md](deploy/README.md).
+Details, configuration and the position endpoint: [engine/README.md](engine/README.md). Deployment on a server (Docker Compose, Cloudflare tunnel): [deploy/README.md](deploy/README.md).
 
 ## Contributing
 

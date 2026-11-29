@@ -41,6 +41,9 @@ const sql = store.sql;
 let savedVehicleState: Record<string, unknown>[] = [];
 
 async function cleanup(): Promise<void> {
+  // Kept positions and archived tracks of the test dates (2027), from any DB test.
+  await sql`delete from public.recent_position where fix_time >= '2027-01-01'`;
+  await sql`delete from public.trip_track where service_date >= '2027-01-01'`;
   await sql`delete from public.trip_instance where id = any(${[L_PATTERN, L_TOUR, L_EARLY, L_REACHED]}::uuid[])`;
   await sql`delete from auth.users where id = any(${Object.values(DEV)}::uuid[])`;
 }

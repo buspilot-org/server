@@ -3,9 +3,12 @@
 The engine runs on a single host with Docker Compose, next to Traccar, and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The pattern is the same as `karida-org/meshtastic-hub` and `/srv/traccar` on srv01: the repository is cloned on the server and Compose builds the image from source.
 
 ```text
-Traccar ──forward.url──▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 ──▶ Supabase (session pooler)
-Rider app, public pages ─▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080
+Crew app (OsmAnd) ───────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/positions ──▶ Supabase (session pooler)
+Rider app, public pages ─▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/live, /v1/public
+Traccar (deprecated) ────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/traccar/positions/<secret>
 ```
+
+Phones send their positions straight to the engine (server#41, internal concept `positions.md`); the Traccar server is no longer in the path. The Traccar route stays only while the demo vehicle still goes through Traccar, and only with `TRACCAR_FORWARD_SECRET` set.
 
 | File | |
 |---|---|
@@ -68,7 +71,9 @@ nano data/cloudflared/config.yml     # tunnel: "<tunnel-id>"
 
 `~/.cloudflared-buspilot/cert.pem` can manage every tunnel and DNS record of the zone. Delete it once the tunnel works (`cfd tunnel login` creates a new one when needed).
 
-**Secret in logs.** The Traccar secret is part of the request path. cloudflared at `--loglevel info` (as in `compose.yaml`) logs no paths of successful requests, but it logs a failed request (`Request failed … dest=https://engine.buspilot.org/v1/traccar/positions/<secret>`) when the engine cannot be reached, for example for a few seconds during every update. The secret then sits in the cloudflared container log (`docker compose logs cloudflared`, readable by everyone in the `docker` group, kept until rotated out or `docker compose down`). Treat access to Docker on the host as access to the secret, or use the [shared network](#option-forward-from-traccar-without-leaving-the-host) for Traccar, which keeps Traccar's requests out of Cloudflare and cloudflared altogether. Don't turn on Cloudflare features that store full request URLs (Logpush with the URL field, for example) without masking the path.
+**What reaches the logs.** The crew app puts its device ID and position in the form body of `POST /v1/positions`, not in the URL, so neither appears in cloudflared's or Cloudflare's request logs. Other OsmAnd senders that use `GET` or the query string do put them in the URL (and cloudflared logs the URL of a request that fails, e.g. while the engine restarts); the crew app never does. The rest of this paragraph is about the deprecated Traccar route only.
+
+**Secret in logs (deprecated Traccar route).** The Traccar secret is part of the request path. cloudflared at `--loglevel info` (as in `compose.yaml`) logs no paths of successful requests, but it logs a failed request (`Request failed … dest=https://engine.buspilot.org/v1/traccar/positions/<secret>`) when the engine cannot be reached, for example for a few seconds during every update. The secret then sits in the cloudflared container log (`docker compose logs cloudflared`, readable by everyone in the `docker` group, kept until rotated out or `docker compose down`). Treat access to Docker on the host as access to the secret, or use the [shared network](#option-forward-from-traccar-without-leaving-the-host) for Traccar, which keeps Traccar's requests out of Cloudflare and cloudflared altogether. Don't turn on Cloudflare features that store full request URLs (Logpush with the URL field, for example) without masking the path.
 
 ### 3. Settings
 
@@ -79,9 +84,9 @@ nano .env
 ```
 
 - `DATABASE_URL`: the hosted project's **session pooler** (Supabase dashboard → Connect → Session pooler, port 5432), user `postgres.<project-ref>`. Not the transaction pooler on port 6543: `LISTEN` receives nothing there.
-- `TRACCAR_FORWARD_SECRET`: a new one from `openssl rand -hex 32`, not the one used for tests.
+- `TRACCAR_FORWARD_SECRET` (deprecated): only while a vehicle still sends through the Traccar server; a new one from `openssl rand -hex 32`, not the one used for tests. Leave it out once every phone sends to `/v1/positions`: the route then answers `404`.
 - `SUPABASE_URL`: `https://<project-ref>.supabase.co`.
-- `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP` stays as it is: every public request comes through the tunnel.
+- `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP` stays as it is: every public request comes through the tunnel. It also enables the per-IP rate limit on positions.
 
 **Push (arrival alerts), later.** Put the Firebase service account key on the host, readable only by the container user (see [engine/README.md](../engine/README.md#firebase-service-account) for how to create the key):
 
@@ -111,9 +116,21 @@ curl -sS https://engine.buspilot.org/healthz | jq '{status, database, cacheLoade
 
 (`sudo apt install jq` if it is missing, or drop the `| jq …` part.) `status` must be `ok`; a `503` with `"status": "degraded"` shows what is missing (`database`, `cacheLoaded`). `alerts` is `null` until the FCM key is set.
 
-### 6. Traccar
+### 6. Phones
 
-In Traccar, set the attribute of the group "Buspilot" (details in [engine/README.md, Traccar setup](../engine/README.md#traccar-setup)):
+Point the crew app (and any other OsmAnd sender) to the engine:
+
+```text
+https://engine.buspilot.org/v1/positions
+```
+
+In the crew app this is the tracking server URL (`traccarUrl` in its setup QR code). The engine takes the device's positions only while it tracks an open shift, or when it is a vehicle's fixed device (`vehicle.traccar_device_id` with `sign_in_required = false`, at least 16 characters: give dedicated phones a `bpv-` + 32 hex ID); everything else is answered `200` and dropped. Details: [engine/README.md, Positions](../engine/README.md#positions-osmand).
+
+Watch the first positions arrive: `metrics.positionsProcessed` in `/healthz` (and `docker compose logs -f engine` with `LOG_LEVEL=debug`, which logs each known device's ID and result, never coordinates).
+
+### 7. Traccar (deprecated)
+
+Only while a vehicle (the demo) still sends through the Traccar server. In Traccar, set the attribute of the group "Buspilot" (details in [engine/README.md, Traccar forwarding](../engine/README.md#traccar-forwarding-deprecated)):
 
 ```text
 forward.url = https://engine.buspilot.org/v1/traccar/positions/<TRACCAR_FORWARD_SECRET>
@@ -121,7 +138,7 @@ forward.url = https://engine.buspilot.org/v1/traccar/positions/<TRACCAR_FORWARD_
 
 Then watch the first positions arrive: `docker compose logs -f engine`, and `metrics.positionsProcessed` in `/healthz`.
 
-### Option: forward from Traccar without leaving the host
+### Option: forward from Traccar without leaving the host (deprecated)
 
 By default Traccar sends positions to the public hostname, so they go out to Cloudflare and back. The engine can also join the Docker network of the Traccar stack, so Traccar reaches it directly; positions then never leave the host, and the secret no longer passes through Cloudflare or the cloudflared log. Recommended once the public path works.
 
@@ -167,6 +184,10 @@ docker compose ps
 docker stats --no-stream buspilot-engine-engine-1 buspilot-engine-cloudflared-1
 ```
 
-Docker keeps at most 50 MB of logs per container and deletes them with the container (`docker compose down`). The engine never logs positions of unknown devices or request paths.
+Docker keeps at most 50 MB of logs per container and deletes them with the container (`docker compose down`). The engine never logs coordinates or request paths, and nothing about unknown devices (not even their ID).
+
+## Positions in the database
+
+The engine keeps every position it may store (on a trip and after it, [privacy windows](../engine/README.md#privacy-windows)) in `public.recent_position` for 48 hours, and one simplified line per trip that ran in `public.trip_track` (as long as the operator's shift log). Both are cleaned up by the database itself (pg_cron job `buspilot-purge-positions`, hourly); nothing on the host stores positions.
 
 Restart: `docker compose restart engine`. Stop everything: `docker compose down`.

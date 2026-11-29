@@ -8,7 +8,7 @@ TypeScript on Node.js 26 (LTS), run directly with Node's type stripping (no buil
 
 ```bash
 npm install
-cp .env.example .env      # set DATABASE_URL and TRACCAR_FORWARD_SECRET
+cp .env.example .env      # set DATABASE_URL
 node --env-file=.env src/main.ts
 ```
 
@@ -24,7 +24,10 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | – | Direct Postgres connection, or Supavisor in session mode; **not** transaction mode (port 6543), where `LISTEN` silently receives nothing. A role that bypasses RLS (as the service role does). The engine sets its session time zone to UTC (like Supabase), which the live API's access rules rely on (`current_date`). Local: `postgres://postgres:postgres@127.0.0.1:55322/postgres` |
-| `TRACCAR_FORWARD_SECRET` | – | At least 32 URL-safe characters (`openssl rand -hex 32`) |
+| `POSITIONS_RATE_PER_DEVICE`, `POSITIONS_BURST_PER_DEVICE` | `5`, `300` | [Positions](#positions-osmand): requests per second per device ID, sustained and at once (a phone draining its offline queue); more answer `429` |
+| `POSITIONS_RATE_PER_IP`, `POSITIONS_BURST_PER_IP` | `50`, `1000` | The same per client IP, only with `LIVE_CLIENT_IP_HEADER` (several phones can share a carrier NAT or depot Wi-Fi) |
+| `POSITIONS_MAX_AGE_HOURS` | `48` | Older fixes are dropped (beyond `recent_position`'s 48 hours) |
+| `TRACCAR_FORWARD_SECRET` | – | **Deprecated.** Only while a vehicle still sends through the Traccar server: at least 32 URL-safe characters (`openssl rand -hex 32`). Without it, `/v1/traccar/positions/…` answers `404` |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | |
 | `CACHE_RELOAD_SECONDS` | `300` | Safety-net reload of vehicles, shapes, patterns and trip instances |
 | `SHIFT_RELOAD_SECONDS` | `30` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift changes also arrive by LISTEN |
@@ -42,7 +45,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `LIVE_RELOAD_SECONDS` | `60` | Full reload of the live API's names, trips and access (changes come in sooner through `LISTEN buspilot_live`, per table) |
 | `LIVE_MAX_AGE_SECONDS` | `300` | If access data could not be reloaded for this long, member endpoints answer `503` (fail closed: a revoked membership must not keep working); public endpoints stay up |
 | `LIVE_STREAMS_MAX`, `LIVE_STREAMS_PER_USER` | `2000`, `4` | Open Server-Sent Event streams in all and per user; more answer `429` |
-| `LIVE_CLIENT_IP_HEADER` | – | Header with the client IP set by the proxy in front of the engine, e.g. `CF-Connecting-IP` behind Cloudflare. Only set it if every request comes through that proxy (otherwise clients can forge it). Enables the per-IP stream limit |
+| `LIVE_CLIENT_IP_HEADER` | – | Header with the client IP set by the proxy in front of the engine, e.g. `CF-Connecting-IP` behind Cloudflare. Only set it if every request comes through that proxy (otherwise clients can forge it). Enables the per-IP stream limit and the per-IP position limit |
 | `LIVE_STREAMS_PER_IP` | `20` | Open streams per client IP (only with `LIVE_CLIENT_IP_HEADER`). Anonymous accounts cost nothing, so the per-user limit alone does not keep one client from taking every slot |
 | `LIVE_HEARTBEAT_SECONDS` | `20` | Comment line on open streams |
 | `VEHICLE_STATE_INTERVAL_SECONDS` | `30` | `vehicle_state` (admin console) is written at most this often per vehicle inside a trip window; off duty at most every 5 minutes (last seen only) |
@@ -61,26 +64,51 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 
 | | |
 |---|---|
-| `POST /v1/traccar/positions/:secret` | Traccar JSON position forwarding (`PositionData`: `{position, device}`). `200` processed / duplicate / invalid / outside_shift, `202` device is not a Buspilot vehicle (dropped), `400` malformed, `401` wrong secret, `503` not ready or the database write failed (Traccar retries) |
+| `POST /v1/positions` (also `GET`) | Positions from the crew app and other OsmAnd senders, see [Positions](#positions-osmand). `200 {"result":"ok"}` taken or dropped on purpose (the same answer for unknown devices), `400` no device ID, `429` rate limit (`Retry-After`), `503` not ready or the database write failed (the phone resends) |
+| `POST /v1/traccar/positions/:secret` | **Deprecated**, only with `TRACCAR_FORWARD_SECRET`. Traccar JSON position forwarding (`PositionData`: `{position, device}`). `200` processed / duplicate / invalid / outside_shift, `202` device is not a Buspilot vehicle (dropped), `400` malformed, `401` wrong secret, `503` not ready or the database write failed (Traccar retries) |
 | `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices on the Traccar server), alert counters (`alerts`: sent, failed, expired, push tokens cleared; `null` when push is off) and the live API (`live`: loaded, fresh, age of the access data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
 
-## Traccar setup
+## Positions (OsmAnd)
 
-The Traccar server is shared with other devices, so positions are forwarded per group, not globally:
+Phones send their positions straight to the engine (server#41, internal concept `positions.md`, decided 2026-11-30); the Traccar server is no longer in the path. Code: `src/osmand.ts`, `src/http/positions.ts`.
+
+**Address.** `https://<engine>/v1/positions` (production: `https://engine.buspilot.org/v1/positions`, through the Cloudflare tunnel, HTTPS only). In the crew app this is the tracking server URL (`traccarUrl` in the setup QR code).
+
+**Request.** What the Traccar Client SDK sends (checked against `traccar-client-sdk` v1.1.4, `HttpUploader.kt`): `POST`, `application/x-www-form-urlencoded`, fields `id` (device ID), `lat`, `lon` (left out without a fix), `timestamp` (fix time, Unix seconds), `speed` (knots), `bearing` (degrees), `accuracy` (m), `altitude`, `batt`, `charge`, `alarm`. The engine uses `id`, `lat`, `lon`, `timestamp`, `speed`, `bearing` and `accuracy`; the rest is ignored. Other OsmAnd senders work too: fields in the query string (`GET` or `POST`), `deviceid` for `id`, `heading` for `bearing`, millisecond or ISO 8601 timestamps, `valid=false`.
+
+**How the SDK sends** (crew app: `buffer: true`). Every position goes into a queue on the phone and is uploaded one at a time, oldest first, until the engine answers `2xx`; any other answer is retried with backoff, forever. Hence:
+
+- Positions buffered offline arrive late, **in order**, and are processed like live ones (stop events at their fix times). A fix older than `POSITIONS_MAX_AGE_HOURS` (48 h) is dropped.
+- A lost answer makes the phone resend the same position: **deduplicated by fix time** per vehicle (a fix not newer than the last one processed is a duplicate; also after a restart, from `recent_position`). The SDK's heartbeat repeats the last fix with its time, which is a duplicate too.
+- Everything the engine will never take is answered `200`, so a phone's queue never gets stuck: unknown devices, positions before the shift started, no usable fix, too old. Only a write that failed (database) answers `503`, so the phone keeps the position and resends it.
+- **No backfill from a server is needed** after an engine restart or outage: the positions wait on the phones.
+
+**Who may send** ([Shifts](#shifts)): the phone of an open shift that tracks (`shift.tracking_device_id`; crew-app IDs are `bpv-` + 32 hex characters, random per phone), or a vehicle's fixed device (`vehicle.traccar_device_id` with `sign_in_required = false`: a dedicated phone, or an installed tracker behind a Traccar adapter later). Any other ID gets the same `200 {"result":"ok"}` as an accepted position, so IDs cannot be probed, and nothing about it is stored or logged, not even the ID.
+
+**Security.**
+
+- HTTPS only: the engine is reached through the Cloudflare tunnel; no port is published.
+- The device ID travels in the form body, not the URL, so it is in no proxy or tunnel access log.
+- A shift phone's random ID (128 bits) is in effect its credential. **IDs shorter than 16 characters are treated as unknown on this route** (shift phone IDs are at least 16 anyway): a short fixed device ID (`vehicle.traccar_device_id`, e.g. `buspilot-emu-1` or an IMEI) can be guessed, so such a device only works through the deprecated Traccar route (the engine logs a warning with the number of such vehicles on every reload). Give dedicated phones the crew app's `bpv-` + 32 hex format. The SDK can send extra headers (`Authorization`), so a per-device token is possible later; not done yet.
+- Rate limits (token buckets in memory): per device ID (`POSITIONS_RATE_PER_DEVICE`, 5/s, burst 300) and per client IP (`POSITIONS_RATE_PER_IP`, 50/s, burst 1000; only with `LIVE_CLIENT_IP_HEADER`). Above the limit: `429` with `Retry-After`, and the phone resends later.
+
+**Logs:** never coordinates; device IDs and outcomes only at `LOG_LEVEL=debug` and only for known devices.
+
+## Traccar forwarding (deprecated)
+
+Kept only while the demo still sends through the Traccar server, and only with `TRACCAR_FORWARD_SECRET` set; to be removed once every phone sends to `/v1/positions` (server#41, server#42). Positions from it go through the same pipeline, including `recent_position` and the trip track archive.
 
 1. `traccar.xml` (needs a restart): `forward.type = json`, `forward.url` present but **empty**, `forward.retry.enable = true`. Devices without a URL are not forwarded.
 2. A Traccar group "Buspilot" with the attribute `forward.url = https://<engine>/v1/traccar/positions/<TRACCAR_FORWARD_SECRET>`. The secret is in the path because Traccar only sends `forward.header` with the global URL. Rotate it by changing the attribute and the environment variable.
-3. Every Buspilot device goes into that group: installed trackers and dedicated phones (their Traccar identifier, `uniqueId`, is `vehicle.traccar_device_id` of a vehicle with `sign_in_required = false`), and the phones drivers sign in on (their identifier is registered per shift, see "Shifts"). How phones get into the group is the vehicle app's onboarding (vehicle-app#15).
+3. Every Buspilot device in Traccar goes into that group.
 
-The engine still drops positions of devices it does not know, before reading anything else from them: nothing about them is stored or logged.
-
-The secret is part of the URL path: make sure a reverse proxy, tunnel or load balancer in front of the engine does not write request paths to its access logs (or masks them).
+The engine drops positions of devices it does not know, before reading anything else from them: nothing about them is stored or logged. The secret is part of the URL path: make sure a reverse proxy, tunnel or load balancer in front of the engine does not write request paths to its access logs (or masks them). Answers carry `Deprecation: true`.
 
 ## How a position is processed
 
-1. **Accept or drop**: the device's vehicle is the vehicle of its open shift, else a vehicle without sign-in whose own device it is ("Shifts"). Any other device → `202`, counted, nothing else; a shift phone's position fixed before the shift started → `200` with `{"result": "outside_shift"}`, counted, nothing else. Positions of one vehicle are processed one at a time, in order.
-2. **Deduplicate**: same Traccar position ID, or a fix time not newer than the last one (also after a restart: `vehicle_state.recorded_at` or the active trip's `progress_at`, whichever is newer). Invalid fixes and fixes far in the future are dropped.
+1. **Accept or drop**: the device's vehicle is the vehicle of its open shift, else a vehicle without sign-in whose own device it is ("Shifts"). Any other device is dropped and counted, nothing else (`/v1/positions`: `200`; Traccar: `202`); a shift phone's position fixed before the shift started is dropped and counted (`outside_shift`). Positions of one vehicle are processed one at a time, in order.
+2. **Deduplicate**: a fix time not newer than the last one (or, from Traccar, the same position ID); also after a restart: the newest of `recent_position`, `vehicle_state.recorded_at` and the active trip's `progress_at`. Invalid fixes and fixes far in the future are dropped.
 3. **Trip assigner**: the vehicle's active trip instance, or a planned one whose window is open (scheduled start − 15 min … scheduled end + 30 min) for this vehicle: `trip_instance.vehicle_id` if staff set one for the day, else the trip's default `trip.vehicle_id`, else any vehicle of the operator. A trip starts when the bus moves in route direction on the first kilometre of the route (two fixes, at least 30 m, currently moving). A bus parked at the first stop does not start a trip (holidays); once it pulls away, the first stop counts as arrived (at the time the bus was first seen standing there inside the trip window). If several trips could start, the one whose schedule fits the position best wins. **No trip → no stop events.** A cancellation, a driver start or a vehicle change made in the database is picked up at the next cache reload. Live trips go first and follow their own rules ([Live trips](#live-trips)).
 4. **Route matcher**: shapes are projected once to metres (a local plane per operator; distances scaled to the PostGIS geodesic length). Each fix is matched only inside a window from progress − 30 m to + 1.5 km (more after a gap); progress only increases. Where the route passes the same place twice:
    - passes are told apart geometrically: two points of the route belong to the same pass only if the route between them is no longer than the way through the fix (plus 10 m), so the two sides of a tight turn are two passes;
@@ -96,11 +124,11 @@ The secret is part of the URL path: make sure a reverse proxy, tunnel or load ba
 5. **Stop state machine**: `arrived` within 30 m of the stop along the route and below 5 km/h (the nearest stop only); `departed` when the bus is beyond the stop + 20 m; `passed` beyond the stop + 50 m without having arrived. Arriving at a stop closes all earlier stops. The final stop is departed when the bus is 50 m away from it for two fixes. States only move forward; when all stops are final, the trip is completed. `approaching` is per subscriber and left to the alert dispatcher.
 6. **ETA v1**: scheduled arrival + current delay (delay at the current progress, interpolated between stops), never earlier than the remaining distance at 60 km/h. While the bus stands at a stop, waiting until the scheduled departure is no delay, and an early bus does not make ETAs early. Written when an ETA moves by 30 s or more.
 7. **Privacy window**: the vehicle's phase for this position ([Privacy windows](#privacy-windows)): on a trip, after a trip until its window closes, before a due trip (at its first stop or not), or off duty. Only on and after a trip are coordinates kept; otherwise the position is dropped here, after it served deduplication and trip start detection, and only the phase, the first stop or the time the vehicle was last seen remain.
-8. **Persist** trip progress, stop events, ETAs and the vehicle state in one transaction. The vehicle state (for the admin console) only every 30 s per vehicle (off duty every 5 minutes), and at once when the phase or its trip changes, the bus goes off route or comes back, after more than 2 minutes without a position, and with every stop event; riders get positions from the live API, not from Supabase. A position that changes nothing else is not written at all. Writes are idempotent and forward-only, so a retried position or a replay changes nothing. The in-memory state is only updated after the write succeeded; a failed write answers `503` and Traccar retries.
+8. **Persist** the kept position (`recent_position`, on and after a trip only, every fix: [Recent positions and the trip track archive](#recent-positions-and-the-trip-track-archive)), trip progress, stop events, ETAs and the vehicle state in one transaction. The vehicle state (for the admin console) only every 30 s per vehicle (off duty every 5 minutes), and at once when the phase or its trip changes, the bus goes off route or comes back, after more than 2 minutes without a position, and with every stop event; riders get positions from the live API, not from Supabase. A position that changes nothing else is not written at all. Writes are idempotent and forward-only, so a retried position or a replay changes nothing. The in-memory state is only updated after the write succeeded; a failed write answers `503` and the phone (or Traccar) resends the position.
 9. **Alerts** (below) are evaluated on the written state, in the background: they never delay or fail a position.
 10. **Live API** (below): the state just written, the position (on a trip only) and "at the first stop" are published to open streams.
 
-On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A restarted engine continues active trips from the database.
+On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A restarted engine continues active trips from the database, with each vehicle's last fix (time and place) from `recent_position`; the positions it missed while down are still queued on the phones, which resend them in order.
 
 A periodic tick (every `TICK_SECONDS`) completes active trips whose window has closed, clears the stored coordinates of vehicles whose windows all closed without a new position, and ends "at the first stop" once its last fix is older than 2 minutes.
 
@@ -150,13 +178,26 @@ Per position, the engine works out the vehicle's phase. `vehicle_state.phase` st
 - Several trips due: the vehicle's own live trips first, then scheduled trips set for it, then trips any vehicle may run, earliest first. Several vehicles at the first stop of a trip any vehicle may run: the live API shows the latest.
 - A trip the database does not give this vehicle for the phase (another vehicle runs it, staff moved or cancelled it) is not linked, and the row is written `off_duty` instead.
 - When the trip's and after-trip windows close without a new position (the phone stopped sending, or the trip ended), the next tick clears the coordinates (`off_duty`, `recorded_at` unchanged), also while another trip of the vehicle (or one any vehicle may run) is due: a due trip gives no right to coordinates. Rows without coordinates (`before_start`, `at_start_stop`) are set to `off_duty` once no window is open at all. After a restart the engine reads the phase from `vehicle_state`, so this also happens for a window that closed while it was down. Rows of vehicles the engine does not load (inactive, no Traccar device) are not touched; the migration cleared every row not on an active trip.
-- Positions outside every window are still deduplicated and used to detect a trip start (in memory only); the engine does not store or log them, and the live API forgets a vehicle's last fix once it is off its trip. Traccar itself keeps the position history it receives (its own retention settings).
+- Positions outside every window are still deduplicated and used to detect a trip start (in memory only); the engine does not store or log them, and the live API forgets a vehicle's last fix once it is off its trip. Positions inside the windows are kept 48 hours in `recent_position` and as one line per trip in `trip_track` ([below](#recent-positions-and-the-trip-track-archive)). With the deprecated Traccar forwarding, Traccar itself also keeps the position history it receives (its own retention settings).
 
 **Deploying the migration.** `phase` is required and the database refuses coordinates outside `on_trip` and `after_trip`, so an engine without this change fails every `vehicle_state` write once the migration is applied (positions answer `503` and Traccar retries), and this engine needs the migration (its snapshot reads `phase`). Stop the engine, apply the migration (merging deploys it to the hosted project), then start this engine; Traccar forwards the positions it queued meanwhile.
 
 **Office** (admin console, buspilot-org/office#18): read `phase` instead of inferring from `trip_instance_id`. Outside `on_trip` and `after_trip`, `location` is `null`; show "off duty · last trip ended HH:MM" from `last_trip_ended_at` (operator time zone) and "last seen" from `recorded_at`, and "at <stop>" from `at_stop_id` (`at_start_stop`).
 
-## Live trips
+## Recent positions and the trip track archive
+
+Migration `20261203100000_positions.sql` (server#41). Without the Traccar server, the engine keeps its own, small and short position history:
+
+| What | Table | Written | Kept | Who reads it |
+|---|---|---|---|---|
+| Recent positions | `recent_position` (vehicle, fix time, shift, device ID, phase, trip, point, speed, heading, accuracy) | By the engine, every fix in `on_trip` or `after_trip`, in the position's transaction, only with the trip linked as for `vehicle_state` | **48 hours** (hourly pg_cron job `buspilot-purge-positions`, so at most 49 h) | The engine only (RLS on, no policies, no grants): restarts and the archive |
+| Trip track archive | `trip_track`, one row per trip that ran | By a trigger when a trip goes from `active` to `completed` (engine: last stop or window closed; staff) or `cancelled` | `operator.shift_log_retention_days` (default 365) after the trip's end, same job | Owners and editors: the operator's tracks; drivers: tracks of shifts they were on; riders: nothing |
+
+- A `trip_track` row: the trip (and copies of its kind, service date, route, pattern, title, so the row outlives the trip instance), status, the vehicle and its name, the shift open on the vehicle when the trip ran (the person is only on the shift log), start and end, the stop times (`stops`: sequence, stop ID, state, arrived / departed / passed at), and `track`: the vehicle's kept positions from the trip's start to its end as a PostGIS `LineStringM` (M = fix time in Unix seconds), simplified with Douglas-Peucker at 8 m (8 m along latitude, about 6.5 m along longitude in Japan). A bus standing still collapses to few points (a trip that only stood still keeps its first and last); the stop times are in `stops`. Fewer than two positions: `track` is null. The shift is the one whose phone sent most of the trip's positions (else the shift open on the vehicle then).
+- The trigger runs in the transaction that completes the trip; the engine writes the completing fix before the trip row, so it is part of the line. An error while archiving never blocks ending the trip (a warning, no track).
+- **Late positions**: when the window closes while a phone is offline, the tick completes the trip and its track is built from what is there. The phone's queue arrives later, in order, and is kept in `recent_position` (`after_trip`). The hourly job builds every track again whose trip ended in the last 49 hours and got positions after it was built (`built_at`), with the window and vehicle of the first build (staff changing the trip later does not move it); a track that fails is skipped with a warning, so the deletes still run. Known limit: a position whose transaction started before the job and committed after it is not added. `private.archive_trip_track(trip_instance_id)` can also be run by the service role (it replaces the row; only while the positions are still in `recent_position`).
+- Nothing about a person is in `recent_position` or `trip_track` beyond the shift reference.
+
 
 One-off trips that staff or a driver save with `save_live_trip()` (`trip_instance.kind = 'live'`): an away game, a tour. Code: `src/core/assigner.ts` (window, precedence), `src/core/itinerary.ts` (planned stops), `src/core/engine.ts`.
 
@@ -378,6 +419,9 @@ npm run test:db   # integration test against the local Supabase database
 ```
 
 - `test/unit/`: projection, matcher, stop state machine (with the examples from the design), ETA and service times, Traccar payload, HTTP API.
+- `test/unit/positions.test.ts`: the OsmAnd endpoint: the SDK's form, other senders, no usable fix; the rate limiter; accept, deduplicate, late positions, query string, unknown devices (same answer, nothing stored or logged), too old, 400, 429 per device and per IP, 503 and resend, the Traccar route off without its secret.
+- `test/replay/osmand.test.ts`: whole trips through `POST /v1/positions`: the same stop events as before, `recent_position` only on and after the trip and in order, a queue sent late after going offline, a resent position (also after a restart, from `recent_position`), a shift phone (positions before the shift dropped, kept ones carry the shift).
+- `test/db/pg.test.ts` also checks `recent_position` and the `trip_track` row the database archived when the seed's loop completed; pgTAP `17_positions_test.sql`: the tables, the archive trigger (line, M values, simplification, stop times, shift, cancelled trips, trips that never ran), RLS and retention.
 - `test/unit/`: also the alert due logic (every rule above), push texts, the FCM sender (OAuth JWT, error mapping) and dispatcher retries.
 - `test/replay/alerts.test.ts`: alerts on replayed trips: minutes and stops before, mute, passed without stopping, a GPS gap (stop passed meanwhile; three stops passed in one update), missed approaching → "at your stop", stale positions, off route held and released, the German School loop, a stop served twice, restart and retried positions, a failed claim, the next day, delayed, cancelled, send retries, invalid tokens.
 - `test/replay/` (scenarios): synthetic tracks with a fake clock and an in-memory store: the German School loop (passing near stop N+2 before N+1, also standing with GPS pulled onto the later pass), a stop served twice on a loop (with and without `dist_along_shape`), a skipped stop, excursions outside any trip, a bus parked at the first stop, GPS jumps, detours off the route, a tracker reporting every minute, two trips of the same pattern back to back, two vehicles on a trip any vehicle may run, cancellation and vehicle reassignment in the database, an engine restart mid-trip, a failed database write, and ETAs.

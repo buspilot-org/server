@@ -56,6 +56,9 @@ function write(vs: Partial<VehicleStateWrite>): Writes {
 const POSITION = { lon: 135.19, lat: 34.7, speedKmh: 25, heading: 90, accuracyM: 5 };
 
 async function cleanup(): Promise<void> {
+  // Kept positions and archived tracks of the test dates (2027), from any DB test.
+  await sql`delete from public.recent_position where fix_time >= '2027-01-01'`;
+  await sql`delete from public.trip_track where service_date >= '2027-01-01'`;
   await sql`delete from public.trip_instance where service_date in ('2027-03-03', '2027-03-04')`;
   await sql`delete from public.vehicle_state where vehicle_id = ${VEHICLE}`;
 }

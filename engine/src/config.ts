@@ -4,6 +4,8 @@ import type { ServiceAccount } from './alerts/fcm.ts';
 import { loadServiceAccount } from './alerts/fcm.ts';
 import type { StreamLimits } from './live/streams.ts';
 import { defaultStreamLimits } from './live/streams.ts';
+import type { PositionLimits } from './http/positions.ts';
+import { defaultPositionLimits } from './http/positions.ts';
 
 /**
  * Engine configuration. Thresholds come from internal/concept/engine.md and
@@ -169,7 +171,10 @@ export const defaultThresholds: Thresholds = {
 
 export interface AppConfig {
   databaseUrl: string;
-  traccarSecret: string;
+  /** Deprecated Traccar JSON forwarding; null: the route is off. */
+  traccarSecret: string | null;
+  /** The OsmAnd endpoint /v1/positions. */
+  positions: PositionLimits;
   port: number;
   host: string;
   cacheReloadS: number;
@@ -227,13 +232,26 @@ function clientIpHeader(env: NodeJS.ProcessEnv): string | null {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL ?? '';
   if (databaseUrl === '') throw new Error('DATABASE_URL is required');
-  const traccarSecret = env.TRACCAR_FORWARD_SECRET ?? '';
-  if (traccarSecret.length < MIN_SECRET_LENGTH) {
-    throw new Error(`TRACCAR_FORWARD_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
+  // Optional since the OsmAnd endpoint (server#41): without it the deprecated
+  // Traccar route is off.
+  const traccarSecret = (env.TRACCAR_FORWARD_SECRET ?? '') || null;
+  if (traccarSecret !== null && traccarSecret.length < MIN_SECRET_LENGTH) {
+    throw new Error(`TRACCAR_FORWARD_SECRET must be at least ${MIN_SECRET_LENGTH} characters (or unset)`);
   }
-  if (!/^[A-Za-z0-9_-]+$/.test(traccarSecret)) {
+  if (traccarSecret !== null && !/^[A-Za-z0-9_-]+$/.test(traccarSecret)) {
     throw new Error('TRACCAR_FORWARD_SECRET may only contain letters, digits, "-" and "_" (it is part of a URL path)');
   }
+  const positions: PositionLimits = {
+    perDevice: {
+      perSecond: int(env, 'POSITIONS_RATE_PER_DEVICE', defaultPositionLimits.perDevice.perSecond),
+      burst: int(env, 'POSITIONS_BURST_PER_DEVICE', defaultPositionLimits.perDevice.burst),
+    },
+    perIp: {
+      perSecond: int(env, 'POSITIONS_RATE_PER_IP', defaultPositionLimits.perIp.perSecond),
+      burst: int(env, 'POSITIONS_BURST_PER_IP', defaultPositionLimits.perIp.burst),
+    },
+    maxPastFixS: int(env, 'POSITIONS_MAX_AGE_HOURS', defaultPositionLimits.maxPastFixS / 3600) * 3600,
+  };
   const logLevel = env.LOG_LEVEL ?? 'info';
   if (logLevel !== 'debug' && logLevel !== 'info' && logLevel !== 'warn' && logLevel !== 'error') {
     throw new Error('LOG_LEVEL must be debug, info, warn or error');
@@ -257,6 +275,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     databaseUrl,
     traccarSecret,
+    positions,
     port: int(env, 'PORT', 8080),
     host: env.HOST ?? '0.0.0.0',
     cacheReloadS: int(env, 'CACHE_RELOAD_SECONDS', 300),

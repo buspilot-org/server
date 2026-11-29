@@ -11,7 +11,8 @@ services:
     volumes:
       - /etc/buspilot/fcm.json:/run/secrets/fcm.json:ro
 
-    # Optional: let Traccar forward positions over Docker's network instead of
+    # Deprecated (Traccar forwarding, until the demo sends to /v1/positions):
+    # let Traccar forward positions over Docker's network instead of
     # through Cloudflare (positions never leave the host). Joins the default
     # network of the Traccar stack in /srv/traccar; check its name with
     # `docker network ls`. Traccar's forward.url then becomes
