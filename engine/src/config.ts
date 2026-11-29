@@ -101,6 +101,18 @@ export interface Thresholds {
    * changes. Riders get positions from the live API, not from Supabase.
    */
   vehicleStateIntervalS: number;
+  /**
+   * Off duty (no trip window open), vehicle_state only records when the
+   * vehicle was last seen (no coordinates): at most this often (s).
+   */
+  offDutyStateIntervalS: number;
+  /**
+   * Before departure, inside the trip window: the bus counts as "at the
+   * first stop" within this straight-line distance of it (m). A bit more
+   * than autoStartFirstStopM, as buses wait in a bay or a lay-by near the
+   * pole; stated in the live API and vehicle_state without coordinates.
+   */
+  atStartStopM: number;
 
   /** ETA lower bound: the remaining distance at this speed (km/h). */
   etaMaxSpeedKmh: number;
@@ -148,6 +160,8 @@ export const defaultThresholds: Thresholds = {
   itinerarySpeedKmh: 30,
   staleAfterS: 120,
   vehicleStateIntervalS: 30,
+  offDutyStateIntervalS: 300,
+  atStartStopM: 75,
   etaMaxSpeedKmh: 60,
   etaWriteThresholdS: 30,
   maxFutureFixS: 300,
@@ -214,7 +228,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (logLevel !== 'debug' && logLevel !== 'info' && logLevel !== 'warn' && logLevel !== 'error') {
     throw new Error('LOG_LEVEL must be debug, info, warn or error');
   }
-  const thresholds = { ...defaultThresholds, vehicleStateIntervalS: int(env, 'VEHICLE_STATE_INTERVAL_SECONDS', defaultThresholds.vehicleStateIntervalS) };
+  const thresholds: Thresholds = {
+    ...defaultThresholds,
+    vehicleStateIntervalS: int(env, 'VEHICLE_STATE_INTERVAL_SECONDS', defaultThresholds.vehicleStateIntervalS),
+    // Trip windows are also the privacy windows (engine/README.md).
+    tripWindowBeforeS: int(env, 'TRIP_WINDOW_BEFORE_MINUTES', defaultThresholds.tripWindowBeforeS / 60) * 60,
+    tripWindowAfterS: int(env, 'TRIP_WINDOW_AFTER_MINUTES', defaultThresholds.tripWindowAfterS / 60) * 60,
+    atStartStopM: int(env, 'AT_START_STOP_RADIUS_METERS', defaultThresholds.atStartStopM),
+  };
   const supabaseUrl = (env.SUPABASE_URL ?? '').replace(/\/+$/, '') || null;
   if (supabaseUrl !== null && !/^https?:\/\/[^/\s]+$/.test(supabaseUrl)) throw new Error('SUPABASE_URL must be the project URL, e.g. https://<ref>.supabase.co');
   const serviceAccount = loadServiceAccount(env);

@@ -230,7 +230,7 @@ describe('live API access = RLS (parity)', () => {
 
   for (const [name, uid] of viewers) {
     it(`${name}: trip views name pattern stops only where RLS shows the pattern's stops`, async () => {
-      const ctx = { dir, runtime: () => undefined, fix: () => undefined, now, staleAfterS: 120 };
+      const ctx = { dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now, staleAfterS: 120 };
       const trips = [...loaded].map((t) => dir.instances.get(t)).filter((i) => i && (i.operatorId === OP || i.operatorId === SEED_OP) && i.patternId !== null);
       const patterns = [...new Set(trips.map((i) => i?.patternId ?? ''))];
       const visible = await asUser(uid, async (tx) => new Set(

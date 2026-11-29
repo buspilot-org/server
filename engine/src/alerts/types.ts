@@ -72,6 +72,10 @@ export interface TripObserver {
   tripsReloaded(trips: Iterable<TripRuntime>): void;
   /** A position of a Buspilot vehicle was processed (and its changes written). Optional. */
   vehicleUpdated?(fix: VehicleFix): void;
+  /** A position outside a trip (privacy windows): forget the vehicle's last fix. Optional. */
+  vehicleCleared?(vehicleId: string): void;
+  /** A vehicle started or stopped waiting at the first stop of this planned trip (Engine.atStartStop). Optional. */
+  atStartStopChanged?(instance: TripInstance): void;
 }
 
 export interface DeliveryClaim {

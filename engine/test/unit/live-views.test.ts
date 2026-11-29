@@ -47,7 +47,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
 }
 
 function ctx(s: LiveSnapshot, fix: VehicleFix | undefined): ViewContext {
-  return { dir: new Directory(s), runtime: () => undefined, fix: () => fix, now: NOW, staleAfterS: 120 };
+  return { dir: new Directory(s), runtime: () => undefined, fix: () => fix, atStartStop: () => undefined, now: NOW, staleAfterS: 120 };
 }
 
 const fixFor = (tripInstanceId: string | null): VehicleFix => ({

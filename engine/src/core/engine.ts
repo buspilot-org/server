@@ -39,9 +39,11 @@ import type {
   TripRuntime,
   TripWrite,
   Vehicle,
+  VehiclePhase,
+  VehicleStateWrite,
   Writes,
 } from './types.ts';
-import { isEmpty } from './types.ts';
+import { isEmpty, phaseHasPosition } from './types.ts';
 
 export interface Clock {
   now(): Date;
@@ -61,6 +63,37 @@ export interface EngineMetrics {
   concurrentTripUpdates: number;
   lastPositionAt: string | null;
   lastReloadAt: string | null;
+}
+
+/**
+ * A vehicle waiting at the first stop of a trip before departure, inside the
+ * trip's window (privacy windows, engine/README.md): the live API says "the
+ * bus is at <first stop>", without coordinates.
+ */
+export interface AtStartStop {
+  tripInstanceId: string;
+  vehicleId: string;
+  /** The trip's first stop (pattern stop or planned stop sequence). */
+  sequence: number;
+  /** First fix at the stop. */
+  since: Date;
+  /** Latest fix at the stop. */
+  at: Date;
+}
+
+/** The vehicle's phase for one position (privacy windows). */
+interface PhaseOf {
+  phase: VehiclePhase;
+  tripInstanceId: string | null;
+  atStopSequence: number | null;
+}
+
+interface StateWritten {
+  at: Date;
+  phase: VehiclePhase;
+  tripInstanceId: string | null;
+  atStopSequence: number | null;
+  offRoute: boolean;
 }
 
 interface LastFix {
@@ -112,8 +145,10 @@ export class Engine {
   readonly #pendingTakeover = new Map<string, StartOption>();
   /** Terminal states taken from a refused release before any reload saw them: an older snapshot does not revive the trip. */
   readonly #endedSeen = new Map<string, TripStatus>();
-  /** The last vehicle_state written per vehicle (throttling). */
-  readonly #stateWritten = new Map<string, { at: Date; tripInstanceId: string | null; offRoute: boolean }>();
+  /** The last vehicle_state written per vehicle (throttling, and clearing it once its windows close). */
+  readonly #stateWritten = new Map<string, StateWritten>();
+  /** Vehicles at the first stop of a trip before departure, by vehicle. */
+  readonly #atStart = new Map<string, AtStartStop>();
   readonly metrics: EngineMetrics = {
     positionsProcessed: 0,
     positionsUnknownDevice: 0,
@@ -162,7 +197,14 @@ export class Engine {
     // still be processed again after a restart; that changes nothing either
     // (forward-only writes, exactly-once alert claims).
     const processed = new Map<string, Date>();
-    for (const v of rows.vehicles) if (v.lastFixAt) processed.set(v.id, v.lastFixAt);
+    for (const v of rows.vehicles) {
+      if (v.lastFixAt) processed.set(v.id, v.lastFixAt);
+      // After a restart: what vehicle_state holds, so a vehicle whose windows
+      // closed meanwhile gets its coordinates cleared by the next tick.
+      if (v.lastFixAt && v.phase && !this.#stateWritten.has(v.id)) {
+        this.#stateWritten.set(v.id, { at: v.lastFixAt, phase: v.phase, tripInstanceId: null, atStopSequence: null, offRoute: false });
+      }
+    }
     for (const r of rows.instances) {
       const prev = r.vehicleId === null ? undefined : processed.get(r.vehicleId);
       if (r.status === 'active' && r.vehicleId !== null && r.progressAt && (!prev || prev < r.progressAt)) processed.set(r.vehicleId, r.progressAt);
@@ -312,10 +354,129 @@ export class Engine {
         this.#log.info('trip completed', { tripInstanceId: tr.instance.id, reason: 'window_closed' });
       }));
     }
+    // Privacy windows: a vehicle whose windows all closed without a new
+    // position (the phone stopped sending, or the trip ended long ago) loses
+    // its stored coordinates now. Queued after the completions above.
+    for (const [vehicleId, w] of this.#stateWritten) {
+      if (w.phase === 'off_duty' || this.#anyWindowOpen(vehicleId, now)) continue;
+      jobs.push(this.#enqueue(vehicleId, async () => {
+        const cur = this.#stateWritten.get(vehicleId);
+        if (!cur || cur.phase === 'off_duty' || this.#anyWindowOpen(vehicleId, now)) return;
+        const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
+        await this.#store.persist({
+          vehicleId, release: null, vehicleState: null, vehicleOffDuty: { vehicleId, lastTripEndedAt }, trip: null, stopEvents: [], etas: [],
+        });
+        this.#stateWritten.set(vehicleId, { ...cur, phase: 'off_duty', tripInstanceId: null, atStopSequence: null, offRoute: false });
+        this.#notify((o) => o.vehicleCleared?.(vehicleId));
+      }));
+    }
+    // "At the first stop" goes once its last fix is stale or the trip is no longer planned.
+    for (const [vehicleId, a] of this.#atStart) {
+      if (secondsBetween(a.at, now) <= this.#t.staleAfterS && this.#trips.get(a.tripInstanceId)?.progress.status === 'planned') continue;
+      this.#atStart.delete(vehicleId);
+      this.#notifyAtStart(a.tripInstanceId);
+    }
     const results = await Promise.allSettled(jobs);
     for (const r of results) {
       if (r.status === 'rejected') this.#log.error('tick failed', { error: errorMessage(r.reason) });
     }
+  }
+
+  #notifyAtStart(tripInstanceId: string): void {
+    const tr = this.#trips.get(tripInstanceId);
+    if (tr) this.#notify((o) => o.atStartStopChanged?.(tr.instance));
+  }
+
+  #vehicleById(vehicleId: string): Vehicle | undefined {
+    for (const v of this.#cache?.vehiclesByDevice.values() ?? []) if (v.id === vehicleId) return v;
+    return undefined;
+  }
+
+  /** Whether any window of the vehicle is open (its coordinates may be stored). */
+  #anyWindowOpen(vehicleId: string, at: Date): boolean {
+    const vehicle = this.#vehicleById(vehicleId);
+    if (!vehicle) return false;
+    const active = activeTrip(this.#trips.values(), vehicleId);
+    if (active && windowOpen(active, at, this.#t)) return true;
+    return this.#endedTrip(vehicleId, at, new Map()) !== undefined || this.#dueTrips(vehicle, at, new Map()).length > 0;
+  }
+
+  /** The trip this vehicle ran most recently whose window is still open (after_trip), if any. */
+  #endedTrip(vehicleId: string, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime | undefined {
+    let found: { tr: TripRuntime; endedAt: number } | undefined;
+    for (const tr of this.#trips.values()) {
+      const p = updates.get(tr)?.next ?? tr.progress;
+      if (p.vehicleId !== vehicleId || p.startedAt === null || (p.status !== 'completed' && p.status !== 'cancelled')) continue;
+      if (!windowOpen(p === tr.progress ? tr : { ...tr, progress: p }, at, this.#t)) continue;
+      const endedAt = (p.endedAt ?? at).getTime();
+      if (!found || endedAt > found.endedAt) found = { tr, endedAt };
+    }
+    return found?.tr;
+  }
+
+  /**
+   * Planned trips this vehicle may start now (window open): its own live
+   * trips, then scheduled trips set for it, then scheduled trips any vehicle
+   * may run; earliest first within each.
+   */
+  #dueTrips(vehicle: Vehicle, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime[] {
+    const ranked: { tr: TripRuntime; rank: number }[] = [];
+    for (const tr of this.#trips.values()) {
+      const p = updates.get(tr)?.next ?? tr.progress;
+      if (p.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
+      if (this.#refused.has(`${vehicle.id}:${tr.instance.id}`)) continue;
+      let rank: number;
+      if (tr.instance.kind === 'live') {
+        if (p.vehicleId !== vehicle.id) continue;
+        rank = 0;
+      } else {
+        const v = p.vehicleId ?? tr.scheduledVehicleId;
+        if (v !== null && v !== vehicle.id) continue;
+        rank = v === null ? 2 : 1;
+      }
+      if (!windowOpen(p === tr.progress ? tr : { ...tr, progress: p }, at, this.#t)) continue;
+      ranked.push({ tr, rank });
+    }
+    ranked.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
+    return ranked.map((x) => x.tr);
+  }
+
+  /** When the vehicle's last trip ended, as far as memory knows. */
+  #lastTripEnded(vehicleId: string, updates: ReadonlyMap<TripRuntime, PendingUpdate>): Date | null {
+    let last: Date | null = null;
+    for (const tr of this.#trips.values()) {
+      const p = updates.get(tr)?.next ?? tr.progress;
+      if (p.vehicleId !== vehicleId || p.startedAt === null || p.endedAt === null) continue;
+      if (p.status !== 'completed' && p.status !== 'cancelled') continue;
+      if (!last || p.endedAt > last) last = p.endedAt;
+    }
+    return last;
+  }
+
+  /**
+   * The vehicle's phase for this position (privacy windows, engine/README.md):
+   * on a trip; after a trip it ran, until that trip's window closes; before
+   * a due trip (at its first stop or not); or off duty.
+   */
+  #phaseOf(
+    vehicle: Vehicle, xy: XY, at: Date, activeId: string | null, updates: ReadonlyMap<TripRuntime, PendingUpdate>,
+  ): PhaseOf {
+    if (activeId !== null) return { phase: 'on_trip', tripInstanceId: activeId, atStopSequence: null };
+    const ended = this.#endedTrip(vehicle.id, at, updates);
+    if (ended) return { phase: 'after_trip', tripInstanceId: ended.instance.id, atStopSequence: null };
+    const due = this.#dueTrips(vehicle, at, updates);
+    for (const tr of due) {
+      const first = firstStop(tr);
+      if (first && distance(xy, first.point) <= this.#t.atStartStopM) {
+        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence };
+      }
+    }
+    if (due.length > 0) {
+      // Linked only to a trip of this vehicle: one any vehicle may run says nothing about this one.
+      const own = due.find((tr) => (tr.progress.vehicleId ?? tr.scheduledVehicleId) === vehicle.id);
+      return { phase: 'before_start', tripInstanceId: own?.instance.id ?? null, atStopSequence: null };
+    }
+    return { phase: 'off_duty', tripInstanceId: null, atStopSequence: null };
   }
 
   /** Active trips whose vehicle has sent no position for staleAfterS (engine.md: ETAs uncertain). */
@@ -328,6 +489,22 @@ export class Engine {
       if (!last || secondsBetween(last.at, now) > this.#t.staleAfterS) out.push(tr.instance.id);
     }
     return out;
+  }
+
+  /**
+   * The vehicle waiting at the first stop of this planned trip, if one is
+   * and its last fix there is fresh (staleAfterS). Several vehicles may wait
+   * for a trip any vehicle may run: the latest fix wins.
+   */
+  atStartStop(tripInstanceId: string): AtStartStop | undefined {
+    if (this.#trips.get(tripInstanceId)?.progress.status !== 'planned') return undefined;
+    const now = this.#clock.now();
+    let found: AtStartStop | undefined;
+    for (const a of this.#atStart.values()) {
+      if (a.tripInstanceId !== tripInstanceId || secondsBetween(a.at, now) > this.#t.staleAfterS) continue;
+      if (!found || a.at > found.at) found = a;
+    }
+    return found;
   }
 
   /** Observers (alerts, live API) must never fail position processing or a reload. */
@@ -476,30 +653,42 @@ export class Engine {
     }
 
     const activeId = trip && progress?.status === 'active' ? trip.instance.id : null;
+    // Privacy windows: coordinates only on a trip and after it until its
+    // window closes; before departure only "at the first stop"; off duty
+    // only when the vehicle was last seen.
+    const ph = this.#phaseOf(vehicle, xy, at, activeId, updates);
     // vehicle_state is for the admin console: at most every
-    // vehicleStateIntervalS, at once when the trip or the off-route state
-    // changes, or when the vehicle comes back after being stale.
-    const offRoute = activeId !== null && progress?.offRouteSince != null;
+    // vehicleStateIntervalS (offDutyStateIntervalS off duty), at once when
+    // the phase, the trip, the off-route state changes, or when the vehicle
+    // comes back after being stale.
+    const offRoute = ph.phase === 'on_trip' && progress?.offRouteSince != null;
     const written = this.#stateWritten.get(vehicle.id);
+    const interval = ph.phase === 'off_duty' ? t.offDutyStateIntervalS : t.vehicleStateIntervalS;
     const stateDue = !written
-      || secondsBetween(written.at, at) >= t.vehicleStateIntervalS
-      || written.tripInstanceId !== activeId
+      || secondsBetween(written.at, at) >= interval
+      || written.phase !== ph.phase
+      || written.tripInstanceId !== ph.tripInstanceId
+      || written.atStopSequence !== ph.atStopSequence
       || written.offRoute !== offRoute
       || (last !== undefined && secondsBetween(last.at, at) > t.staleAfterS)
       // With stop changes it costs nothing extra, and recorded_at then
       // covers the fix after a restart.
       || writes.stopEvents.length > 0;
-    if (stateDue) writes.vehicleState = {
-      vehicleId: vehicle.id,
-      operatorId: vehicle.operatorId,
-      tripInstanceId: activeId,
-      lon: p.lon,
-      lat: p.lat,
-      speedKmh: p.speedKmh,
-      heading: p.course,
-      accuracyM: p.accuracyM,
-      recordedAt: at,
-    };
+    if (stateDue) {
+      const state: VehicleStateWrite = {
+        vehicleId: vehicle.id,
+        operatorId: vehicle.operatorId,
+        phase: ph.phase,
+        tripInstanceId: ph.tripInstanceId,
+        atStopSequence: ph.atStopSequence,
+        position: phaseHasPosition(ph.phase)
+          ? { lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM }
+          : null,
+        recordedAt: at,
+        lastTripEndedAt: this.#lastTripEnded(vehicle.id, updates),
+      };
+      writes.vehicleState = state;
+    }
 
     let tripApplied = true;
     let releaseApplied = true;
@@ -526,7 +715,9 @@ export class Engine {
     const linkedTrip = !tripApplied && writes.trip?.id === activeId ? null : activeId;
     // The trip compared next time is the one the engine assigned (not what the
     // database linked), so a refused trip write does not force a write per fix.
-    if (writes.vehicleState) this.#stateWritten.set(vehicle.id, { at, tripInstanceId: activeId, offRoute });
+    if (writes.vehicleState) {
+      this.#stateWritten.set(vehicle.id, { at, phase: ph.phase, tripInstanceId: ph.tripInstanceId, atStopSequence: ph.atStopSequence, offRoute });
+    }
     if (released !== null) this.#pendingTakeover.delete(released.instance.id);
     const releaseRefused = released !== null && !releaseApplied;
     if (releaseRefused && released) {
@@ -583,15 +774,42 @@ export class Engine {
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, { at, positionId: p.positionId });
-    const fix = {
-      vehicleId: vehicle.id, operatorId: vehicle.operatorId, tripInstanceId: linkedTrip,
-      lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM, at,
-    };
-    this.#notify((o) => o.vehicleUpdated?.(fix));
+    this.#updateAtStart(vehicle.id, ph, at);
+    if (ph.phase === 'on_trip') {
+      // Only a position on a trip reaches the live API (it shows it only
+      // for that trip, active, on route and fresh).
+      const fix = {
+        vehicleId: vehicle.id, operatorId: vehicle.operatorId, tripInstanceId: linkedTrip,
+        lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM, at,
+      };
+      this.#notify((o) => o.vehicleUpdated?.(fix));
+    } else {
+      this.#notify((o) => o.vehicleCleared?.(vehicle.id));
+    }
     this.metrics.positionsProcessed++;
     this.metrics.lastPositionAt = at.toISOString();
     for (const [msg, fields] of logs) this.#log.info(msg, fields);
     return 'processed';
+  }
+
+  /** Keeps the "at the first stop" state of a vehicle; tells observers when it starts, ends or moves to another trip. */
+  #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date): void {
+    const prev = this.#atStart.get(vehicleId);
+    if (ph.phase !== 'at_start_stop' || ph.tripInstanceId === null || ph.atStopSequence === null) {
+      if (!prev) return;
+      this.#atStart.delete(vehicleId);
+      this.#notifyAtStart(prev.tripInstanceId);
+      return;
+    }
+    const same = prev?.tripInstanceId === ph.tripInstanceId && prev.sequence === ph.atStopSequence;
+    this.#atStart.set(vehicleId, {
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at,
+    });
+    // A fix after a stale gap shows it again: tell listeners then too.
+    if (!same || secondsBetween(prev.at, at) > this.#t.staleAfterS) {
+      if (prev && !same) this.#notifyAtStart(prev.tripInstanceId);
+      this.#notifyAtStart(ph.tripInstanceId);
+    }
   }
 
   /**
@@ -773,6 +991,12 @@ interface FollowResult {
   changes: StopChange[];
   etas: ReadonlyMap<number, Date>;
   logs: LogLine[];
+}
+
+/** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
+function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
+  const s = tr.instance.pattern?.stops[0] ?? tr.instance.itinerary?.stops[0];
+  return s ? { sequence: s.sequence, point: s.point } : undefined;
 }
 
 function complete(progress: TripProgress, at: Date): TripProgress {

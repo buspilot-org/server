@@ -10,11 +10,14 @@
  * - the bus position only at map level, only while the trip is active, the
  *   bus on route and its position fresh, and only from the trip the engine
  *   linked the fix to;
+ * - before departure only that the bus is at the trip's first stop (the
+ *   stop, never coordinates), inside the trip window (privacy windows);
  * - stop locations only where public.stop_location would return them;
  * - never history: only the current state and the times of today's stop
  *   events.
  */
 import type { I18nText } from '../alerts/types.ts';
+import type { AtStartStop } from '../core/engine.ts';
 import { localDate, serviceTime } from '../core/time.ts';
 import type { StopState, TripRuntime, TripStatus } from '../core/types.ts';
 import type { StopEventRow } from '../store/store.ts';
@@ -37,6 +40,8 @@ export interface ViewContext {
   runtime(tripInstanceId: string): TripRuntime | undefined;
   /** The latest processed fix of a vehicle. */
   fix(vehicleId: string): VehicleFix | undefined;
+  /** The vehicle waiting at a planned trip's first stop, fresh (Engine.atStartStop). */
+  atStartStop(tripInstanceId: string): AtStartStop | undefined;
   now: Date;
   staleAfterS: number;
 }
@@ -116,6 +121,12 @@ export interface TripView {
   delayS: number | null;
   /** Map level, active, on route and fresh only; otherwise null. */
   vehicle: VehicleView | null;
+  /**
+   * Planned trips only: the bus is at the trip's first stop (`sequence`, see
+   * `stops`) since `since`, inside the trip window. No coordinates; every
+   * access level.
+   */
+  atStartStop: { sequence: number; since: string } | null;
   stops: StopVisitView[];
 }
 
@@ -155,6 +166,8 @@ export interface StopArrivalView {
   stale: boolean;
   offRoute: boolean;
   delayS: number | null;
+  /** Planned trip, this visit is its first stop and the bus is there now (TripView.atStartStop). */
+  atStartStop: boolean;
 }
 
 export interface StopView {
@@ -306,6 +319,14 @@ function delayOf(st: TripState, visits: Visit[]): number | null {
   return Math.round((next.eta.getTime() - next.scheduledArrival.getTime()) / 1000);
 }
 
+/** The bus at a planned trip's first stop, if the trip and the vehicle the database has for it agree. */
+function atStartOf(ctx: ViewContext, i: LiveInstanceRow, st: TripState): AtStartStop | null {
+  if (st.status !== 'planned' || !st.tracked) return null;
+  const a = ctx.atStartStop(i.id);
+  if (!a || (i.vehicleId !== null && i.vehicleId !== a.vehicleId)) return null;
+  return a;
+}
+
 function headsignOf(ctx: ViewContext, i: LiveInstanceRow): I18nText | null {
   if (i.kind === 'live') return i.title;
   return i.tripId === null ? null : ctx.dir.trips.get(i.tripId)?.headsign ?? null;
@@ -327,6 +348,7 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   // pattern of a route they cannot see, gets no pattern stops at all (RLS:
   // pattern_stop is hidden), only the times and states.
   const patternHidden = i.patternId !== null && ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0;
+  const atStart = atStartOf(ctx, i, st);
   const stops: StopVisitView[] = [];
   for (const x of visits) {
     const stop = ctx.dir.stops.get(x.v.stopId);
@@ -368,6 +390,7 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
       accuracyM: fix.accuracyM === null ? null : Math.round(fix.accuracyM),
       recordedAt: fix.at.toISOString(),
     } : null,
+    atStartStop: atStart ? { sequence: atStart.sequence, since: atStart.since.toISOString() } : null,
     stops,
   };
 }
@@ -428,6 +451,7 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
     if (!isCurrent(ctx, i, st.status)) continue;
     const visits = visitsOf(ctx, i, st);
     const delayS = delayOf(st, visits);
+    const atStart = atStartOf(ctx, i, st);
     for (const x of visits) {
       if (x.v.stopId !== stopId) continue;
       const at = x.arrivedAt ?? x.passedAt ?? x.eta ?? x.scheduledArrival ?? st.startedAt;
@@ -449,6 +473,7 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
         stale: st.stale,
         offRoute: st.offRoute,
         delayS,
+        atStartStop: atStart !== null && atStart.sequence === x.v.sequence,
         sortAt: at?.getTime() ?? Number.MAX_SAFE_INTEGER,
       });
     }

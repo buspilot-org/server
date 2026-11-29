@@ -8,8 +8,8 @@ import type { AlertStore, DeliveryClaim, PushMessage, PushSender, SendResult, Su
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
-import type { I18nText, StopState, TripStatus, Writes } from '../../src/core/types.ts';
-import { stopStateRank } from '../../src/core/types.ts';
+import type { I18nText, StopState, TripStatus, VehicleStateWrite, Writes } from '../../src/core/types.ts';
+import { offDutyState, phaseHasPosition, stopStateRank } from '../../src/core/types.ts';
 import { LocalPlane, Polyline, distance, type XY } from '../../src/geo/plane.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { InstanceRow, PersistResult, SnapshotRows, Store } from '../../src/store/store.ts';
@@ -62,6 +62,8 @@ export class MemoryStore implements Store, AlertStore {
   vehicleState = new Map<string, NonNullable<Writes['vehicleState']>>();
   /** Fix times of all vehicle_state writes, in order. */
   vehicleStateWrites: Date[] = [];
+  /** Vehicles whose stored state a tick cleared (windows closed), in order. */
+  offDutyClears: string[] = [];
   transitions: StopTransition[] = [];
   /** Live trips released (put back to planned) by the engine, in order. */
   releases: string[] = [];
@@ -75,7 +77,11 @@ export class MemoryStore implements Store, AlertStore {
 
   loadSnapshot(): Promise<SnapshotRows> {
     const copy = structuredClone(this.rows);
-    for (const v of copy.vehicles) v.lastFixAt = this.vehicleState.get(v.id)?.recordedAt ?? null;
+    for (const v of copy.vehicles) {
+      const vs = this.vehicleState.get(v.id);
+      v.lastFixAt = vs?.recordedAt ?? null;
+      v.phase = vs?.phase ?? null;
+    }
     return Promise.resolve(copy);
   }
 
@@ -102,7 +108,7 @@ export class MemoryStore implements Store, AlertStore {
         releaseApplied = true;
       } else {
         releasedRow = { status: row.status, vehicleId: row.vehicleId };
-        w = { ...w, trip: null, stopEvents: [], etas: [], vehicleState: w.vehicleState === null ? null : { ...w.vehicleState, tripInstanceId: null } };
+        w = { ...w, trip: null, stopEvents: [], etas: [], vehicleState: w.vehicleState === null ? null : offDutyState(w.vehicleState) };
       }
     }
     if (w.trip && w.trip.status !== 'planned') {
@@ -117,8 +123,30 @@ export class MemoryStore implements Store, AlertStore {
       this.vehicleStateWrites.push(w.vehicleState.recordedAt);
       const vs = w.vehicleState;
       const prev = this.vehicleState.get(vs.vehicleId);
-      const tripInstanceId = vs.tripInstanceId !== null && runs(vs.tripInstanceId) ? vs.tripInstanceId : null;
-      if (!prev || prev.recordedAt < vs.recordedAt) this.vehicleState.set(vs.vehicleId, { ...vs, tripInstanceId });
+      // As PgStore: the trip is linked only if the database agrees for the phase, else off_duty.
+      const linked = (id: string): boolean => {
+        const row = this.instance(id);
+        if (vs.phase === 'on_trip') return runs(id);
+        if (vs.phase === 'after_trip') return row.vehicleId === v;
+        return row.status === 'planned' && (row.vehicleId === v || row.vehicleId === null);
+      };
+      const stored: VehicleStateWrite = vs.tripInstanceId !== null && !linked(vs.tripInstanceId) ? offDutyState(vs) : vs;
+      // The database's checks (migration 20261129200000_privacy_windows).
+      if (stored.position !== null && !phaseHasPosition(stored.phase)) throw new Error('vehicle_state: coordinates outside a window');
+      if (stored.atStopSequence !== null && stored.phase !== 'at_start_stop') throw new Error('vehicle_state: stop outside at_start_stop');
+      if (!prev || prev.recordedAt < vs.recordedAt) {
+        const ended = [prev?.lastTripEndedAt, stored.lastTripEndedAt].filter((d): d is Date => d instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+        this.vehicleState.set(vs.vehicleId, { ...stored, lastTripEndedAt: ended });
+      }
+    }
+    const off = w.vehicleOffDuty ?? null;
+    if (off) {
+      this.offDutyClears.push(off.vehicleId);
+      const prev = this.vehicleState.get(off.vehicleId);
+      if (prev && prev.phase !== 'off_duty') {
+        const ended = [prev.lastTripEndedAt, off.lastTripEndedAt].filter((d): d is Date => d instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+        this.vehicleState.set(off.vehicleId, { ...offDutyState(prev), lastTripEndedAt: ended });
+      }
     }
     for (const e of w.stopEvents) {
       if (!runs(e.tripInstanceId)) continue;
@@ -339,8 +367,8 @@ export class Scenario {
     this.store = new MemoryStore({
       operators: [{ id: OPERATOR, timezone: TZ }],
       vehicles: [
-        { id: VEHICLE, operatorId: OPERATOR, deviceId: DEVICE, lastFixAt: null },
-        { id: VEHICLE_2, operatorId: OPERATOR, deviceId: DEVICE_2, lastFixAt: null },
+        { id: VEHICLE, operatorId: OPERATOR, deviceId: DEVICE, lastFixAt: null, phase: null },
+        { id: VEHICLE_2, operatorId: OPERATOR, deviceId: DEVICE_2, lastFixAt: null, phase: null },
       ],
       shapes: [{ id: 'shape-1', operatorId: OPERATOR, coordinates: def.shape.map(ll), lengthM: this.shape.length }],
       patterns: [{ id: PATTERN, operatorId: OPERATOR, routeId: ROUTE, shapeId: 'shape-1' }],

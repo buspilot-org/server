@@ -2,7 +2,7 @@
  * Persistence boundary. `PgStore` (pg.ts) is the real one; tests use an
  * in-memory store with the same semantics.
  */
-import type { I18nText, StartedBy, StopState, TripKind, TripStatus, Writes } from '../core/types.ts';
+import type { I18nText, StartedBy, StopState, TripKind, TripStatus, VehiclePhase, Writes } from '../core/types.ts';
 
 export interface OperatorRow {
   id: string;
@@ -15,6 +15,8 @@ export interface VehicleRow {
   deviceId: string;
   /** `vehicle_state.recorded_at`: the last position written, for deduplication after a restart. */
   lastFixAt: Date | null;
+  /** `vehicle_state.phase`, or null without a row. */
+  phase: VehiclePhase | null;
 }
 
 export interface ShapeRow {

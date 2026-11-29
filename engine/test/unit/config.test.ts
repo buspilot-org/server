@@ -11,6 +11,14 @@ describe('config', () => {
     assert.deepEqual(c.thresholds, defaultThresholds);
   });
 
+  it('trip (privacy) windows and the start-stop radius are configurable', () => {
+    const c = loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '10', TRIP_WINDOW_AFTER_MINUTES: '20', AT_START_STOP_RADIUS_METERS: '100' });
+    assert.equal(c.thresholds.tripWindowBeforeS, 600);
+    assert.equal(c.thresholds.tripWindowAfterS, 1200);
+    assert.equal(c.thresholds.atStartStopM, 100);
+    assert.throws(() => loadConfig({ ...base, TRIP_WINDOW_AFTER_MINUTES: '-5' }), /TRIP_WINDOW_AFTER_MINUTES/);
+  });
+
   it('requires a long, URL-safe secret and a database URL', () => {
     assert.throws(() => loadConfig({ ...base, DATABASE_URL: '' }), /DATABASE_URL/);
     assert.throws(() => loadConfig({ ...base, TRACCAR_FORWARD_SECRET: 'short' }), /at least 32/);
