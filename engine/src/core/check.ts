@@ -48,7 +48,7 @@ function mayRun(tr: TripRuntime, vehicle: Vehicle): boolean {
 
 /**
  * The trip the engine follows now or will match next for this vehicle:
- * the running trip; else a due one (window open: the vehicle's own live
+ * the running trip; else a due one (window open, whatever its service day: the vehicle's own live
  * trips first, then scheduled trips set for it, then trips any vehicle may
  * run, earliest first, as the engine ranks them); else the next one today
  * (operator's local date) whose window has not opened yet; else none, with
@@ -67,20 +67,26 @@ export function tripCheck(
   let ownToday = false;
   let othersToday = false;
   for (const tr of list) {
-    if (tr.instance.operatorId !== vehicle.operatorId || tr.instance.serviceDate !== today) continue;
+    if (tr.instance.operatorId !== vehicle.operatorId) continue;
+    const isToday = tr.instance.serviceDate === today;
     if (!mayRun(tr, vehicle)) {
-      if (tr.progress.status === 'planned' || tr.progress.status === 'active') othersToday = true;
+      if (isToday && (tr.progress.status === 'planned' || tr.progress.status === 'active')) othersToday = true;
       continue;
     }
-    if (tr.progress.status === 'cancelled') continue;
-    ownToday = true;
-    if (tr.progress.status !== 'planned') continue;
+    if (tr.progress.status !== 'planned') {
+      if (isToday && tr.progress.status !== 'cancelled') ownToday = true;
+      continue;
+    }
+    // Due as the engine sees it: any planned trip with an open window, also
+    // one of yesterday's service day running past midnight.
     if (windowOpen(tr, now, t)) {
       const v = tripVehicle(tr);
       due.push({ tr, rank: tr.instance.kind === 'live' ? 0 : v === null ? 2 : 1 });
-    } else if (tripWindow(tr, t).from > now && (!later || tr.instance.startAt < later.instance.startAt)) {
-      later = tr;
+      continue;
     }
+    if (!isToday) continue;
+    ownToday = true;
+    if (tripWindow(tr, t).from > now && (!later || tr.instance.startAt < later.instance.startAt)) later = tr;
   }
   due.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
   const first = due[0];
@@ -94,21 +100,29 @@ export type PositionStatus = 'received' | 'old' | 'none';
 export type PositionFrom = 'this_shift' | 'other_shift' | 'fixed_device';
 
 export interface PositionCheck {
-  /** received: within staleAfterS; old: earlier; none: nothing since the engine started. */
+  /**
+   * received: arrived within staleAfterS and its fix is not older than that
+   * either (a phone without a new GPS fix resends its last one); old:
+   * otherwise; none: nothing since the engine started.
+   */
   status: PositionStatus;
   receivedAt: Date | null;
   fixAt: Date | null;
   /** Seconds since it was received (null: none). */
   ageS: number | null;
+  /** Seconds since its fix time (null: none). */
+  fixAgeS: number | null;
   /** Who sent it, compared with the vehicle's open shift (null: none). */
   from: PositionFrom | null;
 }
 
 export function positionCheck(r: Received | undefined, openShiftId: string | null, now: Date, staleAfterS: number): PositionCheck {
-  if (!r) return { status: 'none', receivedAt: null, fixAt: null, ageS: null, from: null };
+  if (!r) return { status: 'none', receivedAt: null, fixAt: null, ageS: null, fixAgeS: null, from: null };
   const ageS = Math.max(0, Math.round((now.getTime() - r.receivedAt.getTime()) / 1000));
+  const fixAgeS = Math.max(0, Math.round((now.getTime() - r.fixAt.getTime()) / 1000));
   const from: PositionFrom = r.shiftId === null ? 'fixed_device' : r.shiftId === openShiftId ? 'this_shift' : 'other_shift';
-  return { status: ageS <= staleAfterS ? 'received' : 'old', receivedAt: r.receivedAt, fixAt: r.fixAt, ageS, from };
+  const fresh = ageS <= staleAfterS && fixAgeS <= staleAfterS;
+  return { status: fresh ? 'received' : 'old', receivedAt: r.receivedAt, fixAt: r.fixAt, ageS, fixAgeS, from };
 }
 
 /** How many riders a trip reaches (counts only, no identities). */
@@ -120,7 +134,11 @@ export interface RiderReach {
   audiences: number;
   /** Devices with an active membership in one of those audiences. */
   members: number;
-  /** Devices that follow a stop of the trip (its pattern, or a live trip's planned stops). */
+  /**
+   * Devices with a subscription to a stop of the trip (its pattern, or the
+   * live trip itself); not re-checked against access, so it can count a
+   * device that lost its membership since.
+   */
   followers: number;
   /** A live trip whose visible_until has passed. */
   hidden: boolean;

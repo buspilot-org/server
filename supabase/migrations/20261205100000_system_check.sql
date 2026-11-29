@@ -17,10 +17,12 @@
 
 -- True while an open shift tracks with this phone (shift.tracking_device_id,
 -- ended_at null); false otherwise, also for IDs that are not shift phone IDs.
--- Reveals nothing else: no shift, vehicle or operator. Shift phone IDs are
--- random (the crew app's "bpv-" and 32 hex digits, 128 bits), so they cannot
--- be guessed; the ID is already the phone's credential on the engine's
--- /v1/positions route.
+-- Reveals nothing else: no shift, vehicle or operator. The crew app makes
+-- shift phone IDs random ("bpv-" and 32 hex digits, 128 bits), so they
+-- cannot be guessed; the database only enforces 16-64 characters
+-- (private.is_tracking_device_id), so the entropy is the app's. The ID is
+-- already the phone's credential on the engine's /v1/positions route, so
+-- this boolean adds little.
 --
 -- Executable by anon: the background service has only the publishable key
 -- (a second isolate refreshing the user's session would race the UI's
@@ -104,7 +106,9 @@ language sql
 immutable
 set search_path = ''
 as $$
-  select jsonb_typeof(p) = 'object'
+  -- coalesce: a missing key makes a comparison null, which must mean "no".
+  select coalesce(
+     jsonb_typeof(p) = 'object'
      and octet_length(p::text) <= 2048
      and p->'v' = '1'::jsonb
      and p->>'status' in ('ok', 'warn')
@@ -121,7 +125,8 @@ as $$
        or (jsonb_typeof(p->'first') = 'string' and (p->'items') ? (p->>'first'))
      )
      -- "ok" only when no check warns.
-     and (p->>'status' = 'warn' or not exists (select 1 from jsonb_each_text(p->'items') i where i.value = 'warn'))
+     and (p->>'status' = 'warn' or not exists (select 1 from jsonb_each_text(p->'items') i where i.value = 'warn')),
+     false)
 $$;
 
 revoke execute on function private.is_shift_check_result(jsonb) from public;
@@ -155,7 +160,7 @@ begin
   if v_shift.ended_at is not null then
     raise exception 'the shift has ended' using errcode = 'invalid_parameter_value';
   end if;
-  if p_result is null or not private.is_shift_check_result(p_result) then
+  if p_result is null or private.is_shift_check_result(p_result) is not true then
     raise exception 'malformed system check result' using errcode = 'invalid_parameter_value';
   end if;
 

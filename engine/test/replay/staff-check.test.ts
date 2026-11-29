@@ -80,7 +80,7 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
     assert.equal(body.v, 1);
     assert.deepEqual(body.service, { status: 'ok', positions: 'ok', database: 'ok', riderData: 'fresh', push: 'available' });
     assert.equal(body.vehicle.followed, true);
-    assert.deepEqual(body.vehicle.position, { status: 'none', receivedAt: null, fixAt: null, ageS: null, from: null });
+    assert.deepEqual(body.vehicle.position, { status: 'none', receivedAt: null, fixAt: null, ageS: null, fixAgeS: null, from: null });
     assert.equal(body.vehicle.trip.status, 'later');
     assert.equal(body.vehicle.trip.tripInstanceId, TRIP);
     assert.equal(body.vehicle.trip.startsAt, s.tripStart(TRIP).toISOString());

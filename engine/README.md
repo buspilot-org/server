@@ -175,8 +175,8 @@ Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is r
     "id": "…",
     "followed": true,          // false: inactive, or not loaded yet (then nothing else)
     "position": {
-      "status": "received",    // received (within 120 s) | old | none (nothing since the engine started)
-      "receivedAt": "…", "fixAt": "…", "ageS": 3,
+      "status": "received",    // received (arrived and fixed within 120 s) | old | none (nothing since the engine started)
+      "receivedAt": "…", "fixAt": "…", "ageS": 3, "fixAgeS": 4,
       "from": "this_shift"     // this_shift | other_shift | fixed_device | null
     },
     "trip": {
@@ -197,8 +197,9 @@ Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is r
 
 The status endpoint answers `{ v, generatedAt, service, vehicles: [ vehicle + "shiftId" ] }`.
 
-- **Position**: the last position the engine received for the vehicle from the phone of its open shift or its fixed device ID (a duplicate counts: the phone reached Buspilot), with the time it arrived. Memory only, so `none` after an engine restart until the next position. A crew app's "test position" shows as `received` with `from: this_shift` within seconds; a bus phone that stays in the vehicle (fixed device ID) as `fixed_device`. Positions the engine drops (unknown devices, before the shift started) never count.
-- **Trip**: as the engine assigns trips ([How a position is processed](#how-a-position-is-processed), step 3): the running trip, else a due one (the vehicle's own live trips, then scheduled trips set for it, then trips any vehicle may run, earliest first), else the next one today (operator's local date) whose window has not opened, else `none` with the reason.
+- **Position**: the last position the engine received for the vehicle from the phone of its open shift or its fixed device ID, with the time it arrived. `received` needs both a recent arrival and a recent fix: a phone without a new GPS fix resends its last one, which reaches Buspilot but shows riders nothing new. Memory only, so `none` after an engine restart until the next position. A crew app's "test position" shows as `received` with `from: this_shift` within seconds; a bus phone that stays in the vehicle (fixed device ID) as `fixed_device`. Positions the engine drops (unknown devices, before the shift started) never count.
+- **Trip**: as the engine assigns trips ([How a position is processed](#how-a-position-is-processed), step 3): the running trip, else a due one, whatever its service day (the vehicle's own live trips, then scheduled trips set for it, then trips any vehicle may run, earliest first), else the next one today (operator's local date) whose window has not opened, else `none` with the reason. Known limits: a trip the database refused to this vehicle since the last reload still shows as due, and an untimed live trip is named even while the engine would start a due scheduled trip first (assigner rule 3).
+- **Who may check a vehicle** is wider than trip RLS on purpose: the crew of its open shift (also an assistant, or a driver not set for the vehicle) need the check for the vehicle they are on, so they see its trip's route name and time.
 - **Riders**: the trip is `visible` when its route is public, or an audience with access to it (the active route's audiences, or a live trip's own) has at least one member device. Counts only, no identities: `members` = devices with an active membership in those audiences, `followers` = devices with a subscription to a stop of the trip (its pattern, or the live trip).
 - **Saved with the shift**: the crew app saves what its check showed with `public.record_shift_check(shift_id, result)` (migration `20261205100000_system_check.sql`, table `shift_check`, one row per shift, status codes only); Office reads it next to this endpoint.
 

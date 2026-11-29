@@ -67,7 +67,7 @@ function iso(d: Date | null): string | null {
 }
 
 function positionJson(p: PositionCheck): object {
-  return { status: p.status, receivedAt: iso(p.receivedAt), fixAt: iso(p.fixAt), ageS: p.ageS, from: p.from };
+  return { status: p.status, receivedAt: iso(p.receivedAt), fixAt: iso(p.fixAt), ageS: p.ageS, fixAgeS: p.fixAgeS, from: p.from };
 }
 
 function tripJson(t: TripCheck, hub: LiveHub | undefined): object {

@@ -75,6 +75,13 @@ describe('system check: trip', () => {
     assert.equal(tripCheck([mine], vehicle, min(0), TZ, t).status, 'due');
   });
 
+  it('a trip of yesterday\'s service day still running past midnight is due', () => {
+    // Service day 2026-11-23, starts 23:50 JST, ends 00:30 JST; now 00:10 JST on the 24th.
+    const late = trip('NIGHT', { serviceDate: '2026-11-23', startAt: new Date('2026-11-23T14:50:00Z'), endAt: new Date('2026-11-23T15:30:00Z') });
+    const r = tripCheck([late], vehicle, new Date('2026-11-23T15:10:00Z'), TZ, t);
+    assert.equal(r.status, 'due');
+  });
+
   it('the service date is the operator\'s local date', () => {
     // 2026-11-24 23:30 UTC is 2026-11-25 08:30 JST.
     const tr = trip('A', { serviceDate: '2026-11-25', startAt: new Date('2026-11-25T00:00:00Z'), endAt: new Date('2026-11-25T00:30:00Z') });
@@ -87,9 +94,17 @@ describe('system check: position', () => {
     assert.equal(positionCheck(undefined, null, min(0), 120).status, 'none');
     const r = { receivedAt: min(0), fixAt: min(0), shiftId: 's1' };
     assert.deepEqual(positionCheck(r, 's1', new Date(min(0).getTime() + 30_000), 120), {
-      status: 'received', receivedAt: min(0), fixAt: min(0), ageS: 30, from: 'this_shift',
+      status: 'received', receivedAt: min(0), fixAt: min(0), ageS: 30, fixAgeS: 30, from: 'this_shift',
     });
     assert.equal(positionCheck(r, 's1', min(3), 120).status, 'old');
+  });
+
+  it('an old fix that just arrived (no new GPS fix, or a queue drained late) is old', () => {
+    const r = { receivedAt: min(10), fixAt: min(0), shiftId: 's1' };
+    const c = positionCheck(r, 's1', min(10), 120);
+    assert.equal(c.status, 'old');
+    assert.equal(c.ageS, 0);
+    assert.equal(c.fixAgeS, 600);
   });
 
   it('tells this shift\'s phone from another shift and the fixed device', () => {

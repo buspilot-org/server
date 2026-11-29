@@ -4,7 +4,7 @@
 -- (server#31). Uses the demo operator from seed.sql plus a second operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(28);
+select plan(31);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e1900000-0000-4000-8000-000000000001', 'editor-check@example.test', false),
@@ -126,6 +126,19 @@ select throws_ok(
 select throws_ok(
   $$ select public.record_shift_check('a1900000-0000-4000-8000-000000000001', '{"v": 1, "status": "warn", "items": {"trip": "warn"}, "first": "riders"}') $$,
   '22023', null, '"first" must be one of the items'
+);
+
+select throws_ok(
+  $$ select public.record_shift_check('a1900000-0000-4000-8000-000000000001', '{"status": "ok", "items": {}}') $$,
+  '22023', null, 'a result without "v" is refused'
+);
+select throws_ok(
+  $$ select public.record_shift_check('a1900000-0000-4000-8000-000000000001', '{"v": 1, "status": "ok"}') $$,
+  '22023', null, 'a result without "items" is refused'
+);
+select throws_ok(
+  $$ select public.record_shift_check('a1900000-0000-4000-8000-000000000001', '{"v": 1, "items": {}}') $$,
+  '22023', null, 'a result without "status" is refused'
 );
 
 -- Readers ---------------------------------------------------------------------------
