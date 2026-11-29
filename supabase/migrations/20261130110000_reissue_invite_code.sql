@@ -22,12 +22,18 @@ declare
   v_code text;
   v_id uuid;
 begin
+  -- Check the editor role before locking, so callers cannot lock other
+  -- operators' rows (this function bypasses RLS).
+  if not coalesce(private.can_edit((select ic.operator_id from public.invite_code ic where ic.id = p_invite_code_id)), false) then
+    raise exception 'invite code not found or not allowed' using errcode = 'insufficient_privilege';
+  end if;
+
   -- Lock the old row so two parallel reissues cannot both succeed.
   select * into v_old
     from public.invite_code ic
    where ic.id = p_invite_code_id
    for update;
-  if not found or not private.can_edit(v_old.operator_id) then
+  if not found then  -- deleted in the meantime
     raise exception 'invite code not found or not allowed' using errcode = 'insufficient_privilege';
   end if;
 

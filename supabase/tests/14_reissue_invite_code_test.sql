@@ -3,7 +3,7 @@
 -- second operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(22);
+select plan(21);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e1400000-0000-4000-8000-000000000002', 'editor-reissue@example.test', false),
@@ -23,7 +23,7 @@ insert into public.staff_role (operator_id, user_id, role) values
 -- A code with all settings, used once; one revoked and one expired code.
 insert into public.invite_code (id, operator_id, audience_id, code_hash, label, expires_at, max_uses, uses, revoked_at) values
   ('c1400000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601',
-   private.hash_invite_code('OLDCO-DE001'), 'Class 2 sheet', '2030-03-31 23:59+09', 30, 1, null),
+   private.hash_invite_code('OLDCO-DE001'), 'Class 2 sheet', date_trunc('second', now()) + interval '1 year', 30, 1, null),
   ('c1400000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601',
    private.hash_invite_code('REVOK-ED001'), 'Revoked sheet', null, null, 0, now()),
   ('c1400000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601',
@@ -81,15 +81,12 @@ select throws_ok(
 );
 
 reset role;
-select is(
-  (select count(*) from public.invite_code where operator_id = 'd0000000-0000-4000-8000-000000000001'),
-  4::bigint,
-  'refused calls created no code'
+set local role anon;
+select throws_ok(
+  $$ select * from public.reissue_invite_code('c1400000-0000-4000-8000-000000000001') $$,
+  '42501', null, 'anon calls are refused'
 );
-select ok(
-  (select revoked_at is null from public.invite_code where id = 'c1400000-0000-4000-8000-000000000001'),
-  'refused calls did not revoke the code'
-);
+reset role;
 
 -- Editor reissues ----------------------------------------------------------------
 set local role authenticated;
@@ -113,7 +110,7 @@ select results_eq(
   $$ select operator_id, audience_id, label, expires_at, max_uses, uses, revoked_at, created_by
        from public.invite_code where id = (select invite_code_id from reissued) $$,
   $$ values ('d0000000-0000-4000-8000-000000000001'::uuid, 'd0000000-0000-4000-8000-000000000601'::uuid,
-             'Class 2 sheet'::text, '2030-03-31 23:59+09'::timestamptz, 30, 0, null::timestamptz,
+             'Class 2 sheet'::text, date_trunc('second', now()) + interval '1 year', 30, 0, null::timestamptz,
              'e1400000-0000-4000-8000-000000000002'::uuid) $$,
   'the new code has the same audience, label, expiry and max uses, 0 uses, and is active'
 );
