@@ -14,7 +14,7 @@ import { Polyline } from '../../src/geo/plane.ts';
 const t = defaultThresholds;
 const START = new Date('2026-11-24T00:00:00Z');
 const min = (m: number): Date => new Date(START.getTime() + m * 60_000);
-const vehicle: Vehicle = { id: 'v1', operatorId: 'op', deviceId: 'd1' };
+const vehicle: Vehicle = { id: 'v1', operatorId: 'op', deviceId: 'd1', signInRequired: false };
 const pattern = {
   id: 'p', operatorId: 'op', routeId: 'r', shape: new Polyline([{ x: 0, y: 0 }, { x: 1000, y: 0 }]),
   stops: [

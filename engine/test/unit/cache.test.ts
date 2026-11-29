@@ -12,8 +12,9 @@ function rows(shape: XY[], stops: { at: XY; offset: number }[]): SnapshotRows {
     return [q.lon, q.lat];
   };
   return {
-    operators: [{ id: 'o', timezone: 'Asia/Tokyo' }],
+    operators: [{ id: 'o', timezone: 'Asia/Tokyo', shiftEndMarginS: 1800, shiftIdleEndS: 7200 }],
     vehicles: [],
+    shifts: [],
     shapes: [{ id: 's', operatorId: 'o', coordinates: shape.map(ll), lengthM: new Polyline(shape).length }],
     patterns: [{ id: 'p', operatorId: 'o', routeId: 'r', shapeId: 's' }],
     patternStops: stops.map((s, i) => {

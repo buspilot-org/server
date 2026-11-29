@@ -6,7 +6,8 @@
  */
 import type { LonLat, XY } from '../geo/plane.ts';
 import { LocalPlane, Polyline, distance } from '../geo/plane.ts';
-import type { InstanceRow, SnapshotRows } from '../store/store.ts';
+import type { InstanceRow, ShiftRow, SnapshotRows } from '../store/store.ts';
+import type { OpenShift } from './shifts.ts';
 import { serviceDayStart, serviceTime } from './time.ts';
 import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, TripInstance, TripProgress, Vehicle } from './types.ts';
 
@@ -34,7 +35,10 @@ function projectStop(shape: Polyline, point: XY, fromM: number, timeShare: numbe
 
 export interface Cache {
   operators: Map<string, Operator>;
-  vehiclesByDevice: Map<string, Vehicle>;
+  /** Active vehicles, by ID. */
+  vehicles: Map<string, Vehicle>;
+  /** Open shifts as loaded with the snapshot (the engine reloads them more often). */
+  shifts: OpenShift[];
   patterns: Map<string, Pattern>;
   instances: Map<string, { instance: TripInstance; row: InstanceRow }>;
   /** Patterns that could not be built (no shape, too few stops); their trips (scheduled or live) are ignored. */
@@ -64,12 +68,15 @@ export function buildCache(rows: SnapshotRows): Cache {
   }
   const operators = new Map<string, Operator>();
   for (const o of rows.operators) {
-    operators.set(o.id, { id: o.id, timezone: o.timezone, plane: LocalPlane.around(pointsByOperator.get(o.id) ?? []) });
+    operators.set(o.id, {
+      id: o.id, timezone: o.timezone, plane: LocalPlane.around(pointsByOperator.get(o.id) ?? []),
+      shift: { endMarginS: o.shiftEndMarginS, idleEndS: o.shiftIdleEndS },
+    });
   }
 
-  const vehiclesByDevice = new Map<string, Vehicle>();
+  const vehicles = new Map<string, Vehicle>();
   for (const v of rows.vehicles) {
-    vehiclesByDevice.set(v.deviceId, { id: v.id, operatorId: v.operatorId, deviceId: v.deviceId });
+    vehicles.set(v.id, { id: v.id, operatorId: v.operatorId, deviceId: v.deviceId, signInRequired: v.signInRequired });
   }
 
   const shapes = new Map(rows.shapes.map((s) => [s.id, s]));
@@ -124,7 +131,11 @@ export function buildCache(rows: SnapshotRows): Cache {
     if (instance) instances.set(r.id, { row: r, instance });
   }
 
-  return { operators, vehiclesByDevice, patterns, instances, skippedPatterns, stopsWithoutDist: missingDist };
+  return { operators, vehicles, shifts: rows.shifts.map(openShift), patterns, instances, skippedPatterns, stopsWithoutDist: missingDist };
+}
+
+export function openShift(r: ShiftRow): OpenShift {
+  return { id: r.id, operatorId: r.operatorId, vehicleId: r.vehicleId, deviceId: r.deviceId, startedAt: r.startedAt, plannedEndAt: r.plannedEndAt };
 }
 
 function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>): TripInstance | null {

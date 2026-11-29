@@ -7,12 +7,19 @@ import type { I18nText, StartedBy, StopState, TripKind, TripStatus, VehiclePhase
 export interface OperatorRow {
   id: string;
   timezone: string;
+  /** `operator.shift_end_margin_minutes` in seconds. */
+  shiftEndMarginS: number;
+  /** `operator.shift_idle_end_minutes` in seconds. */
+  shiftIdleEndS: number;
 }
 
 export interface VehicleRow {
   id: string;
   operatorId: string;
-  deviceId: string;
+  /** `vehicle.traccar_device_id`. */
+  deviceId: string | null;
+  /** `vehicle.sign_in_required`. */
+  signInRequired: boolean;
   /** `vehicle_state.recorded_at`: the last position written, for deduplication after a restart. */
   lastFixAt: Date | null;
   /** `vehicle_state.phase`, or null without a row. */
@@ -95,9 +102,26 @@ export interface InstanceRow {
   plannedStops: PlannedStopRow[];
 }
 
+/** An open shift (`shift` with `ended_at` null). */
+export interface ShiftRow {
+  id: string;
+  operatorId: string;
+  vehicleId: string;
+  /** `shift.tracking_device_id`. */
+  deviceId: string | null;
+  startedAt: Date;
+  /** `planned_shift.ends_at` of the plan it follows. */
+  plannedEndAt: Date | null;
+  /** The vehicle is active (a shift on an inactive vehicle routes no positions, but still ends automatically). */
+  vehicleActive: boolean;
+}
+
 export interface SnapshotRows {
   operators: OperatorRow[];
+  /** Active vehicles. */
   vehicles: VehicleRow[];
+  /** Open shifts (also on inactive vehicles: they still end automatically). */
+  shifts: ShiftRow[];
   shapes: ShapeRow[];
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
@@ -130,6 +154,13 @@ export interface Store {
    * vehicle runs the trip, or it is cancelled (true when there was no trip write).
    */
   persist(writes: Writes): Promise<PersistResult>;
+  /** Open shifts only (reloaded on every shift change, and more often than the snapshot). */
+  loadShifts(): Promise<ShiftRow[]>;
+  /**
+   * Ends an open shift automatically (`ended_how = 'automatic'`) at `at`, and
+   * its crew leave. Idempotent: false if it had ended already.
+   */
+  endShift(shiftId: string, at: Date): Promise<boolean>;
   /** Creates trip instances and their stop events for today and tomorrow (operator-local). Returns the number created. */
   createTripInstances(now: Date): Promise<number>;
   ping(): Promise<void>;

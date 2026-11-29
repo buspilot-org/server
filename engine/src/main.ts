@@ -108,9 +108,43 @@ timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
   await liveHub.reload();
 }));
-void start().then(() => {
+// Shifts decide which phone tracks for which vehicle: reloaded on every
+// change (LISTEN buspilot_shift) and every SHIFT_RELOAD_SECONDS. Changes
+// that arrive while a reload runs trigger one more.
+let shiftReload: Promise<void> | null = null;
+let shiftRequests = 0;
+function reloadShifts(): Promise<void> {
+  shiftRequests++;
+  if (shiftReload) return shiftReload;
+  shiftReload = (async () => {
+    for (;;) {
+      const seen = shiftRequests;
+      await engine.reloadShifts();
+      if (shiftRequests === seen) break;
+    }
+  })().finally(() => { shiftReload = null; });
+  return shiftReload;
+}
+let unlistenShifts: (() => Promise<void>) | null = null;
+async function listenShifts(): Promise<void> {
+  if (unlistenShifts || stopping) return;
+  unlistenShifts = await store.listenShiftChanges(
+    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+    // (Re)connected: changes may have been missed meanwhile.
+    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+  );
+}
+
+void start().then(async () => {
+  await listenShifts().catch((err: unknown) => {
+    log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
+  });
   timers.push(
     every('cache reload', config.cacheReloadS, () => engine.reload()),
+    every('shift reload', config.shiftReloadS, async () => {
+      if (!unlistenShifts) await listenShifts().catch((err: unknown) => { log.warn('LISTEN for shift changes failed', { error: errorMessage(err) }); });
+      await reloadShifts();
+    }),
     every('trip instance creation', config.schedulerIntervalS, async () => {
       if (await createInstances() > 0) await engine.reload();
     }),
