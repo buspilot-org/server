@@ -1,4 +1,4 @@
--- Staff names and invitations (20261201100000_staff.sql): staff_profile (own
+-- Staff names and invitations (20261203100000_staff.sql): staff_profile (own
 -- names) and staff_role.display_name (names an operator gives), list_staff,
 -- set_staff_display_name, add_staff_by_email with the invitation quotas, the
 -- staff_role column privileges, the copy of metadata names and the clean-up.
