@@ -1,0 +1,7 @@
+# Host-only files: secrets, tunnel credentials and local overrides.
+.env
+compose.override.yaml
+data/*
+!data/cloudflared/
+data/cloudflared/*
+!data/cloudflared/config.example.yml

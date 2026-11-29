@@ -1,0 +1,28 @@
+# Host-specific additions. Copy to compose.override.yaml (git ignores it) and
+# keep only the parts you use; `docker compose` merges it automatically.
+
+services:
+  engine:
+    # Push (arrival alerts): the Firebase service account key, read-only.
+    # The file must exist before `docker compose up` (otherwise Docker creates
+    # an empty directory in its place) and be readable by the container user
+    # (uid 1000): sudo chown 1000:1000 /etc/buspilot/fcm.json && sudo chmod 600 /etc/buspilot/fcm.json
+    # Then set FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm.json in .env.
+    volumes:
+      - /etc/buspilot/fcm.json:/run/secrets/fcm.json:ro
+
+    # Optional: let Traccar forward positions over Docker's network instead of
+    # through Cloudflare (positions never leave the host). Joins the default
+    # network of the Traccar stack in /srv/traccar; check its name with
+    # `docker network ls`. Traccar's forward.url then becomes
+    #   http://buspilot-engine:8080/v1/traccar/positions/<TRACCAR_FORWARD_SECRET>
+    networks:
+      default: {}
+      traccar:
+        aliases:
+          - buspilot-engine
+
+networks:
+  traccar:
+    external: true
+    name: traccar_default

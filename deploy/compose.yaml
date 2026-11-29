@@ -1,0 +1,71 @@
+# Buspilot engine on a single host (srv01), next to Traccar.
+# Step by step: README.md in this folder.
+#
+#   cp .env.example .env                                         # fill in
+#   cp data/cloudflared/config.example.yml data/cloudflared/config.yml
+#   docker compose up -d --build
+#
+# Host-specific additions (the FCM key, the shared network with Traccar) go in
+# compose.override.yaml, which Compose merges automatically and git ignores:
+# see compose.override.example.yaml.
+
+name: buspilot-engine
+
+x-logging: &logging
+  # Rotate container logs (JSON lines on stdout): at most 5 × 10 MB per service.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  engine:
+    build: ../engine
+    image: buspilot-engine:local
+    env_file:
+      - .env
+    # No published port: the engine is reached only through the tunnel
+    # (and, optionally, from Traccar over a shared Docker network).
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      # Docker Engine 25+: check every 2 s during start_period, so the tunnel
+      # does not wait 30 s for the first check.
+      start_interval: 2s
+    restart: unless-stopped
+    # The engine ends open streams and finishes sends on SIGTERM (at most 10 s).
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    logging: *logging
+
+  cloudflared:
+    # Pinned; to update, pick a newer release from
+    # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
+    image: cloudflare/cloudflared:2026.11.2
+    # Info level logs no paths of successful requests. Failed ones (engine not
+    # reachable, e.g. during an update) are logged with the full URL, which
+    # contains the Traccar secret: see "Secret in logs" in README.md.
+    command: tunnel --no-autoupdate --loglevel info --config /etc/cloudflared/config.yml run
+    volumes:
+      - ./data/cloudflared:/etc/cloudflared:ro
+    depends_on:
+      engine:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    logging: *logging

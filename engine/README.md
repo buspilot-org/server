@@ -19,6 +19,8 @@ docker build -t buspilot-engine .
 docker run --env-file .env -p 8080:8080 buspilot-engine
 ```
 
+On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Cloudflare tunnel).
+
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | – | Direct Postgres connection, or Supavisor in session mode; **not** transaction mode (port 6543), where `LISTEN` silently receives nothing. A role that bypasses RLS (as the service role does). The engine sets its session time zone to UTC (like Supabase), which the live API's access rules rely on (`current_date`). Local: `postgres://postgres:postgres@127.0.0.1:55322/postgres` |
