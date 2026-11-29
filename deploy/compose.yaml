@@ -32,6 +32,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+      # Docker Engine 25+: check every 2 s during start_period, so the tunnel
+      # does not wait 30 s for the first check.
+      start_interval: 2s
     restart: unless-stopped
     # The engine ends open streams and finishes sends on SIGTERM (at most 10 s).
     stop_grace_period: 15s
@@ -49,7 +52,9 @@ services:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
     image: cloudflare/cloudflared:2026.11.2
-    # Info level does not log request paths (the Traccar secret is in the path).
+    # Info level logs no paths of successful requests. Failed ones (engine not
+    # reachable, e.g. during an update) are logged with the full URL, which
+    # contains the Traccar secret: see "Secret in logs" in README.md.
     command: tunnel --no-autoupdate --loglevel info --config /etc/cloudflared/config.yml run
     volumes:
       - ./data/cloudflared:/etc/cloudflared:ro
