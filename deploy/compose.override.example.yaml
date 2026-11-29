@@ -10,20 +10,3 @@ services:
     # Then set FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm.json in .env.
     volumes:
       - /etc/buspilot/fcm.json:/run/secrets/fcm.json:ro
-
-    # Deprecated (Traccar forwarding, until the demo sends to /v1/positions):
-    # let Traccar forward positions over Docker's network instead of
-    # through Cloudflare (positions never leave the host). Joins the default
-    # network of the Traccar stack in /srv/traccar; check its name with
-    # `docker network ls`. Traccar's forward.url then becomes
-    #   http://buspilot-engine:8080/v1/traccar/positions/<TRACCAR_FORWARD_SECRET>
-    networks:
-      default: {}
-      traccar:
-        aliases:
-          - buspilot-engine
-
-networks:
-  traccar:
-    external: true
-    name: traccar_default

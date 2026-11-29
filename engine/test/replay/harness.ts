@@ -387,7 +387,6 @@ export class Scenario {
   engine: Engine;
   /** More observers of the engine (e.g. the live hub); take effect at the next restart(). */
   readonly observers: TripObserver[] = [];
-  #positionId = 1000;
 
   private constructor(def: RouteDef, thresholds: Thresholds, alertConfig: Partial<AlertConfig>) {
     this.def = def;
@@ -511,7 +510,6 @@ export class Scenario {
       const ll = this.plane.toLonLat(f.xy);
       out.push(await this.engine.handlePosition({
         deviceId: f.deviceId ?? DEVICE,
-        positionId: f.positionId ?? this.#positionId++,
         fixTime: f.t,
         lon: ll.lon,
         lat: ll.lat,
@@ -554,7 +552,6 @@ export interface Fix {
   speedKmh: number;
   /** Direction of travel (degrees from north), as a GPS course. */
   course?: number | null;
-  positionId?: number;
   deviceId?: string;
 }
 

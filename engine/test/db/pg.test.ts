@@ -1,7 +1,7 @@
 /**
  * Integration test against the local Supabase database (`npx supabase start`
  * and `npx supabase db reset` first). Uses the seed: the demo school's loop
- * that serves Kitano-zaka twice, Bus 1 (Traccar device 23273424), trips at
+ * that serves Kitano-zaka twice, Bus 1 (fixed device ID 23273424), trips at
  * 07:30 and 08:10 on school days.
  *
  * Works on 2027-03-01 (a Monday in the school year, far from today) and
@@ -134,7 +134,7 @@ describe('PgStore and engine against the seeded database', () => {
         clock.set(new Date(f.t.getTime() + 1000));
         const ll = plane.toLonLat(f.xy);
         out.push(await engine.handlePosition({
-          deviceId: DEVICE, positionId: null, fixTime: f.t, lon: ll.lon, lat: ll.lat,
+          deviceId: DEVICE, fixTime: f.t, lon: ll.lon, lat: ll.lat,
           speedKmh: f.speedKmh, course: f.course ?? null, accuracyM: 5, valid: true,
         }));
       }
@@ -154,7 +154,7 @@ describe('PgStore and engine against the seeded database', () => {
     assert.ok(secondVisit.eta, 'ETAs written for stops ahead');
     assert.equal((await instance()).status, 'active');
 
-    // Halfway: restart. The last positions are retried by Traccar.
+    // Halfway: restart. The phone resends the last positions.
     const half = Math.floor(fixes.length / 2);
     await feed(fixes.slice(atKitano + 1, half));
     engine = mk();

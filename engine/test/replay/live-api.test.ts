@@ -45,7 +45,7 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
   await hub.listen();
   const signer = new TokenSigner();
   const streams = new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0, ...opts.limits });
-  const app = createApp({ engine: s.engine, traccarSecret: 'a'.repeat(40), log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: opts.clientIpHeader ?? null } });
+  const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: opts.clientIpHeader ?? null } });
   const get = (path: string, uid: string | null = MEMBER, headers: Record<string, string> = {}): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: { ...(uid ? { Authorization: `Bearer ${signer.token(uid)}` } : {}), ...headers } }));
   return { s, live, hub, signer, streams, app, get };
@@ -228,7 +228,7 @@ describe('live API: members polling a route', () => {
   it('starts without the live API when its snapshot fails, answers 503, and loads it later', async () => {
     const t = await setup();
     const hub = new LiveHub({ store: t.live, clock: t.s.clock, log: silentLogger, trips: () => t.s.engine.trips, staleAfterS: 120 });
-    const app = createApp({ engine: t.s.engine, traccarSecret: 'a'.repeat(40), log: silentLogger, live: { hub, verifier: t.signer.verifier(), streams: t.streams, log: silentLogger } });
+    const app = createApp({ engine: t.s.engine, log: silentLogger, live: { hub, verifier: t.signer.verifier(), streams: t.streams, log: silentLogger } });
     t.live.failAlways = true;
     const loading = hub.loadInBackground(5);
     // The engine itself works meanwhile.

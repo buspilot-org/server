@@ -42,7 +42,6 @@ describe('OsmAnd parsing', () => {
     assert.ok(Math.abs(p.speedKmh - 5.4 * 1.852) < 1e-9);
     assert.equal(p.course, 10);
     assert.equal(p.accuracyM, 8);
-    assert.equal(p.positionId, null);
     assert.equal(p.valid, true);
   });
 
@@ -106,7 +105,7 @@ describe('POST /v1/positions', () => {
     s.clock.set(NOW);
     const logs: string[] = [];
     const app = createApp({
-      engine: s.engine, traccarSecret: null, log: createLogger('debug', (l) => logs.push(l)),
+      engine: s.engine, log: createLogger('debug', (l) => logs.push(l)),
       positionLimits: { ...defaultPositionLimits, ...limits }, clientIpHeader: opts.ipHeader ?? null,
       nowMs: () => s.clock.now().getTime(),
     });
@@ -214,7 +213,7 @@ describe('POST /v1/positions', () => {
     assert.equal(s.engine.metrics.positionsProcessed, 1);
   });
 
-  it('the deprecated Traccar route is off without TRACCAR_FORWARD_SECRET', async () => {
+  it('the former Traccar route is gone', async () => {
     const { app } = await setup();
     const r = await app.request(`/v1/traccar/positions/${'a'.repeat(40)}`, { method: 'POST', body: '{}' });
     assert.equal(r.status, 404);
