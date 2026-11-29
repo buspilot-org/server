@@ -108,6 +108,13 @@ export interface InstanceRow {
   plannedStops: PlannedStopRow[];
 }
 
+/** An active vehicle's own device (`vehicle.traccar_device_id`, `sign_in_required`), checked on every shift reload. */
+export interface VehicleDeviceRow {
+  id: string;
+  deviceId: string | null;
+  signInRequired: boolean;
+}
+
 /** An open shift (`shift` with `ended_at` null). */
 export interface ShiftRow {
   id: string;
@@ -162,6 +169,12 @@ export interface Store {
   persist(writes: Writes): Promise<PersistResult>;
   /** Open shifts only (reloaded on every shift change, and more often than the snapshot). */
   loadShifts(): Promise<ShiftRow[]>;
+  /**
+   * Every active vehicle's own device, loaded with the shifts: when one
+   * changed (a bus phone connected or replaced in Office, server#50), the
+   * engine reloads its snapshot at once.
+   */
+  loadVehicleDevices(): Promise<VehicleDeviceRow[]>;
   /**
    * Ends an open shift automatically (`ended_how = 'automatic'`) at `at`, and
    * its crew leave. Idempotent: false if it had ended already.

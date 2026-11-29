@@ -52,6 +52,14 @@ describe('PgStore: shifts', () => {
     assert.equal(op.shiftIdleEndS, 120 * 60);
   });
 
+  it('loads every active vehicle\'s own device for the shift reload', async () => {
+    const devices = await store.loadVehicleDevices();
+    assert.deepEqual(devices.find((d) => d.id === DEMO_BUS), { id: DEMO_BUS, deviceId: '23273424', signInRequired: false });
+    assert.deepEqual(devices.find((d) => d.id === VEHICLE), { id: VEHICLE, deviceId: null, signInRequired: true });
+    const [row] = await sql<{ n: number }[]>`select count(*)::int as n from public.vehicle where active`;
+    assert.equal(devices.length, row?.n);
+  });
+
   it('notifies on shift changes, loads open shifts with the planned end, and ends them once', async () => {
     let notified = 0;
     const unlisten = await store.listenShiftChanges(() => { notified++; }, () => undefined);

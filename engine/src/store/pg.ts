@@ -21,7 +21,7 @@ import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleS
 import { offDutyState } from '../core/types.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
-import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, Store } from './store.ts';
+import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from './store.ts';
 
 type Sql = postgres.Sql;
 
@@ -69,6 +69,12 @@ export class PgStore implements Store, AlertStore, LiveStore {
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
       plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active,
     }));
+  }
+
+  async loadVehicleDevices(): Promise<VehicleDeviceRow[]> {
+    const rows = await this.sql<{ id: string; traccar_device_id: string | null; sign_in_required: boolean }[]>`
+      select id, traccar_device_id, sign_in_required from public.vehicle where active`;
+    return rows.map((r) => ({ id: r.id, deviceId: r.traccar_device_id, signInRequired: r.sign_in_required }));
   }
 
   async endShift(shiftId: string, at: Date): Promise<boolean> {
