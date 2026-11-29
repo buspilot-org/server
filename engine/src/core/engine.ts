@@ -17,7 +17,7 @@ import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import type { PersistResult, Store } from '../store/store.ts';
+import type { PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
 import type { StartStreak } from './assigner.ts';
 import {
   activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, releasedProgress, scheduledInstance, startCandidates,
@@ -370,15 +370,28 @@ export class Engine {
    */
   async reloadShifts(): Promise<void> {
     const load = ++this.#shiftLoads;
-    const rows = await this.#store.loadShifts();
+    const [rows, devices] = await Promise.all([this.#store.loadShifts(), this.#store.loadVehicleDevices()]);
     // A shift on an active vehicle the snapshot does not have yet (created
-    // after the last reload): reload everything, so its phone tracks now.
-    if (this.#cache && rows.some((r) => r.vehicleActive && !this.#cache?.vehicles.has(r.vehicleId))) {
+    // after the last reload), or a vehicle whose own device changed (a bus
+    // phone connected or replaced in Office, server#50): reload everything,
+    // so the new phone tracks now and a replaced one stops.
+    if (this.#cache && (rows.some((r) => r.vehicleActive && !this.#cache?.vehicles.has(r.vehicleId)) || this.#devicesChanged(devices))) {
       await this.reload();
       return;
     }
     this.#applyShifts(load, rows.map(openShift));
     this.metrics.lastShiftReloadAt = this.#clock.now().toISOString();
+  }
+
+  /** True if an active vehicle's own device differs from the snapshot (or a vehicle came or went). */
+  #devicesChanged(devices: readonly VehicleDeviceRow[]): boolean {
+    const vehicles = this.#cache?.vehicles;
+    if (!vehicles) return false;
+    if (devices.length !== vehicles.size) return true;
+    return devices.some((d) => {
+      const v = vehicles.get(d.id);
+      return !v || v.deviceId !== d.deviceId || v.signInRequired !== d.signInRequired;
+    });
   }
 
   #applyShifts(load: number, shifts: OpenShift[]): void {

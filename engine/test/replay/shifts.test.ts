@@ -156,3 +156,44 @@ describe('shifts: automatic end', () => {
     assert.equal(s.engine.vehicleForDevice(PHONE), undefined);
   });
 });
+
+describe('shifts: a bus phone connected or replaced in Office (server#50)', () => {
+  const OLD = 'bpv-00000000000000000000000000000001';
+  const NEW = 'bpv-00000000000000000000000000000002';
+
+  /** Bus 1 without sign-in, sending as its own phone OLD. */
+  async function fixedPhone(): Promise<Scenario> {
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: OLD, signInRequired: false } : v));
+    await s.restart();
+    return s;
+  }
+
+  it('a new phone ID tracks at the next shift reload (the change notification), not after the snapshot reload', async () => {
+    const s = await fixedPhone();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: NEW } : v));
+    assert.equal(s.engine.vehicleForDevice(NEW), undefined, 'not before the reload');
+    await s.engine.reloadShifts();
+    assert.equal(s.engine.vehicleForDevice(NEW)?.id, VEHICLE);
+    assert.equal(s.engine.vehicleForDevice(OLD), undefined, 'the replaced phone stops');
+  });
+
+  it('a phone ID on a vehicle that had none tracks at the next shift reload', async () => {
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE_2 ? { ...v, deviceId: null, signInRequired: false } : v));
+    await s.restart();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE_2 ? { ...v, deviceId: NEW } : v));
+    await s.engine.reloadShifts();
+    assert.equal(s.engine.vehicleForDevice(NEW)?.id, VEHICLE_2);
+  });
+
+  it('without a device change, a shift reload does not reload the snapshot', async () => {
+    const s = await fixedPhone();
+    let snapshots = 0;
+    const real = s.store.loadSnapshot.bind(s.store);
+    s.store.loadSnapshot = (...args) => { snapshots++; return real(...args); };
+    await s.engine.reloadShifts();
+    assert.equal(snapshots, 0);
+    assert.equal(s.engine.vehicleForDevice(OLD)?.id, VEHICLE);
+  });
+});
