@@ -489,12 +489,13 @@ describe('vehicle_state throttle', () => {
       const gap = ((writes[i]?.getTime() ?? 0) - (writes[i - 1]?.getTime() ?? 0)) / 1000;
       assert.ok(gap <= 35, `gap of ${gap} s`);
     }
-    // The last stored state is at most 30 s old, and linked to no trip after it ended.
+    // The last stored state is at most 30 s old: after the trip, inside its window (privacy windows).
     const last = track.fixes[track.fixes.length - 1];
     const stored = s.store.vehicleState.get(VEHICLE);
     assert.ok(last && stored);
     assert.ok((last.t.getTime() - stored.recordedAt.getTime()) / 1000 <= 30);
-    assert.equal(stored.tripInstanceId, null);
+    assert.equal(stored.phase, 'after_trip');
+    assert.equal(stored.tripInstanceId, TRIP);
 
     // Off route: written at once.
     const s2 = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));

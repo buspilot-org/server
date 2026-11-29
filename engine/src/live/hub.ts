@@ -17,8 +17,8 @@
  * Listeners (SSE streams) are told which routes and trips changed.
  */
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
-import type { Clock } from '../core/engine.ts';
-import type { TripRuntime } from '../core/types.ts';
+import type { AtStartStop, Clock } from '../core/engine.ts';
+import type { TripInstance, TripRuntime } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import { Directory } from './directory.ts';
@@ -37,6 +37,8 @@ export interface HubOptions {
   log: Logger;
   /** The engine's trips (Engine.trips). */
   trips: () => ReadonlyMap<string, TripRuntime>;
+  /** The vehicle waiting at a planned trip's first stop (Engine.atStartStop). */
+  atStartStop?: (tripInstanceId: string) => AtStartStop | undefined;
   staleAfterS: number;
   /** Wait this long after a change notification before reloading (coalesces bursts) (ms). */
   debounceMs?: number;
@@ -51,6 +53,7 @@ export class LiveHub implements TripObserver {
   readonly #clock: Clock;
   readonly #log: Logger;
   readonly #trips: () => ReadonlyMap<string, TripRuntime>;
+  readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
   readonly #staleAfterS: number;
   readonly #debounceMs: number;
   readonly #minReloadIntervalMs: number;
@@ -74,6 +77,7 @@ export class LiveHub implements TripObserver {
     this.#clock = o.clock;
     this.#log = o.log;
     this.#trips = o.trips;
+    this.#atStartStop = o.atStartStop ?? (() => undefined);
     this.#staleAfterS = o.staleAfterS;
     this.#debounceMs = o.debounceMs ?? 500;
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
@@ -110,6 +114,7 @@ export class LiveHub implements TripObserver {
       dir,
       runtime: (id) => trips.get(id),
       fix: (vehicleId) => this.#fixes.get(vehicleId),
+      atStartStop: (id) => this.#atStartStop(id),
       now: this.#clock.now(),
       staleAfterS: this.#staleAfterS,
     };
@@ -234,7 +239,23 @@ export class LiveHub implements TripObserver {
     if (prev && prev.at >= fix.at) return;
     this.#fixes.set(fix.vehicleId, fix);
     // Only a position linked to a trip is shown to anyone.
-    const tripIds = [fix.tripInstanceId, prev?.tripInstanceId].filter((x): x is string => x !== null && x !== undefined);
+    this.#emitTrips([fix.tripInstanceId, prev?.tripInstanceId]);
+  }
+
+  /** The vehicle is off its trip (privacy windows): its last fix is not kept. */
+  vehicleCleared(vehicleId: string): void {
+    const prev = this.#fixes.get(vehicleId);
+    if (!prev) return;
+    this.#fixes.delete(vehicleId);
+    this.#emitTrips([prev.tripInstanceId]);
+  }
+
+  atStartStopChanged(instance: TripInstance): void {
+    this.#emitTrips([instance.id]);
+  }
+
+  #emitTrips(ids: (string | null | undefined)[]): void {
+    const tripIds = ids.filter((x): x is string => x !== null && x !== undefined);
     if (tripIds.length === 0) return;
     const routeIds = new Set<string>();
     for (const id of tripIds) {

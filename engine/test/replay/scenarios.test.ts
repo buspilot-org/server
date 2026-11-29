@@ -81,8 +81,10 @@ describe('replay: excursion outside any trip', () => {
     assert.deepEqual(s.transitions('T1'), []);
     assert.equal(s.store.instance('T1').status, 'planned');
     const vs = s.store.vehicleState.get(VEHICLE);
-    assert.ok(vs, 'vehicle state is still updated for operators');
+    assert.ok(vs, 'last seen is still recorded for operators');
     assert.equal(vs.tripInstanceId, null);
+    assert.equal(vs.phase, 'off_duty');
+    assert.equal(vs.position, null, 'no coordinates outside every trip window (privacy windows)');
   });
 
   it('driving the first street against the route direction inside the window does not start the trip', async () => {
@@ -441,7 +443,8 @@ describe('replay: review findings', () => {
     await s.feed(fixes.slice(mid));
     assert.deepEqual(s.transitions('T1'), before);
     assert.equal(s.engine.trips.get('T1')?.progress.status, 'cancelled');
-    assert.equal(s.store.vehicleState.get(VEHICLE)?.tripInstanceId, null);
+    // After the cancelled run, until its window closes (privacy windows).
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.phase, 'after_trip');
   });
 
   it('a vehicle assigned by staff for the day takes over after a reload', async () => {

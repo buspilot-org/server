@@ -144,8 +144,8 @@ from (values
   ('c7000000-0000-4000-8000-000000000001', 'c0000000-0000-4000-8000-000000000001', 'c4000000-0000-4000-8000-000000000001', 'c6000000-0000-4000-8000-000000000001')
 ) as t (id, op, pattern, vehicle);
 
-insert into public.vehicle_state (vehicle_id, operator_id, trip_instance_id, location, recorded_at)
-select ti.vehicle_id, ti.operator_id, ti.id, 'SRID=4326;POINT(135.19 34.70)', now()
+insert into public.vehicle_state (vehicle_id, operator_id, phase, trip_instance_id, location, recorded_at)
+select ti.vehicle_id, ti.operator_id, 'on_trip', ti.id, 'SRID=4326;POINT(135.19 34.70)', now()
 from public.trip_instance ti
 where ti.id::text like '_7000000-%';
 

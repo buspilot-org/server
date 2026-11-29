@@ -35,6 +35,7 @@ const liveHub = new LiveHub({
   clock: systemClock,
   log,
   trips: () => engineRef?.trips ?? new Map(),
+  atStartStop: (id) => engineRef?.atStartStop(id),
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
 });

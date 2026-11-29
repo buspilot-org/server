@@ -72,10 +72,10 @@ insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, 
 insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, started_by, title) values
   ('77000000-0000-4000-8000-0000000000b1', '70000000-0000-4000-8000-000000000001', current_date, 'live',
    '75000000-0000-4000-8000-000000000003', 'active', 'driver', '{"en": "Kyoto tour"}');
-insert into public.vehicle_state (vehicle_id, operator_id, trip_instance_id, location, recorded_at) values
-  ('75000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', null, 'SRID=4326;POINT(135.7 35.0)', now()),
-  ('75000000-0000-4000-8000-000000000002', '70000000-0000-4000-8000-000000000001', null, 'SRID=4326;POINT(135.7 35.0)', now()),
-  ('75000000-0000-4000-8000-000000000003', '70000000-0000-4000-8000-000000000001', '77000000-0000-4000-8000-0000000000b1', 'SRID=4326;POINT(135.7 35.0)', now());
+insert into public.vehicle_state (vehicle_id, operator_id, phase, trip_instance_id, location, recorded_at) values
+  ('75000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', 'off_duty', null, null, now()),
+  ('75000000-0000-4000-8000-000000000002', '70000000-0000-4000-8000-000000000001', 'off_duty', null, null, now()),
+  ('75000000-0000-4000-8000-000000000003', '70000000-0000-4000-8000-000000000001', 'on_trip', '77000000-0000-4000-8000-0000000000b1', 'SRID=4326;POINT(135.7 35.0)', now());
 
 insert into public.audience (id, operator_id, name) values
   ('78000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', '{"en": "aud_R1"}'),
@@ -369,7 +369,8 @@ values ('77000000-0000-4000-8000-0000000000b3', '70000000-0000-4000-8000-0000000
         '73000000-0000-4000-8000-000000000001', '75000000-0000-4000-8000-000000000002', 'active', 'driver', '{"en": "Extra run"}');
 insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id, can_see_map)
 values ('70000000-0000-4000-8000-000000000001', '77000000-0000-4000-8000-0000000000b3', '78000000-0000-4000-8000-00000000000a', true);
-update public.vehicle_state set trip_instance_id = '77000000-0000-4000-8000-0000000000b3'
+update public.vehicle_state set phase = 'on_trip', trip_instance_id = '77000000-0000-4000-8000-0000000000b3',
+       location = 'SRID=4326;POINT(135.7 35.0)'
  where vehicle_id = '75000000-0000-4000-8000-000000000002';
 
 set local role authenticated;

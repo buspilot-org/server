@@ -168,13 +168,17 @@ describe('PgStore and engine against the seeded database', () => {
     assert.equal(inst.vehicle_id, VEHICLE, 'the trip default vehicle ran it');
     assert.ok(inst.progress_m > (stopM[4] ?? 0));
 
-    const [vs] = await sql<{ trip_instance_id: string | null; recorded_at: Date }[]>`
-      select trip_instance_id, recorded_at from public.vehicle_state where vehicle_id = ${VEHICLE}`;
+    const [vs] = await sql<{ trip_instance_id: string | null; recorded_at: Date; phase: string; has_location: boolean }[]>`
+      select trip_instance_id, recorded_at, phase, location is not null as has_location
+        from public.vehicle_state where vehicle_id = ${VEHICLE}`;
     assert.ok(vs);
     // Throttled (vehicleStateIntervalS): at most 30 s behind the last fix.
     const lastFix = fixes[fixes.length - 1]?.t.getTime() ?? 0;
     assert.ok(vs.recorded_at.getTime() <= lastFix && lastFix - vs.recorded_at.getTime() <= 30_000, 'vehicle_state recent');
-    assert.equal(vs.trip_instance_id, null, 'no active trip after the end');
+    // After the end, inside the trip window (privacy windows): the trip that ended, with coordinates.
+    assert.equal(vs.phase, 'after_trip');
+    assert.equal(vs.trip_instance_id, inst.id);
+    assert.equal(vs.has_location, true);
   });
 
   it('writes are idempotent and never move backwards', async () => {
@@ -185,8 +189,8 @@ describe('PgStore and engine against the seeded database', () => {
       vehicleId: VEHICLE,
       release: null,
       vehicleState: {
-        vehicleId: VEHICLE, operatorId: 'd0000000-0000-4000-8000-000000000001', tripInstanceId: null,
-        lon: 135.19, lat: 34.7, speedKmh: 0, heading: null, accuracyM: null, recordedAt: oldFix,
+        vehicleId: VEHICLE, operatorId: 'd0000000-0000-4000-8000-000000000001', phase: 'off_duty', tripInstanceId: null,
+        atStopSequence: null, position: null, recordedAt: oldFix, lastTripEndedAt: null,
       },
       trip: {
         id: inst.id, status: 'active', vehicleId: VEHICLE, startedBy: 'schedule', progressM: 10, progressAt: START,

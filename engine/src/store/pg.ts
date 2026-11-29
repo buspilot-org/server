@@ -10,11 +10,15 @@
  *   trip, or one another vehicle runs, gets no progress, stop events or
  *   ETAs, and vehicle_state does not link to it;
  * - stop events only move forward (`state < new state`), final states stay;
- * - vehicle_state only takes newer fixes.
+ * - vehicle_state only takes newer fixes, and stores coordinates only on a
+ *   trip or after it until its window closes (privacy windows; the
+ *   database checks this too). A phase whose trip the database does not
+ *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
 import type { AlertStore, DeliveryClaim, I18nText, Subscription } from '../alerts/types.ts';
-import type { StopState, TripStatus, Writes } from '../core/types.ts';
+import type { StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
+import { offDutyState } from '../core/types.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
 import type { InstanceRow, PersistResult, PlannedStopRow, SnapshotRows, Store } from './store.ts';
@@ -54,8 +58,8 @@ export class PgStore implements Store, AlertStore, LiveStore {
     const sql = this.sql;
     const [operators, vehicles, shapes, patterns, patternStops, instances, live] = await Promise.all([
       sql<{ id: string; timezone: string }[]>`select id, timezone from public.operator`,
-      sql<{ id: string; operator_id: string; traccar_device_id: string; recorded_at: Date | null }[]>`
-        select v.id, v.operator_id, v.traccar_device_id, vs.recorded_at
+      sql<{ id: string; operator_id: string; traccar_device_id: string; recorded_at: Date | null; phase: VehiclePhase | null }[]>`
+        select v.id, v.operator_id, v.traccar_device_id, vs.recorded_at, vs.phase
           from public.vehicle v
           left join public.vehicle_state vs on vs.vehicle_id = v.id
          where v.active and v.traccar_device_id is not null`,
@@ -149,7 +153,7 @@ export class PgStore implements Store, AlertStore, LiveStore {
 
     return {
       operators: operators.map((o) => ({ id: o.id, timezone: o.timezone })),
-      vehicles: vehicles.map((v) => ({ id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, lastFixAt: v.recorded_at })),
+      vehicles: vehicles.map((v) => ({ id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, lastFixAt: v.recorded_at, phase: v.phase })),
       shapes: shapes.map((s) => ({ id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m })),
       patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id })),
       patternStops: patternStops.map((s) => ({
@@ -212,7 +216,7 @@ export class PgStore implements Store, AlertStore, LiveStore {
             releasedRow = row ? { status: row.status, vehicleId: row.vehicle_id } : null;
             w = {
               ...w, trip: null, stopEvents: [], etas: [],
-              vehicleState: w.vehicleState === null ? null : { ...w.vehicleState, tripInstanceId: null },
+              vehicleState: w.vehicleState === null ? null : offDutyState(w.vehicleState),
             };
           }
         }
@@ -233,25 +237,15 @@ export class PgStore implements Store, AlertStore, LiveStore {
 
       const queries: postgres.PendingQuery<postgres.Row[]>[] = [];
       const vs = w.vehicleState;
-      if (vs) {
-        const tripId = vs.tripInstanceId;
+      if (vs) queries.push(vehicleStateQuery(sql, vs, v));
+      const off = w.vehicleOffDuty ?? null;
+      if (off) {
         queries.push(sql`
-          insert into public.vehicle_state
-            (vehicle_id, operator_id, trip_instance_id, location, speed_kmh, heading, accuracy_m, recorded_at)
-          values (
-            ${vs.vehicleId}, ${vs.operatorId},
-            ${tripId === null ? null : sql`(select ${tripId}::uuid where ${runs(tripId)})`},
-            extensions.st_setsrid(extensions.st_makepoint(${vs.lon}, ${vs.lat}), 4326)::extensions.geography,
-            ${vs.speedKmh}, ${vs.heading}, ${vs.accuracyM}, ${vs.recordedAt}
-          )
-          on conflict (vehicle_id) do update set
-            trip_instance_id = excluded.trip_instance_id,
-            location = excluded.location,
-            speed_kmh = excluded.speed_kmh,
-            heading = excluded.heading,
-            accuracy_m = excluded.accuracy_m,
-            recorded_at = excluded.recorded_at
-          where public.vehicle_state.recorded_at < excluded.recorded_at`);
+          update public.vehicle_state set
+            phase = 'off_duty', trip_instance_id = null, at_stop_id = null,
+            location = null, speed_kmh = null, heading = null, accuracy_m = null,
+            last_trip_ended_at = greatest(last_trip_ended_at, ${off.lastTripEndedAt}::timestamptz)
+          where vehicle_id = ${off.vehicleId} and phase <> 'off_duty'`);
       }
       for (const e of w.stopEvents) {
         queries.push(sql`
@@ -428,4 +422,60 @@ export class PgStore implements Store, AlertStore, LiveStore {
       select private.create_upcoming_trip_instances(${now}::timestamptz) as created`;
     return row?.created ?? 0;
   }
+}
+
+/**
+ * The vehicle_state upsert (privacy windows). The trip is linked only if the
+ * database agrees for the phase: on_trip, a trip this vehicle runs (planned
+ * or active: the trip row is updated last in the transaction); after_trip, a
+ * trip this vehicle ran; before departure, a planned trip of this vehicle or
+ * of no vehicle yet. Without that link the row is written off_duty: no trip,
+ * no stop, no coordinates.
+ */
+function vehicleStateQuery(sql: postgres.TransactionSql, vs: VehicleStateWrite, v: string): postgres.PendingQuery<postgres.Row[]> {
+  const tid = vs.tripInstanceId;
+  const cond = vs.phase === 'on_trip'
+    ? sql`ti.vehicle_id = ${v} and ti.status in ('planned', 'active')`
+    : vs.phase === 'after_trip'
+      ? sql`ti.vehicle_id = ${v}`
+      : sql`(ti.vehicle_id = ${v} or ti.vehicle_id is null) and ti.status = 'planned'`;
+  const linked = tid === null
+    ? sql`null::uuid`
+    : sql`(select ti.id from public.trip_instance ti where ti.id = ${tid} and ${cond})`;
+  // The phase holds without a trip (before_start for a trip any vehicle may run) or with the trip linked.
+  const ok = tid === null ? sql`true` : sql`x.tid is not null`;
+  const seq = vs.atStopSequence;
+  const atStop = vs.phase === 'at_start_stop' && seq !== null
+    ? sql`case when x.tid is not null then coalesce(
+        (select ps.stop_id from public.trip_instance ti
+           join public.pattern_stop ps on ps.pattern_id = ti.pattern_id and ps.stop_sequence = ${seq}
+          where ti.id = x.tid),
+        (select tis.stop_id from public.trip_instance_stop tis
+          where tis.trip_instance_id = x.tid and tis.stop_sequence = ${seq})) end`
+    : sql`null::uuid`;
+  const pos = vs.position;
+  const point = pos === null
+    ? sql`null::extensions.geography`
+    : sql`case when ${ok} then extensions.st_setsrid(extensions.st_makepoint(${pos.lon}, ${pos.lat}), 4326)::extensions.geography end`;
+  const num = (x: number | null | undefined) => (x === null || x === undefined ? sql`null::real` : sql`case when ${ok} then ${x}::real end`);
+  return sql`
+    with x as (select ${linked} as tid)
+    insert into public.vehicle_state
+      (vehicle_id, operator_id, phase, trip_instance_id, at_stop_id, location, speed_kmh, heading, accuracy_m, recorded_at, last_trip_ended_at)
+    select ${vs.vehicleId}, ${vs.operatorId},
+           case when ${ok} then ${vs.phase}::text else 'off_duty' end,
+           x.tid, ${atStop}, ${point}, ${num(pos?.speedKmh)}, ${num(pos?.heading)}, ${num(pos?.accuracyM)},
+           ${vs.recordedAt}, ${vs.lastTripEndedAt}::timestamptz
+      from x
+    on conflict (vehicle_id) do update set
+      phase = excluded.phase,
+      trip_instance_id = excluded.trip_instance_id,
+      at_stop_id = excluded.at_stop_id,
+      location = excluded.location,
+      speed_kmh = excluded.speed_kmh,
+      heading = excluded.heading,
+      accuracy_m = excluded.accuracy_m,
+      recorded_at = excluded.recorded_at,
+      last_trip_ended_at = greatest(public.vehicle_state.last_trip_ended_at, excluded.last_trip_ended_at)
+    where public.vehicle_state.recorded_at < excluded.recorded_at`;
 }

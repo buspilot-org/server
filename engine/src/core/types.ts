@@ -209,16 +209,47 @@ export interface PositionInput {
 
 // --- Writes --------------------------------------------------------------
 
+/**
+ * Where a vehicle is with respect to its trip windows (privacy windows,
+ * engine/README.md): coordinates are stored only on_trip and after_trip.
+ */
+export type VehiclePhase = 'off_duty' | 'before_start' | 'at_start_stop' | 'on_trip' | 'after_trip';
+
+/** The phases in which a vehicle's coordinates may be stored and shown. */
+export function phaseHasPosition(p: VehiclePhase): boolean {
+  return p === 'on_trip' || p === 'after_trip';
+}
+
 export interface VehicleStateWrite {
   vehicleId: string;
   operatorId: string;
+  phase: VehiclePhase;
+  /**
+   * on_trip: the active trip; after_trip: the trip that ended; at_start_stop:
+   * the trip waited for; before_start: the vehicle's own due trip, if any;
+   * off_duty: null. Written only if the database agrees (PgStore); a phase
+   * with a trip the database does not link is written as off_duty.
+   */
   tripInstanceId: string | null;
-  lon: number;
-  lat: number;
-  speedKmh: number;
-  heading: number | null;
-  accuracyM: number | null;
+  /** at_start_stop: the stop sequence of the trip's first stop (the stop identifies the place). */
+  atStopSequence: number | null;
+  /** Only on_trip and after_trip; null otherwise. */
+  position: { lon: number; lat: number; speedKmh: number; heading: number | null; accuracyM: number | null } | null;
+  /** Fix time: the last time the vehicle was seen. */
   recordedAt: Date;
+  /** When the vehicle's last trip ended (as far as the engine knows); never moves backwards. */
+  lastTripEndedAt: Date | null;
+}
+
+/** The same fix without anything a trip gives: off_duty, no trip, stop or coordinates. */
+export function offDutyState(vs: VehicleStateWrite): VehicleStateWrite {
+  return { ...vs, phase: 'off_duty', tripInstanceId: null, atStopSequence: null, position: null };
+}
+
+/** Clears the stored state of a vehicle whose windows all closed without a new position: off_duty, no coordinates. recorded_at stays. */
+export interface VehicleOffDutyWrite {
+  vehicleId: string;
+  lastTripEndedAt: Date | null;
 }
 
 export interface TripWrite {
@@ -263,11 +294,13 @@ export interface Writes {
    */
   release: string | null;
   vehicleState: VehicleStateWrite | null;
+  /** Ticks only: the vehicle's windows closed; clear its coordinates (off_duty). */
+  vehicleOffDuty?: VehicleOffDutyWrite | null;
   trip: TripWrite | null;
   stopEvents: StopEventWrite[];
   etas: EtaWrite[];
 }
 
 export function isEmpty(w: Writes): boolean {
-  return w.release === null && w.vehicleState === null && w.trip === null && w.stopEvents.length === 0 && w.etas.length === 0;
+  return w.release === null && w.vehicleState === null && (w.vehicleOffDuty ?? null) === null && w.trip === null && w.stopEvents.length === 0 && w.etas.length === 0;
 }

@@ -360,7 +360,8 @@ describe('precedence on one vehicle', () => {
     const p = s.engine.trips.get('L7')?.progress;
     assert.equal(p?.vehicleId, VEHICLE_2);
     assert.equal(p.startedAt, null);
-    assert.equal(s.store.vehicleState.get(VEHICLE)?.tripInstanceId, null);
+    // Never linked to the live trip staff moved away: the school run ran meanwhile.
+    assert.notEqual(s.store.vehicleState.get(VEHICLE)?.tripInstanceId, 'L7');
     await s.feed(run.fixes.slice(fed));
     assert.deepEqual(s.transitions('T1'), ALL_SIX, 'the school run starts at the next position');
   });
