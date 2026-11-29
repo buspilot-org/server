@@ -252,12 +252,12 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Staff sign in with a 6-digit one-time code (admin console, signInWithOtp
+# Staff sign in to Buspilot Office with a 6-digit one-time code (signInWithOtp
 # with shouldCreateUser: false). The default magic-link email has only a link,
 # so the code ({{ .Token }}) is in our template. The hosted project gets it
-# from here too (see [remotes.demo] at the end of this file).
+# from here too ([remotes.demo] at the end of this file does not override it).
 [auth.email.template.magic_link]
-subject = "Buspilot ログインコード / sign-in code / Anmeldecode"
+subject = "Buspilot Office ログインコード / Sign-in code / Anmeldecode"
 content_path = "./supabase/templates/magic_link.html"
 
 # Uncomment to customize email template
@@ -469,7 +469,7 @@ max_client_conn = 200
 enabled = false
 
 [remotes.demo.auth]
-# The admin console. Staff sign in with an email code verified in the console
+# Buspilot Office. Staff sign in with an email code verified in the console
 # (signInWithOtp + verifyOtp), with no redirect back from the email, so no
 # extra redirect URLs are needed.
 site_url = "https://office.buspilot.org"
