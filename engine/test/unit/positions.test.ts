@@ -11,7 +11,10 @@ import { defaultPositionLimits } from '../../src/http/positions.ts';
 import { RateLimiter } from '../../src/http/rate-limit.ts';
 import { createLogger } from '../../src/log.ts';
 import { osmandDeviceId, parseOsmAnd } from '../../src/osmand.ts';
-import { DEVICE, Scenario } from '../replay/harness.ts';
+import { Scenario } from '../replay/harness.ts';
+
+/** A dedicated phone's fixed device ID, as the crew app makes them. */
+const DEVICE = `bpv-${'0f'.repeat(16)}`;
 
 const NOW = new Date('2026-11-23T22:21:00Z');
 const FIX_S = Math.floor(new Date('2026-11-23T22:20:00Z').getTime() / 1000);
@@ -96,6 +99,10 @@ describe('POST /v1/positions', () => {
       ],
       trips: [{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }],
     });
+    const v = s.store.rows.vehicles[0];
+    assert.ok(v);
+    v.deviceId = DEVICE;
+    await s.reload();
     s.clock.set(NOW);
     const logs: string[] = [];
     const app = createApp({
@@ -150,7 +157,19 @@ describe('POST /v1/positions', () => {
     assert.ok(!all.includes('35.12') && !all.includes('139.65') && !all.includes('bpv-not-a-bus'));
   });
 
-  it('a known device without a usable fix, or with one older than 48 hours: 200, counted, nothing stored', async () => {
+  it('a fixed device ID shorter than 16 characters is not taken here (guessable)', async () => {
+    const { s, app } = await setup();
+    const v = s.store.rows.vehicles[0];
+    assert.ok(v);
+    v.deviceId = 'bus-1';
+    await s.reload();
+    const r = await post(app, sdkForm({ id: 'bus-1' }));
+    assert.equal(r.status, 200);
+    assert.equal(s.engine.metrics.positionsUnknownDevice, 1);
+    assert.equal(s.store.persistCalls, 0);
+  });
+
+    it('a known device without a usable fix, or with one older than 48 hours: 200, counted, nothing stored', async () => {
     const { s, app, logs } = await setup();
     assert.equal((await post(app, sdkForm({ lat: null, lon: null }))).status, 200);
     assert.equal((await post(app, sdkForm({ timestamp: String(FIX_S - 49 * 3600) }))).status, 200);
@@ -172,7 +191,7 @@ describe('POST /v1/positions', () => {
     assert.equal(r.status, 429);
     assert.equal(r.headers.get('retry-after'), '1');
     assert.equal(s.engine.metrics.positionsProcessed, 2);
-    assert.equal((await post(app, sdkForm({ id: 'other' }))).status, 200, 'another ID has its own bucket');
+    assert.equal((await post(app, sdkForm({ id: 'other-device-id-0000' }))).status, 200, 'another ID has its own bucket');
     s.clock.set(new Date(NOW.getTime() + 1000));
     assert.equal((await post(app, sdkForm({ timestamp: String(FIX_S + 2) }))).status, 200, 'the resent position is taken later');
   });

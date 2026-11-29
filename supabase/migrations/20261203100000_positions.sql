@@ -55,6 +55,9 @@ create table public.recent_position (
 );
 
 create index recent_position_fix_time_idx on public.recent_position (fix_time);
+-- For the ON DELETE SET NULL of the shift-log purge and trip deletions.
+create index recent_position_shift_id_idx on public.recent_position (shift_id) where shift_id is not null;
+create index recent_position_trip_instance_id_idx on public.recent_position (trip_instance_id) where trip_instance_id is not null;
 
 comment on table public.recent_position is
   'Positions the engine kept (on a trip and after it, privacy windows), for 48 hours. Engine restarts and the trip track archive. Engine only (service role); no client access.';
@@ -82,19 +85,24 @@ create table public.trip_track (
   -- null after the vehicle was deleted (the archive stays, with vehicle_name).
   vehicle_id uuid,
   vehicle_name text not null,
-  -- The shift open on the vehicle when the trip ran (the person is only on
-  -- the shift log); null without one, or after the shift log was purged.
+  -- The shift whose phone sent most of the trip's positions, else the shift
+  -- open on the vehicle when the trip ran (the person is only on the shift
+  -- log); null without one, or after the shift log was purged.
   shift_id uuid,
   started_at timestamptz not null,
   ended_at timestamptz not null,
   -- Simplified line (about 8 m tolerance), M = Unix time (s) of each point.
-  -- null when fewer than two positions were kept.
+  -- null when fewer than two positions were kept. A bus that only stood still
+  -- keeps its first and last point.
   track extensions.geometry(LineStringM, 4326),
   -- Positions the line was built from (before simplification).
   position_count integer not null check (position_count >= 0),
   -- [{sequence, stop_id, state, arrived_at, departed_at, passed_at}], by sequence.
   stops jsonb not null default '[]'::jsonb check (jsonb_typeof(stops) = 'array'),
   created_at timestamptz not null default now(),
+  -- When the line was last built: positions received later (a phone's
+  -- offline queue) make the hourly job build it again (purge_positions).
+  built_at timestamptz not null default now(),
   unique (trip_instance_id),
   check (ended_at >= started_at),
   foreign key (operator_id, trip_instance_id) references public.trip_instance (operator_id, id) on delete set null (trip_instance_id),
@@ -137,9 +145,10 @@ as $$ select 8.0 / 111320.0 $$;
 revoke execute on function private.trip_track_tolerance() from public, anon, authenticated;
 
 -- Archives a trip that ran: from the recent positions of its vehicle between
--- its start and end. Idempotent (one row per trip). Called by the trigger
--- below; also callable by the service role (tests, a manual re-run before
--- the recent positions are gone).
+-- its start and end. One row per trip; building it again replaces the line,
+-- stop times and shift (positions that arrived late, from a phone's offline
+-- queue). Called by the trigger below and the hourly job; also callable by
+-- the service role, while the recent positions are still there.
 create function private.archive_trip_track(p_trip_instance_id uuid)
 returns void
 language plpgsql
@@ -163,16 +172,26 @@ begin
 
   select v.name into v_name from public.vehicle v where v.id = ti.vehicle_id;
 
-  -- The shift open on the vehicle when the trip ran (the latest one that
-  -- overlaps the trip).
-  select s.id into v_shift
-    from public.shift s
-   where s.operator_id = ti.operator_id
-     and s.vehicle_id = ti.vehicle_id
-     and s.started_at <= v_ended
-     and (s.ended_at is null or s.ended_at >= ti.started_at)
-   order by s.started_at desc
+  -- The shift whose phone sent most of the trip's positions; without any,
+  -- the shift open on the vehicle when the trip ran (the latest that overlaps).
+  select rp.shift_id into v_shift
+    from public.recent_position rp
+   where rp.vehicle_id = ti.vehicle_id
+     and rp.fix_time between ti.started_at and v_ended
+     and rp.shift_id is not null
+   group by rp.shift_id
+   order by count(*) desc, max(rp.fix_time) desc
    limit 1;
+  if v_shift is null then
+    select s.id into v_shift
+      from public.shift s
+     where s.operator_id = ti.operator_id
+       and s.vehicle_id = ti.vehicle_id
+       and s.started_at <= v_ended
+       and (s.ended_at is null or s.ended_at >= ti.started_at)
+     order by s.started_at desc
+     limit 1;
+  end if;
 
   select count(*)::integer,
          extensions.st_makeline(
@@ -191,7 +210,8 @@ begin
   if v_count < 2 then
     v_line := null;
   else
-    v_line := extensions.st_simplify(v_line, private.trip_track_tolerance());
+    -- preserveCollapsed: a bus that stood still keeps a line, not null.
+    v_line := extensions.st_simplify(v_line, private.trip_track_tolerance(), true);
   end if;
 
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -216,7 +236,15 @@ begin
   values
     (ti.operator_id, ti.id, ti.kind, ti.service_date, ti.route_id, ti.pattern_id, ti.title, ti.status,
      ti.vehicle_id, coalesce(v_name, ''), v_shift, ti.started_at, v_ended, v_line, v_count, v_stops)
-  on conflict (trip_instance_id) do nothing;
+  on conflict (trip_instance_id) do update set
+    status = excluded.status,
+    vehicle_name = excluded.vehicle_name,
+    shift_id = excluded.shift_id,
+    ended_at = excluded.ended_at,
+    track = excluded.track,
+    position_count = excluded.position_count,
+    stops = excluded.stops,
+    built_at = now();
 end;
 $$;
 
@@ -229,7 +257,13 @@ security definer
 set search_path = ''
 as $$
 begin
-  perform private.archive_trip_track(new.id);
+  -- Archiving must never block ending a trip (the engine's position, a
+  -- staff action): on an error the trip ends without a track, with a warning.
+  begin
+    perform private.archive_trip_track(new.id);
+  exception when others then
+    raise warning 'trip track not archived for trip instance %: %', new.id, sqlerrm;
+  end;
   return null;
 end;
 $$;
@@ -250,7 +284,8 @@ create trigger archive_track
 -- Retention
 -- -----------------------------------------------------------------------------
 
--- Recent positions after 48 hours; trip tracks with the shift log
+-- Rebuilds tracks that got late positions; then deletes recent positions
+-- after 48 hours and trip tracks with the shift log
 -- (operator.shift_log_retention_days, counted from the trip's end). Hourly,
 -- so a position is gone at most 49 hours after its fix. Separate from the
 -- daily purge_expired_data job.
@@ -260,7 +295,25 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_trip record;
 begin
+  -- Tracks that got positions after they were built (a phone's offline queue
+  -- sent after the trip ended): build them again while the positions are here.
+  for v_trip in
+    select tt.trip_instance_id
+      from public.trip_track tt
+     where tt.trip_instance_id is not null
+       and tt.vehicle_id is not null
+       and tt.ended_at > now() - interval '49 hours'
+       and exists (select 1 from public.recent_position rp
+                    where rp.vehicle_id = tt.vehicle_id
+                      and rp.fix_time between tt.started_at and tt.ended_at
+                      and rp.received_at > tt.built_at)
+  loop
+    perform private.archive_trip_track(v_trip.trip_instance_id);
+  end loop;
+
   delete from public.recent_position where fix_time < now() - interval '48 hours';
 
   delete from public.trip_track t

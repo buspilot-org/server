@@ -7,10 +7,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
 import { createLogger } from '../../src/log.ts';
-import { DEVICE, Scenario, VEHICLE, type Fix } from './harness.ts';
+import { Scenario, VEHICLE, type Fix } from './harness.ts';
 import { FULL_RUN, germanSchool, normalRun } from './routes.ts';
 
 const DATE = '2026-11-24';
+/** The vehicle's fixed device (a dedicated phone), long enough for /v1/positions. */
+const DEVICE = `bpv-${'0f'.repeat(16)}`;
+
+/** A scenario whose vehicle's fixed device is DEVICE. */
+async function scenario(): Promise<Scenario> {
+  const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+  const v = s.store.rows.vehicles.find((x) => x.id === VEHICLE);
+  assert.ok(v);
+  v.deviceId = DEVICE;
+  await s.reload();
+  return s;
+}
 
 type App = ReturnType<typeof createApp>;
 
@@ -53,7 +65,7 @@ async function send(s: Scenario, app: App, fixes: readonly Fix[], opts: { latenc
 
 describe('replay through the OsmAnd endpoint', () => {
   it('a full trip: same stop events as Traccar forwarding, kept positions only on and after the trip', async () => {
-    const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    const s = await scenario();
     const logs: string[] = [];
     const app = appFor(s, logs);
     const track = normalRun(s, 'T1');
@@ -86,7 +98,7 @@ describe('replay through the OsmAnd endpoint', () => {
   });
 
   it('positions buffered offline arrive late, in order, and are all processed and kept', async () => {
-    const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    const s = await scenario();
     const app = appFor(s);
     const fixes = normalRun(s, 'T1').fixes;
     // Mid-trip (the run starts 12 minutes early at the depot).
@@ -106,7 +118,7 @@ describe('replay through the OsmAnd endpoint', () => {
   });
 
   it('a resent position (lost answer) is processed once, also after an engine restart', async () => {
-    const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    const s = await scenario();
     let app = appFor(s);
     const fixes = normalRun(s, 'T1').fixes;
     // Mid-trip (the run starts 12 minutes early at the depot).
@@ -137,7 +149,7 @@ describe('replay through the OsmAnd endpoint', () => {
   });
 
   it('a shift phone: kept positions carry the shift; positions from before the shift started are dropped', async () => {
-    const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+    const s = await scenario();
     const phone = `bpv-${'a1'.repeat(16)}`;
     const shiftStart = new Date(s.tripStart('T1').getTime() - 5 * 60_000);
     s.store.rows.shifts.push({ id: 'shift-1', operatorId: 'op-1', vehicleId: VEHICLE, deviceId: phone, startedAt: shiftStart, plannedEndAt: null, vehicleActive: true });

@@ -9,7 +9,7 @@
  * - `200 {"result":"ok"}` for every position the engine took or dropped on
  *   purpose: processed, duplicate (same fix time), no usable fix, older than
  *   `maxPastFixS`, before the shift started, and a device that is no
- *   Buspilot vehicle now. The same answer for known and unknown IDs, so
+ *   Buspilot vehicle now (or whose ID is shorter than MIN_DEVICE_ID_LENGTH). The same answer for known and unknown IDs, so
  *   IDs cannot be probed. Nothing about an unknown device is stored or
  *   logged, not even its ID.
  * - `400` without a device ID (not an OsmAnd sender).
@@ -26,6 +26,16 @@ import { errorMessage } from '../log.ts';
 import { osmandDeviceId, parseOsmAnd } from '../osmand.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
+
+/**
+ * Shortest device ID taken on this unauthenticated route: the ID is the
+ * credential. Shift phone IDs are at least this long anyway
+ * (`private.is_tracking_device_id`; crew-app IDs are `bpv-` + 32 hex); a
+ * shorter, guessable fixed device ID (`vehicle.traccar_device_id`, e.g. an
+ * IMEI or `bus-1`) is treated as unknown here. Such devices can still send
+ * through the deprecated Traccar route.
+ */
+export const MIN_DEVICE_ID_LENGTH = 16;
 
 export interface PositionLimits {
   perDevice: RateLimit;
@@ -95,7 +105,7 @@ export function registerPositionRoutes(app: Hono, deps: PositionDeps): void {
       const wait = byDevice.take(deviceId, t);
       if (wait > 0) return tooMany(c, wait);
       // Unknown devices are dropped before the position is even parsed.
-      if (!engine.vehicleForDevice(deviceId)) {
+      if (deviceId.length < MIN_DEVICE_ID_LENGTH || !engine.vehicleForDevice(deviceId)) {
         engine.noteUnknownDevice();
         return ok(c);
       }

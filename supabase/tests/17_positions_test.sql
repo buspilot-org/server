@@ -11,7 +11,7 @@
 --   positions; L3 on V1, planned (never ran). L1 and L2 run during SH1.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(36);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1700000-0000-4000-8000-0000000000a1', 'owner-p@example.test', false, '{}'),
@@ -184,6 +184,45 @@ select is(
   (select count(*)::int from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000001'),
   1, '… still one row'
 );
+
+-- Late positions: a phone's offline queue arrives after the trip ended. The
+-- hourly job builds the track again (built in an earlier transaction here).
+update public.trip_track set built_at = now() - interval '1 minute'
+ where trip_instance_id = 'a1740000-0000-4000-8000-000000000001';
+insert into public.recent_position (operator_id, vehicle_id, fix_time, shift_id, device_id, phase, trip_instance_id, location)
+select 'a1700000-0000-4000-8000-000000000001', 'a1710000-0000-4000-8000-000000000001',
+       now() - interval '60 minutes' + make_interval(secs => i * 10 + 5),
+       'a1720000-0000-4000-8000-000000000001', 'bpv-0123456789abcdef0123456789abcdef', 'after_trip',
+       'a1740000-0000-4000-8000-000000000001',
+       extensions.st_setsrid(extensions.st_makepoint(135.1959 + 0.001, 34.69 + i * 0.0001), 4326)::extensions.geography
+  from generate_series(70, 74) i;
+select private.purge_positions();
+select is(
+  (select position_count from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000001'),
+  85, 'positions that arrived after the track was built are added by the hourly job'
+);
+select ok(
+  (select built_at = now() from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000001'),
+  '… and the track is marked as built again'
+);
+
+-- A trip whose bus only stood still keeps a line (first and last point).
+insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title, vehicle_id, status, started_at) values
+  ('a1740000-0000-4000-8000-000000000004', 'a1700000-0000-4000-8000-000000000001', current_date, 'live', 'driver', '{"en": "L4"}',
+   'a1710000-0000-4000-8000-000000000001', 'active', now() - interval '5 hours');
+insert into public.recent_position (operator_id, vehicle_id, fix_time, device_id, phase, trip_instance_id, location)
+select 'a1700000-0000-4000-8000-000000000001', 'a1710000-0000-4000-8000-000000000001',
+       now() - interval '5 hours' + make_interval(secs => i * 10), 'bpv-0123456789abcdef0123456789abcdef', 'on_trip',
+       'a1740000-0000-4000-8000-000000000004', 'SRID=4326;POINT(135.19 34.69)'
+  from generate_series(0, 5) i;
+update public.trip_instance set status = 'completed', ended_at = now() - interval '5 hours' + interval '50 seconds'
+ where id = 'a1740000-0000-4000-8000-000000000004';
+select results_eq(
+  $$select position_count, extensions.st_npoints(track) from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000004'$$,
+  $$values (6, 2)$$,
+  'a bus that only stood still: a line of its first and last point, not null'
+);
+delete from public.trip_track where trip_instance_id = 'a1740000-0000-4000-8000-000000000004';
 
 -- -----------------------------------------------------------------------------
 -- RLS on trip_track

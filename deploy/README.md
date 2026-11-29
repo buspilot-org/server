@@ -71,7 +71,7 @@ nano data/cloudflared/config.yml     # tunnel: "<tunnel-id>"
 
 `~/.cloudflared-buspilot/cert.pem` can manage every tunnel and DNS record of the zone. Delete it once the tunnel works (`cfd tunnel login` creates a new one when needed).
 
-**What reaches the logs.** Phones put their device ID and position in the form body of `POST /v1/positions`, not in the URL, so neither appears in cloudflared's or Cloudflare's request logs. The rest of this paragraph is about the deprecated Traccar route only.
+**What reaches the logs.** The crew app puts its device ID and position in the form body of `POST /v1/positions`, not in the URL, so neither appears in cloudflared's or Cloudflare's request logs. Other OsmAnd senders that use `GET` or the query string do put them in the URL (and cloudflared logs the URL of a request that fails, e.g. while the engine restarts); the crew app never does. The rest of this paragraph is about the deprecated Traccar route only.
 
 **Secret in logs (deprecated Traccar route).** The Traccar secret is part of the request path. cloudflared at `--loglevel info` (as in `compose.yaml`) logs no paths of successful requests, but it logs a failed request (`Request failed … dest=https://engine.buspilot.org/v1/traccar/positions/<secret>`) when the engine cannot be reached, for example for a few seconds during every update. The secret then sits in the cloudflared container log (`docker compose logs cloudflared`, readable by everyone in the `docker` group, kept until rotated out or `docker compose down`). Treat access to Docker on the host as access to the secret, or use the [shared network](#option-forward-from-traccar-without-leaving-the-host) for Traccar, which keeps Traccar's requests out of Cloudflare and cloudflared altogether. Don't turn on Cloudflare features that store full request URLs (Logpush with the URL field, for example) without masking the path.
 
@@ -124,7 +124,7 @@ Point the crew app (and any other OsmAnd sender) to the engine:
 https://engine.buspilot.org/v1/positions
 ```
 
-In the crew app this is the tracking server URL (`traccarUrl` in its setup QR code). The engine takes the device's positions only while it tracks an open shift, or when it is a vehicle's fixed device (`vehicle.traccar_device_id` with `sign_in_required = false`); everything else is answered `200` and dropped. Details: [engine/README.md, Positions](../engine/README.md#positions-osmand).
+In the crew app this is the tracking server URL (`traccarUrl` in its setup QR code). The engine takes the device's positions only while it tracks an open shift, or when it is a vehicle's fixed device (`vehicle.traccar_device_id` with `sign_in_required = false`, at least 16 characters: give dedicated phones a `bpv-` + 32 hex ID); everything else is answered `200` and dropped. Details: [engine/README.md, Positions](../engine/README.md#positions-osmand).
 
 Watch the first positions arrive: `metrics.positionsProcessed` in `/healthz` (and `docker compose logs -f engine` with `LOG_LEVEL=debug`, which logs each known device's ID and result, never coordinates).
 
