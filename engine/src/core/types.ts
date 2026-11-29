@@ -33,7 +33,7 @@ export interface Operator {
 export interface Vehicle {
   id: string;
   operatorId: string;
-  /** The vehicle's own Traccar `uniqueId` (installed tracker, dedicated phone); null if it has none. */
+  /** The vehicle's fixed device ID (`vehicle.traccar_device_id`: installed tracker, dedicated phone); null if it has none. */
   deviceId: string | null;
   /** True: positions only from the phone of an open shift; false: from `deviceId`. */
   signInRequired: boolean;
@@ -197,11 +197,9 @@ export interface TripRuntime {
   progress: TripProgress;
 }
 
-/** A position, after parsing the OsmAnd request (osmand.ts) or Traccar's payload (traccar.ts). */
+/** A position, after parsing the OsmAnd request (osmand.ts). */
 export interface PositionInput {
   deviceId: string;
-  /** Traccar position ID, if Traccar stored the position before forwarding; null for OsmAnd. */
-  positionId: number | null;
   fixTime: Date;
   lon: number;
   lat: number;

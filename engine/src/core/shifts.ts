@@ -1,13 +1,13 @@
 /**
  * Shifts (server#27, internal concept drivers-vehicles-shifts.md): which
- * vehicle a Traccar device's position belongs to, and when a shift ends by
+ * vehicle a device's position belongs to, and when a shift ends by
  * itself.
  *
  * - A phone tracks only during an open shift: device → open shift → vehicle.
  *   Positions with a fix time before the shift started are not the shift's
  *   (a phone sending buffered positions from before check-in).
- * - Installed trackers and dedicated phones send as the vehicle's own
- *   `traccar_device_id` on a vehicle with `sign_in_required = false`.
+ * - Installed trackers and dedicated phones send with the vehicle's fixed
+ *   device ID (`traccar_device_id`) on a vehicle with `sign_in_required = false`.
  * - Anything else is ignored: nothing about the device is kept.
  *
  * A shift ends automatically (`ended_how = 'automatic'`) when its vehicle
@@ -27,7 +27,7 @@ export interface OpenShift {
   id: string;
   operatorId: string;
   vehicleId: string;
-  /** The tracking phone (Traccar uniqueId); null = no phone tracks. */
+  /** The tracking phone's device ID (OsmAnd `id`); null = no phone tracks. */
   deviceId: string | null;
   startedAt: Date;
   /** End of the planned shift it follows, if any. */
@@ -50,7 +50,7 @@ export const defaultShiftSettings: ShiftSettings = { endMarginS: 30 * 60, idleEn
 export interface DeviceRouting {
   /** Open shifts with a tracking phone, by device ID. */
   shiftsByDevice: ReadonlyMap<string, OpenShift>;
-  /** Vehicles without sign-in, by their own Traccar device ID. */
+  /** Vehicles without sign-in, by their fixed device ID. */
   fallbackByDevice: ReadonlyMap<string, Vehicle>;
   vehiclesById: ReadonlyMap<string, Vehicle>;
 }

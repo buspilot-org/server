@@ -55,7 +55,7 @@ async function setup(): Promise<Setup> {
   await hub.reload();
   const signer = new TokenSigner();
   const app = createApp({
-    engine: s.engine, traccarSecret: 'a'.repeat(40), log: silentLogger,
+    engine: s.engine, log: silentLogger,
     live: { hub, verifier: signer.verifier(), streams: new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0 }), log: silentLogger, clientIpHeader: null },
   });
   return {

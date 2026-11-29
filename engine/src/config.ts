@@ -171,8 +171,6 @@ export const defaultThresholds: Thresholds = {
 
 export interface AppConfig {
   databaseUrl: string;
-  /** Deprecated Traccar JSON forwarding; null: the route is off. */
-  traccarSecret: string | null;
   /** The OsmAnd endpoint /v1/positions. */
   positions: PositionLimits;
   port: number;
@@ -203,8 +201,6 @@ export interface AppConfig {
   };
 }
 
-const MIN_SECRET_LENGTH = 32;
-
 /** A whole number ≥ 0 (e.g. no trip window before the start). */
 function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
@@ -232,15 +228,6 @@ function clientIpHeader(env: NodeJS.ProcessEnv): string | null {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL ?? '';
   if (databaseUrl === '') throw new Error('DATABASE_URL is required');
-  // Optional since the OsmAnd endpoint (server#41): without it the deprecated
-  // Traccar route is off.
-  const traccarSecret = (env.TRACCAR_FORWARD_SECRET ?? '') || null;
-  if (traccarSecret !== null && traccarSecret.length < MIN_SECRET_LENGTH) {
-    throw new Error(`TRACCAR_FORWARD_SECRET must be at least ${MIN_SECRET_LENGTH} characters (or unset)`);
-  }
-  if (traccarSecret !== null && !/^[A-Za-z0-9_-]+$/.test(traccarSecret)) {
-    throw new Error('TRACCAR_FORWARD_SECRET may only contain letters, digits, "-" and "_" (it is part of a URL path)');
-  }
   const positions: PositionLimits = {
     perDevice: {
       perSecond: int(env, 'POSITIONS_RATE_PER_DEVICE', defaultPositionLimits.perDevice.perSecond),
@@ -274,7 +261,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if ((delayRaw !== undefined && delayRaw !== '' && !/^\d+$/.test(delayRaw)) || !Number.isInteger(delayMinutes) || delayMinutes < 0) throw new Error('ALERT_DELAY_MINUTES must be a whole number ≥ 0 (0 = no delay alerts)');
   return {
     databaseUrl,
-    traccarSecret,
     positions,
     port: int(env, 'PORT', 8080),
     host: env.HOST ?? '0.0.0.0',

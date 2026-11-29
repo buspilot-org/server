@@ -5,8 +5,8 @@
  *
  * Every change is computed on a copy of the runtime state, written in one
  * transaction, and only kept in memory once the write succeeded. If the write
- * fails, Traccar retries the position and it is processed again from the same
- * state. Positions of one vehicle are processed one at a time, in order. A
+ * fails, the phone resends the position and it is processed again from the
+ * same state. Positions of one vehicle are processed one at a time, in order. A
  * trip that any vehicle of the operator may run can be touched from two
  * vehicles' queues; a change is only kept if the trip's state is still the
  * one it was computed from.
@@ -113,11 +113,6 @@ interface StateWritten {
   offRoute: boolean;
 }
 
-interface LastFix {
-  at: Date;
-  positionId: number | null;
-}
-
 /** A trip state change waiting for the write: kept only if the trip still has `base`. */
 interface PendingUpdate {
   base: TripProgress;
@@ -132,7 +127,7 @@ export class Engine {
   readonly #observers: TripObserver[];
   #cache: Cache | null = null;
   readonly #trips = new Map<string, TripRuntime>();
-  readonly #lastFix = new Map<string, LastFix>();
+  readonly #lastFix = new Map<string, Date>();
   /** Start streaks per vehicle, by trip instance. */
   readonly #streaks = new Map<string, Map<string, StartStreak>>();
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -248,7 +243,7 @@ export class Engine {
     }
     for (const [vehicleId, at] of processed) {
       const known = this.#lastFix.get(vehicleId);
-      if (!known || known.at < at) this.#lastFix.set(vehicleId, { at, positionId: null });
+      if (!known || known < at) this.#lastFix.set(vehicleId, at);
     }
     const seen = new Set<string>();
     for (const { instance, row } of cache.instances.values()) {
@@ -258,7 +253,7 @@ export class Engine {
       if (!existing) {
         const progress = progressFromRow(row, instance);
         // After a restart: the last fix of the vehicle, not only the last accepted one.
-        const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId)?.at;
+        const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId);
         if (progress.status === 'active' && vehicleFix && (!progress.lastFixAt || vehicleFix > progress.lastFixAt)) progress.lastFixAt = vehicleFix;
         // ... and where it was (recent_position), so the course from the
         // movement since the previous fix works across the restart.
@@ -344,12 +339,11 @@ export class Engine {
     if (ignored > 0) {
       // Their own device is ignored outside shifts (shifts.ts): an installed
       // tracker needs sign_in_required = false.
-      this.#log.warn('vehicles with a Traccar device that require sign-in: the device is ignored outside shifts', { count: ignored });
+      this.#log.warn('vehicles with a fixed device ID that require sign-in: the device is ignored outside shifts', { count: ignored });
     }
     const tooShort = [...cache.vehicles.values()].filter((v) => !v.signInRequired && v.deviceId !== null && v.deviceId.length < MIN_DEVICE_ID_LENGTH).length;
     if (tooShort > 0) {
-      // Guessable: /v1/positions treats them as unknown (osmand.ts); only the
-      // deprecated Traccar route takes them.
+      // Guessable: /v1/positions treats them as unknown (osmand.ts).
       this.#log.warn(`vehicles whose fixed device ID is shorter than ${MIN_DEVICE_ID_LENGTH} characters: /v1/positions ignores them`, { count: tooShort });
     }
     if (cache.skippedPatterns.length > 0) {
@@ -400,7 +394,7 @@ export class Engine {
   }
 
   /**
-   * The vehicle a Traccar device sends for: the vehicle of the device's open
+   * The vehicle a device sends for: the vehicle of the device's open
    * shift, else a vehicle without sign-in whose own device it is
    * (shifts.ts). Other devices are not Buspilot vehicles (now).
    */
@@ -423,7 +417,7 @@ export class Engine {
    * Processes one position. Unknown devices are dropped at once; nothing
    * about them (not even the device ID) is logged or stored.
    * Rejects if the write fails, so the caller can answer with an error and
-   * Traccar retries.
+   * the phone resends the position.
    */
   async handlePosition(p: PositionInput): Promise<PositionOutcome> {
     const r = resolveDevice(this.#routing, p.deviceId, p.fixTime);
@@ -541,7 +535,7 @@ export class Engine {
     }
     return {
       now,
-      lastSeenAt: this.#lastFix.get(vehicleId)?.at ?? null,
+      lastSeenAt: this.#lastFix.get(vehicleId) ?? null,
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
       lastTripEndedAt: this.#lastTripEnded(vehicleId, new Map()),
       tripLeftToday,
@@ -667,7 +661,7 @@ export class Engine {
     for (const tr of this.#trips.values()) {
       if (tr.progress.status !== 'active' || tr.progress.vehicleId === null) continue;
       const last = this.#lastFix.get(tr.progress.vehicleId);
-      if (!last || secondsBetween(last.at, now) > this.#t.staleAfterS) out.push(tr.instance.id);
+      if (!last || secondsBetween(last, now) > this.#t.staleAfterS) out.push(tr.instance.id);
     }
     return out;
   }
@@ -722,7 +716,7 @@ export class Engine {
   async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null): Promise<PositionOutcome> {
     const t = this.#t;
     const last = this.#lastFix.get(vehicle.id);
-    if (last && ((p.positionId !== null && p.positionId === last.positionId) || p.fixTime <= last.at)) {
+    if (last && p.fixTime <= last) {
       this.metrics.positionsDuplicate++;
       return 'duplicate';
     }
@@ -851,7 +845,7 @@ export class Engine {
       || written.tripInstanceId !== ph.tripInstanceId
       || written.atStopSequence !== ph.atStopSequence
       || written.offRoute !== offRoute
-      || (last !== undefined && secondsBetween(last.at, at) > t.staleAfterS)
+      || (last !== undefined && secondsBetween(last, at) > t.staleAfterS)
       // With stop changes it costs nothing extra, and recorded_at then
       // covers the fix after a restart.
       || writes.stopEvents.length > 0;
@@ -963,7 +957,7 @@ export class Engine {
     }
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
-    this.#lastFix.set(vehicle.id, { at, positionId: p.positionId });
+    this.#lastFix.set(vehicle.id, at);
     this.#updateAtStart(vehicle.id, ph, at);
     if (ph.phase === 'on_trip') {
       // Only a position on a trip reaches the live API (it shows it only

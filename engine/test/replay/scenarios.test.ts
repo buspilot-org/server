@@ -265,7 +265,7 @@ describe('replay: engine restart mid-trip', () => {
     assert.equal(s.store.instance('L1').status, 'active');
 
     await s.restart();
-    // Traccar retries the last few positions after the restart.
+    // The phone resends the last few positions after the restart.
     const retried = await s.feed(fixes.slice(half - 3, half));
     assert.deepEqual(retried, ['duplicate', 'duplicate', 'duplicate']);
     await s.feed(fixes.slice(half));
@@ -391,7 +391,7 @@ describe('replay: review findings', () => {
     const send = async (f: Fix, device: string): Promise<unknown> => {
       const ll = s.plane.toLonLat(f.xy);
       return s.engine.handlePosition({
-        deviceId: device, positionId: null, fixTime: f.t, lon: ll.lon, lat: ll.lat,
+        deviceId: device, fixTime: f.t, lon: ll.lon, lat: ll.lat,
         speedKmh: f.speedKmh, course: f.course ?? null, accuracyM: 5, valid: true,
       });
     };
@@ -412,7 +412,7 @@ describe('replay: review findings', () => {
     const send = (f: Fix, device: string): Promise<unknown> => {
       const ll = s.plane.toLonLat(f.xy);
       return s.engine.handlePosition({
-        deviceId: device, positionId: null, fixTime: f.t, lon: ll.lon, lat: ll.lat,
+        deviceId: device, fixTime: f.t, lon: ll.lon, lat: ll.lat,
         speedKmh: f.speedKmh, course: f.course ?? null, accuracyM: 5, valid: true,
       });
     };

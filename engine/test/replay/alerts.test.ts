@@ -291,8 +291,8 @@ describe('alerts: exactly once', () => {
     for (; i < fixes.length && s.sender.sent.length === 0; i++) await s.feed([fixes[i] as Fix]);
     assert.deepEqual(s.sender.kinds(), ['approaching@4']);
     await s.restart();
-    // Traccar retries the last positions, then the trip goes on.
-    await s.feed(fixes.slice(i - 3, i).map((f) => ({ ...f, positionId: 1 })));
+    // The phone resends the last positions, then the trip goes on.
+    await s.feed(fixes.slice(i - 3, i));
     await s.feed(fixes.slice(i));
     assert.deepEqual(s.sender.kinds(), ['approaching@4']);
     assert.equal(s.store.deliveries.length, 1);

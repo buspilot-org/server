@@ -30,8 +30,7 @@ const KNOTS_TO_KMH = 1.852;
  * credential. Shift phone IDs are at least this long anyway
  * (`private.is_tracking_device_id`; crew-app IDs are `bpv-` + 32 hex); a
  * shorter, guessable fixed device ID (`vehicle.traccar_device_id`, e.g. an
- * IMEI or `bus-1`) is treated as unknown here. Such devices can still send
- * through the deprecated Traccar route.
+ * IMEI or `bus-1`) is treated as unknown.
  */
 export const MIN_DEVICE_ID_LENGTH = 16;
 
@@ -82,7 +81,6 @@ export function parseOsmAnd(deviceId: string, params: URLSearchParams): Position
   const valid = params.get('valid');
   return {
     deviceId,
-    positionId: null,
     fixTime: at,
     lat,
     lon,

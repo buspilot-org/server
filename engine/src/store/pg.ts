@@ -272,7 +272,7 @@ export class PgStore implements Store, AlertStore, LiveStore {
             select status, vehicle_id, started_at from public.trip_instance where id = ${w.release}`;
           if (row?.status === 'planned' && row.vehicle_id === v && row.started_at === null) {
             // Already released by an earlier attempt of this position (its
-            // commit was not acknowledged and Traccar retried): it holds.
+            // commit was not acknowledged and the phone resent it): it holds.
             releaseApplied = true;
           } else {
             // Not released (cancelled, moved to another vehicle, or it reached
