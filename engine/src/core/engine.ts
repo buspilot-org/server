@@ -1126,6 +1126,7 @@ export class Engine {
       progressAt: at,
       lastFixAt: at,
       lastFixXY: xy,
+      recentFixes: [{ xy, at }],
       awaySince: null,
       offRouteSince: null,
       pendingJump: null,

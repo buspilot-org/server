@@ -9,7 +9,7 @@
  * fire later stops too early (the German School problem). Rules:
  * - passes are told apart geometrically (Polyline.candidates);
  * - the GPS course must match the direction of the route when moving; a
- *   course the movement since the previous fix clearly contradicts is wrong
+ *   course the recent movement (over at least 10 m) clearly contradicts is wrong
  *   (an emulator, some phones), and the movement is the direction then;
  * - the match nearest ahead of the progress wins (near-ties: the schedule);
  *   a match continuing a pending confirmation wins instead if it is at
@@ -29,9 +29,9 @@ import type { Thresholds } from '../config.ts';
 import type { Polyline, Projection, XY } from '../geo/plane.ts';
 import { bearingDifference, distance } from '../geo/plane.ts';
 import { secondsBetween } from './time.ts';
-import type { HeldFix, TripProgress } from './types.ts';
+import type { HeldFix, RecentFix, TripProgress } from './types.ts';
 
-export type MatchState = Pick<TripProgress, 'progressM' | 'progressAt' | 'lastFixAt' | 'lastFixXY' | 'awaySince' | 'offRouteSince' | 'pendingJump'>;
+export type MatchState = Pick<TripProgress, 'progressM' | 'progressAt' | 'lastFixAt' | 'lastFixXY' | 'recentFixes' | 'awaySince' | 'offRouteSince' | 'pendingJump'>;
 
 export interface MatchResult extends MatchState {
   /** Accepted position along the route for this fix; null if not accepted (away, held or unconfirmed). */
@@ -67,12 +67,29 @@ export function pickCandidate(
 /** Below this, the movement between two fixes says nothing about direction (m). */
 const MIN_CHORD_M = 5;
 /**
- * From this movement between two fixes (m), at most COURSE_CHECK_MAX_GAP_S
- * apart, the direction of movement overrides a GPS course that contradicts
- * it. Long enough that GPS jitter cannot turn it around.
+ * The direction of movement is measured from the newest recent fix at least
+ * COURSE_CHECK_CHORD_M back (long enough that GPS jitter cannot turn it
+ * around), at most COURSE_CHECK_MAX_GAP_S before (short enough not to cut
+ * corners). It overrides a GPS course that contradicts it.
  */
 const COURSE_CHECK_CHORD_M = 10;
 const COURSE_CHECK_MAX_GAP_S = 15;
+/** At most this many recent fixes are kept (one per second for COURSE_CHECK_MAX_GAP_S, and some). */
+const MAX_RECENT = 20;
+
+const bearingFrom = (a: XY, b: XY): number => ((Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI + 360) % 360;
+
+/** Direction of movement over the recent fixes (see COURSE_CHECK_CHORD_M), or null. */
+export function movementDirection(recent: readonly RecentFix[], xy: XY, at: Date): number | null {
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const r = recent[i];
+    if (r === undefined) continue;
+    const age = secondsBetween(r.at, at);
+    if (age > COURSE_CHECK_MAX_GAP_S) return null;
+    if (age >= 0 && distance(r.xy, xy) >= COURSE_CHECK_CHORD_M) return bearingFrom(r.xy, xy);
+  }
+  return null;
+}
 /** At most this many held fixes are kept for replay. */
 const MAX_HELD = 30;
 
@@ -89,20 +106,22 @@ export function matchPosition(
   const dtFix = since(prev.lastFixAt ?? prev.progressAt);
   const from = prev.progressM - t.windowBehindM;
   const to = prev.progressM + Math.max(t.windowAheadM, dtAccepted * t.windowMaxSpeedMps);
-  const next: MatchResult = { ...prev, lastFixAt: at, lastFixXY: xy, m: null, confirmedHeld: [] };
+  // After a restart only the last fix is known.
+  const recent = prev.recentFixes.length > 0 || prev.lastFixXY === null || prev.lastFixAt === null
+    ? prev.recentFixes
+    : [{ xy: prev.lastFixXY, at: prev.lastFixAt }];
+  const recentFixes = [...recent.filter((r) => since(r.at) <= COURSE_CHECK_MAX_GAP_S), { xy, at }].slice(-MAX_RECENT);
+  const next: MatchResult = { ...prev, lastFixAt: at, lastFixXY: xy, recentFixes, m: null, confirmedHeld: [] };
 
   const fits = (bearing: number, direction: number): boolean => bearingDifference(bearing, direction) <= t.headingToleranceDeg;
   const fitsDirection = (c: Projection, direction: number): boolean =>
     fits(c.bearing, direction) || (c.otherBearing !== undefined && fits(c.otherBearing, direction));
   // Direction of movement since the previous fix, when it says something.
-  const chordM = prev.lastFixXY !== null ? distance(prev.lastFixXY, xy) : 0;
-  const chord = prev.lastFixXY !== null && chordM >= MIN_CHORD_M
-    ? ((Math.atan2(xy.x - prev.lastFixXY.x, xy.y - prev.lastFixXY.y) * 180) / Math.PI + 360) % 360
-    : null;
-  // A GPS course the bus's own movement clearly contradicts is wrong (some
-  // devices and emulators report about 0° whatever the direction): the
+  const chord = prev.lastFixXY !== null && distance(prev.lastFixXY, xy) >= MIN_CHORD_M ? bearingFrom(prev.lastFixXY, xy) : null;
+  // A GPS course the bus's own recent movement clearly contradicts is wrong
+  // (some devices and emulators report about 0° whatever the direction): the
   // movement is the direction then (server#57).
-  const movement = chord !== null && chordM >= COURSE_CHECK_CHORD_M && dtFix <= COURSE_CHECK_MAX_GAP_S ? chord : null;
+  const movement = movementDirection(recent, xy, at);
   const reported = fix.speedKmh >= t.headingCheckMinSpeedKmh ? fix.course : null;
   const course = reported !== null && movement !== null && !fits(reported, movement) ? movement : reported;
   const headingOk = (c: Projection): boolean => course === null || fitsDirection(c, course);

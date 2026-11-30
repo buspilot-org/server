@@ -24,7 +24,7 @@ function eventTimes(s: Scenario, tripId: string): string[] {
 }
 
 describe('replay: emulator drive of 朝便A (server#57)', () => {
-  it('the recorded drive: every stop arrived when the bus stood there and departed when it left, no hold', async () => {
+  it('the recorded drive (a fix every 5 s): every stop arrived when the bus stood there and departed when it left, no hold', async () => {
     const def = asabinA([]);
     const s = await Scenario.create(def);
     s.clock.set(new Date(`${DATE}T01:27:00Z`));
@@ -62,14 +62,15 @@ describe('replay: emulator drive of 朝便A (server#57)', () => {
     assert.equal(s.store.instance('L1').status, 'completed');
   });
 
-  for (const course of ['real', 'always 0°'] as const) {
-    it(`30 km/h, a fix every 2 s, 20 s at each stop, GPS course ${course}: arrived and departed at every stop`, async () => {
+  const runs = [[30, 2], [30, 1], [15, 2], [50, 1]] as const;
+  for (const [speedKmh, intervalS] of runs) for (const course of ['real', 'always 0°'] as const) {
+    it(`${speedKmh} km/h, a fix every ${intervalS} s, 20 s at each stop, GPS course ${course}: arrived and departed at every stop`, async () => {
       const def = asabinA([{ id: 'T1', serviceDate: DATE, start: '07:30' }]);
       const s = await Scenario.create(def);
       const dist = def.stops.map((x) => x.distM ?? 0);
-      const t = new Track(s.shape, new Date(s.tripStart('T1').getTime() - 60_000), { intervalS: 2 });
+      const t = new Track(s.shape, new Date(s.tripStart('T1').getTime() - 60_000), { intervalS });
       t.dwell(80);
-      for (const i of [1, 2, 3, 4, 5]) t.drive(dist[i] ?? 0, 30).dwell(20);
+      for (const i of [1, 2, 3, 4, 5]) t.drive(dist[i] ?? 0, speedKmh).dwell(20);
       t.goTo({ x: (def.shape[5]?.x ?? 0) - 300, y: def.shape[5]?.y ?? 0 }, 20);
       const fixes = course === 'real' ? t.fixes : t.fixes.map((f) => ({ ...f, course: f.speedKmh > 0 ? 0 : null }));
 

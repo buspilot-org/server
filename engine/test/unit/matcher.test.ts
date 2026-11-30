@@ -10,7 +10,7 @@ const shape = new Polyline([{ x: 0, y: 0 }, { x: 3000, y: 0 }, { x: 3000, y: 40 
 const start = new Date('2026-11-24T22:30:00Z');
 const sec = (s: number): Date => new Date(start.getTime() + s * 1000);
 const state = (progressM: number, extra: Partial<MatchState> = {}): MatchState => ({
-  progressM, progressAt: start, lastFixAt: start, lastFixXY: null, awaySince: null, offRouteSince: null, pendingJump: null, ...extra,
+  progressM, progressAt: start, lastFixAt: start, lastFixXY: null, recentFixes: [], awaySince: null, offRouteSince: null, pendingJump: null, ...extra,
 });
 const fix = (xy: XY, s: number, speedKmh = 30, course: number | null = null) => ({ xy, at: sec(s), speedKmh, course });
 
@@ -125,10 +125,19 @@ describe('route matcher', () => {
     const r = matchPosition(shape, prev, fix({ x: 1042, y: 0 }, 5, 30, 0), null, t);
     assert.equal(r.m, 1042);
     assert.equal(r.pendingJump, null);
-    // The real movement also picks the pass: driving west on the way back
-    // with a course of 90° matches the way back, not the outbound street.
+    // Driving west on the way back with a course of 90° (east, the outbound
+    // direction): accepted on the way back, not held as driving against it.
     const back = matchPosition(shape, state(4050, { lastFixXY: { x: 2000, y: 20 } }), fix({ x: 1958, y: 20 }, 5, 30, 90), null, t);
     assert.ok(back.m !== null && Math.abs(back.m - 4082) < 1, String(back.m));
+  });
+
+  it('fixes close together: the movement is measured over the recent fixes (1 s fixes at 30 km/h)', () => {
+    // 8 m per fix, course 270° while driving east: the first fix of the run
+    // says nothing yet (8 m), from the second on the movement (16 m back) wins.
+    const { s, ms } = run(state(1000, { lastFixXY: { x: 1000, y: 0 } }), [1, 2, 3, 4].map((i) => fix({ x: 1000 + 8 * i, y: 0 }, i, 30, 270)));
+    assert.deepEqual(ms, [null, 1016, 1024, 1032]);
+    assert.equal(s.progressM, 1032);
+    assert.ok(s.recentFixes.length <= 20);
   });
 
   it('a short movement (GPS jitter) or one over a long gap does not override the course', () => {

@@ -215,6 +215,7 @@ export function progressFromRow(row: InstanceRow, instance: TripInstance): TripP
     progressAt: row.progressAt,
     lastFixAt: row.progressAt,
     lastFixXY: null,
+    recentFixes: [],
     lastConfirmedStopSequence: row.lastConfirmedStopSequence,
     awaySince: row.offRouteSince,
     offRouteSince: row.offRouteSince,
