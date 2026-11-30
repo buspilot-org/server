@@ -7,7 +7,7 @@
 --   editor: editor of H. other: editor of K.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(50);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e2400000-0000-4000-8000-000000000001', 'editor-24@example.test', false),
@@ -184,6 +184,69 @@ select throws_ok(
   'P0002', 'code not found', 'an editor of another operator cannot revoke it'
 );
 reset role;
+
+-- =============================================================================
+-- More ways to become public
+-- =============================================================================
+
+-- A pattern stop inserted before its stop (the foreign key is deferred).
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  ('a2400000-0000-4000-8000-000000000001', 'a2430000-0000-4000-8000-000000000001', 3, 'a2420000-0000-4000-8000-000000000005', 120, 120);
+insert into public.stop (id, operator_id, name, location) values
+  ('a2420000-0000-4000-8000-000000000005', 'a2400000-0000-4000-8000-000000000001', '{"en": "Pier"}', 'SRID=4326;POINT(135.6 34.7)');
+select ok(pg_temp.code_of('a2420000-0000-4000-8000-000000000005') is not null,
+  'a stop inserted after its pattern stop (deferred foreign key) gets a code');
+
+-- An inactive public route made active again.
+insert into public.route (id, operator_id, name, visibility, active) values
+  ('a2410000-0000-4000-8000-000000000004', 'a2400000-0000-4000-8000-000000000001', '{"en": "Night Line"}', 'public', false);
+select is(pg_temp.code_of('a2410000-0000-4000-8000-000000000004'), null, 'an inactive public route gets no code');
+update public.route set active = true where id = 'a2410000-0000-4000-8000-000000000004';
+select ok(pg_temp.code_of('a2410000-0000-4000-8000-000000000004') is not null, 'made active: code');
+
+-- A pattern moved to a public route brings its stops.
+insert into public.stop (id, operator_id, name, location) values
+  ('a2420000-0000-4000-8000-000000000006', 'a2400000-0000-4000-8000-000000000001', '{"en": "Garage"}', 'SRID=4326;POINT(135.7 34.7)');
+insert into public.trip_pattern (id, operator_id, route_id, name) values
+  ('a2430000-0000-4000-8000-000000000004', 'a2400000-0000-4000-8000-000000000001', 'a2410000-0000-4000-8000-000000000002', 'moved');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  ('a2400000-0000-4000-8000-000000000001', 'a2430000-0000-4000-8000-000000000004', 1, 'a2420000-0000-4000-8000-000000000006', 0, 0);
+select is(pg_temp.code_of('a2420000-0000-4000-8000-000000000006'), null, 'a stop of a private route has no code');
+update public.trip_pattern set route_id = 'a2410000-0000-4000-8000-000000000004' where id = 'a2430000-0000-4000-8000-000000000004';
+select ok(pg_temp.code_of('a2420000-0000-4000-8000-000000000006') is not null, 'its pattern moved to a public route: code');
+
+-- Revoking a stop code; a deleted route's code.
+create temp table stop_before on commit drop as select pg_temp.code_of('a2420000-0000-4000-8000-000000000006') as code;
+grant select on stop_before to authenticated;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e2400000-0000-4000-8000-000000000001", "role": "authenticated"}', true);
+select isnt(public.revoke_public_code((select code from stop_before)), null, 'an editor revokes a stop code and gets a new one');
+select throws_ok($$ delete from public.public_code $$, '42501', null, 'staff cannot delete codes');
+select throws_ok(
+  $$ insert into public.public_code (code, kind, operator_id) values ('aaaaaaa', 'route', 'a2400000-0000-4000-8000-000000000001') $$,
+  '42501', null, 'nor insert one'
+);
+reset role;
+create temp table night_code on commit drop as select pg_temp.code_of('a2410000-0000-4000-8000-000000000004') as code;
+grant select on night_code to authenticated;
+delete from public.route where id = 'a2410000-0000-4000-8000-000000000004';
+select results_eq(
+  format($$ select kind, operator_id, route_id, revoked_at from public.public_code where code = %L $$, (select code from night_code)),
+  $$ values ('route'::text, 'a2400000-0000-4000-8000-000000000001'::uuid, null::uuid, null::timestamptz) $$,
+  'a deleted route''s code stays as a tombstone'
+);
+set local role authenticated;
+select is(public.revoke_public_code((select code from night_code)), null,
+  'revoking a deleted route''s code returns no new code');
+reset role;
+select throws_ok(
+  format($$ delete from public.public_code where code = %L $$, (select code from night_code)),
+  '23001', null, 'not even the owner can delete a code (never reused)'
+);
+select throws_ok(
+  format($$ update public.public_code set code = 'aaaaaaa' where code = %L $$, (select code from night_code)),
+  '23001', null, 'nor change it'
+);
 
 -- =============================================================================
 -- Deleted: the code stays as a tombstone, never reused

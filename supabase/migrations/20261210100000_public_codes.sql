@@ -60,6 +60,25 @@ alter table public.public_code enable row level security;
 revoke all on public.public_code from anon, authenticated;
 grant select on public.public_code to authenticated;
 
+-- Never reused: a code row is never deleted and its code and kind never
+-- change (also not by the service role or the owner).
+create function private.public_code_immutable()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'short codes are never deleted (revoke instead)' using errcode = 'restrict_violation';
+  end if;
+  raise exception 'a short code cannot be changed (revoke instead)' using errcode = 'restrict_violation';
+end;
+$$;
+
+create trigger public_code_immutable
+  before delete or update of code, kind on public.public_code
+  for each row execute function private.public_code_immutable();
+
 -- Staff read their codes (Office shows and prints them).
 create policy "staff read public codes" on public.public_code
   for select to authenticated using (private.is_staff(operator_id));
@@ -104,6 +123,28 @@ begin
 end;
 $$;
 
+create function private.active_public_code(p_kind text, p_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.code
+    from public.public_code c
+   where c.revoked_at is null
+     and (case p_kind when 'route' then c.route_id else c.stop_id end) = p_id
+$$;
+
+create function private.lock_public_code(p_kind text, p_id uuid)
+returns void
+language sql
+volatile
+set search_path = ''
+as $$
+  select pg_advisory_xact_lock(hashtextextended('public_code:' || p_kind || ':' || p_id::text, 0))
+$$;
+
 -- The active code of a route (p_kind 'route') or stop ('stop'), created if
 -- there is none. Collision-safe: a code that exists (active, revoked or a
 -- tombstone) is never taken again; another random one is drawn. Null if
@@ -131,13 +172,17 @@ begin
     return null;
   end if;
 
-  -- One code per route or stop, also when two transactions ask at once.
-  perform pg_advisory_xact_lock(hashtextextended('public_code:' || p_kind || ':' || p_id::text, 0));
+  -- Most calls find the code: no lock then (bulk changes would otherwise
+  -- hold one advisory lock per stop until commit).
+  v_code := private.active_public_code(p_kind, p_id);
+  if v_code is not null then
+    return v_code;
+  end if;
 
-  select c.code into v_code
-    from public.public_code c
-   where c.revoked_at is null
-     and (case p_kind when 'route' then c.route_id else c.stop_id end) = p_id;
+  -- One code per route or stop, also when two transactions ask at once
+  -- (the partial unique indexes back this up).
+  perform private.lock_public_code(p_kind, p_id);
+  v_code := private.active_public_code(p_kind, p_id);
   if v_code is not null then
     return v_code;
   end if;
@@ -213,11 +258,19 @@ begin
 end;
 $$;
 
+-- visibility null: the operator's default decides (checked inside).
 create trigger public_codes
-  after insert or update of active, visibility on public.route
+  after insert on public.route
   for each row
-  -- visibility null: the operator's default decides (checked inside).
   when (new.active and (new.visibility is null or new.visibility = 'public'))
+  execute function private.public_codes_on_route();
+
+-- Only on a real change, so saving a route form does not walk its stops.
+create trigger public_codes_update
+  after update of active, visibility on public.route
+  for each row
+  when ((old.active is distinct from new.active or old.visibility is distinct from new.visibility)
+        and new.active and (new.visibility is null or new.visibility = 'public'))
   execute function private.public_codes_on_route();
 
 create trigger public_codes
@@ -252,6 +305,26 @@ $$;
 create trigger public_codes
   after insert or update of stop_id, pattern_id on public.pattern_stop
   for each row execute function private.public_codes_on_pattern();
+
+-- pattern_stop's foreign key to stop is deferred, so an import may insert
+-- the pattern stop before its stop; the stop then gets its code here.
+create function private.public_codes_on_stop()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if cardinality(private.public_routes_of_stop(new.id)) > 0 then
+    perform private.ensure_public_code('stop', new.id);
+  end if;
+  return null;
+end;
+$$;
+
+create trigger public_codes
+  after insert on public.stop
+  for each row execute function private.public_codes_on_stop();
 
 create trigger public_codes
   after update of route_id on public.trip_pattern
@@ -355,6 +428,12 @@ begin
     raise exception 'code not found' using errcode = 'no_data_found';
   end if;
 
+  -- Before revoking: a sheet inserted at the same time either gets the old
+  -- code before this (and is retired with it) or waits and gets the new one.
+  if coalesce(v_row.route_id, v_row.stop_id) is not null then
+    perform private.lock_public_code(v_row.kind, coalesce(v_row.route_id, v_row.stop_id));
+  end if;
+
   update public.public_code c set revoked_at = now() where c.code = v_row.code;
   return private.ensure_public_code(v_row.kind, coalesce(v_row.route_id, v_row.stop_id));
 end;
@@ -386,9 +465,10 @@ begin
   new.code := private.ensure_public_code(
     case when new.route_id is not null then 'route' else 'stop' end,
     coalesce(new.route_id, new.stop_id));
-  -- An unknown route or stop leaves it null: row-level security and the
-  -- foreign keys then refuse the row as before. A statement that fails
-  -- rolls back a code created here as well.
+  -- An unknown route or stop leaves it null: row-level security (another
+  -- operator's route, 42501) or the not-null constraint (23502) then
+  -- refuses the row. A statement that fails rolls back a code created
+  -- here as well.
   return new;
 end;
 $$;
