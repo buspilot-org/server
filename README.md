@@ -104,6 +104,15 @@ npx supabase config diff --remote=xamiinjzlreewnxrwvhx
 
 Anonymous sign-ins on, email confirmation off, sign-ups allowed and the 6-digit email OTP were also first set by hand; `config.toml` declares the same values.
 
+**Sign-in for app review** (#64). Google Play's reviewers cannot receive the email code, so the demo project has one review account, `play-review@buspilot.org`, that signs in to Buspilot Crew with a password (the crew app's menu, "Sign in for app review"). Nobody else can sign in with a password: the custom access token hook `public.custom_access_token_hook` (`[auth.hook.custom_access_token]` in `config.toml`, so on every project) refuses tokens of a password sign-in, also on refresh, unless the user is in `private.review_account`. A review account is only ever a driver of one operator (triggers refuse any other role; the hook checks again). On a project without review accounts (production, self-hosted) password sign-in is off. Migration: `20261208100000_app_review_sign_in.sql`.
+
+To set it up on the demo project (once, and again after rotating):
+
+1. Dashboard → Authentication → Users → Add user → Create new user: `play-review@buspilot.org`, a long random password, "Auto Confirm User" on. The password goes only into the team password manager and Play Console (App content → App access); never into a repository.
+2. Run `supabase/scripts/play-review-account.sql` in the dashboard's SQL editor (or `psql "$DEMO_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/scripts/play-review-account.sql`). It refuses to run where the demo operator (Kitano Demo International School) is missing, makes the account a driver there with the demo bus that needs sign-in ("Bus 2" if there is one) and lists it in `private.review_account`. Safe to run again.
+
+To rotate the password, delete the user in the dashboard (role and review entry go with it) and do both steps again. To switch the review sign-in off, delete the user. The reviewer can change the password from a signed-in session (Supabase Auth allows that for every user); if the password stops working, rotate it.
+
 **Keep-alive.** Free projects are paused after about a week of low database activity. A pg_cron job (`buspilot-keep-alive`, every 6 hours) updates the one row of `private.heartbeat` so the demo stays up between uses (`20261129100000_keep_alive.sql`). Supabase does not define exactly what counts as activity: if the project still pauses after a week without use, add an external ping.
 
 **RLS.** The hosted project has "enable RLS on new tables automatically" turned on; the local database does not. `supabase/tests/12_hosted_parity_test.sql` fails if a table in `public` has RLS off, so every migration enables it explicitly.
