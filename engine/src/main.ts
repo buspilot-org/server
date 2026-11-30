@@ -11,6 +11,7 @@ import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { LiveHub } from './live/hub.ts';
+import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
@@ -45,6 +46,8 @@ const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
 });
 if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for members (/v1/live) answers 503; public endpoints work');
 const streams = new StreamRegistry(config.live.streams);
+// Scans of printed sheets, added to print_sheet_scan once a minute.
+const scans = new ScanCounter({ store, log });
 const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
 engineRef = engine;
 
@@ -84,7 +87,7 @@ async function start(): Promise<void> {
 
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
-  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader },
+  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
   staff: { store, pushConfigured: alerts !== null },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
@@ -104,6 +107,7 @@ void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
     log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
   });
 });
+timers.push(every('sheet scan flush', 60, () => scans.flush()));
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
@@ -160,7 +164,7 @@ function shutdown(signal: string): void {
   for (const t of timers) clearInterval(t);
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
-  void streams.closeAll().then(() => liveHub.close()).then(() => {
+  void streams.closeAll().then(() => liveHub.close()).then(() => scans.flush().catch(() => undefined)).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), then close.
       void (alerts?.idle() ?? Promise.resolve())

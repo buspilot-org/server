@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
 import { LiveHub } from '../../src/live/hub.ts';
+import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
 import type { RouteView, StopView, TripOnlyView, TripView } from '../../src/live/views.ts';
@@ -29,6 +30,8 @@ interface Setup {
   signer: TokenSigner;
   streams: StreamRegistry;
   app: ReturnType<typeof createApp>;
+  scans: ScanCounter;
+  saved: SheetScanRow[];
   get(path: string, uid?: string | null, headers?: Record<string, string>): Promise<Response>;
 }
 
@@ -45,10 +48,12 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
   await hub.listen();
   const signer = new TokenSigner();
   const streams = new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0, ...opts.limits });
-  const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: opts.clientIpHeader ?? null } });
+  const saved: SheetScanRow[] = [];
+  const scans = new ScanCounter({ store: { addSheetScans: (rows) => { saved.push(...rows); return Promise.resolve(); } }, log: silentLogger });
+  const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: opts.clientIpHeader ?? null, scans } });
   const get = (path: string, uid: string | null = MEMBER, headers: Record<string, string> = {}): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: { ...(uid ? { Authorization: `Bearer ${signer.token(uid)}` } : {}), ...headers } }));
-  return { s, live, hub, signer, streams, app, get };
+  return { s, live, hub, signer, streams, app, scans, saved, get };
 }
 
 /** Reload after a database change, as the LISTEN notification does. */
@@ -282,6 +287,105 @@ describe('live API: public routes and stops', () => {
     const t = await setup({ extras: { visibility: 'public' } });
     assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/nope`, null)).status, 404);
     assert.equal((await t.get(`/v1/public/routes/NOT_A_SLUG/${ROUTE_SLUG}`, null)).status, 404);
+  });
+});
+
+describe('live API: stable public links (slug history)', () => {
+  const history = {
+    visibility: 'public' as const,
+    routeSlugHistory: [{ operatorId: OPERATOR, slug: 'old-line', routeId: ROUTE }],
+    stopSlugHistory: [{ operatorId: OPERATOR, slug: 'old-stop', stopId: stopId(3) }],
+    operatorSlugHistory: [{ slug: 'old-op', operatorId: OPERATOR }],
+  };
+
+  it('an earlier route slug answers 301 to the current path, cacheable; following it gives the route', async () => {
+    const t = await setup({ extras: history });
+    const res = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null);
+    assert.equal(res.status, 301);
+    assert.equal(res.headers.get('location'), `/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300, s-maxage=300');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    const body = await json<RouteView>(await t.get(res.headers.get('location') ?? '', null));
+    assert.equal(body.route.slug, ROUTE_SLUG);
+    assert.equal(body.operator.slug, OPERATOR_SLUG);
+  });
+
+  it('an earlier operator slug and an earlier stop slug redirect too, together', async () => {
+    const t = await setup({ extras: history });
+    const r = await t.get(`/v1/public/routes/old-op/${ROUTE_SLUG}`, null);
+    assert.equal(r.status, 301);
+    assert.equal(r.headers.get('location'), `/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`);
+    const st = await t.get('/v1/public/stops/old-op/old-stop', null);
+    assert.equal(st.status, 301);
+    assert.equal(st.headers.get('location'), `/v1/public/stops/${OPERATOR_SLUG}/stop-3`);
+  });
+
+  it('an earlier slug of a route that is no longer public is 404, without revealing the current slug', async () => {
+    for (const extras of [{ ...history, visibility: 'invited_map' as const }, { ...history, active: false }]) {
+      const t = await setup({ extras });
+      for (const path of [`/v1/public/routes/${OPERATOR_SLUG}/old-line`, `/v1/public/routes/old-op/${ROUTE_SLUG}`, '/v1/public/stops/old-op/old-stop']) {
+        const res = await t.get(path, null);
+        assert.equal(res.status, 404, path);
+        assert.equal(res.headers.get('location'), null);
+      }
+    }
+  });
+
+  it('a slug history row for a deleted route resolves to nothing', async () => {
+    const t = await setup({ extras: { ...history, routeSlugHistory: [{ operatorId: OPERATOR, slug: 'gone', routeId: '00000000-0000-4000-8000-00000000dead' }] } });
+    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/gone`, null)).status, 404);
+  });
+
+  it('picks up a slug change on reload', async () => {
+    const t = await setup({ extras: { visibility: 'public' } });
+    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null)).status, 404);
+    t.live.extras.routeSlugHistory = history.routeSlugHistory;
+    await changed(t);
+    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null)).status, 301);
+  });
+});
+
+describe('live API: scans of printed sheets', () => {
+  const sheets = { printSheets: [{ id: 'abcdefgh23', operatorId: OPERATOR }] };
+  const post = (t: Setup, body: string, headers: Record<string, string> = { 'Content-Type': 'application/json' }): Promise<Response> =>
+    Promise.resolve(t.app.request('/v1/public/scans', { method: 'POST', body, headers }));
+
+  it('counts a known sheet per local day; unknown sheets and junk are ignored; always 204, never cached', async () => {
+    const t = await setup({ extras: sheets });
+    for (const body of [
+      JSON.stringify({ src: 'abcdefgh23' }), JSON.stringify({ src: 'abcdefgh23' }),
+      JSON.stringify({ src: 'unknown123' }), JSON.stringify({ src: 'NOT A SHEET' }), 'not json', 'null', JSON.stringify({ src: 5 }),
+    ]) {
+      const res = await post(t, body);
+      assert.equal(res.status, 204, body);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
+    // sendBeacon sends text/plain: no CORS preflight.
+    assert.equal((await post(t, JSON.stringify({ src: 'abcdefgh23' }), { 'Content-Type': 'text/plain' })).status, 204);
+    assert.equal(t.scans.pending, 1);
+    await t.scans.flush();
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(t.s.clock.now());
+    assert.deepEqual(t.saved, [{ sheetId: 'abcdefgh23', day, scans: 3 }]);
+    assert.equal(t.scans.pending, 0);
+  });
+
+  it('ignores large bodies and allows cross-origin posts', async () => {
+    const t = await setup({ extras: sheets });
+    assert.equal((await post(t, JSON.stringify({ src: 'abcdefgh23', pad: 'x'.repeat(2000) }))).status, 204);
+    assert.equal(t.scans.pending, 0);
+    const pre = await t.app.request('/v1/public/scans', {
+      method: 'OPTIONS', headers: { Origin: 'https://buspilot.org', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
+    });
+    assert.equal(pre.headers.get('access-control-allow-origin'), '*');
+    assert.match(pre.headers.get('access-control-allow-methods') ?? '', /POST/);
+  });
+
+  it('limits scans per client IP when a trusted proxy sets it', async () => {
+    const t = await setup({ extras: sheets, clientIpHeader: 'cf-connecting-ip' });
+    for (let i = 0; i < 15; i++) await post(t, JSON.stringify({ src: 'abcdefgh23' }), { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.7' });
+    await post(t, JSON.stringify({ src: 'abcdefgh23' }), { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.8' });
+    await t.scans.flush();
+    assert.equal(t.saved[0]?.scans, 11, '10 from the first IP (burst), 1 from the second');
   });
 });
 

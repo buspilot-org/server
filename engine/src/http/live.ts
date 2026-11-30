@@ -9,6 +9,9 @@
  * Anyone, public routes only (cacheable at the edge for 5 s):
  * - `GET /v1/public/routes/:operatorSlug/:routeSlug`
  * - `GET /v1/public/stops/:operatorSlug/:stopSlug`
+ *   (an earlier slug from the slug history answers 301 to the current path)
+ * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
+ *   printed sheet (never cached; always 204)
  *
  * Unknown, not visible and invalid IDs all answer 404, so the existence of
  * a private route is not revealed.
@@ -17,6 +20,7 @@ import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { Context, Next } from 'hono';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import type { Logger } from '../log.ts';
@@ -26,6 +30,7 @@ import { AuthError } from '../live/auth.ts';
 import type { Change, LiveHub } from '../live/hub.ts';
 import type { EndReason, StreamRegistry } from '../live/streams.ts';
 import { runStream } from '../live/streams.ts';
+import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
 import { routeView, stopView, tripOnlyView } from '../live/views.ts';
 
@@ -41,6 +46,8 @@ export interface LiveDeps {
    * null: no per-IP limit (the header could be forged).
    */
   clientIpHeader?: string | null;
+  /** Counts scans of printed sheets (absent: POST /v1/public/scans is not served). */
+  scans?: ScanCounter;
 }
 
 type Env = { Variables: { claims: Claims } };
@@ -51,6 +58,8 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const CACHE_MEMBER = 'private, max-age=5';
 export const CACHE_PUBLIC = 'public, max-age=5, s-maxage=5';
 const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
+/** An earlier slug: the redirect may be cached a while (staff rarely free a slug). */
+const CACHE_PUBLIC_MOVED = 'public, max-age=300, s-maxage=300';
 const NO_STORE = 'no-store';
 
 function isUuid(s: string): boolean {
@@ -68,7 +77,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // Browsers (public pages, a web app) call from other origins. No cookies
   // are used, so any origin is fine.
   live.use('/v1/live/*', cors({ origin: '*', allowMethods: ['GET'], allowHeaders: ['Authorization'], maxAge: 600 }));
-  live.use('/v1/public/*', cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
+  live.use('/v1/public/*', cors({ origin: '*', allowMethods: ['GET', 'POST'], allowHeaders: ['Content-Type'], maxAge: 600 }));
 
   const notReady = (c: Context): Response => {
     c.header('Cache-Control', NO_STORE);
@@ -226,13 +235,26 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   const visitor: Viewer = { uid: null };
 
+  // An earlier slug answers 301 to the current path, but only when the
+  // current one is shown too: a route made private must not reveal its new
+  // slug through an old link.
+  const moved = (c: Context, path: string): Response => {
+    c.header('Cache-Control', CACHE_PUBLIC_MOVED);
+    return c.redirect(path, 301);
+  };
+
   live.get('/v1/public/routes/:operatorSlug/:routeSlug', (c) => {
     const op = c.req.param('operatorSlug');
     const slug = c.req.param('routeSlug');
     if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
-    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (ctx) => {
-      const route = ctx.dir.routeBySlug(op, slug);
-      return route ? routeView(ctx, visitor, route.id) : null;
+    const ctx = hub.context();
+    const found = ctx?.dir.routeBySlug(op, slug);
+    if (ctx && found?.moved && routeView(ctx, visitor, found.row.id)) {
+      return moved(c, `/v1/public/routes/${found.operatorSlug}/${found.row.slug}`);
+    }
+    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => {
+      const route = cx.dir.routeBySlug(op, slug);
+      return route && !route.moved ? routeView(cx, visitor, route.row.id) : null;
     });
   });
 
@@ -240,11 +262,44 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const op = c.req.param('operatorSlug');
     const slug = c.req.param('stopSlug');
     if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
-    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (ctx) => {
-      const stop = ctx.dir.stopBySlug(op, slug);
-      return stop ? stopView(ctx, visitor, stop.id) : null;
+    const ctx = hub.context();
+    const found = ctx?.dir.stopBySlug(op, slug);
+    if (ctx && found?.moved && stopView(ctx, visitor, found.row.id)) {
+      return moved(c, `/v1/public/stops/${found.operatorSlug}/${found.row.slug}`);
+    }
+    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => {
+      const stop = cx.dir.stopBySlug(op, slug);
+      return stop && !stop.moved ? stopView(cx, visitor, stop.row.id) : null;
     });
   });
+
+  // Scans of printed sheets: the public page posts the `src` of its link
+  // once per page load. Always 204 (also for unknown sheets and over the
+  // limit), so the answer reveals nothing; the body is JSON, also when sent
+  // as text/plain (navigator.sendBeacon, no CORS preflight).
+  const scans = deps.scans;
+  if (scans) {
+    const ignored = (c: Context): Response => {
+      c.header('Cache-Control', NO_STORE);
+      return c.body(null, 204);
+    };
+    live.post('/v1/public/scans', bodyLimit({ maxSize: 1024, onError: ignored }), async (c) => {
+      c.header('Cache-Control', NO_STORE);
+      const ctx = hub.context();
+      if (!ctx) return notReady(c);
+      let src: unknown = null;
+      try {
+        src = (JSON.parse(await c.req.text()) as { src?: unknown } | null)?.src ?? null;
+      } catch {
+        // not JSON: ignored
+      }
+      if (typeof src === 'string') {
+        const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
+        scans.count(ctx.dir, src, ip, ctx.now);
+      }
+      return ignored(c);
+    });
+  }
 
   app.route('/', live);
 }

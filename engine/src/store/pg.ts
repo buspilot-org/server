@@ -19,6 +19,7 @@ import postgres from 'postgres';
 import type { AlertStore, DeliveryClaim, I18nText, Subscription } from '../alerts/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
+import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
 import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess, VehicleDeviceRow } from './store.ts';
@@ -27,7 +28,7 @@ type Sql = postgres.Sql;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export class PgStore implements Store, AlertStore, LiveStore, StaffStore {
+export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -524,6 +525,18 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore {
 
   async clearPushToken(deviceId: string, token: string): Promise<void> {
     await this.sql`update public.device set push_token = null where id = ${deviceId} and push_token = ${token}`;
+  }
+
+  /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */
+  async addSheetScans(rows: readonly SheetScanRow[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.sql`
+      insert into public.print_sheet_scan (sheet_id, operator_id, day, scans)
+      select x.sheet_id, ps.operator_id, x.day, x.scans
+        from unnest(${rows.map((r) => r.sheetId)}::text[], ${rows.map((r) => r.day)}::date[], ${rows.map((r) => r.scans)}::int[])
+             as x(sheet_id, day, scans)
+        join public.print_sheet ps on ps.id = x.sheet_id
+      on conflict (sheet_id, day) do update set scans = public.print_sheet_scan.scans + excluded.scans`;
   }
 
   async createTripInstances(now: Date): Promise<number> {

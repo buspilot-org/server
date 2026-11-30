@@ -28,12 +28,12 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     loadedAt: NOW,
     operators: [{ id: OP, slug: 'op', name: { en: 'Op' }, timezone: 'Asia/Tokyo', defaultVisibility: 'invited_eta' }],
     routes: [
-      { id: 'r-eta', operatorId: OP, slug: null, name: { en: 'eta' }, shortName: null, color: null, textColor: null, visibility: null, active: true },
-      { id: 'r-map', operatorId: OP, slug: null, name: { en: 'map' }, shortName: null, color: null, textColor: null, visibility: 'invited_map', active: true },
-      { id: 'r-pub', operatorId: OP, slug: null, name: { en: 'pub' }, shortName: null, color: null, textColor: null, visibility: 'public', active: true },
-      { id: 'r-off', operatorId: OP, slug: null, name: { en: 'off' }, shortName: null, color: null, textColor: null, visibility: 'public', active: false },
+      { id: 'r-eta', operatorId: OP, slug: 'r-eta', name: { en: 'eta' }, shortName: null, color: null, textColor: null, visibility: null, active: true },
+      { id: 'r-map', operatorId: OP, slug: 'r-map', name: { en: 'map' }, shortName: null, color: null, textColor: null, visibility: 'invited_map', active: true },
+      { id: 'r-pub', operatorId: OP, slug: 'r-pub', name: { en: 'pub' }, shortName: null, color: null, textColor: null, visibility: 'public', active: true },
+      { id: 'r-off', operatorId: OP, slug: 'r-off', name: { en: 'off' }, shortName: null, color: null, textColor: null, visibility: 'public', active: false },
     ],
-    stops: ['s1', 's2', 's3', 's4', 's-tour'].map((id) => ({ id, operatorId: OP, slug: null, name: { en: id }, lon: 135, lat: 34 })),
+    stops: ['s1', 's2', 's3', 's4', 's-tour'].map((id) => ({ id, operatorId: OP, slug: id, name: { en: id }, lon: 135, lat: 34 })),
     patterns: [
       { id: 'p-eta', operatorId: OP, routeId: 'r-eta' },
       { id: 'p-map', operatorId: OP, routeId: 'r-map' },
@@ -89,6 +89,10 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
       { deviceId: MEMBER, operatorId: OP, stopId: 's1' },
       { deviceId: MEMBER, operatorId: OP, stopId: 's2' },
     ],
+    routeSlugHistory: [],
+    stopSlugHistory: [],
+    operatorSlugHistory: [],
+    printSheets: [],
     ...over,
   };
 }

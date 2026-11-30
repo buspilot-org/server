@@ -26,7 +26,8 @@ export interface LiveOperatorRow {
 export interface LiveRouteRow {
   id: string;
   operatorId: string;
-  slug: string | null;
+  /** Never null since migration 20261209100000_public_links. */
+  slug: string;
   name: I18nText;
   shortName: string | null;
   color: string | null;
@@ -39,7 +40,8 @@ export interface LiveRouteRow {
 export interface LiveStopRow {
   id: string;
   operatorId: string;
-  slug: string | null;
+  /** Never null since migration 20261209100000_public_links. */
+  slug: string;
   name: I18nText;
   lon: number;
   lat: number;
@@ -115,6 +117,12 @@ export interface LiveSnapshot {
   subscriptions: { deviceId: string; stopId: string; patternId: string | null; tripInstanceId: string | null }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
   followedStops: { deviceId: string; operatorId: string; stopId: string }[];
+  /** Earlier slugs (route_slug_history, stop_slug_history, operator_slug_history): old links keep resolving. */
+  routeSlugHistory: { operatorId: string; slug: string; routeId: string }[];
+  stopSlugHistory: { operatorId: string; slug: string; stopId: string }[];
+  operatorSlugHistory: { slug: string; operatorId: string }[];
+  /** Printed sheets (print_sheet), whose scans POST /v1/public/scans counts. */
+  printSheets: { id: string; operatorId: string }[];
 }
 
 /** The latest fix of a vehicle, as processed by the engine. Never written to logs. */
@@ -133,7 +141,7 @@ export interface VehicleFix {
 
 /**
  * Parts of the snapshot, reloaded separately after a change notification:
- * schedule (names, slugs, patterns, trips), access (staff, drivers,
+ * schedule (names, slugs and slug history, patterns, trips, printed sheets), access (staff, drivers,
  * memberships, audiences), trips (trip instances with stop events and planned
  * stops), follows (subscriptions and the followed-stop log; only reloaded
  * periodically, see the migration).
@@ -144,6 +152,7 @@ export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', '
 /** Which part a notifying table belongs to (payload of buspilot_live). Unknown tables reload everything. */
 export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',
+  route_slug_history: 'schedule', stop_slug_history: 'schedule', operator_slug_history: 'schedule', print_sheet: 'schedule',
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
   // Not notified by the current migration; mapped in case an older trigger exists.

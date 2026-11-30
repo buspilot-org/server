@@ -42,6 +42,10 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     tripAudiences: [],
     subscriptions: [{ deviceId: MEMBER, stopId: 's3', patternId: 'p', tripInstanceId: null }],
     followedStops: [{ deviceId: MEMBER, operatorId: OP, stopId: 's3' }],
+    routeSlugHistory: [],
+    stopSlugHistory: [],
+    operatorSlugHistory: [],
+    printSheets: [],
     ...over,
   };
 }

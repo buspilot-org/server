@@ -19,15 +19,15 @@ export const LIVE_CHANNEL = 'buspilot_live';
 type Tx = postgres.TransactionSql;
 
 async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
-  const [operators, routes, stops, patterns, patternStops, trips] = await Promise.all([
+  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, operatorHistory, sheets] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
       select id, slug, name, timezone, default_visibility from public.operator`,
     tx<{
-      id: string; operator_id: string; slug: string | null; name: I18nText; short_name: string | null;
+      id: string; operator_id: string; slug: string; name: I18nText; short_name: string | null;
       color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean;
     }[]>`
       select id, operator_id, slug, name, short_name, color, text_color, visibility, active from public.route`,
-    tx<{ id: string; operator_id: string; slug: string | null; name: I18nText; lon: number; lat: number }[]>`
+    tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number }[]>`
       select id, operator_id, slug, name,
              extensions.st_x(location::extensions.geometry) as lon,
              extensions.st_y(location::extensions.geometry) as lat
@@ -38,6 +38,14 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset from public.pattern_stop`,
     tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
       select id, pattern_id, start_time, headsign, vehicle_id from public.trip`,
+    tx<{ operator_id: string; slug: string; route_id: string }[]>`
+      select operator_id, slug, route_id from public.route_slug_history`,
+    tx<{ operator_id: string; slug: string; stop_id: string }[]>`
+      select operator_id, slug, stop_id from public.stop_slug_history`,
+    tx<{ slug: string; operator_id: string }[]>`
+      select slug, operator_id from public.operator_slug_history`,
+    tx<{ id: string; operator_id: string }[]>`
+      select id, operator_id from public.print_sheet`,
   ]);
   return {
     operators: operators.map((o) => ({ id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility })),
@@ -51,6 +59,10 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       patternId: p.pattern_id, sequence: p.stop_sequence, stopId: p.stop_id, arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
     })),
     trips: trips.map((t) => ({ id: t.id, patternId: t.pattern_id, startTimeS: t.start_time, headsign: t.headsign, vehicleId: t.vehicle_id })),
+    routeSlugHistory: routeHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, routeId: h.route_id })),
+    stopSlugHistory: stopHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id })),
+    operatorSlugHistory: operatorHistory.map((h) => ({ slug: h.slug, operatorId: h.operator_id })),
+    printSheets: sheets.map((p) => ({ id: p.id, operatorId: p.operator_id })),
   };
 }
 

@@ -25,6 +25,15 @@ export interface PlannedVisit {
   plannedDeparture: Date | null;
 }
 
+/** A route or stop found by its public link. */
+export interface Resolved<T> {
+  row: T;
+  /** The operator's current slug. */
+  operatorSlug: string;
+  /** True if the link used an earlier operator, route or stop slug. */
+  moved: boolean;
+}
+
 export class Directory {
   readonly access: AccessIndex;
   readonly operators: Map<string, LiveOperatorRow>;
@@ -35,6 +44,11 @@ export class Directory {
   readonly #operatorBySlug: Map<string, LiveOperatorRow>;
   readonly #routeBySlug = new Map<string, LiveRouteRow>();
   readonly #stopBySlug = new Map<string, LiveStopRow>();
+  readonly #operatorByOldSlug = new Map<string, LiveOperatorRow>();
+  readonly #routeByOldSlug = new Map<string, LiveRouteRow>();
+  readonly #stopByOldSlug = new Map<string, LiveStopRow>();
+  /** Printed sheet ID → operator. */
+  readonly sheets: Map<string, LiveOperatorRow>;
   readonly #patternStops = new Map<string, LivePatternStopRow[]>();
   readonly #patternRoute: Map<string, string>;
   readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
@@ -49,8 +63,25 @@ export class Directory {
     this.trips = new Map(s.trips.map((t) => [t.id, t]));
     this.instances = new Map(s.instances.map((i) => [i.id, i]));
     this.#patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
-    for (const r of s.routes) if (r.slug !== null) this.#routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
-    for (const st of s.stops) if (st.slug !== null) this.#stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
+    for (const r of s.routes) this.#routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
+    for (const st of s.stops) this.#stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
+    for (const h of s.operatorSlugHistory) {
+      const o = this.operators.get(h.operatorId);
+      if (o) this.#operatorByOldSlug.set(h.slug, o);
+    }
+    for (const h of s.routeSlugHistory) {
+      const r = this.routes.get(h.routeId);
+      if (r) this.#routeByOldSlug.set(`${h.operatorId}/${h.slug}`, r);
+    }
+    for (const h of s.stopSlugHistory) {
+      const st = this.stops.get(h.stopId);
+      if (st) this.#stopByOldSlug.set(`${h.operatorId}/${h.slug}`, st);
+    }
+    this.sheets = new Map();
+    for (const sh of s.printSheets) {
+      const o = this.operators.get(sh.operatorId);
+      if (o) this.sheets.set(sh.id, o);
+    }
     for (const ps of s.patternStops) {
       const list = this.#patternStops.get(ps.patternId);
       if (list) list.push(ps);
@@ -71,14 +102,31 @@ export class Directory {
     }
   }
 
-  routeBySlug(operatorSlug: string, routeSlug: string): LiveRouteRow | undefined {
-    const op = this.#operatorBySlug.get(operatorSlug);
-    return op ? this.#routeBySlug.get(`${op.id}/${routeSlug}`) : undefined;
+  /** The operator for a current slug, else an earlier one (operator_slug_history). */
+  #operator(slug: string): LiveOperatorRow | undefined {
+    return this.#operatorBySlug.get(slug) ?? this.#operatorByOldSlug.get(slug);
   }
 
-  stopBySlug(operatorSlug: string, stopSlug: string): LiveStopRow | undefined {
-    const op = this.#operatorBySlug.get(operatorSlug);
-    return op ? this.#stopBySlug.get(`${op.id}/${stopSlug}`) : undefined;
+  /**
+   * The route for a public link's slugs, current or earlier ones (the slug
+   * history). `moved`: the link used an earlier slug; answer with a redirect
+   * to the current one. Says nothing about access: check that separately.
+   */
+  routeBySlug(operatorSlug: string, routeSlug: string): Resolved<LiveRouteRow> | undefined {
+    const op = this.#operator(operatorSlug);
+    if (!op) return undefined;
+    const key = `${op.id}/${routeSlug}`;
+    const row = this.#routeBySlug.get(key) ?? this.#routeByOldSlug.get(key);
+    return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== routeSlug } : undefined;
+  }
+
+  /** The stop for a public link's slugs, like routeBySlug. */
+  stopBySlug(operatorSlug: string, stopSlug: string): Resolved<LiveStopRow> | undefined {
+    const op = this.#operator(operatorSlug);
+    if (!op) return undefined;
+    const key = `${op.id}/${stopSlug}`;
+    const row = this.#stopBySlug.get(key) ?? this.#stopByOldSlug.get(key);
+    return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== stopSlug } : undefined;
   }
 
   routeOfPattern(patternId: string): string | undefined {
