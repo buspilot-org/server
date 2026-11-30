@@ -232,17 +232,22 @@ export class AccessIndex {
     }
     let followers = 0;
     // Follows of the trip: its live trip, its trip, or a stop its route
-    // serves (scope stop, or routes including its route).
-    const follows = (s: LiveSnapshot['subscriptions'][number]): boolean => {
+    // serves (scope stop, or routes including its route) when the device
+    // can see the route. Schedules are not looked at.
+    const follows = (deviceId: string, s: LiveSnapshot['subscriptions'][number]): boolean => {
       switch (s.scope) {
         case 'live_trip': return s.tripInstanceId === instanceId;
         case 'trip': return tripId !== null && s.tripId === tripId;
-        case 'routes': return routeId !== null && s.routeIds.includes(routeId) && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false);
-        case 'stop': return routeId !== null && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false);
+        case 'routes':
+        case 'stop':
+          return routeId !== null
+            && (s.scope === 'stop' || s.routeIds.includes(routeId))
+            && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)
+            && this.routeAccess(deviceId, routeId) >= 1;
       }
     };
-    for (const subs of this.#subs.values()) {
-      if (subs.some(follows)) followers++;
+    for (const [deviceId, subs] of this.#subs) {
+      if (subs.some((s) => follows(deviceId, s))) followers++;
     }
     return {
       routeActive,

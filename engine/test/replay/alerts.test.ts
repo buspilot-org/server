@@ -285,6 +285,16 @@ describe('alerts: loops', () => {
     assert.deepEqual(s.store.deliveries.map((d) => `${d.subscriptionId}:${String(d.stopSequence)}:${d.kind}`), ['second:2:approaching', 'second:5:approaching']);
     assert.deepEqual(s.sender.sent.map((m) => m.payload.android.notification.tag), ['T1:2', 'T1:5'], 'one notification per pass');
   });
+
+  it('a stop served twice: one cancelled alert per follow, not one per pass', async () => {
+    const s = await Scenario.create(loopRoute(T1), {}, { subscriptions: [subscription('A', 2)] });
+    s.clock.set(new Date(s.tripStart('T1').getTime() - 60 * 60_000));
+    const row = s.store.rows.instances.find((i) => i.id === 'T1');
+    assert.ok(row);
+    row.status = 'cancelled';
+    await s.reload();
+    assert.deepEqual(s.sender.kinds(), ['cancelled@2']);
+  });
 });
 
 describe('alerts: follows (server#73)', () => {

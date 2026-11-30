@@ -180,7 +180,9 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
       stop_removed: { ja: 'この停留所はなくなりました。', en: 'This stop was removed.' },
       trip_removed: { ja: 'この便はなくなりました。', en: 'This trip was removed.' },
       trip_skips_stop: { ja: 'この便はこの停留所に止まらなくなりました。', en: 'This trip no longer stops here.' },
-      routes_gone: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
+      routes_gone: n.scope === 'stop'
+        ? { ja: 'この停留所に止まる路線がなくなりました。', en: 'No route you can see stops here any more.' }
+        : { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
       route_removed: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
       no_access: n.scope === 'live_trip'
         ? { ja: 'この運行を見ることができなくなりました。', en: 'You can no longer see this trip.' }

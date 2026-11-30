@@ -263,9 +263,12 @@ export class AlertDispatcher implements TripObserver {
   #cancelled(instance: TripInstance, progress: TripProgress, now: Date): void {
     if ((instance.startAt.getTime() - now.getTime()) / 1000 > this.#cfg.cancelLookaheadS || hidden(instance, now)) return;
     this.#latest.set(instance.id, { status: progress.status, stops: progress.stops });
+    // One cancelled alert per follow and trip: on a loop, only the first pass not yet served.
+    const told = new Set<string>();
     for (const { sub, sequence } of this.#targetsOf(instance)) {
       const state = progress.stops.find((s) => s.sequence === sequence)?.state;
-      if (state === undefined || isFinalStopState(state) || isMuted(sub, now)) continue;
+      if (told.has(sub.id) || state === undefined || isFinalStopState(state) || isMuted(sub, now)) continue;
+      told.add(sub.id);
       // A trip that ran: every stop not yet served (it may run late). A trip
       // that never started: not once the bus would have been there already
       // (a live trip without planned times: until the end of its service day).

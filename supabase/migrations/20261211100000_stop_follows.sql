@@ -84,8 +84,11 @@ create index subscription_stop_idx on public.subscription (operator_id, stop_id)
 create index subscription_trip_idx on public.subscription (operator_id, trip_id) where trip_id is not null;
 create index subscription_trip_instance_stop_idx on public.subscription (operator_id, trip_instance_id, stop_sequence)
   where trip_instance_id is not null;
-create unique index subscription_device_trip_instance_stop_key on public.subscription (device_id, trip_instance_id, stop_sequence)
-  where trip_instance_id is not null;
+-- A plain constraint, not a partial index: the rider app upserts live follows
+-- with on_conflict=device_id,trip_instance_id,stop_sequence (NULLs are distinct,
+-- so follows of scheduled trips are not affected).
+alter table public.subscription
+  add constraint subscription_device_trip_instance_stop_key unique (device_id, trip_instance_id, stop_sequence);
 
 comment on table public.subscription is
   'A rider device follows a stop (server#73): scope stop, routes (subscription_route), trip, or live_trip; schedule; trigger. Staff cannot read it.';
@@ -332,7 +335,9 @@ create policy "own follow notices delete" on public.follow_notice
 -- Riders mark notices read; everything else is written by the database.
 revoke insert, update on public.follow_notice from authenticated;
 grant update (read_at) on public.follow_notice to authenticated;
--- What a follow targets is fixed (trigger above); clients set the rest.
+-- What a follow targets (stop, scope, trip, live trip) is fixed (trigger
+-- above); clients set the rest, and may add or remove chosen routes of a
+-- routes follow (each checked by RLS; at least one stays).
 revoke update on public.subscription from authenticated;
 grant update (schedule, weekdays, on_date, trigger, trigger_value, notify_passed, muted_until)
   on public.subscription to authenticated;
@@ -517,11 +522,12 @@ $$;
 -- Follows that no longer fit the timetable (all, or those of one stop or
 -- one trip):
 --   trip: the trip no longer stops at the stop → ended (trip_skips_stop);
+--   trip: the trip moved to a route the device cannot see → ended (no_access);
 --   routes: chosen routes that no longer stop there (or were deleted) are
 --     removed (route_removed), or the follow ends if none is left
---     (routes_gone).
--- Stop follows stay while the stop exists, even if no route serves it for a
--- while. Runs at commit (deferred triggers below), so an edit that removes
+--     (routes_gone);
+--   stop: routes stop there but none the device can see → ended
+--     (routes_gone). A stop no route serves for a while keeps its follows. Runs at commit (deferred triggers below), so an edit that removes
 -- and adds stops in several statements does not end follows on the way.
 create function private.reconcile_follows(p_stop_id uuid default null, p_trip_id uuid default null)
 returns void
@@ -541,10 +547,38 @@ begin
        and (p_trip_id is null or s.trip_id = p_trip_id)
        and not exists (select 1 from public.pattern_stop ps where ps.pattern_id = t.pattern_id and ps.stop_id = s.stop_id)
   ), 'trip_skips_stop');
+  -- The trip (or its pattern) moved to a route the device cannot see.
+  perform private.end_follows(array(
+    select s.id
+      from public.subscription s
+      join public.trip t on t.id = s.trip_id
+      join public.trip_pattern p on p.id = t.pattern_id
+     where s.scope = 'trip'
+       and (p_stop_id is null or s.stop_id = p_stop_id)
+       and (p_trip_id is null or s.trip_id = p_trip_id)
+       and not private.device_can_see_route(s.device_id, p.route_id)
+  ), 'no_access');
 
   if p_trip_id is not null and p_stop_id is null then
     return;
   end if;
+  -- Stop follows: routes still stop there, but none the device can see (a
+  -- stop that no route serves for a while keeps its follows).
+  perform private.end_follows(array(
+    select s.id
+      from public.subscription s
+     where s.scope = 'stop'
+       and (p_stop_id is null or s.stop_id = p_stop_id)
+       and exists (
+         select 1 from public.pattern_stop ps
+           join public.trip_pattern p on p.id = ps.pattern_id
+          where ps.stop_id = s.stop_id)
+       and not exists (
+         select 1 from public.pattern_stop ps
+           join public.trip_pattern p on p.id = ps.pattern_id
+          where ps.stop_id = s.stop_id
+            and private.device_can_see_route(s.device_id, p.route_id))
+  ), 'routes_gone');
   for r in
     select sr.subscription_id, array_agg(sr.route_id) as route_ids
       from public.subscription_route sr
@@ -646,10 +680,12 @@ create trigger end_follows_of_deleted
 -- before):
 --   routes: chosen routes the device can no longer see are removed, or the
 --     follow ends if none is left (no_access);
---   trip: ends if the device can no longer see the trip's route;
+--   trip: ends if the device can no longer see the trip's route (a deleted
+--     route: the trip is deleted with it, trip_removed);
 --   live_trip: ends if the device can no longer see the live trip;
---   stop: stays; alerts come only for trips of routes the device can see
---     (the engine checks that for each trip).
+--   stop: ends if routes stop there but the device can see none of them
+--     (a stop no route serves for a while stays); otherwise alerts come only
+--     for trips of routes the device can see (the engine checks that).
 create or replace function private.drop_inaccessible_subscriptions()
 returns trigger
 language plpgsql
@@ -666,11 +702,26 @@ begin
       join public.trip_pattern p on p.id = t.pattern_id
      where s.scope = 'trip'
        and not private.device_can_see_route(s.device_id, p.route_id)
+       and exists (select 1 from public.route rt where rt.id = p.route_id)
     union all
     select s.id
       from public.subscription s
      where s.scope = 'live_trip'
        and not private.device_can_see_trip_instance(s.device_id, s.trip_instance_id)
+    union all
+    select s.id
+      from public.subscription s
+     where s.scope = 'stop'
+       and exists (
+         select 1 from public.pattern_stop ps
+           join public.trip_pattern p on p.id = ps.pattern_id
+           join public.route rt on rt.id = p.route_id
+          where ps.stop_id = s.stop_id)
+       and not exists (
+         select 1 from public.pattern_stop ps
+           join public.trip_pattern p on p.id = ps.pattern_id
+          where ps.stop_id = s.stop_id
+            and private.device_can_see_route(s.device_id, p.route_id))
   ), 'no_access');
 
   for r in

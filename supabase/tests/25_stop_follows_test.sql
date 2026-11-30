@@ -6,7 +6,7 @@
 -- fires them with SET CONSTRAINTS ALL IMMEDIATE.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(46);
+select plan(47);
 
 -- A second, public route R2 (pattern 311: 203, 205) and an invited route R3
 -- (pattern 321: 203) that no audience of the devices sees.
@@ -219,9 +219,11 @@ select results_eq(
   '... route 101 stays'
 );
 select ok(
-  exists (select 1 from public.subscription where device_id = 'f9000000-0000-4000-8000-00000000000b'
+  exists (select 1 from public.follow_notice where device_id = 'f9000000-0000-4000-8000-00000000000b'
+            and scope = 'stop' and reason = 'routes_gone' and stop_id = 'd0000000-0000-4000-8000-000000000203')
+  and not exists (select 1 from public.subscription where device_id = 'f9000000-0000-4000-8000-00000000000b'
             and scope = 'stop' and stop_id = 'd0000000-0000-4000-8000-000000000203'),
-  'riderB''s stop follow at Sannomiya stays (no route serves it for riderB now, alerts just do not come)'
+  'riderB''s stop follow at Sannomiya ends: routes still stop there, but none riderB can see (told)'
 );
 
 -- None of the chosen routes serves the stop any more: R2 is deleted.
@@ -230,7 +232,7 @@ set constraints all immediate;
 set constraints all deferred;
 select results_eq(
   $$ select kind::text, reason::text, route_ids, route_names, stop_name ->> 'en', nearby_stop_id from public.follow_notice
-      where device_id = 'f9000000-0000-4000-8000-00000000000b' $$,
+      where device_id = 'f9000000-0000-4000-8000-00000000000b' and stop_id = 'd0000000-0000-4000-8000-000000000205' $$,
   $$ values ('ended', 'routes_gone', array['d0000000-0000-4000-8000-0000000001a2']::uuid[], '[{"en": "R2"}]'::jsonb, 'School', null::uuid) $$,
   'riderB''s follow of School on R2 ends when R2 is deleted, and riderB is told'
 );
@@ -254,9 +256,8 @@ select set_eq(
   $$ values ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya',
              'd0000000-0000-4000-8000-0000000002a1'::uuid, 'Sannomiya East'),
             ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'routes', 'Sannomiya',
-             'd0000000-0000-4000-8000-0000000002a1'::uuid, 'Sannomiya East'),
-            ('f9000000-0000-4000-8000-00000000000b'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya', null, null) $$,
-  'deleting a stop ends its follows; each rider is told, with a nearby stop only where a route it sees stops'
+             'd0000000-0000-4000-8000-0000000002a1'::uuid, 'Sannomiya East') $$,
+  'deleting a stop ends its follows; the rider is told, with a nearby stop on a route it sees'
 );
 select ok(
   not exists (select 1 from public.subscription where stop_id = 'd0000000-0000-4000-8000-000000000203'),
@@ -281,12 +282,15 @@ select ok(
 insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id)
 values ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a', 'trip',
         'd0000000-0000-4000-8000-000000000205', 'd0000000-0000-4000-8000-000000000801');
+insert into public.subscription (operator_id, device_id, scope, stop_id)
+values ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a', 'stop',
+        'd0000000-0000-4000-8000-000000000205');
 update public.membership set revoked_at = now() where device_id = 'f9000000-0000-4000-8000-00000000000a';
 select set_eq(
   $$ select scope::text, reason::text from public.follow_notice
       where device_id = 'f9000000-0000-4000-8000-00000000000a' and reason = 'no_access' $$,
-  $$ values ('trip', 'no_access'), ('routes', 'no_access') $$,
-  'a revoked membership ends trip and routes follows of the route, and the rider is told'
+  $$ values ('trip', 'no_access'), ('routes', 'no_access'), ('stop', 'no_access') $$,
+  'a revoked membership ends trip, routes and stop follows the device can no longer see, and the rider is told'
 );
 select is(
   (select array_agg(scope::text) from public.subscription where device_id = 'f9000000-0000-4000-8000-00000000000a'),
@@ -294,8 +298,24 @@ select is(
   '... no follow of riderA is left (the stop follow went with the stop)'
 );
 
--- A change the rider makes themself leaves no notice.
 update public.membership set revoked_at = null where device_id = 'f9000000-0000-4000-8000-00000000000a';
+
+-- The followed trip moves to a route the device cannot see (R3): the follow
+-- ends (no_access) at commit.
+insert into public.subscription (id, operator_id, device_id, scope, stop_id, trip_id)
+values ('f9100000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a',
+        'trip', 'd0000000-0000-4000-8000-000000000205', 'd0000000-0000-4000-8000-000000000801');
+update public.trip_pattern set route_id = 'd0000000-0000-4000-8000-0000000001a3'
+ where id = 'd0000000-0000-4000-8000-000000000303';
+set constraints all immediate;
+set constraints all deferred;
+select ok(
+  exists (select 1 from public.follow_notice where subscription_id = 'f9100000-0000-4000-8000-000000000002' and reason = 'no_access')
+  and not exists (select 1 from public.subscription where id = 'f9100000-0000-4000-8000-000000000002'),
+  'a trip moved to a route the device cannot see ends the follow, and the rider is told'
+);
+
+-- A change the rider makes themself leaves no notice.
 insert into public.subscription (id, operator_id, device_id, scope, stop_id)
 values ('f9100000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a', 'routes',
         'd0000000-0000-4000-8000-000000000201');

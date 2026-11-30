@@ -541,7 +541,7 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
     };
   }
 
-  /** Follow notices not pushed yet from the last day, of devices with a push target. */
+  /** Follow notices not pushed (nor read) yet from the last day, of devices with a push target. */
   async loadNotices(): Promise<FollowNotice[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; device_id: string; subscription_id: string; kind: FollowNotice['kind'];
@@ -555,6 +555,7 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
         from public.follow_notice n
         join public.device d on d.id = n.device_id
        where n.pushed_at is null
+         and n.read_at is null
          and n.created_at > now() - interval '1 day'
          and d.push_token is not null and d.push_token <> ''
        order by n.created_at
