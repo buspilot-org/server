@@ -67,7 +67,7 @@ select lives_ok(
 select lives_ok(
   $$ insert into public.route (operator_id, name) values ('90000000-0000-4000-8000-000000000001', '{"en": "no slug 1"}'),
                                                     ('90000000-0000-4000-8000-000000000001', '{"en": "no slug 2"}') $$,
-  'slugs are optional'
+  'routes inserted without a slug get one generated (20261209100000_public_links)'
 );
 
 -- Visitors (anon) read the slugs of public routes and their stops.
