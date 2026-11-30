@@ -171,7 +171,7 @@ select is(
 );
 select is(
   (select help ->> 'en' from public.checklist_item where id = pg_temp.item('reading')),
-  'Above 0.00, the shift cannot start', '… and says so'
+  'Above 0.00, the drive cannot start', '… and says so'
 );
 
 select set_config('request.jwt.claims', '{"sub": "b1600000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);

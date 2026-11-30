@@ -7,7 +7,7 @@
 --   operator O: owner DO
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(46);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1500000-0000-4000-8000-0000000000a1', 'owner-s15@example.test', false, '{}'),
@@ -115,7 +115,23 @@ select is(
 );
 select is(
   (select label ->> 'en' from public.checklist_item where id = pg_temp.item('shift_end', 'no_alcohol')),
-  'I did not drink alcohol during this shift', 'after work: during the shift'
+  'I did not drink alcohol during this drive', 'after work: during the drive, the word the crew app uses'
+);
+select is(
+  (select label ->> 'ja' from public.checklist_item where id = pg_temp.item('shift_end', 'no_alcohol')),
+  'この運行中、お酒を飲んでいません', '… 運行, as in the crew app'
+);
+select is(
+  (select help ->> 'en' from public.checklist_item where id = pg_temp.item('shift_start', 'reading')),
+  'Only if you have an alcohol detector. Above 0.00, the drive cannot start', 'the reading help says drive too'
+);
+-- 20261206120000_alcohol_drive_words.sql rewrote the built-in words of
+-- existing checklists (a text an editor changed is kept).
+select is(
+  (select count(*)::int from public.checklist_item
+    where label = '{"ja": "乗務中にお酒を飲んでいません", "en": "I did not drink alcohol during this shift"}'::jsonb
+       or help ->> 'en' in ('Only if you have an alcohol detector. Above 0.00, the shift cannot start', 'Above 0.00, the shift cannot start')),
+  0, 'no checklist keeps the old built-in "shift" words'
 );
 select is(
   (select required::text || '/' || blocks_start::text from public.checklist_item where id = pg_temp.item('shift_start', 'reading')),
