@@ -23,6 +23,7 @@ function stops(states: Partial<Record<number, StopState>>, extra: Partial<StopPr
 function input(over: Partial<DueInput> = {}): DueInput {
   return {
     sub: subscription('A', 40),
+    sequence: 40,
     sequences: pattern.stops.map((p) => p.sequence),
     tripStatus: 'active',
     stops: stops({}),
@@ -105,8 +106,9 @@ describe('due logic: states of the subscribed stop', () => {
     assert.equal(variant({ sub: subscription('A', 40, { notifyPassed: true }), stops: stops({ 40: 'departed' }) }), null);
   });
 
-  it('only the subscribed stop_sequence counts', () => {
-    assert.equal(variant({ sub: subscription('A', 30), stops: stops({ 40: 'arrived' }), etas: new Map() }), null);
+  it('only the evaluated pass (stop_sequence) counts', () => {
+    assert.equal(variant({ sequence: 30, stops: stops({ 40: 'arrived' }), etas: new Map() }), null);
+    assert.equal(variant({ sequence: 40, stops: stops({ 40: 'arrived' }), etas: new Map() }), 'arrived');
   });
 });
 

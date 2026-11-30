@@ -117,16 +117,20 @@ insert into public.membership (operator_id, device_id, audience_id, revoked_at) 
   ('${OP}', '${USERS.member}', '${id('601')}', null), ('${OP}', '${USERS.mapper}', '${id('602')}', null),
   ('${OP}', '${USERS.tourist}', '${id('603')}', null), ('${OP}', '${USERS.revoked}', '${id('602')}', now()),
   ('${SEED_OP}', '${USERS.member}', '${SEED_AUDIENCE}', null);
--- Followed stops: the member follows three stops of the eta route (first two
--- get a location), the tourist one planned stop of the tour.
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence) values
-  ('${OP}', '${USERS.member}', '${id('303')}', 1), ('${OP}', '${USERS.member}', '${id('303')}', 2),
-  ('${OP}', '${USERS.member}', '${id('303')}', 3);
+-- Followed stops: the member follows three stops of the eta route, one per
+-- scope (stop, routes, trip; the first two get a location), the tourist one
+-- planned stop of the tour.
+insert into public.subscription (id, operator_id, device_id, scope, stop_id, trip_id) values
+  ('${id('a01')}', '${OP}', '${USERS.member}', 'stop', '${STOPS.s1}', null),
+  ('${id('a02')}', '${OP}', '${USERS.member}', 'routes', '${STOPS.s2}', null),
+  ('${id('a03')}', '${OP}', '${USERS.member}', 'trip', '${STOPS.s3}', '${id('801')}');
+insert into public.subscription_route (operator_id, subscription_id, route_id) values
+  ('${OP}', '${id('a02')}', '${ROUTES.eta}');
 insert into public.subscription (operator_id, device_id, trip_instance_id, stop_sequence) values
   ('${OP}', '${USERS.tourist}', '${id('911')}', 2);
 -- The member stops following s1: its log row is released but keeps its place,
 -- so s3 (third) still gets no location.
-delete from public.subscription where device_id = '${USERS.member}' and pattern_id = '${id('303')}' and stop_sequence = 1;
+delete from public.subscription where device_id = '${USERS.member}' and stop_id = '${STOPS.s1}';
 `;
 
 async function cleanup(): Promise<void> {

@@ -100,7 +100,7 @@ function ridersOf(t: TripCheck, hub: LiveHub | undefined, now: Date): RidersChec
   const ctx = hub?.context();
   if (!ctx || !hub?.fresh) return ridersCheck(null, true);
   const i = t.trip.instance;
-  return ridersCheck(ctx.dir.access.riderReach(i.id, i.routeId, i.pattern?.id ?? null, i.kind, i.visibleUntil, now), true);
+  return ridersCheck(ctx.dir.access.riderReach(i.id, i.routeId, i.tripId, i.kind, i.visibleUntil, now), true);
 }
 
 export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {

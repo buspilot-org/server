@@ -149,7 +149,8 @@ describe('FCM error classification', () => {
 describe('push messages', () => {
   const now = new Date('2026-11-24T07:35:00+09:00');
   const base = {
-    sub: subscription('A', 4, { routeShortName: 'A' }), tripInstanceId: 'T1', serviceDate: '2026-11-24', tripKind: 'scheduled' as const, tripTitle: null,
+    sub: subscription('A', 4), sequence: 4, route: { id: 'route-1', name: { ja: '朝便A', en: 'Morning route A' }, shortName: 'A' },
+    patternId: 'pattern-1', tripInstanceId: 'T1', serviceDate: '2026-11-24', tripKind: 'scheduled' as const, tripTitle: null,
     tripStart: new Date('2026-11-24T07:30:00+09:00'), eta: new Date(now.getTime() + 290_000), delayS: null, deliveryId: 'd1', now, ttlS: 1800,
   };
 
@@ -164,7 +165,7 @@ describe('push messages', () => {
 
   it('texts for every kind', () => {
     const t = (variant: Parameters<typeof notificationText>[0]['variant'], lang: string, over = {}) =>
-      notificationText({ ...base, variant, sub: subscription('A', 4, { language: lang, routeShortName: 'A' }), ...over }).body;
+      notificationText({ ...base, variant, sub: subscription('A', 4, { language: lang }), ...over }).body;
     assert.equal(notificationText({ ...base, variant: 'approaching' }).title, 'A Morning route A');
     assert.equal(t('approaching', 'en'), 'The bus arrives at Stop 4 in about 5 min.');
     assert.equal(t('approaching', 'en', { eta: null }), 'The bus is approaching Stop 4.');

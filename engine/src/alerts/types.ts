@@ -21,23 +21,47 @@ export function kindOf(variant: AlertVariant): AlertKind {
 
 export type { I18nText };
 
+export type FollowScope = 'stop' | 'routes' | 'trip' | 'live_trip';
+export type FollowSchedule = 'service_days' | 'weekdays' | 'once';
+
 /**
- * A subscription the engine may alert: the device has a push target and may
- * see the route (active route; public, or a membership whose audience
- * includes it), or for a live trip the trip (its route, or one of its
- * audiences). Loaded with the names needed for the notification text.
+ * A follow ("subscription", server#73) the engine may alert: the device has
+ * a push target and may see what the follow is about. Anchored on the stop:
  *
- * Exactly one of `patternId` (a stop of a pattern: every trip of the
- * pattern, live trips on the pattern included) and `tripInstanceId` (a
- * planned stop of one live trip) is set.
+ * - `stop`: any trip of a route the device can see, at the stop;
+ * - `routes`: any trip of the chosen routes the device can still see;
+ * - `trip`: this one trip (`tripId`), if the device can see its route;
+ * - `live_trip`: one planned stop (`tripInstanceId`, `stopSequence`) of one
+ *   live trip the device can see.
+ *
+ * A trip that serves the stop twice (a loop) alerts at each pass. The
+ * schedule (every day the trip runs, weekdays, once) is checked against the
+ * trip instance's service date.
  */
 export interface Subscription {
   id: string;
   operatorId: string;
   deviceId: string;
-  patternId: string | null;
+  scope: FollowScope;
+  stopId: string;
+  /** Scope trip. */
+  tripId: string | null;
+  /** Scope live_trip. */
   tripInstanceId: string | null;
-  stopSequence: number;
+  /** Scope live_trip: the planned stop. */
+  stopSequence: number | null;
+  /**
+   * Routes whose trips may alert, access already checked: scope stop: every
+   * route of the operator the device can see; routes: the chosen ones it can
+   * still see; trip: the trip's route. Empty for live_trip (access is checked
+   * on the trip when loading).
+   */
+  routeIds: ReadonlySet<string>;
+  schedule: FollowSchedule;
+  /** Schedule weekdays: bit 0 = Monday … bit 6 = Sunday. */
+  weekdays: number | null;
+  /** Schedule once: the service date (YYYY-MM-DD). */
+  onDate: string | null;
   trigger: 'minutes' | 'stops';
   triggerValue: number;
   notifyPassed: boolean;
@@ -48,12 +72,39 @@ export interface Subscription {
   /** BCP 47 tag from `device.language`, or null. */
   language: string | null;
   timezone: string;
-  /** null for a live trip without a route. */
-  routeId: string | null;
-  routeName: I18nText | null;
-  routeShortName: string | null;
-  stopId: string;
   stopName: I18nText;
+}
+
+/** Names of a route, for the notification text. */
+export interface RouteInfo {
+  id: string;
+  name: I18nText;
+  shortName: string | null;
+}
+
+export interface FollowSet {
+  subscriptions: Subscription[];
+  /** Routes of the trips that may alert (names for the text). */
+  routes: RouteInfo[];
+}
+
+/** A follow ended or lost routes (`follow_notice`), not pushed yet. */
+export interface FollowNotice {
+  id: string;
+  operatorId: string;
+  deviceId: string;
+  subscriptionId: string;
+  kind: 'ended' | 'narrowed';
+  reason: 'stop_removed' | 'trip_removed' | 'trip_skips_stop' | 'routes_gone' | 'route_removed' | 'no_access';
+  scope: FollowScope;
+  stopId: string;
+  stopName: I18nText | null;
+  tripId: string | null;
+  tripInstanceId: string | null;
+  routeIds: string[];
+  createdAt: Date;
+  pushToken: string;
+  language: string | null;
 }
 
 /** One trip's state after a position was processed and written. */
@@ -88,7 +139,11 @@ export interface DeliveryClaim {
 
 /** Persistence for alerts. Implemented by PgStore; tests use an in-memory store. */
 export interface AlertStore {
-  loadSubscriptions(): Promise<Subscription[]>;
+  loadSubscriptions(): Promise<FollowSet>;
+  /** Notices not pushed yet, recent ones of devices with a push target. */
+  loadNotices(): Promise<FollowNotice[]>;
+  /** Sets `follow_notice.pushed_at` if still null. Only a caller that got true may push. */
+  claimNotice(id: string): Promise<boolean>;
   /**
    * `INSERT … ON CONFLICT DO NOTHING` into alert_delivery. Returns the new
    * row's ID, or null if the key exists already (or the subscription or trip
