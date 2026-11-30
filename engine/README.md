@@ -313,7 +313,7 @@ Rules from arrival-alerts.md ("Decisions (2026-11-26)"); code in `src/alerts/`.
 
 - **Passed is checked before triggers**: the stop states are final before triggers are looked at, so stops passed in one update (after a GPS gap or a confirmed jump) never get an approaching alert.
 - **Held** while the position is stale (fix older than 2 min when processed) or the bus is off route: nothing is due. The next fresh position on the route evaluates again, so a held alert goes out if it is still due, or becomes *arrived* / *passed* / nothing by the rules above.
-- **Loops**: a trip that serves the followed stop twice alerts at **each pass** (each pass is its own `stop_sequence`, so each is claimed once). The rider chooses nothing extra; loops are rare.
+- **Loops**: a trip that serves the followed stop twice alerts at **each pass** (each pass is its own `stop_sequence`, so each is claimed once). The rider chooses nothing extra; loops are rare. A cancelled trip gives one `cancelled` alert per follow (the first pass not yet served).
 - No active trip, no alerts (excursions, trips not started).
 - The first stop of a trip gets no approaching alert: the trip starts only when the bus pulls away from it, and that position already departs it.
 
@@ -365,7 +365,7 @@ One FCM HTTP v1 message per alert, addressed with `message.fid` (`FCM_TARGET=tok
 
 ### Follow notices
 
-When a follow can no longer apply, the database ends it (or removes some of its routes) and writes a `follow_notice` row (migration `20261211100000_stop_follows.sql`): the stop was deleted (`stop_removed`), the followed trip was deleted (`trip_removed`) or no longer stops there (`trip_skips_stop`), none of the chosen routes stops there any more (`routes_gone`) or only some (`route_removed`, kind `narrowed`), or the device can no longer see the routes or the live trip (`no_access`). Changes the rider makes themself leave no notice. On each subscription reload the engine pushes notices of the last day that were not pushed yet, each once (it claims them by setting `pushed_at`, also across processes; no retries, the app shows the notice anyway):
+When a follow can no longer apply, the database ends it (or removes some of its routes) and writes a `follow_notice` row (migration `20261211100000_stop_follows.sql`): the stop was deleted (`stop_removed`), the followed trip was deleted (`trip_removed`) or no longer stops there (`trip_skips_stop`), none of the chosen routes stops there any more (`routes_gone`) or only some (`route_removed`, kind `narrowed`), a `stop` follow's stop is served only by routes the device cannot see (`routes_gone`, or `no_access` after an access change), or the device can no longer see the routes, the trip's route or the live trip (`no_access`). Changes the rider makes themself leave no notice. On each subscription reload the engine pushes notices of the last day that were not pushed (or read) yet, each once (it claims them by setting `pushed_at`, also across processes; no retries, the app shows the notice anyway):
 
 ```json
 {
