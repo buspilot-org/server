@@ -12,7 +12,15 @@
 --   a project without review accounts (production, self-hosted) password
 --   sign-in is off.
 -- - A review account is only ever a driver of one operator (a demo operator):
---   triggers refuse any other staff role for it, and the hook checks it again.
+--   triggers refuse any other staff role for it, and the hook checks it again
+--   (which also covers two concurrent transactions that each pass a trigger).
+-- - A review account signs in only with its password: the hook refuses its
+--   email codes and magic links, so whoever can read its mailbox cannot sign
+--   in as it.
+-- - The hook runs where Supabase Auth is told to run it: config.toml
+--   ([auth.hook.custom_access_token]) for the local stack and hosted projects
+--   in [remotes]; GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED/_URI on a
+--   self-hosted Auth server. Without the hook, this migration changes nothing.
 -- - Review accounts are added only by supabase/scripts/play-review-account.sql
 --   on the demo project. The password is set in the Supabase dashboard and
 --   never stored in a repository.
@@ -112,8 +120,9 @@ revoke execute on all functions in schema private from public;
 -- token (sign-in and refresh). It refuses tokens of a password sign-in
 -- (authentication_method "password", or "password" in the session's amr on
 -- refresh) unless the user is a review account that is still only a driver
--- of its operator. Everything else passes unchanged: email codes, magic
--- links, anonymous rider sign-ins.
+-- of its operator, and refuses a review account's tokens of any other
+-- sign-in. Everything else passes unchanged: email codes, magic links,
+-- anonymous rider sign-ins.
 --
 -- Keep it small and free of errors: if it fails, nobody can sign in.
 create function public.custom_access_token_hook(event jsonb)
@@ -124,20 +133,29 @@ security definer
 set search_path = ''
 as $$
 declare
+  v_amr jsonb := coalesce(event -> 'claims' -> 'amr', '[]'::jsonb);
   v_password boolean;
-  v_user_id uuid;
+  v_user_id uuid := nullif(event ->> 'user_id', '')::uuid;
 begin
+  -- amr entries are objects ({"method": "password", ...}); the plain string
+  -- form (RFC 8176) is matched too, so a format change fails closed.
   v_password := coalesce(event ->> 'authentication_method', '') = 'password'
-    or coalesce(event -> 'claims' -> 'amr', '[]'::jsonb) @> '[{"method": "password"}]'::jsonb;
+    or (jsonb_typeof(v_amr) = 'array'
+        and (v_amr @> '[{"method": "password"}]'::jsonb or v_amr @> '["password"]'::jsonb));
 
   if v_password then
-    v_user_id := nullif(event ->> 'user_id', '')::uuid;
     if v_user_id is null or not private.review_account_roles_ok(v_user_id) then
       return jsonb_build_object('error', jsonb_build_object(
         'http_code', 403,
         'message', 'Sign in with the code sent by email.'
       ));
     end if;
+  elsif v_user_id is not null
+    and exists (select 1 from private.review_account ra where ra.user_id = v_user_id) then
+    return jsonb_build_object('error', jsonb_build_object(
+      'http_code', 403,
+      'message', 'This account signs in with its password.'
+    ));
   end if;
 
   return jsonb_build_object('claims', event -> 'claims');
@@ -147,5 +165,5 @@ $$;
 comment on function public.custom_access_token_hook(jsonb) is
   'Supabase Auth custom access token hook (#64): refuses password sign-ins except for app review accounts (private.review_account). Only supabase_auth_admin may run it.';
 
-revoke execute on function public.custom_access_token_hook(jsonb) from public, anon, authenticated;
+revoke execute on function public.custom_access_token_hook(jsonb) from public, anon, authenticated, service_role;
 grant execute on function public.custom_access_token_hook(jsonb) to supabase_auth_admin;

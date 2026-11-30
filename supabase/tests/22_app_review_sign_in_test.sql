@@ -3,7 +3,7 @@
 -- accounts, and a review account is only ever a driver of its operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(33);
 
 -- e1: review account, driver of A. s1: ordinary staff (owner of A).
 -- f1: anonymous rider. c1: not staff yet.
@@ -42,6 +42,7 @@ $$;
 select ok(has_function_privilege('supabase_auth_admin', 'public.custom_access_token_hook(jsonb)', 'execute'), 'Supabase Auth may run the hook');
 select ok(not has_function_privilege('anon', 'public.custom_access_token_hook(jsonb)', 'execute'), 'anon cannot run the hook');
 select ok(not has_function_privilege('authenticated', 'public.custom_access_token_hook(jsonb)', 'execute'), 'authenticated cannot run the hook');
+select ok(not has_function_privilege('service_role', 'public.custom_access_token_hook(jsonb)', 'execute'), 'service_role cannot run the hook');
 select ok(not has_table_privilege('authenticated', 'private.review_account', 'select'), 'authenticated cannot read review accounts');
 select ok(not has_table_privilege('authenticated', 'private.review_account', 'insert'), 'authenticated cannot add review accounts');
 
@@ -51,6 +52,9 @@ select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 
 select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'token_refresh', '{password}')), 'staff: refresh of a password session refused');
 select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'password', '{}')), 'staff: password method without amr refused');
 select ok(pg_temp.refused(pg_temp.event(null, 'password', '{password}')), 'password without a user refused');
+select ok(pg_temp.refused(jsonb_build_object(
+  'user_id', 'b2200000-0000-4000-8000-0000000000a1', 'authentication_method', 'token_refresh',
+  'claims', jsonb_build_object('amr', '["password"]'::jsonb))), 'staff: amr in plain string form refused too');
 
 -- Everything else passes unchanged ---------------------------------------------
 select is(
@@ -61,6 +65,8 @@ select is(
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'magiclink', '{magiclink}')), 'magic link passes');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'token_refresh', '{otp}')), 'refresh of a code session passes');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000f1', 'anonymous', '{anonymous}')), 'anonymous rider passes');
+select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'recovery', '{recovery}')), 'recovery passes');
+select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'invite', '{invite}')), 'invite passes');
 
 -- Review accounts ----------------------------------------------------------------
 select throws_ok(
@@ -80,7 +86,13 @@ select lives_ok(
   'a driver of A becomes a review account of A'
 );
 
-select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'password', '{password}')), 'review account: password passes');
+select is(
+  public.custom_access_token_hook(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'password', '{password}')),
+  jsonb_build_object('claims', pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'password', '{password}') -> 'claims'),
+  'review account: password passes with claims unchanged'
+);
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'otp', '{otp}')), 'review account: email code refused (only its password)');
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'magiclink', '{magiclink}')), 'review account: magic link refused');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'token_refresh', '{password}')), 'review account: refresh passes');
 select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'password', '{password}')), 'other staff: password still refused');
 
@@ -94,6 +106,17 @@ select throws_ok(
   $$ insert into public.staff_role (operator_id, user_id, role)
      values ('a2200000-0000-4000-8000-000000000002', 'b2200000-0000-4000-8000-0000000000e1', 'driver') $$,
   '42501', null, 'a review account cannot join another operator'
+);
+
+select throws_ok(
+  $$ update public.staff_role set user_id = 'b2200000-0000-4000-8000-0000000000e1'
+      where user_id = 'b2200000-0000-4000-8000-0000000000a1' $$,
+  '42501', null, 'the role of another person cannot be moved to a review account'
+);
+select throws_ok(
+  $$ update private.review_account set operator_id = 'a2200000-0000-4000-8000-000000000002'
+      where user_id = 'b2200000-0000-4000-8000-0000000000e1' $$,
+  '42501', null, 'a review account cannot move to an operator it is not a driver of'
 );
 
 -- Should a role slip past the trigger, the hook refuses the password again.

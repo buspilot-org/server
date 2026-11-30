@@ -1,5 +1,6 @@
 -- App review account for Google Play (#64). Run ONLY on the demo project
--- (buspilot-demo); it refuses to run anywhere the demo operator is missing.
+-- (buspilot-demo); it refuses to run anywhere the demo operator is missing
+-- (a local stack with seed.sql has it too, which is fine).
 --
 -- Before running: add the user in the dashboard (Authentication → Users →
 -- Add user → Create new user) with the address below, a long random
@@ -69,6 +70,9 @@ begin
   values (c_operator, v_user, 'driver', 'App review')
   on conflict (operator_id, user_id) do nothing;
 
+  -- Exactly this bus, also when a later run picks another one.
+  delete from public.driver_vehicle dv
+   where dv.user_id = v_user and dv.vehicle_id <> v_vehicle;
   insert into public.driver_vehicle (operator_id, user_id, vehicle_id)
   values (c_operator, v_user, v_vehicle)
   on conflict do nothing;
