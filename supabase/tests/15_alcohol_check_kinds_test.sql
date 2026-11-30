@@ -7,7 +7,7 @@
 --   operator O: owner DO
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(47);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b1500000-0000-4000-8000-0000000000a1', 'owner-s15@example.test', false, '{}'),
@@ -115,8 +115,26 @@ select is(
 );
 select is(
   (select label ->> 'en' from public.checklist_item where id = pg_temp.item('shift_end', 'no_alcohol')),
-  'I did not drink alcohol during this shift', 'after work: during the shift'
+  'I did not drink alcohol during this drive', 'after work: during the drive, the word the crew app uses'
 );
+select is(
+  (select label ->> 'ja' from public.checklist_item where id = pg_temp.item('shift_end', 'no_alcohol')),
+  'この運行中、お酒を飲んでいません', '… 運行, as in the crew app'
+);
+select is(
+  (select help ->> 'en' from public.checklist_item where id = pg_temp.item('shift_start', 'reading')),
+  'Only if you have an alcohol detector. Above 0.00, the drive cannot start', 'the reading help says drive too'
+);
+select is(
+  (select help ->> 'en' from public.checklist_item where id = pg_temp.item('shift_end', 'reading')),
+  'Only if you have an alcohol detector. Above 0.00, please contact the office', 'after work, the reading help says what to do, not "cannot start"'
+);
+select is(
+  (select help ->> 'ja' from public.checklist_item where id = pg_temp.item('shift_end', 'reading')),
+  'アルコール検知器がある場合だけ。0.00より大きいときは、事務所に連絡してください', '… in Japanese too'
+);
+-- The backfill of existing checklists is checked in
+-- 20_alcohol_drive_words_test.sql.
 select is(
   (select required::text || '/' || blocks_start::text from public.checklist_item where id = pg_temp.item('shift_start', 'reading')),
   'false/true', 'the reading is optional (it blocks only above 0.00: 16_alcohol_reanswer_reading_test.sql)'
