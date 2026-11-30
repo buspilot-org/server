@@ -165,9 +165,9 @@ export function buildPayload(m: MessageInput): PushPayload {
 export function noticeText(n: FollowNotice): { title: string; body: string } {
   const lang = languageOf(n.language);
   const stop = n.stopName === null ? null : pick(n.stopName, lang);
-  const title = { ja: 'フォローしているバス停のお知らせ', en: 'About a stop you follow' }[lang];
+  const title = { ja: 'フォローしている停留所のお知らせ', en: 'About a stop you follow' }[lang];
   const at = stop === null
-    ? { ja: 'フォローしているバス停', en: 'a stop you follow' }[lang]
+    ? { ja: 'フォローしている停留所', en: 'a stop you follow' }[lang]
     : { ja: `「${stop}」`, en: stop }[lang];
   let body: string;
   if (n.kind === 'narrowed') {
@@ -177,11 +177,11 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
     }[lang];
   } else {
     const why = {
-      stop_removed: { ja: 'このバス停はなくなりました。', en: 'This stop was removed.' },
+      stop_removed: { ja: 'この停留所はなくなりました。', en: 'This stop was removed.' },
       trip_removed: { ja: 'この便はなくなりました。', en: 'This trip was removed.' },
-      trip_skips_stop: { ja: 'この便はこのバス停に止まらなくなりました。', en: 'This trip no longer stops here.' },
-      routes_gone: { ja: '選んだ路線はこのバス停に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
-      route_removed: { ja: '選んだ路線はこのバス停に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
+      trip_skips_stop: { ja: 'この便はこの停留所に止まらなくなりました。', en: 'This trip no longer stops here.' },
+      routes_gone: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
+      route_removed: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
       no_access: n.scope === 'live_trip'
         ? { ja: 'この運行を見ることができなくなりました。', en: 'You can no longer see this trip.' }
         : { ja: 'この路線を見ることができなくなりました。', en: 'You can no longer see this route.' },
@@ -211,6 +211,7 @@ export function buildNoticePayload(n: FollowNotice): PushPayload {
       trip_id: n.tripId ?? '',
       trip_instance_id: n.tripInstanceId ?? '',
       route_ids: n.routeIds.join(','),
+      nearby_stop_id: n.nearbyStopId ?? '',
     },
     notification: noticeText(n),
     android: {

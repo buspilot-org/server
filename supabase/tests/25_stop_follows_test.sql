@@ -187,9 +187,10 @@ set constraints all immediate;
 set constraints all deferred;
 reset role;
 select results_eq(
-  $$ select kind::text, reason::text, scope::text, stop_name ->> 'en', trip_id from public.follow_notice $$,
-  $$ values ('ended', 'trip_skips_stop', 'trip', 'Motomachi', 'd0000000-0000-4000-8000-000000000801'::uuid) $$,
-  'a trip that no longer stops at the followed stop ends the follow, and the rider is told'
+  $$ select kind::text, reason::text, scope::text, stop_name ->> 'en', trip_id, trip_start_time, trip_stop_time
+       from public.follow_notice $$,
+  $$ values ('ended', 'trip_skips_stop', 'trip', 'Motomachi', 'd0000000-0000-4000-8000-000000000801'::uuid, 27000, null::integer) $$,
+  'a trip that no longer stops at the followed stop ends the follow, and the rider is told (with the trip''s start)'
 );
 select ok(
   not exists (select 1 from public.subscription where scope = 'trip'),
@@ -206,9 +207,9 @@ delete from public.pattern_stop
 set constraints all immediate;
 set constraints all deferred;
 select results_eq(
-  $$ select kind::text, reason::text, route_ids from public.follow_notice
+  $$ select kind::text, reason::text, route_ids, route_names from public.follow_notice
       where device_id = 'f9000000-0000-4000-8000-00000000000a' and reason <> 'trip_skips_stop' $$,
-  $$ values ('narrowed', 'route_removed', array['d0000000-0000-4000-8000-0000000001a2']::uuid[]) $$,
+  $$ values ('narrowed', 'route_removed', array['d0000000-0000-4000-8000-0000000001a2']::uuid[], '[{"en": "R2"}]'::jsonb) $$,
   'routes follow (101 + R2) at Sannomiya: R2 is removed and the rider is told'
 );
 select results_eq(
@@ -228,24 +229,34 @@ delete from public.route where id = 'd0000000-0000-4000-8000-0000000001a2';
 set constraints all immediate;
 set constraints all deferred;
 select results_eq(
-  $$ select kind::text, reason::text, route_ids, stop_name ->> 'en' from public.follow_notice
+  $$ select kind::text, reason::text, route_ids, route_names, stop_name ->> 'en', nearby_stop_id from public.follow_notice
       where device_id = 'f9000000-0000-4000-8000-00000000000b' $$,
-  $$ values ('ended', 'routes_gone', array['d0000000-0000-4000-8000-0000000001a2']::uuid[], 'School') $$,
+  $$ values ('ended', 'routes_gone', array['d0000000-0000-4000-8000-0000000001a2']::uuid[], '[{"en": "R2"}]'::jsonb, 'School', null::uuid) $$,
   'riderB''s follow of School on R2 ends when R2 is deleted, and riderB is told'
 );
 
--- The stop is removed: every follow of it ends (with the stop's name).
+-- The stop is removed: every follow of it ends (with the stop's name). A
+-- new stop 180 m away on route 101 is offered to riderA (member), not to
+-- riderB (no route it sees stops there).
+insert into public.stop (id, operator_id, name, location) values
+  ('d0000000-0000-4000-8000-0000000002a1', 'd0000000-0000-4000-8000-000000000001', '{"en": "Sannomiya East"}',
+   'SRID=4326;POINT(135.1975 34.6950)');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000302', 7, 'd0000000-0000-4000-8000-0000000002a1', 1800, 1800);
 delete from public.pattern_stop where stop_id = 'd0000000-0000-4000-8000-000000000203';
 delete from public.stop where id = 'd0000000-0000-4000-8000-000000000203';
 set constraints all immediate;
 set constraints all deferred;
 select set_eq(
-  $$ select device_id, kind::text, reason::text, scope::text, stop_name ->> 'en' from public.follow_notice
+  $$ select device_id, kind::text, reason::text, scope::text, stop_name ->> 'en' as stop, nearby_stop_id, nearby_stop_name ->> 'en' as nearby
+       from public.follow_notice
       where stop_id = 'd0000000-0000-4000-8000-000000000203' and reason = 'stop_removed' $$,
-  $$ values ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya'),
-            ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'routes', 'Sannomiya'),
-            ('f9000000-0000-4000-8000-00000000000b'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya') $$,
-  'deleting a stop ends its follows, and each rider is told'
+  $$ values ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya',
+             'd0000000-0000-4000-8000-0000000002a1'::uuid, 'Sannomiya East'),
+            ('f9000000-0000-4000-8000-00000000000a'::uuid, 'ended', 'stop_removed', 'routes', 'Sannomiya',
+             'd0000000-0000-4000-8000-0000000002a1'::uuid, 'Sannomiya East'),
+            ('f9000000-0000-4000-8000-00000000000b'::uuid, 'ended', 'stop_removed', 'stop', 'Sannomiya', null, null) $$,
+  'deleting a stop ends its follows; each rider is told, with a nearby stop only where a route it sees stops'
 );
 select ok(
   not exists (select 1 from public.subscription where stop_id = 'd0000000-0000-4000-8000-000000000203'),
@@ -258,9 +269,10 @@ values ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-0000000
         'd0000000-0000-4000-8000-000000000205', 'd0000000-0000-4000-8000-000000000802');
 delete from public.trip where id = 'd0000000-0000-4000-8000-000000000802';
 select ok(
-  exists (select 1 from public.follow_notice where reason = 'trip_removed' and trip_id = 'd0000000-0000-4000-8000-000000000802')
+  exists (select 1 from public.follow_notice where reason = 'trip_removed' and trip_id = 'd0000000-0000-4000-8000-000000000802'
+            and trip_start_time = 29400 and trip_stop_time = 29400 + 1560 and nearby_stop_id is null)
   and not exists (select 1 from public.subscription where trip_id = 'd0000000-0000-4000-8000-000000000802'),
-  'deleting the trip ends its follow, and the rider is told'
+  'deleting the trip ends its follow, and the rider is told (08:10 trip, at School 08:36)'
 );
 
 -- =============================================================================

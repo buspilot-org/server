@@ -136,9 +136,22 @@ create table public.follow_notice (
   -- The stop's name when the notice was written (null if unknown).
   stop_name jsonb check (stop_name is null or private.is_i18n_text(stop_name)),
   trip_id uuid,
+  -- Scope trip: the trip's start (seconds after midnight of the service day)
+  -- and its time at the stop (first pass; null if it no longer stops there),
+  -- so the app can say "the 07:40 bus" after the trip is gone.
+  trip_start_time integer,
+  trip_stop_time integer,
   trip_instance_id uuid,
   -- ended: the routes the follow had; narrowed: the routes removed.
   route_ids uuid[] not null default '{}',
+  -- Their names when the notice was written, in the same order (an element
+  -- is null if unknown).
+  route_names jsonb not null default '[]' check (jsonb_typeof(route_names) = 'array'),
+  -- Ended because of the stop or the timetable (stop_removed, routes_gone,
+  -- trip_skips_stop): the nearest other stop of the operator within 400 m
+  -- that a route the device can see serves, to offer following it instead.
+  nearby_stop_id uuid,
+  nearby_stop_name jsonb check (nearby_stop_name is null or private.is_i18n_text(nearby_stop_name)),
   created_at timestamptz not null default now(),
   -- Set by the engine when it claims the push (once).
   pushed_at timestamptz,
@@ -396,31 +409,85 @@ grant execute on function public.follow_stop(uuid, public.follow_scope, uuid[], 
 -- Ending a follow, and telling the rider
 -- -----------------------------------------------------------------------------
 
--- Ends follows and writes a notice for each, except when the rider made the
+-- The nearest other stop of the operator within 400 m of the stop that a
+-- route the device can see serves (null if none).
+create function private.nearby_followable_stop(p_device_id uuid, p_stop_id uuid)
+returns table (id uuid, name jsonb)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select n.id, n.name
+    from public.stop o
+    join public.stop n
+      on n.operator_id = o.operator_id and n.id <> o.id
+     and extensions.st_dwithin(n.location, o.location, 400)
+   where o.id = p_stop_id
+     and exists (
+       select 1
+         from public.pattern_stop ps
+         join public.trip_pattern p on p.id = ps.pattern_id
+        where ps.stop_id = n.id
+          and private.device_can_see_route(p_device_id, p.route_id))
+   order by extensions.st_distance(n.location, o.location), n.id
+   limit 1
+$$;
+
+-- Writes the notice for one follow, with names and times as they are now
+-- (the stop, routes or trip may be gone later). Not when the rider made the
 -- change themself, or the whole operator or the device is being deleted.
-create function private.end_follows(p_ids uuid[], p_reason public.follow_notice_reason)
+create function private.write_follow_notice(
+  p_id uuid, p_kind public.follow_notice_kind, p_reason public.follow_notice_reason, p_route_ids uuid[]
+)
 returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  if coalesce(cardinality(p_ids), 0) = 0 then
-    return;
-  end if;
   insert into public.follow_notice (
-    device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name, trip_id, trip_instance_id, route_ids
+    device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name, trip_id, trip_start_time,
+    trip_stop_time, trip_instance_id, route_ids, route_names, nearby_stop_id, nearby_stop_name
   )
-  select s.device_id, s.operator_id, s.id, 'ended', p_reason, s.scope, s.stop_id, st.name, s.trip_id, s.trip_instance_id,
-         coalesce((select array_agg(sr.route_id order by sr.route_id)
-                     from public.subscription_route sr where sr.subscription_id = s.id), '{}')
+  select s.device_id, s.operator_id, s.id, p_kind, p_reason, s.scope, s.stop_id, st.name, s.trip_id, t.start_time,
+         t.start_time + (select min(ps.arrival_offset) from public.pattern_stop ps
+                           where ps.pattern_id = t.pattern_id and ps.stop_id = s.stop_id),
+         s.trip_instance_id, coalesce(p_route_ids, '{}'),
+         coalesce((select jsonb_agg(rt.name order by u.ord)
+                     from unnest(p_route_ids) with ordinality as u (route_id, ord)
+                     left join public.route rt on rt.id = u.route_id), '[]'),
+         nb.id, nb.name
     from public.subscription s
     left join public.stop st on st.id = s.stop_id
-   where s.id = any(p_ids)
+    left join public.trip t on t.id = s.trip_id
+    left join lateral (
+      select * from private.nearby_followable_stop(s.device_id, s.stop_id)
+       where p_kind = 'ended' and p_reason in ('stop_removed', 'routes_gone', 'trip_skips_stop')
+    ) nb on true
+   where s.id = p_id
      and s.device_id is distinct from (select auth.uid())
      and exists (select 1 from public.operator o where o.id = s.operator_id)
      -- Not while the device itself is being deleted (cascade).
      and exists (select 1 from public.device d where d.id = s.device_id);
+end;
+$$;
+
+-- Ends follows and tells the riders (write_follow_notice).
+create function private.end_follows(p_ids uuid[], p_reason public.follow_notice_reason)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid;
+begin
+  foreach v_id in array coalesce(p_ids, '{}') loop
+    perform private.write_follow_notice(
+      v_id, 'ended', p_reason,
+      array(select sr.route_id from public.subscription_route sr where sr.subscription_id = v_id order by sr.route_id));
+  end loop;
   delete from public.subscription s where s.id = any(p_ids);
 end;
 $$;
@@ -442,18 +509,7 @@ begin
       case p_reason when 'route_removed' then 'routes_gone' else p_reason end::public.follow_notice_reason);
     return;
   end if;
-  insert into public.follow_notice (
-    device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name, route_ids
-  )
-  select s.device_id, s.operator_id, s.id, 'narrowed', p_reason, s.scope, s.stop_id, st.name,
-         (select array_agg(r order by r) from unnest(p_route_ids) r)
-    from public.subscription s
-    left join public.stop st on st.id = s.stop_id
-   where s.id = p_id
-     and s.device_id is distinct from (select auth.uid())
-     and exists (select 1 from public.operator o where o.id = s.operator_id)
-     -- Not while the device itself is being deleted (cascade).
-     and exists (select 1 from public.device d where d.id = s.device_id);
+  perform private.write_follow_notice(p_id, 'narrowed', p_reason, array(select r from unnest(p_route_ids) r order by r));
   delete from public.subscription_route sr where sr.subscription_id = p_id and sr.route_id = any(p_route_ids);
 end;
 $$;
@@ -541,9 +597,9 @@ create constraint trigger reconcile_follows
   deferrable initially deferred
   for each row execute function private.reconcile_follows_trigger();
 
--- A deleted stop or trip ends its follows right away (the stop's name is
--- still known). Deleting a stop that a pattern still uses fails at commit,
--- which rolls the notices back too.
+-- A deleted stop, trip or route ends (or narrows) its follows right away,
+-- while names and times are still known. Deleting a stop that a pattern
+-- still uses fails at commit, which rolls the notices back too.
 create function private.end_follows_of_deleted()
 returns trigger
 language plpgsql
@@ -555,6 +611,10 @@ begin
     perform private.end_follows(
       array(select s.id from public.subscription s where s.operator_id = old.operator_id and s.stop_id = old.id),
       'stop_removed');
+  elsif tg_table_name = 'route' then
+    perform private.remove_follow_routes(sr.subscription_id, array[old.id], 'route_removed')
+       from public.subscription_route sr
+      where sr.operator_id = old.operator_id and sr.route_id = old.id;
   else
     perform private.end_follows(
       array(select s.id from public.subscription s where s.operator_id = old.operator_id and s.trip_id = old.id),
@@ -570,6 +630,10 @@ create trigger end_follows_of_deleted
 
 create trigger end_follows_of_deleted
   before delete on public.trip
+  for each row execute function private.end_follows_of_deleted();
+
+create trigger end_follows_of_deleted
+  before delete on public.route
   for each row execute function private.end_follows_of_deleted();
 
 -- -----------------------------------------------------------------------------
@@ -873,6 +937,8 @@ grant execute on function
   private.can_follow_route(uuid, uuid)
   to authenticated;
 revoke execute on function
+  private.nearby_followable_stop(uuid, uuid),
+  private.write_follow_notice(uuid, public.follow_notice_kind, public.follow_notice_reason, uuid[]),
   private.end_follows(uuid[], public.follow_notice_reason),
   private.remove_follow_routes(uuid, uuid[], public.follow_notice_reason),
   private.reconcile_follows(uuid, uuid),

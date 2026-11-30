@@ -323,7 +323,7 @@ describe('alerts: follows (server#73)', () => {
     const s = await Scenario.create(exampleRoute(T1));
     s.store.notices.push({
       id: 'n1', operatorId: 'op', deviceId: 'dev', subscriptionId: 'A', kind: 'narrowed', reason: 'route_removed', scope: 'routes',
-      stopId: 'stop-4', stopName: { ja: '元町', en: 'Motomachi' }, tripId: null, tripInstanceId: null, routeIds: ['r2'],
+      stopId: 'stop-4', stopName: { ja: '元町', en: 'Motomachi' }, tripId: null, tripInstanceId: null, routeIds: ['r2'], nearbyStopId: null,
       createdAt: new Date(0), pushToken: 'fid-dev', language: 'ja', pushedAt: null,
     });
     await s.alerts.reloadSubscriptions();

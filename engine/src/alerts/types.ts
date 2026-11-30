@@ -102,6 +102,8 @@ export interface FollowNotice {
   tripId: string | null;
   tripInstanceId: string | null;
   routeIds: string[];
+  /** A nearby stop to offer following instead (ended because of the stop or the timetable), or null. */
+  nearbyStopId: string | null;
   createdAt: Date;
   pushToken: string;
   language: string | null;

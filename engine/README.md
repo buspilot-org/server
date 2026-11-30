@@ -371,7 +371,7 @@ When a follow can no longer apply, the database ends it (or removes some of its 
 {
   "data": {
     "v": "1", "type": "follow_notice", "notice_id": "<follow_notice.id>", "kind": "ended", "reason": "stop_removed",
-    "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>"
+    "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>", "nearby_stop_id": ""
   },
   "notification": { "title": "About a stop you follow", "body": "You no longer get alerts for Sannomiya. This stop was removed. Open the app to see more." },
   "android": { "priority": "NORMAL", "ttl": "86400s", "notification": { "channel_id": "trip_changes", "tag": "follow:<subscription_id>", "sound": "default" } }

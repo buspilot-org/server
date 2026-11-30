@@ -546,10 +546,11 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
     const rows = await this.sql<{
       id: string; operator_id: string; device_id: string; subscription_id: string; kind: FollowNotice['kind'];
       reason: FollowNotice['reason']; scope: FollowScope; stop_id: string; stop_name: I18nText | null; trip_id: string | null;
-      trip_instance_id: string | null; route_ids: string[]; created_at: Date; push_token: string; language: string | null;
+      trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
+      push_token: string; language: string | null;
     }[]>`
       select n.id, n.operator_id, n.device_id, n.subscription_id, n.kind::text as kind, n.reason::text as reason,
-             n.scope::text as scope, n.stop_id, n.stop_name, n.trip_id, n.trip_instance_id, n.route_ids, n.created_at,
+             n.scope::text as scope, n.stop_id, n.stop_name, n.trip_id, n.trip_instance_id, n.route_ids, n.nearby_stop_id, n.created_at,
              d.push_token, d.language
         from public.follow_notice n
         join public.device d on d.id = n.device_id
@@ -561,7 +562,7 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, deviceId: r.device_id, subscriptionId: r.subscription_id, kind: r.kind, reason: r.reason,
       scope: r.scope, stopId: r.stop_id, stopName: r.stop_name, tripId: r.trip_id, tripInstanceId: r.trip_instance_id,
-      routeIds: r.route_ids, createdAt: r.created_at, pushToken: r.push_token, language: r.language,
+      routeIds: r.route_ids, nearbyStopId: r.nearby_stop_id, createdAt: r.created_at, pushToken: r.push_token, language: r.language,
     }));
   }
 
