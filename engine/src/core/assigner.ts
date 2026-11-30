@@ -165,6 +165,7 @@ export function releasedProgress(p: TripProgress): TripProgress {
     progressAt: null,
     lastFixAt: null,
     lastFixXY: null,
+    recentFixes: [],
     lastConfirmedStopSequence: null,
     awaySince: null,
     offRouteSince: null,

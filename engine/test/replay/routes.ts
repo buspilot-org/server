@@ -1,6 +1,6 @@
 /** Test routes shared by the replay scenarios. */
-import type { XY } from '../../src/geo/plane.ts';
-import { Track, type RouteDef, type Scenario, type TripDef } from './harness.ts';
+import { LocalPlane, type XY } from '../../src/geo/plane.ts';
+import { ORIGIN, Track, type RouteDef, type Scenario, type TripDef } from './harness.ts';
 
 /**
  * The German School problem, condensed: the route goes out along a street,
@@ -104,4 +104,35 @@ export function exampleRun(s: Scenario, tripId: string, opts: { lateS?: number }
   for (const m of [EXAMPLE_M[2], EXAMPLE_M[3], EXAMPLE_M[4], EXAMPLE_M[5], EXAMPLE_M[6]]) t.drive(m - 2, 30).dwell(30);
   t.goTo({ x: 4000, y: 300 }, 15);
   return t;
+}
+
+/**
+ * The seed's demo route 朝便A (supabase/seed.sql, pattern …0301), in the
+ * harness plane: Shin-Kobe, Kitano-zaka, Sannomiya, Motomachi, Kitano-zaka
+ * again, and the end of the loop. Straight lines through the stops; the
+ * turn at Motomachi is sharp (34°), so the way back towards Kitano-zaka runs
+ * within 50 m of the way in for the last 90 m before Motomachi. Offsets as
+ * in the seed's trips (minutes 0, 3, 6, 10, 14, 16).
+ */
+export const ASABIN_A_LONLAT = [
+  [135.1953, 34.7067], [135.1915, 34.6995], [135.1956, 34.6947], [135.1866, 34.6897], [135.1915, 34.6995], [135.1880, 34.7020],
+] as const;
+
+export function asabinA(trips: TripDef[]): RouteDef {
+  const plane = new LocalPlane(ORIGIN);
+  const pts = ASABIN_A_LONLAT.map(([lon, lat]) => plane.toXY({ lon, lat }));
+  let m = 0;
+  const dist = pts.map((p, i) => {
+    const prev = pts[i - 1];
+    if (prev) m += Math.hypot(p.x - prev.x, p.y - prev.y);
+    return m;
+  });
+  const offsets = [[0, 60], [180, 210], [360, 390], [600, 630], [840, 870], [960, 960]] as const;
+  return {
+    shape: pts,
+    stops: pts.map((p, i) => ({
+      sequence: i + 1, at: p, distM: dist[i] ?? 0, arrivalOffsetS: offsets[i]?.[0] ?? 0, departureOffsetS: offsets[i]?.[1] ?? 0,
+    })),
+    trips,
+  };
 }

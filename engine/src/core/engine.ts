@@ -1126,6 +1126,7 @@ export class Engine {
       progressAt: at,
       lastFixAt: at,
       lastFixXY: xy,
+      recentFixes: [{ xy, at }],
       awaySince: null,
       offRouteSince: null,
       pendingJump: null,
@@ -1227,6 +1228,7 @@ export class Engine {
       progressAt: at,
       lastFixAt: at,
       lastFixXY: xy,
+      recentFixes: [],
       lastConfirmedStopSequence: lastConfirmedStop(r.stops),
     };
     const etas = allStopsFinal(r.stops) ? new Map<number, Date>() : itineraryEtas(itin, r.stops, xy, at, this.#t);

@@ -146,6 +146,12 @@ export interface HeldFix {
   at: Date;
 }
 
+/** A recent position of a trip, for the direction of movement (matcher.ts). */
+export interface RecentFix {
+  xy: XY;
+  at: Date;
+}
+
 /** The changing part of a trip instance. Copied, changed and only kept once persisted. */
 export interface TripProgress {
   status: TripStatus;
@@ -160,6 +166,11 @@ export interface TripProgress {
   lastFixAt: Date | null;
   /** Where that position was (operator plane), for the direction of movement. */
   lastFixXY: XY | null;
+  /**
+   * Recent positions of the trip (at most 15 s back, newest last), for the
+   * direction of movement when fixes come close together. In memory only.
+   */
+  recentFixes: RecentFix[];
   lastConfirmedStopSequence: number | null;
   /** Since when the bus has been more than offRouteM from the route (not yet off route). */
   awaySince: Date | null;
