@@ -146,12 +146,13 @@ export interface HeldFix {
   at: Date;
 }
 
-/** The changing part of a trip instance. Copied, changed and only kept once persisted. */
+/** A recent position of a trip, for the direction of movement (matcher.ts). */
 export interface RecentFix {
   xy: XY;
   at: Date;
 }
 
+/** The changing part of a trip instance. Copied, changed and only kept once persisted. */
 export interface TripProgress {
   status: TripStatus;
   vehicleId: string | null;

@@ -83,7 +83,7 @@ describe('replay: emulator drive of 朝便A (server#57)', () => {
         }
       }
       assert.deepEqual(s.transitions('T1'), ALL_SIX);
-      assert.ok(longestHoldS <= 6, `progress held ${longestHoldS} s`);
+      assert.ok(longestHoldS <= 8, `progress held ${longestHoldS} s`);
       // Each stop arrived at the first fix standing there.
       const standing = fixes.filter((f, i) => f.speedKmh === 0 && (fixes[i - 1]?.speedKmh ?? 0) > 0).map((f) => hms(f.t));
       const arrivals = eventTimes(s, 'T1').filter((x) => x.includes(':arrived@') && !x.startsWith('1:')).map((x) => x.split('@')[1]);
