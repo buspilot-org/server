@@ -42,7 +42,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select operator_id, slug, route_id from public.route_slug_history`,
     tx<{ operator_id: string; slug: string; stop_id: string }[]>`
       select operator_id, slug, stop_id from public.stop_slug_history`,
-    tx<{ slug: string; operator_id: string }[]>`
+    tx<{ slug: string; operator_id: string | null }[]>`
       select slug, operator_id from public.operator_slug_history`,
     tx<{ id: string; operator_id: string }[]>`
       select id, operator_id from public.print_sheet`,

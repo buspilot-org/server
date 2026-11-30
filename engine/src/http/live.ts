@@ -9,7 +9,8 @@
  * Anyone, public routes only (cacheable at the edge for 5 s):
  * - `GET /v1/public/routes/:operatorSlug/:routeSlug`
  * - `GET /v1/public/stops/:operatorSlug/:stopSlug`
- *   (an earlier slug from the slug history answers 301 to the current path)
+ *   (an earlier slug from the slug history answers 301 to the current path;
+ *   a 404 names the operator if it still has a public route)
  * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
  *   printed sheet (never cached; always 204)
  *
@@ -58,8 +59,8 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const CACHE_MEMBER = 'private, max-age=5';
 export const CACHE_PUBLIC = 'public, max-age=5, s-maxage=5';
 const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
-/** An earlier slug: the redirect may be cached a while (staff rarely free a slug). */
-const CACHE_PUBLIC_MOVED = 'public, max-age=300, s-maxage=300';
+/** An earlier slug: as short as a miss, so a route made private stops redirecting within 30 s. */
+const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
 
 function isUuid(s: string): boolean {
@@ -235,47 +236,47 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   const visitor: Viewer = { uid: null };
 
-  // An earlier slug answers 301 to the current path, but only when the
-  // current one is shown too: a route made private must not reveal its new
-  // slug through an old link.
-  const moved = (c: Context, path: string): Response => {
-    c.header('Cache-Control', CACHE_PUBLIC_MOVED);
-    return c.redirect(path, 301);
+  // One handler for public route and stop links:
+  // - shown (an active public route, or a stop one serves) by its current
+  //   slugs: the view, cacheable for 5 s;
+  // - shown, by an earlier operator, route or stop slug (slug history): 301
+  //   to the current path;
+  // - not shown (unknown, private, inactive, deleted): 404, never a
+  //   redirect, so an old link does not reveal a private route's current
+  //   slug. If the operator still has a public route, the 404 names it
+  //   (`operator`), so the page can say calmly that this service is not
+  //   shown here any more and who runs it; whether the route or stop exists
+  //   is not revealed (an unknown slug answers the same).
+  const publicLink = (c: Context, kind: 'routes' | 'stops'): Response => {
+    const op = c.req.param('operatorSlug') ?? '';
+    const slug = c.req.param(kind === 'routes' ? 'routeSlug' : 'stopSlug') ?? '';
+    if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const { dir } = ctx;
+    const found = kind === 'routes' ? dir.routeBySlug(op, slug) : dir.stopBySlug(op, slug);
+    const shown = found !== undefined && (kind === 'routes'
+      ? dir.access.routeAccess(null, found.row.id) >= 1
+      : dir.access.stopAccess(null, found.row.id, ctx.now) >= 1);
+    if (!shown) {
+      const operator = dir.publicOperator(op);
+      c.header('Cache-Control', CACHE_PUBLIC_MISS);
+      return c.json(operator ? { error: 'not found', operator: { id: operator.id, slug: operator.slug, name: operator.name } } : { error: 'not found' }, 404);
+    }
+    if (found.moved) {
+      c.header('Cache-Control', CACHE_PUBLIC_MOVED);
+      return c.redirect(`/v1/public/${kind}/${found.operatorSlug}/${found.row.slug}`, 301);
+    }
+    const id = found.row.id;
+    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => (kind === 'routes' ? routeView(cx, visitor, id) : stopView(cx, visitor, id)));
   };
 
-  live.get('/v1/public/routes/:operatorSlug/:routeSlug', (c) => {
-    const op = c.req.param('operatorSlug');
-    const slug = c.req.param('routeSlug');
-    if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
-    const ctx = hub.context();
-    const found = ctx?.dir.routeBySlug(op, slug);
-    if (ctx && found?.moved && routeView(ctx, visitor, found.row.id)) {
-      return moved(c, `/v1/public/routes/${found.operatorSlug}/${found.row.slug}`);
-    }
-    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => {
-      const route = cx.dir.routeBySlug(op, slug);
-      return route && !route.moved ? routeView(cx, visitor, route.row.id) : null;
-    });
-  });
-
-  live.get('/v1/public/stops/:operatorSlug/:stopSlug', (c) => {
-    const op = c.req.param('operatorSlug');
-    const slug = c.req.param('stopSlug');
-    if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
-    const ctx = hub.context();
-    const found = ctx?.dir.stopBySlug(op, slug);
-    if (ctx && found?.moved && stopView(ctx, visitor, found.row.id)) {
-      return moved(c, `/v1/public/stops/${found.operatorSlug}/${found.row.slug}`);
-    }
-    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => {
-      const stop = cx.dir.stopBySlug(op, slug);
-      return stop && !stop.moved ? stopView(cx, visitor, stop.row.id) : null;
-    });
-  });
+  live.get('/v1/public/routes/:operatorSlug/:routeSlug', (c) => publicLink(c, 'routes'));
+  live.get('/v1/public/stops/:operatorSlug/:stopSlug', (c) => publicLink(c, 'stops'));
 
   // Scans of printed sheets: the public page posts the `src` of its link
-  // once per page load. Always 204 (also for unknown sheets and over the
-  // limit), so the answer reveals nothing; the body is JSON, also when sent
+  // once per page load. Always 204 (also for unknown sheets, over the limit
+  // and before the live data has loaded), so the answer reveals nothing; the body is JSON, also when sent
   // as text/plain (navigator.sendBeacon, no CORS preflight).
   const scans = deps.scans;
   if (scans) {
@@ -284,9 +285,8 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
       return c.body(null, 204);
     };
     live.post('/v1/public/scans', bodyLimit({ maxSize: 1024, onError: ignored }), async (c) => {
-      c.header('Cache-Control', NO_STORE);
       const ctx = hub.context();
-      if (!ctx) return notReady(c);
+      if (!ctx) return ignored(c);
       let src: unknown = null;
       try {
         src = (JSON.parse(await c.req.text()) as { src?: unknown } | null)?.src ?? null;

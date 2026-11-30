@@ -7,7 +7,7 @@
 --   editor: editor of H. riderM: member of A. riderV: no membership.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(55);
+select plan(57);
 
 insert into auth.users (id, email, is_anonymous) values
   ('f2300000-0000-4000-8000-00000000000a', null, true),
@@ -54,8 +54,8 @@ select is((select slug from public.stop where id = 'a2320000-0000-4000-8000-0000
 
 insert into public.route (id, operator_id, name, visibility) values
   ('a2310000-0000-4000-8000-000000000003', 'a2300000-0000-4000-8000-000000000001', '{"en": "Airport line!"}', 'public');
-select is((select slug from public.route where id = 'a2310000-0000-4000-8000-000000000003'), 'airport-line-2',
-  'a second route with the same name gets a numbered slug');
+select matches((select slug from public.route where id = 'a2310000-0000-4000-8000-000000000003'), '^airport-line-[a-z2-9]{4}$',
+  'a second route with the same name gets a random suffix (not -2, which would hint at another route)');
 
 insert into public.route (id, operator_id, name, slug) values
   ('a2310000-0000-4000-8000-000000000004', 'a2300000-0000-4000-8000-000000000001', '{"en": "Given"}', 'my-own-slug');
@@ -103,8 +103,12 @@ select throws_ok(
 reset role;
 insert into public.stop (id, operator_id, name, location) values
   ('a2320000-0000-4000-8000-000000000004', 'a2300000-0000-4000-8000-000000000001', '{"ja-Latn": "Hoteru Mae"}', 'SRID=4326;POINT(135.5 34.7)');
-select is((select slug from public.stop where id = 'a2320000-0000-4000-8000-000000000004'), 'hoteru-mae-2',
+select matches((select slug from public.stop where id = 'a2320000-0000-4000-8000-000000000004'), '^hoteru-mae-[a-z2-9]{4}$',
   'a generated slug skips slugs in the history');
+insert into public.stop (id, operator_id, name, location) values
+  ('a2320000-0000-4000-8000-000000000005', 'a2300000-0000-4000-8000-000000000001', '{"ja": "市役所前 1番のりば（A）"}', 'SRID=4326;POINT(135.6 34.7)');
+select matches((select slug from public.stop where id = 'a2320000-0000-4000-8000-000000000005'), '^stop-a23200-[a-z2-9]{4}$',
+  'a Japanese name with a stray number or letter gives an ID-based slug, not "1-a"');
 
 -- =============================================================================
 -- Resolving public links
@@ -201,6 +205,12 @@ select results_eq(
 select throws_ok(
   $$ update public.operator set slug = 'links-test-hotel' where id = 'd0000000-0000-4000-8000-000000000001' $$,
   '23505', null, 'another operator cannot take an earlier operator slug'
+);
+insert into public.operator (id, slug, name) values ('a2300000-0000-4000-8000-000000000002', 'links-test-defunct', '{"en": "Defunct"}');
+delete from public.operator where id = 'a2300000-0000-4000-8000-000000000002';
+select throws_ok(
+  $$ insert into public.operator (slug, name) values ('links-test-defunct', '{"en": "Newcomer"}') $$,
+  '23505', null, 'a deleted operator''s slug stays reserved, so its printed codes never lead to a new operator'
 );
 
 -- An editor frees a history slug on purpose; then another stop may take it.

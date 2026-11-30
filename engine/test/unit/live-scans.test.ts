@@ -68,11 +68,35 @@ describe('sheet scan counter', () => {
     const d = dir();
     c.count(d, 'sheet00001', null, NOW);
     store.fail = true;
-    await assert.rejects(c.flush());
+    await c.flush(); // logs a warning, never throws
+    assert.equal(c.pending, 1);
     c.count(d, 'sheet00001', null, NOW);
     store.fail = false;
     await c.flush();
     assert.deepEqual(store.saved, [{ sheetId: 'sheet00001', day: '2026-12-09', scans: 2 }]);
+  });
+
+  it('runs flushes one after another', async () => {
+    let release = (): void => undefined;
+    const saved: SheetScanRow[][] = [];
+    const store = {
+      addSheetScans: (rows: readonly SheetScanRow[]): Promise<void> => {
+        saved.push([...rows]);
+        return saved.length === 1 ? new Promise<void>((r) => { release = r; }) : Promise.resolve();
+      },
+    };
+    const c = new ScanCounter({ store, log: silentLogger });
+    const d = dir();
+    c.count(d, 'sheet00001', null, NOW);
+    const first = c.flush();
+    await new Promise((r) => setTimeout(r, 1)); // the first flush has taken its rows
+    c.count(d, 'sheet00002', null, NOW);
+    const second = c.flush();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(saved.length, 1, 'the second flush waits for the first');
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(saved.map((rows) => rows.map((r) => r.sheetId)), [['sheet00001'], ['sheet00002']]);
   });
 
   it('holds at most maxPending sheet-days in memory', () => {

@@ -53,6 +53,7 @@ export class ScanCounter {
   readonly #perSheet: RateLimiter;
   readonly #perIp: RateLimiter;
   #pending = new Map<string, SheetScanRow>();
+  #flushing: Promise<void> = Promise.resolve();
 
   constructor(opts: { store: ScanStore; log: Logger; limits?: Partial<ScanLimits> }) {
     this.#store = opts.store;
@@ -87,8 +88,19 @@ export class ScanCounter {
     return true;
   }
 
-  /** Writes the pending counts; on failure they are kept for the next flush. */
-  async flush(): Promise<void> {
+  /**
+   * Writes the pending counts. Flushes run one after another (a shutdown
+   * flush waits for a timer flush). On failure the counts are kept for the
+   * next flush and a warning is logged; it never throws. If the write
+   * committed but the answer was lost, those scans are counted twice:
+   * acceptable for aggregate counts.
+   */
+  flush(): Promise<void> {
+    this.#flushing = this.#flushing.then(() => this.#flushOnce());
+    return this.#flushing;
+  }
+
+  async #flushOnce(): Promise<void> {
     if (this.#pending.size === 0) return;
     const rows = [...this.#pending.values()];
     this.#pending = new Map();
@@ -101,8 +113,7 @@ export class ScanCounter {
         if (row) row.scans += r.scans;
         else if (this.#pending.size < this.#limits.maxPending) this.#pending.set(key, r);
       }
-      this.#log.warn('saving sheet scan counts failed; retrying', { error: errorMessage(err), rows: rows.length });
-      throw err;
+      this.#log.warn('saving sheet scan counts failed; retrying with the next flush', { error: errorMessage(err), rows: rows.length });
     }
   }
 }

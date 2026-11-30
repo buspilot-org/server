@@ -120,7 +120,8 @@ export interface LiveSnapshot {
   /** Earlier slugs (route_slug_history, stop_slug_history, operator_slug_history): old links keep resolving. */
   routeSlugHistory: { operatorId: string; slug: string; routeId: string }[];
   stopSlugHistory: { operatorId: string; slug: string; stopId: string }[];
-  operatorSlugHistory: { slug: string; operatorId: string }[];
+  /** operatorId null: the operator was deleted; its slug stays reserved and resolves to nothing. */
+  operatorSlugHistory: { slug: string; operatorId: string | null }[];
   /** Printed sheets (print_sheet), whose scans POST /v1/public/scans counts. */
   printSheets: { id: string; operatorId: string }[];
 }

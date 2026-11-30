@@ -48,7 +48,8 @@ comment on function private.slugify(text) is
   'URL slug from Latin-script text (lower case a-z, 0-9 and dashes, up to 50 characters), or null if nothing is left.';
 
 -- The base slug for a name (i18n jsonb): English, romaji, any other key in
--- key order; else <prefix>-<first 6 hex digits of the id>.
+-- key order whose slug has at least three letters; else
+-- <prefix>-<first 6 hex digits of the id>.
 create function private.slug_base(p_name jsonb, p_prefix text, p_id uuid)
 returns text
 language sql
@@ -61,7 +62,8 @@ as $$
     (select private.slugify(e.value #>> '{}')
        from jsonb_each(case when jsonb_typeof(p_name) = 'object' then p_name else '{}'::jsonb end) as e(key, value)
       where jsonb_typeof(e.value) = 'string'
-        and private.slugify(e.value #>> '{}') is not null
+        -- A Japanese name with a stray "1番" or "（A）" must not become "1" or "a".
+        and private.slugify(e.value #>> '{}') ~ '([a-z][^a-z]*){3}'
       order by e.key
       limit 1),
     p_prefix || '-' || left(replace(p_id::text, '-', ''), 6)
@@ -98,10 +100,12 @@ create table public.stop_slug_history (
 create index stop_slug_history_stop_id_idx on public.stop_slug_history (stop_id);
 
 -- operator.slug is changed by the service role only (onboarding), but it is
--- part of every printed link too.
+-- part of every printed link too. Kept when the operator is deleted
+-- (operator_id null, resolving to nothing), so a new operator can never take
+-- the slug and receive a defunct operator's printed codes.
 create table public.operator_slug_history (
   slug text primary key check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$' and length(slug) <= 63),
-  operator_id uuid not null references public.operator (id) on delete cascade,
+  operator_id uuid references public.operator (id) on delete set null,
   retired_at timestamptz not null default now()
 );
 
@@ -113,6 +117,26 @@ comment on table public.stop_slug_history is
   'Earlier slugs of a stop; old links keep resolving. Editors may delete a row to free the slug (old printed codes then stop working).';
 comment on table public.operator_slug_history is
   'Earlier slugs of an operator; old links keep resolving.';
+
+-- 10 random characters from a-z and 2-9 without l, o (32 characters, 50
+-- bits): printed sheet IDs, and slug suffixes (the first 4).
+create function private.generate_sheet_id()
+returns text
+language plpgsql
+volatile
+set search_path = ''
+as $$
+declare
+  v_alphabet constant text := 'abcdefghijkmnpqrstuvwxyz23456789';  -- 32 characters
+  v_bytes bytea := extensions.gen_random_bytes(10);
+  v_id text := '';
+begin
+  for i in 0..9 loop
+    v_id := v_id || substr(v_alphabet, get_byte(v_bytes, i) % 32 + 1, 1);
+  end loop;
+  return v_id;
+end;
+$$;
 
 -- True if the slug is taken (current or in the history) by another route
 -- (p_kind 'route') or stop ('stop') of the operator than p_self.
@@ -137,7 +161,9 @@ as $$
   end
 $$;
 
--- A free slug from the base: base, base-2, base-3 …
+-- A free slug from the base: the base, else the base plus a random
+-- 4-character suffix (base-k3f9). Not base-2: a public "sakura-school-2"
+-- would hint that another, maybe private, route or stop of that name exists.
 create function private.unique_slug(p_kind text, p_operator_id uuid, p_base text, p_self uuid)
 returns text
 language plpgsql
@@ -147,11 +173,9 @@ set search_path = ''
 as $$
 declare
   v_slug text := p_base;
-  v_n integer := 1;
 begin
   while private.slug_taken(p_kind, p_operator_id, v_slug, p_self) loop
-    v_n := v_n + 1;
-    v_slug := p_base || '-' || v_n;
+    v_slug := p_base || '-' || left(private.generate_sheet_id(), 4);
   end loop;
   return v_slug;
 end;
@@ -228,7 +252,7 @@ begin
   if tg_op = 'UPDATE' and new.slug = old.slug then
     return new;
   end if;
-  if exists (select 1 from public.operator_slug_history h where h.slug = new.slug and h.operator_id <> new.id) then
+  if exists (select 1 from public.operator_slug_history h where h.slug = new.slug and h.operator_id is distinct from new.id) then
     raise exception 'operator slug "%" was used by another operator; printed codes may point to it', new.slug
       using errcode = 'unique_violation';
   end if;
@@ -244,6 +268,24 @@ $$;
 create trigger operator_slug
   before insert or update of slug on public.operator
   for each row execute function private.operator_slug();
+
+-- A deleted operator's slug stays reserved (a tombstone).
+create function private.operator_slug_tombstone()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.operator_slug_history (slug, operator_id) values (old.slug, null)
+  on conflict (slug) do nothing;
+  return old;
+end;
+$$;
+
+create trigger operator_slug_tombstone
+  before delete on public.operator
+  for each row execute function private.operator_slug_tombstone();
 
 -- Every existing route and stop gets a slug; from now on a slug is required
 -- (the insert trigger fills it in).
@@ -443,7 +485,9 @@ create policy "leave public routes" on public.public_route_member
 --   already_joined  it was added before
 --   not_found       unknown, private, inactive or deleted route (not told apart)
 --   limit_reached   the device has 50 public routes already
---   rate_limited    30 routes added within the last hour
+--   rate_limited    30 of the device's routes were added within the last
+--                   hour (leaving and joining again is not counted
+--                   separately; it only rewrites the device's own rows)
 -- Abuse: the route is readable by anyone already, so joining grants
 -- nothing new; the limits only bound how many rows one anonymous device
 -- can write (a new anonymous sign-in needs the sign-in CAPTCHA).
@@ -465,6 +509,9 @@ begin
 
   perform pg_advisory_xact_lock(hashtextextended('join_public_route:' || v_uid::text, 0));
 
+  -- Lock the route against a concurrent change of visibility: that update
+  -- waits for this join, and its trigger then removes the new row.
+  perform 1 from public.route r where r.id = p_route_id for share;
   if p_route_id is null or not private.route_is_public(p_route_id) then
     return query select 'not_found'::text, null::uuid, null::uuid;
     return;
@@ -501,7 +548,8 @@ comment on function public.join_public_route(uuid) is
 revoke execute on function public.join_public_route(uuid) from public, anon;
 grant execute on function public.join_public_route(uuid) to authenticated;
 
--- A route that is no longer public leaves every device's list.
+-- A route that is no longer public leaves every device's list. Row-level
+-- and only on a real change, so saving a route form does not scan the table.
 create function private.drop_non_public_route_members()
 returns trigger
 language plpgsql
@@ -509,19 +557,28 @@ security definer
 set search_path = ''
 as $$
 begin
-  delete from public.public_route_member m
-   where not private.route_is_public(m.route_id);
+  if tg_table_name = 'route' then
+    delete from public.public_route_member m
+     where m.route_id = new.id and not private.route_is_public(new.id);
+  else
+    delete from public.public_route_member m
+     where m.operator_id = new.id and not private.route_is_public(m.route_id);
+  end if;
   return null;
 end;
 $$;
 
 create trigger drop_non_public_route_members
   after update of active, visibility on public.route
-  for each statement execute function private.drop_non_public_route_members();
+  for each row
+  when (old.active is distinct from new.active or old.visibility is distinct from new.visibility)
+  execute function private.drop_non_public_route_members();
 
 create trigger drop_non_public_route_members
   after update of default_visibility on public.operator
-  for each statement execute function private.drop_non_public_route_members();
+  for each row
+  when (old.default_visibility is distinct from new.default_visibility)
+  execute function private.drop_non_public_route_members();
 
 -- my_routes(): also the public routes the device added. Still security
 -- invoker, so RLS decides what is returned.
@@ -571,24 +628,6 @@ comment on function public.my_routes() is
 -- Printed sheets and their scan counts
 -- -----------------------------------------------------------------------------
 
--- 10 characters from a-z and 2-9 without l, o (32 characters, 50 bits).
-create function private.generate_sheet_id()
-returns text
-language plpgsql
-volatile
-set search_path = ''
-as $$
-declare
-  v_alphabet constant text := 'abcdefghijkmnpqrstuvwxyz23456789';  -- 32 characters
-  v_bytes bytea := extensions.gen_random_bytes(10);
-  v_id text := '';
-begin
-  for i in 0..9 loop
-    v_id := v_id || substr(v_alphabet, get_byte(v_bytes, i) % 32 + 1, 1);
-  end loop;
-  return v_id;
-end;
-$$;
 
 -- A printed sheet (card, poster) Office made for a public route or stop.
 -- Its QR code links to …?src=<id>; scans are counted per sheet and day.

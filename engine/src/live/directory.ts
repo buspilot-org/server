@@ -47,6 +47,8 @@ export class Directory {
   readonly #operatorByOldSlug = new Map<string, LiveOperatorRow>();
   readonly #routeByOldSlug = new Map<string, LiveRouteRow>();
   readonly #stopByOldSlug = new Map<string, LiveStopRow>();
+  /** Operators with at least one active public route. */
+  readonly #publicOperators = new Set<string>();
   /** Printed sheet ID → operator. */
   readonly sheets: Map<string, LiveOperatorRow>;
   readonly #patternStops = new Map<string, LivePatternStopRow[]>();
@@ -66,7 +68,7 @@ export class Directory {
     for (const r of s.routes) this.#routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
     for (const st of s.stops) this.#stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
     for (const h of s.operatorSlugHistory) {
-      const o = this.operators.get(h.operatorId);
+      const o = h.operatorId === null ? undefined : this.operators.get(h.operatorId);
       if (o) this.#operatorByOldSlug.set(h.slug, o);
     }
     for (const h of s.routeSlugHistory) {
@@ -76,6 +78,9 @@ export class Directory {
     for (const h of s.stopSlugHistory) {
       const st = this.stops.get(h.stopId);
       if (st) this.#stopByOldSlug.set(`${h.operatorId}/${h.slug}`, st);
+    }
+    for (const r of s.routes) {
+      if (r.active && (r.visibility ?? this.operators.get(r.operatorId)?.defaultVisibility) === 'public') this.#publicOperators.add(r.operatorId);
     }
     this.sheets = new Map();
     for (const sh of s.printSheets) {
@@ -105,6 +110,16 @@ export class Directory {
   /** The operator for a current slug, else an earlier one (operator_slug_history). */
   #operator(slug: string): LiveOperatorRow | undefined {
     return this.#operatorBySlug.get(slug) ?? this.#operatorByOldSlug.get(slug);
+  }
+
+  /**
+   * The operator for a current or earlier slug if it has an active public
+   * route (then anyone may see it, as private.can_see_operator decides for
+   * visitors), for the "not shown here any more" page.
+   */
+  publicOperator(slug: string): LiveOperatorRow | undefined {
+    const op = this.#operator(slug);
+    return op && this.#publicOperators.has(op.id) ? op : undefined;
   }
 
   /**

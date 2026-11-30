@@ -164,10 +164,12 @@ function shutdown(signal: string): void {
   for (const t of timers) clearInterval(t);
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
-  void streams.closeAll().then(() => liveHub.close()).then(() => scans.flush().catch(() => undefined)).then(() => {
+  void streams.closeAll().then(() => liveHub.close()).then(() => {
     server.close(() => {
-      // Let sends in progress finish (they are claimed already), then close.
+      // Let sends in progress finish (they are claimed already), save the
+      // last sheet scans (none arrive any more), then close.
       void (alerts?.idle() ?? Promise.resolve())
+        .then(() => scans.flush())
         .then(() => store.close())
         .finally(() => process.exit(0));
     });

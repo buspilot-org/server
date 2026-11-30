@@ -303,7 +303,7 @@ describe('live API: stable public links (slug history)', () => {
     const res = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null);
     assert.equal(res.status, 301);
     assert.equal(res.headers.get('location'), `/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`);
-    assert.equal(res.headers.get('cache-control'), 'public, max-age=300, s-maxage=300');
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=30, s-maxage=30');
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     const body = await json<RouteView>(await t.get(res.headers.get('location') ?? '', null));
     assert.equal(body.route.slug, ROUTE_SLUG);
@@ -329,6 +329,21 @@ describe('live API: stable public links (slug history)', () => {
         assert.equal(res.headers.get('location'), null);
       }
     }
+  });
+
+  it('a 404 names the operator while it has a public route, for any slug, also an earlier operator slug', async () => {
+    const t = await setup({ extras: history });
+    for (const path of [`/v1/public/routes/${OPERATOR_SLUG}/nope`, '/v1/public/stops/old-op/nope']) {
+      const res = await t.get(path, null);
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'not found', operator: { id: OPERATOR, slug: OPERATOR_SLUG, name: { en: 'Demo operator' } } });
+    }
+    // Without a public route the operator is not named (it may be a school).
+    const priv = await setup({ extras: { ...history, visibility: 'invited_map' } });
+    assert.deepEqual(await (await priv.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null)).json(), { error: 'not found' });
+    // A deleted operator's reserved slug resolves to nothing.
+    const gone = await setup({ extras: { ...history, operatorSlugHistory: [{ slug: 'gone-op', operatorId: null }] } });
+    assert.deepEqual(await (await gone.get(`/v1/public/routes/gone-op/${ROUTE_SLUG}`, null)).json(), { error: 'not found' });
   });
 
   it('a slug history row for a deleted route resolves to nothing', async () => {
@@ -378,6 +393,13 @@ describe('live API: scans of printed sheets', () => {
     });
     assert.equal(pre.headers.get('access-control-allow-origin'), '*');
     assert.match(pre.headers.get('access-control-allow-methods') ?? '', /POST/);
+  });
+
+  it('answers 204 before the live data has loaded', async () => {
+    const t = await setup({ extras: sheets });
+    const app = createApp({ engine: t.s.engine, log: silentLogger, live: { hub: new LiveHub({ store: t.live, clock: t.s.clock, log: silentLogger, trips: () => t.s.engine.trips, staleAfterS: 120 }), verifier: null, streams: t.streams, log: silentLogger, scans: t.scans } });
+    assert.equal((await app.request('/v1/public/scans', { method: 'POST', body: JSON.stringify({ src: 'abcdefgh23' }) })).status, 204);
+    assert.equal(t.scans.pending, 0);
   });
 
   it('limits scans per client IP when a trusted proxy sets it', async () => {
