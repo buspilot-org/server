@@ -2,8 +2,8 @@
      Supabase Auth sends this for signInWithOtp to an existing user ("Magic
      Link" template). Office and the crew app ask for the 6-digit code, so the
      email shows the code, not a link. The same accounts sign in to both apps
-     and the template cannot tell which one asked, so it says "Buspilot" only. config.toml applies it locally and on the hosted
-     project. Keep it plain: inline styles, one image (the logo, served by the
+     and the template cannot tell which one asked, so it says "Buspilot" only. config.toml applies it locally and on the
+     hosted project. Keep it plain: inline styles, one image (the logo, served by the
      website from https://buspilot.org/email/, readable as alt text when
      images are blocked), no tracking, no links other than the site URLs as
      text. "60 minutes" matches otp_expiry = 3600.
