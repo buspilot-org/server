@@ -15,7 +15,7 @@
 --   staff: editor E, driver D (drives V1), driver D2 (no vehicle)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(54);
+select plan(55);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e7000000-0000-4000-8000-0000000000e1', 'editor-t@example.test', false),
@@ -278,11 +278,17 @@ select results_eq(
   $$ values ('72000000-0000-4000-8000-000000000003'::uuid) $$,
   'riderL now gets the followed stop''s location (mini map), nothing else'
 );
+select is(
+  (select scope::text from public.subscription where trip_instance_id = '77000000-0000-4000-8000-0000000000b1'),
+  'live_trip',
+  'a live-trip follow without a scope gets scope live_trip'
+);
+reset role;
 select throws_ok(
-  $$ insert into public.subscription (operator_id, device_id, pattern_id, trip_instance_id, stop_sequence)
-     values ('70000000-0000-4000-8000-000000000001', 'f7000000-0000-4000-8000-00000000000b',
-             '73000000-0000-4000-8000-000000000001', '77000000-0000-4000-8000-0000000000b1', 2) $$,
-  '23514', null, 'a subscription targets a pattern stop or a live trip stop, not both'
+  $$ insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id, trip_instance_id, stop_sequence)
+     values ('70000000-0000-4000-8000-000000000001', 'f7000000-0000-4000-8000-00000000000b', 'trip',
+             '72000000-0000-4000-8000-000000000003', gen_random_uuid(), '77000000-0000-4000-8000-0000000000b1', 2) $$,
+  '23514', null, 'a follow targets a trip or a live trip, not both'
 );
 
 -- riderM: aud_M (live trip, map).

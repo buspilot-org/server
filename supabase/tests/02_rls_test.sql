@@ -122,8 +122,10 @@ insert into public.membership (operator_id, device_id, audience_id, revoked_at) 
   ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000002', 'a5000000-0000-4000-8000-000000000002', null),
   ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000003', 'a5000000-0000-4000-8000-000000000003', null);
 
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence) values
-  ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000002', 'a4000000-0000-4000-8000-000000000002', 1);
+insert into public.subscription (id, operator_id, device_id, scope, stop_id) values
+  ('a7000000-0000-4000-8000-0000000000f2', 'a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000002', 'routes', 'a2000000-0000-4000-8000-000000000002');
+insert into public.subscription_route (operator_id, subscription_id, route_id) values
+  ('a0000000-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-0000000000f2', 'a1000000-0000-4000-8000-000000000002');
 
 -- Live operation -------------------------------------------------------------
 insert into public.vehicle (id, operator_id, name)
@@ -242,21 +244,20 @@ select is(private.route_topic_access('route:a1000000-0000-4000-8000-000000000003
   'rider1 may join the realtime channel of public route A3');
 
 select lives_ok(
-  $$ insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
-     values ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000001',
-             'a4000000-0000-4000-8000-000000000001', 1) $$,
-  'rider1 can subscribe to a stop of its route'
+  $$ select public.follow_stop('a2000000-0000-4000-8000-000000000001', 'routes',
+       array['a1000000-0000-4000-8000-000000000001']::uuid[]) $$,
+  'rider1 can follow a stop on its route'
 );
 select throws_ok(
-  $$ insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+  $$ insert into public.subscription (operator_id, device_id, stop_id)
      values ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000001',
-             'a4000000-0000-4000-8000-000000000002', 1) $$,
-  '42501', null, 'rider1 cannot subscribe to a route it cannot see'
+             'a2000000-0000-4000-8000-000000000002') $$,
+  '42501', null, 'rider1 cannot follow a stop it cannot see'
 );
 select throws_ok(
-  $$ insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+  $$ insert into public.subscription (operator_id, device_id, stop_id)
      values ('a0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-000000000002',
-             'a4000000-0000-4000-8000-000000000001', 1) $$,
+             'a2000000-0000-4000-8000-000000000001') $$,
   '42501', null, 'rider1 cannot create a subscription for another device'
 );
 select throws_ok(
@@ -539,7 +540,7 @@ select is(
 );
 select is_empty(
   $$ select 1 from public.subscription where device_id = 'f0000000-0000-4000-8000-000000000002' $$,
-  'revoking rider2''s membership removed its subscription to A2'
+  'revoking rider2''s membership ended its follow of A2'
 );
 select is(
   (select count(*) from public.subscription where device_id = 'f0000000-0000-4000-8000-000000000001'),
