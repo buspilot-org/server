@@ -1,7 +1,8 @@
-{{- /* Staff sign-in code for Buspilot Office (https://office.buspilot.org).
+{{- /* Sign-in code for Buspilot (Buspilot Office and Buspilot Crew).
      Supabase Auth sends this for signInWithOtp to an existing user ("Magic
-     Link" template). The console asks for the 6-digit code, so the email shows
-     the code, not a link. config.toml applies it locally and on the hosted
+     Link" template). Office and the crew app ask for the 6-digit code, so the
+     email shows the code, not a link. The same accounts sign in to both apps
+     and the template cannot tell which one asked, so it says "Buspilot" only. config.toml applies it locally and on the hosted
      project. Keep it plain: inline styles, one image (the logo, served by the
      website from https://buspilot.org/email/, readable as alt text when
      images are blocked), no tracking, no links other than the site URLs as
@@ -14,7 +15,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <meta name="supported-color-schemes" content="light">
-    <title>Buspilot Office ログインコード / Sign-in code</title>
+    <title>バスパイロット ログインコード / Buspilot sign-in code</title>
   </head>
   <body style="margin: 0; padding: 0; background-color: #F6F7F5; color: #1B2633; font-family: 'Hiragino Maru Gothic ProN', 'Hiragino Sans', 'BIZ UDPGothic', 'Noto Sans JP', system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.7;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F6F7F5;">
@@ -25,8 +26,8 @@
               <td style="padding: 24px 24px 8px 24px;">
                 <img src="https://buspilot.org/email/buspilot-lockup.png" width="185" height="46" alt="Buspilot · バスパイロット" style="display: block; margin: 0 0 16px 0; border: 0; outline: none; text-decoration: none; font-size: 13px; font-weight: 700; color: #00555B;">
 
-                <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロット オフィスのログインコード</span><br>
-                  <span lang="en">Your Buspilot Office sign-in code</span></h1>
+                <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロットのログインコード</span><br>
+                  <span lang="en">Your Buspilot sign-in code</span></h1>
               </td>
             </tr>
 
@@ -43,22 +44,22 @@
 
             <tr>
               <td lang="ja" style="padding: 8px 24px 0 24px;">
-                <p style="margin: 0 0 8px 0;">バスパイロット オフィスのログインコードをお送りします。ログイン画面でこのコードを入力してください。コードは60分間有効です。</p>
+                <p style="margin: 0 0 8px 0;">バスパイロットのログインコードをお送りします。バスパイロット クルー（ドライバー用アプリ）またはバスパイロット オフィスのログイン画面で、このコードを入力してください。コードは60分間有効です。</p>
                 <p style="margin: 0 0 16px 0;">ログインした覚えがない場合は、何もする必要はありません。このコードがなければ、だれもログインできません。</p>
               </td>
             </tr>
 
             <tr>
               <td lang="en" style="padding: 0 24px; border-top: 1px solid #E1E4E0;">
-                <p style="margin: 16px 0 8px 0;">Hello, here is your code to sign in to Buspilot Office. Enter it on the sign-in page. The code is valid for 60 minutes.</p>
+                <p style="margin: 16px 0 8px 0;">Hello, here is your code to sign in to Buspilot. Enter it on the sign-in screen of Buspilot Crew (the app for drivers) or Buspilot Office. The code is valid for 60 minutes.</p>
                 <p style="margin: 0 0 16px 0;">If you did not try to sign in, you do not need to do anything. Nobody can sign in without this code.</p>
               </td>
             </tr>
 
             <tr>
               <td style="padding: 16px 24px 24px 24px; border-top: 1px solid #E1E4E0; font-size: 13px; line-height: 1.6; color: #4A5666;">
-                <p lang="ja" style="margin: 0 0 8px 0;">このメールは、office.buspilot.org でこのメールアドレス（{{ .Email }}）が入力されたため、バスパイロットから自動送信しています。このメールは送信専用です。</p>
-                <p lang="en" style="margin: 0 0 12px 0;">Buspilot sent this email automatically because someone entered this address ({{ .Email }}) on office.buspilot.org. This address does not receive replies.</p>
+                <p lang="ja" style="margin: 0 0 8px 0;">このメールは、バスパイロット クルーまたはバスパイロット オフィスでこのメールアドレス（{{ .Email }}）が入力されたため、バスパイロットから自動送信しています。このメールは送信専用です。</p>
+                <p lang="en" style="margin: 0 0 12px 0;">Buspilot sent this email automatically because someone entered this address ({{ .Email }}) in Buspilot Crew or Buspilot Office. This address does not receive replies.</p>
                 <p style="margin: 0;">Buspilot · バスパイロット · https://buspilot.org</p>
               </td>
             </tr>

@@ -78,9 +78,9 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 
 ### Staff sign-in email
 
-Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `Buspilot Office への招待 / Invitation to Buspilot Office`) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
+Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `バスパイロットへの招待 / Invitation to Buspilot`; it tells drivers to open Buspilot Crew and office staff to open Buspilot Office) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
 
-`supabase/templates/magic_link.html` puts the code (`{{ .Token }}`) into the Buspilot Office sign-in email (subject `Buspilot Office ログインコード / Sign-in code`), in Japanese and English. `config.toml` uses it locally and on the hosted project. Keep it plain so spam filters don't take it for phishing: a heading before the code, how long the code is valid (60 minutes, `otp_expiry`), who sends it and why, inline styles only, one image (the logo lockup, served by buspilot-org/website at `https://buspilot.org/email/buspilot-lockup.png`, with alt text for clients that block images), no tracking and no links other than the site URLs as text. Supabase's SMTP mailer sends HTML only, without a plain-text part.
+`supabase/templates/magic_link.html` puts the code (`{{ .Token }}`) into the sign-in email (subject `バスパイロット ログインコード / Buspilot sign-in code`; it says "Buspilot" only because the same accounts sign in to Buspilot Office and Buspilot Crew and the template cannot tell which one asked), in Japanese and English. `config.toml` uses it locally and on the hosted project. Keep it plain so spam filters don't take it for phishing: a heading before the code, how long the code is valid (60 minutes, `otp_expiry`), who sends it and why, inline styles only, one image (the logo lockup, served by buspilot-org/website at `https://buspilot.org/email/buspilot-lockup.png`, with alt text for clients that block images), no tracking and no links other than the site URLs as text. Supabase's SMTP mailer sends HTML only, without a plain-text part.
 
 ## Hosted project (demo)
 

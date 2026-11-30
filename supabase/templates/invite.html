@@ -1,8 +1,8 @@
-{{- /* Staff invitation for Buspilot Office ("Invite user" template).
+{{- /* Invitation to Buspilot ("Invite user" template).
      The invite-staff Edge Function sends it through Supabase Auth
      (inviteUserByEmail) when an owner adds a person whose email has no
      account yet. Staff sign in with an email code, so this email has no
-     link and no code: it says who added them and where to sign in. The
+     link and no code: it says who added them and which app to open. The
      sign-in page then sends the usual code email (magic_link.html).
      .Data.invited_to_ja / .Data.invited_to_en carry the operator's name
      (the function clears them from the user metadata afterwards).
@@ -14,7 +14,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
     <meta name="supported-color-schemes" content="light">
-    <title>Buspilot Office への招待 / Invitation to Buspilot Office</title>
+    <title>バスパイロットへの招待 / Invitation to Buspilot</title>
   </head>
   <body style="margin: 0; padding: 0; background-color: #F6F7F5; color: #1B2633; font-family: 'Hiragino Maru Gothic ProN', 'Hiragino Sans', 'BIZ UDPGothic', 'Noto Sans JP', system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 15px; line-height: 1.7;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F6F7F5;">
@@ -25,23 +25,29 @@
               <td style="padding: 24px 24px 8px 24px;">
                 <img src="https://buspilot.org/email/buspilot-lockup.png" width="185" height="46" alt="Buspilot · バスパイロット" style="display: block; margin: 0 0 16px 0; border: 0; outline: none; text-decoration: none; font-size: 13px; font-weight: 700; color: #00555B;">
 
-                <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロット オフィスへの招待</span><br>
-                  <span lang="en">You are invited to Buspilot Office</span></h1>
+                <h1 style="margin: 0; font-size: 16px; line-height: 1.5; font-weight: 700;"><span lang="ja" style="font-size: 20px;">バスパイロットへの招待</span><br>
+                  <span lang="en">You are invited to Buspilot</span></h1>
               </td>
             </tr>
 
             <tr>
               <td lang="ja" style="padding: 8px 24px 0 24px;">
-                <p style="margin: 0 0 8px 0;">{{ with .Data.invited_to_ja }}「{{ . }}」の{{ end }}スタッフとして、バスパイロット オフィスに追加されました。</p>
-                <p style="margin: 0 0 8px 0;">ログインするには、{{ .SiteURL }} を開いて、このメールアドレスを入力してください。ログインコードをメールでお送りします。パスワードはいりません。</p>
+                <p style="margin: 0 0 8px 0;">{{ with .Data.invited_to_ja }}「{{ . }}」の{{ end }}スタッフとして、バスパイロットに追加されました。</p>
+                <p style="margin: 0 0 8px 0;">次の手順で、ログインしてください。</p>
+                <p style="margin: 0 0 8px 0;">・ドライバーの方：バスパイロット クルーのアプリを開いて、このメールアドレスを入力してください。<br>
+                  ・事務所のスタッフの方：{{ .SiteURL }} でバスパイロット オフィスを開いて、このメールアドレスを入力してください。</p>
+                <p style="margin: 0 0 8px 0;">ログインコードをメールでお送りします。パスワードはいりません。</p>
                 <p style="margin: 0 0 16px 0;">心当たりがない場合は、このメールを無視してください。ログインしなければ、何も起こりません。</p>
               </td>
             </tr>
 
             <tr>
               <td lang="en" style="padding: 0 24px; border-top: 1px solid #E1E4E0;">
-                <p style="margin: 16px 0 8px 0;">Hello, you have been added to Buspilot Office as a staff member{{ with .Data.invited_to_en }} of {{ . }}{{ end }}.</p>
-                <p style="margin: 0 0 8px 0;">To sign in, open {{ .SiteURL }} and enter this email address. We will send you a sign-in code by email. You do not need a password.</p>
+                <p style="margin: 16px 0 8px 0;">Hello, you have been added to Buspilot as a staff member{{ with .Data.invited_to_en }} of {{ . }}{{ end }}.</p>
+                <p style="margin: 0 0 8px 0;">To sign in, do this:</p>
+                <p style="margin: 0 0 8px 0;">- Drivers: open the Buspilot Crew app and enter this email address.<br>
+                  - Office staff: open Buspilot Office at {{ .SiteURL }} and enter this email address.</p>
+                <p style="margin: 0 0 8px 0;">We will send you a sign-in code by email. You do not need a password.</p>
                 <p style="margin: 0 0 16px 0;">If you did not expect this, you can ignore this email. Nothing happens unless you sign in.</p>
               </td>
             </tr>

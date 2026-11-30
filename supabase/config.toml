@@ -252,19 +252,22 @@ otp_expiry = 3600
 # admin_email = "admin@email.com"
 # sender_name = "Admin"
 
-# Staff sign in to Buspilot Office with a 6-digit one-time code (signInWithOtp
-# with shouldCreateUser: false). The default magic-link email has only a link,
+# Staff and drivers sign in with a 6-digit one-time code (signInWithOtp with
+# shouldCreateUser: false), in Buspilot Office or in Buspilot Crew. The same
+# accounts work in both and the template cannot tell which one asked, so the
+# email says "Buspilot" only. The default magic-link email has only a link,
 # so the code ({{ .Token }}) is in our template. The hosted project gets it
 # from here too ([remotes.demo] at the end of this file does not override it).
 [auth.email.template.magic_link]
-subject = "Buspilot Office ログインコード / Sign-in code"
+subject = "バスパイロット ログインコード / Buspilot sign-in code"
 content_path = "./supabase/templates/magic_link.html"
 
 # Owners add staff in Buspilot Office (invite-staff Edge Function). A new
-# address gets this email: who added them and where to sign in, no link and no
-# code (they then sign in with the code email above).
+# address gets this email: who added them and which app to open (drivers:
+# Buspilot Crew, office staff: Buspilot Office), no link and no code (they then
+# sign in with the code email above).
 [auth.email.template.invite]
-subject = "Buspilot Office への招待 / Invitation to Buspilot Office"
+subject = "バスパイロットへの招待 / Invitation to Buspilot"
 content_path = "./supabase/templates/invite.html"
 
 # Uncomment to customize email template
