@@ -14,9 +14,10 @@
 -- 3. The shift-start alcohol check belongs to the person, not the bus:
 --    start_shift (and change_shift_vehicle) accept the caller's passing run
 --    of the last hour on any vehicle of the operator, also one already
---    linked to a shift that has ended (a driver who ends the drive and
---    starts again on another bus is not asked again within the hour).
---    Other shift-start checklists stay per vehicle.
+--    linked to a shift the driver ended themself (a driver who ends the
+--    drive and starts again on another bus is not asked again within the
+--    hour). Other shift-start checklists stay per vehicle, also when the
+--    bus changes during the drive.
 
 -- -----------------------------------------------------------------------------
 -- Which shift-start record counts
@@ -28,7 +29,10 @@
 --   - on this vehicle and not yet linked to a shift, or
 --   - for the alcohol check (template alcohol_check, a check of the person):
 --     on any vehicle of the operator, not linked to a shift or linked to one
---     that has ended.
+--     that has ended and that the person ended themself (not a shift an
+--     editor stopped, nor one taken over or ended automatically),
+-- and no failed blocking shift-start run of the person after it (a newer
+-- failure, even once confirmed, means a new check).
 -- Unlinked runs win over linked ones, then the newest. null when none.
 create function private.shift_start_record(p_checklist_id uuid, p_vehicle_id uuid, p_user_id uuid)
 returns uuid
@@ -48,7 +52,16 @@ as $$
      and not r.blocking_failed
      and (
        (r.vehicle_id = p_vehicle_id and r.shift_id is null)
-       or (c.template = 'alcohol_check' and (r.shift_id is null or s.ended_at is not null))
+       or (c.template = 'alcohol_check'
+           and (r.shift_id is null or (s.ended_at is not null and s.ended_by = p_user_id and s.ended_how = 'by_hand')))
+     )
+     and not exists (
+       select 1 from public.checklist_record f
+        where f.operator_id = r.operator_id
+          and f.user_id = p_user_id
+          and f.moment = 'shift_start'
+          and f.blocking_failed
+          and f.checked_at > r.checked_at
      )
    order by (r.shift_id is null) desc, r.checked_at desc, r.created_at desc
    limit 1
@@ -316,7 +329,8 @@ comment on function public.start_shift(uuid, text, uuid, boolean) is
 -- "Left" = planned or running trip instances of today (the operator's local
 -- date) whose window has not closed: the last planned time + 30 minutes
 -- (TRIP_WINDOW_AFTER_MINUTES); a live trip without times until it is no
--- longer visible.
+-- longer visible. Known limit: a trip of yesterday's service day running
+-- after midnight (GTFS times past 24:00) is not counted.
 --
 -- Returns {
 --   "service_date": "YYYY-MM-DD",
@@ -491,20 +505,22 @@ grant all on public.shift_vehicle_change to service_role;
 
 -- Moves an open shift to another vehicle without ending it ("Change bus",
 -- vehicle-app#43). The shift keeps its ID, crew, tracking phone and the
--- shift-start checks already linked to it (the drive goes on: they were
--- valid when it started; so is an alcohol check that let it start but stays
--- linked to an earlier, ended shift). Shift-start checklists of the new vehicle that
--- the shift has no record of (a checklist only for some vehicles) are
--- asked: the caller's passing run of the last hour, on the new vehicle
--- (shift_id null, like before start_shift) or, for the alcohol check, on any
--- vehicle (private.shift_start_record), is linked to the shift.
+-- alcohol check (a check of the person: the one linked to the shift, or the
+-- one that let it start but stays linked to an earlier shift, counts for
+-- the whole drive). Every other shift-start checklist of the new vehicle is
+-- per vehicle: it counts when the shift already has a run of it on the new
+-- vehicle (changing back), else the driver's passing run of the last hour on
+-- the new vehicle (shift_id null, like before start_shift) is linked to the
+-- shift, else it is asked (checklists_required). The checks are always the
+-- shift driver's (shift.started_by), also when an editor changes the bus.
 --
 -- p_shift_id     the open shift
 -- p_vehicle_id   the vehicle to drive now
 -- p_device_id    the phone that tracks on the new vehicle when it needs
 --                sign-in; default: the shift's phone. Ignored on a vehicle
 --                with sign_in_required = false (its own tracker tracks; the
---                shift then has no tracking phone).
+--                shift then has no tracking phone, so a later change back to
+--                a bus with sign-in needs p_device_id, or nobody tracks).
 -- p_takeover     end another open shift on the new vehicle (or of the new
 --                phone), as start_shift does
 --
@@ -646,7 +662,7 @@ begin
           where r.checklist_id = c.id
             and not r.blocking_failed
             and (
-              r.shift_id = p_shift_id
+              (r.shift_id = p_shift_id and (c.template = 'alcohol_check' or r.vehicle_id = p_vehicle_id))
               -- The alcohol check that let this shift start, reused from an
               -- ended shift (it stays linked there).
               or (c.template = 'alcohol_check'
@@ -658,7 +674,7 @@ begin
        )
      order by c.sort_order, c.id
   loop
-    v_last := private.shift_start_record(v_check.id, p_vehicle_id, v_uid);
+    v_last := private.shift_start_record(v_check.id, p_vehicle_id, v_shift.started_by);
     if v_last is null then
       v_missing := v_missing || v_check.id;
     else
@@ -669,7 +685,7 @@ begin
     select r.id
       from public.checklist_record r
      where r.operator_id = v_shift.operator_id
-       and r.user_id = v_uid
+       and r.user_id = v_shift.started_by
        and r.moment = 'shift_start'
        and r.blocking_failed
        and r.confirmed_at is null
@@ -714,9 +730,9 @@ begin
 
   -- The driver who started the shift tracks with the phone (if any).
   update public.shift_crew
-     set tracking = (v_device is not null and user_id = v_shift.started_by and role = 'driver')
+     set tracking = (v_device is not null and user_id = v_shift.started_by and role = 'driver' and left_at is null)
    where shift_id = p_shift_id
-     and tracking is distinct from (v_device is not null and user_id = v_shift.started_by and role = 'driver');
+     and tracking is distinct from (v_device is not null and user_id = v_shift.started_by and role = 'driver' and left_at is null);
 
   insert into public.shift_vehicle_change (
     operator_id, shift_id, from_vehicle_id, from_vehicle_name, to_vehicle_id, to_vehicle_name, changed_by, takeover_of

@@ -14,7 +14,7 @@
 --   (B2 only)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(54);
 
 -- About noon in W's time zone (Etc/GMT-N is UTC+N).
 create function pg_temp.noon_tz() returns text language sql as $$
@@ -357,19 +357,47 @@ update public.shift set started_at = now() - interval '3 hours'
  where id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 's2');
 update public.checklist_record set checked_at = now() - interval '3 hours 10 minutes'
  where id = (select (val #>> '{}')::uuid from t where key = 'alc');
+-- The inspection now applies to B1 too: per vehicle, the run on B2 does not
+-- count for B1.
+insert into public.checklist_vehicle (operator_id, checklist_id, vehicle_id) values
+  ('a2100000-0000-4000-8000-000000000001', 'a2180000-0000-4000-8000-000000000001', 'a2110000-0000-4000-8000-000000000001');
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "b2100000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 select is(
-  public.change_shift_vehicle((select (val -> 'shift' ->> 'id')::uuid from t where key = 's2'), 'a2110000-0000-4000-8000-000000000001') ->> 'status',
-  'changed', 'hours into the drive, changing to B1 does not ask the alcohol check again'
+  public.change_shift_vehicle((select (val -> 'shift' ->> 'id')::uuid from t where key = 's2'), 'a2110000-0000-4000-8000-000000000001'),
+  jsonb_build_object('status', 'checklists_required', 'checklists', jsonb_build_array('a2180000-0000-4000-8000-000000000001')),
+  'hours into the drive, changing to B1 asks B1''s inspection (per bus) but not the alcohol check'
 );
+select public.submit_checklist('a2180000-0000-4000-8000-000000000001', 'a2110000-0000-4000-8000-000000000001',
+  pg_temp.answers('a2180000-0000-4000-8000-000000000001'));
+
+-- An editor changes the bus for the driver: the driver's checks count, not
+-- the editor's (whose own failed check does not hold it).
+reset role;
+insert into public.checklist_record (operator_id, checklist_id, checklist_name, template, moment, vehicle_id, vehicle_name,
+                                     user_id, answers, passed, blocking_failed)
+values ('a2100000-0000-4000-8000-000000000001', pg_temp.alcohol(), '{"en": "Alcohol"}', 'alcohol_check', 'shift_start',
+        'a2110000-0000-4000-8000-000000000001', 'B1', 'b2100000-0000-4000-8000-0000000000e1', '[]', false, true);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "b2100000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
+select is(
+  public.change_shift_vehicle((select (val -> 'shift' ->> 'id')::uuid from t where key = 's2'), 'a2110000-0000-4000-8000-000000000001') ->> 'status',
+  'changed', 'an editor moves the drive to B1 with the driver''s inspection'
+);
+select is(
+  (select count(*)::int from public.checklist_record
+    where checklist_id = 'a2180000-0000-4000-8000-000000000001' and vehicle_id = 'a2110000-0000-4000-8000-000000000001'
+      and shift_id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 's2')),
+  1, 'the driver''s B1 inspection is linked to the shift'
+);
+select set_config('request.jwt.claims', '{"sub": "b2100000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 
 -- … but a new drive after more than an hour asks it again.
 select is((public.end_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 's2')) ->> 'status'), 'ended', 'D ends the drive');
 select is(
   public.start_shift('a2110000-0000-4000-8000-000000000001', 'PHONE-WRONGBUS-D1'),
-  jsonb_build_object('status', 'checklists_required', 'checklists', jsonb_build_array(pg_temp.alcohol())),
-  'a new drive more than an hour after the alcohol check asks it again'
+  jsonb_build_object('status', 'checklists_required', 'checklists', jsonb_build_array(pg_temp.alcohol(), 'a2180000-0000-4000-8000-000000000001')),
+  'a new drive more than an hour after the alcohol check asks it again (and B1''s inspection, which went with the last drive)'
 );
 
 select set_config('request.jwt.claims', '{"sub": "b2100000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
@@ -382,8 +410,10 @@ select throws_ok(
 -- A failed alcohol check holds a change as it holds a start.
 select set_config('request.jwt.claims', '{"sub": "b2100000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 select public.submit_checklist(pg_temp.alcohol(), 'a2110000-0000-4000-8000-000000000001', pg_temp.answers(pg_temp.alcohol()));
+select public.submit_checklist('a2180000-0000-4000-8000-000000000001', 'a2110000-0000-4000-8000-000000000001',
+  pg_temp.answers('a2180000-0000-4000-8000-000000000001'));
 insert into t values ('s4', public.start_shift('a2110000-0000-4000-8000-000000000001', 'PHONE-WRONGBUS-D1'));
-select is((select val ->> 'status' from t where key = 's4'), 'started', 'D starts again after a new alcohol check');
+select is((select val ->> 'status' from t where key = 's4'), 'started', 'D starts again after new checks');
 select is(
   (public.submit_checklist(pg_temp.alcohol(), 'a2110000-0000-4000-8000-000000000002', pg_temp.answers(pg_temp.alcohol(), false)) ->> 'blocking_failed')::boolean,
   true, 'a failed alcohol check'
@@ -391,6 +421,19 @@ select is(
 select is(
   public.change_shift_vehicle((select (val -> 'shift' ->> 'id')::uuid from t where key = 's4'), 'a2110000-0000-4000-8000-000000000002') ->> 'status',
   'blocked', 'holds the change to another bus'
+);
+
+-- Once the office has confirmed the failure, the earlier pass does not
+-- count any more: a new drive needs a new check.
+reset role;
+update public.checklist_record set confirmed_at = now(), confirmed_by = 'b2100000-0000-4000-8000-0000000000e1'
+ where user_id = 'b2100000-0000-4000-8000-0000000000d1' and blocking_failed;
+set local role authenticated;
+select is((public.end_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 's4')) ->> 'status'), 'ended', 'D ends that drive');
+select is(
+  public.start_shift('a2110000-0000-4000-8000-000000000001', 'PHONE-WRONGBUS-D1') -> 'checklists',
+  jsonb_build_array(pg_temp.alcohol(), 'a2180000-0000-4000-8000-000000000001'),
+  'after a confirmed failure, the earlier passing alcohol check does not count'
 );
 
 select * from finish();
