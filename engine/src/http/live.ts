@@ -7,10 +7,12 @@
  * - `GET /v1/live/stops/:stopId`
  *
  * Anyone, public routes only (cacheable at the edge for 5 s):
- * - `GET /v1/public/routes/:operatorSlug/:routeSlug`
- * - `GET /v1/public/stops/:operatorSlug/:stopSlug`
- *   (an earlier slug from the slug history answers 301 to the current path;
- *   a 404 names the operator if it still has a public route)
+ * - `GET /v1/public/routes/c/:code`, `GET /v1/public/stops/c/:code`: by
+ *   short code, the public address (buspilot.org/r/<code>, /s/<code>);
+ *   a 404 names the operator if it still has a public route
+ * - deprecated, no client needs them: `GET /v1/public/routes/:operatorSlug/:routeSlug`,
+ *   `GET /v1/public/stops/:operatorSlug/:stopSlug` (an earlier slug from
+ *   the slug history answers 301 to the current path)
  * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
  *   printed sheet (never cached; always 204)
  *
@@ -55,6 +57,8 @@ type Env = { Variables: { claims: Claims } };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+/** A short code: 7 characters of lowercase Crockford base32 without i l o u. */
+const CODE = /^[0-9a-hjkmnp-tv-z]{7}$/;
 
 export const CACHE_MEMBER = 'private, max-age=5';
 export const CACHE_PUBLIC = 'public, max-age=5, s-maxage=5';
@@ -247,6 +251,39 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   //   (`operator`), so the page can say calmly that this service is not
   //   shown here any more and who runs it; whether the route or stop exists
   //   is not revealed (an unknown slug answers the same).
+  /** 404 for a public link; names the operator (if any) so the page can show who runs the service. */
+  const publicMiss = (c: Context, operator: { id: string; slug: string; name: unknown } | undefined): Response => {
+    c.header('Cache-Control', CACHE_PUBLIC_MISS);
+    return c.json(operator ? { error: 'not found', operator: { id: operator.id, slug: operator.slug, name: operator.name } } : { error: 'not found' }, 404);
+  };
+
+  // By short code (the public address; server#70), with the same rules as
+  // the readable links below but no redirects: a code never moves. Not
+  // shown (unknown, revoked, private, inactive, deleted): 404, naming the
+  // operator of a known code while it has a public route. A code is
+  // matched in lower case (a QR code or a typed link may be upper case).
+  const publicCode = (c: Context, kind: 'routes' | 'stops'): Response => {
+    const code = (c.req.param('code') ?? '').toLowerCase();
+    if (!CODE.test(code)) return notFound(c, CACHE_PUBLIC_MISS);
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const { dir } = ctx;
+    const row = kind === 'routes' ? dir.byCode('route', code) : dir.byCode('stop', code);
+    const shown = row !== undefined && (kind === 'routes'
+      ? dir.access.routeAccess(null, row.id) >= 1
+      : dir.access.stopAccess(null, row.id, ctx.now) >= 1);
+    if (!shown) return publicMiss(c, dir.codeOperator(code));
+    const id = row.id;
+    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => (kind === 'routes' ? routeView(cx, visitor, id) : stopView(cx, visitor, id)));
+  };
+
+  // Registered before the readable paths, which would take `c` as an
+  // operator slug.
+  live.get('/v1/public/routes/c/:code', (c) => publicCode(c, 'routes'));
+  live.get('/v1/public/stops/c/:code', (c) => publicCode(c, 'stops'));
+
+  // Deprecated (server#70): readable links by slugs. Kept for now; no
+  // public link points to them and no client may need them.
   const publicLink = (c: Context, kind: 'routes' | 'stops'): Response => {
     const op = c.req.param('operatorSlug') ?? '';
     const slug = c.req.param(kind === 'routes' ? 'routeSlug' : 'stopSlug') ?? '';
@@ -258,11 +295,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const shown = found !== undefined && (kind === 'routes'
       ? dir.access.routeAccess(null, found.row.id) >= 1
       : dir.access.stopAccess(null, found.row.id, ctx.now) >= 1);
-    if (!shown) {
-      const operator = dir.publicOperator(op);
-      c.header('Cache-Control', CACHE_PUBLIC_MISS);
-      return c.json(operator ? { error: 'not found', operator: { id: operator.id, slug: operator.slug, name: operator.name } } : { error: 'not found' }, 404);
-    }
+    if (!shown) return publicMiss(c, dir.publicOperator(op));
     if (found.moved) {
       c.header('Cache-Control', CACHE_PUBLIC_MOVED);
       return c.redirect(`/v1/public/${kind}/${found.operatorSlug}/${found.row.slug}`, 301);

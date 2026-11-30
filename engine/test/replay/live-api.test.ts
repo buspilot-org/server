@@ -360,6 +360,75 @@ describe('live API: stable public links (slug history)', () => {
   });
 });
 
+describe('live API: public routes and stops by short code', () => {
+  const ROUTE_CODE = 'k7qp2xz';
+  const STOP_CODE = 'h3m9v0a';
+  const codes = {
+    visibility: 'public' as const,
+    publicCodes: [
+      { code: ROUTE_CODE, kind: 'route' as const, operatorId: OPERATOR, targetId: ROUTE, revoked: false },
+      { code: STOP_CODE, kind: 'stop' as const, operatorId: OPERATOR, targetId: stopId(3), revoked: false },
+      { code: 'r3v0k3d', kind: 'route' as const, operatorId: OPERATOR, targetId: ROUTE, revoked: true },
+      { code: 'de1e7ed', kind: 'stop' as const, operatorId: OPERATOR, targetId: null, revoked: false },
+    ],
+  };
+
+  it('a public route and stop by code: the same view as by slug, cacheable at the edge', async () => {
+    const t = await setup({ extras: codes });
+    await t.s.feed(firstHalf(t.s).fixes);
+    await changed(t);
+    const res = await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=5, s-maxage=5');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    const bySlug = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null);
+    assert.equal(res.headers.get('etag'), bySlug.headers.get('etag'), 'same view as the readable path');
+    const body = await json<RouteView>(res);
+    assert.equal(body.route.id, ROUTE);
+    assert.ok(body.trips[0]?.vehicle);
+    const stop = await t.get(`/v1/public/stops/c/${STOP_CODE.toUpperCase()}`, null);
+    assert.equal(stop.status, 200, 'any letter case');
+    assert.equal((await json<StopView>(stop)).stop.id, stopId(3));
+    const again = await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null, { 'If-None-Match': res.headers.get('etag') ?? '' });
+    assert.equal(again.status, 304);
+  });
+
+  it('a private or inactive route\'s code is 404, and the operator is not named', async () => {
+    for (const extras of [{ ...codes, visibility: 'invited_map' as const }, { ...codes, active: false }]) {
+      const t = await setup({ extras });
+      for (const path of [`/v1/public/routes/c/${ROUTE_CODE}`, `/v1/public/stops/c/${STOP_CODE}`]) {
+        const res = await t.get(path, null);
+        assert.equal(res.status, 404, path);
+        assert.equal(res.headers.get('cache-control'), 'public, max-age=30, s-maxage=30');
+        assert.deepEqual(await res.json(), { error: 'not found' });
+      }
+    }
+  });
+
+  it('a revoked code, a deleted stop\'s code and a code of the other kind are 404 naming the operator; an unknown one is a plain 404', async () => {
+    const t = await setup({ extras: codes });
+    const operator = { id: OPERATOR, slug: OPERATOR_SLUG, name: { en: 'Demo operator' } };
+    for (const path of ['/v1/public/routes/c/r3v0k3d', '/v1/public/stops/c/de1e7ed', `/v1/public/stops/c/${ROUTE_CODE}`, `/v1/public/routes/c/${STOP_CODE}`]) {
+      const res = await t.get(path, null);
+      assert.equal(res.status, 404, path);
+      assert.deepEqual(await res.json(), { error: 'not found', operator }, path);
+    }
+    for (const path of ['/v1/public/routes/c/zzzzzzz', '/v1/public/routes/c/k7qp2x', '/v1/public/routes/c/k7qp2xi', '/v1/public/stops/c/k7qp2xzz']) {
+      const res = await t.get(path, null);
+      assert.equal(res.status, 404, path);
+      assert.deepEqual(await res.json(), { error: 'not found' }, path);
+    }
+  });
+
+  it('picks up a revoked code on reload', async () => {
+    const t = await setup({ extras: codes });
+    assert.equal((await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null)).status, 200);
+    t.live.extras.publicCodes = codes.publicCodes.map((c) => (c.code === ROUTE_CODE ? { ...c, revoked: true } : c));
+    await changed(t);
+    assert.equal((await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null)).status, 404, 'revoked on reload');
+  });
+});
+
 describe('live API: scans of printed sheets', () => {
   const sheets = { printSheets: [{ id: 'abcdefgh23', operatorId: OPERATOR }] };
   const post = (t: Setup, body: string, headers: Record<string, string> = { 'Content-Type': 'application/json' }): Promise<Response> =>

@@ -124,6 +124,20 @@ export interface LiveSnapshot {
   operatorSlugHistory: { slug: string; operatorId: string | null }[];
   /** Printed sheets (print_sheet), whose scans POST /v1/public/scans counts. */
   printSheets: { id: string; operatorId: string }[];
+  /**
+   * Short codes (public_code), the public address of a route or stop:
+   * buspilot.org/r/<code>, /s/<code>. targetId null: the route or stop was
+   * deleted; operatorId null: the operator was deleted.
+   */
+  publicCodes: PublicCodeRow[];
+}
+
+export interface PublicCodeRow {
+  code: string;
+  kind: 'route' | 'stop';
+  operatorId: string | null;
+  targetId: string | null;
+  revoked: boolean;
 }
 
 /** The latest fix of a vehicle, as processed by the engine. Never written to logs. */
@@ -142,7 +156,7 @@ export interface VehicleFix {
 
 /**
  * Parts of the snapshot, reloaded separately after a change notification:
- * schedule (names, slugs and slug history, patterns, trips, printed sheets), access (staff, drivers,
+ * schedule (names, slugs and slug history, short codes, patterns, trips, printed sheets), access (staff, drivers,
  * memberships, audiences), trips (trip instances with stop events and planned
  * stops), follows (subscriptions and the followed-stop log; only reloaded
  * periodically, see the migration).
@@ -154,6 +168,7 @@ export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', '
 export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',
   route_slug_history: 'schedule', stop_slug_history: 'schedule', operator_slug_history: 'schedule', print_sheet: 'schedule',
+  public_code: 'schedule',
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
   // Not notified by the current migration; mapped in case an older trigger exists.

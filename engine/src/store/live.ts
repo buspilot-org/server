@@ -19,7 +19,7 @@ export const LIVE_CHANNEL = 'buspilot_live';
 type Tx = postgres.TransactionSql;
 
 async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
-  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, operatorHistory, sheets] = await Promise.all([
+  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, operatorHistory, sheets, codes] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
       select id, slug, name, timezone, default_visibility from public.operator`,
     tx<{
@@ -46,6 +46,9 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select slug, operator_id from public.operator_slug_history`,
     tx<{ id: string; operator_id: string }[]>`
       select id, operator_id from public.print_sheet`,
+    tx<{ code: string; kind: 'route' | 'stop'; operator_id: string | null; target_id: string | null; revoked: boolean }[]>`
+      select code, kind, operator_id, coalesce(route_id, stop_id) as target_id, revoked_at is not null as revoked
+        from public.public_code`,
   ]);
   return {
     operators: operators.map((o) => ({ id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility })),
@@ -63,6 +66,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     stopSlugHistory: stopHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id })),
     operatorSlugHistory: operatorHistory.map((h) => ({ slug: h.slug, operatorId: h.operator_id })),
     printSheets: sheets.map((p) => ({ id: p.id, operatorId: p.operator_id })),
+    publicCodes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
   };
 }
 

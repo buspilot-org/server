@@ -11,6 +11,7 @@ import type {
   LiveSnapshot,
   LiveStopRow,
   LiveTripRow,
+  PublicCodeRow,
 } from './types.ts';
 
 /** One stop of a trip instance, in order. */
@@ -51,6 +52,8 @@ export class Directory {
   readonly #publicOperators = new Set<string>();
   /** Printed sheet ID → operator. */
   readonly sheets: Map<string, LiveOperatorRow>;
+  /** Short code → its row (also revoked codes and tombstones, for the 404 body). */
+  readonly #codes = new Map<string, PublicCodeRow>();
   readonly #patternStops = new Map<string, LivePatternStopRow[]>();
   readonly #patternRoute: Map<string, string>;
   readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
@@ -87,6 +90,7 @@ export class Directory {
       const o = this.operators.get(sh.operatorId);
       if (o) this.sheets.set(sh.id, o);
     }
+    for (const c of s.publicCodes) this.#codes.set(c.code, c);
     for (const ps of s.patternStops) {
       const list = this.#patternStops.get(ps.patternId);
       if (list) list.push(ps);
@@ -120,6 +124,30 @@ export class Directory {
   publicOperator(slug: string): LiveOperatorRow | undefined {
     const op = this.#operator(slug);
     return op && this.#publicOperators.has(op.id) ? op : undefined;
+  }
+
+  /**
+   * The route (kind 'route') or stop ('stop') of an active short code, or
+   * undefined for an unknown or revoked code, one of the other kind, or one
+   * whose route or stop was deleted. Says nothing about access: check that
+   * separately.
+   */
+  byCode(kind: 'route', code: string): LiveRouteRow | undefined;
+  byCode(kind: 'stop', code: string): LiveStopRow | undefined;
+  byCode(kind: 'route' | 'stop', code: string): LiveRouteRow | LiveStopRow | undefined {
+    const c = this.#codes.get(code);
+    if (!c || c.revoked || c.kind !== kind || c.targetId === null) return undefined;
+    return kind === 'route' ? this.routes.get(c.targetId) : this.stops.get(c.targetId);
+  }
+
+  /**
+   * The operator of a known short code (also a revoked one, or one of a
+   * deleted route or stop) if it has an active public route, for the "not
+   * shown here any more" page. Undefined for a code that was never issued.
+   */
+  codeOperator(code: string): LiveOperatorRow | undefined {
+    const id = this.#codes.get(code)?.operatorId;
+    return id != null && this.#publicOperators.has(id) ? this.operators.get(id) : undefined;
   }
 
   /**
