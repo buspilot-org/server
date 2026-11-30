@@ -118,6 +118,28 @@ describe('route matcher', () => {
     assert.equal(slowNoCheck.m, 1010, 'no heading check when (nearly) standing');
   });
 
+  it('a GPS course the movement clearly contradicts is ignored: the movement is the direction (server#57)', () => {
+    // Driving east (42 m in 5 s) with a course of 0° (an emulator, or a
+    // device that reports no real course): accepted at once, no hold.
+    const prev = state(1000, { lastFixXY: { x: 1000, y: 0 } });
+    const r = matchPosition(shape, prev, fix({ x: 1042, y: 0 }, 5, 30, 0), null, t);
+    assert.equal(r.m, 1042);
+    assert.equal(r.pendingJump, null);
+    // The real movement also picks the pass: driving west on the way back
+    // with a course of 90° matches the way back, not the outbound street.
+    const back = matchPosition(shape, state(4050, { lastFixXY: { x: 2000, y: 20 } }), fix({ x: 1958, y: 20 }, 5, 30, 90), null, t);
+    assert.ok(back.m !== null && Math.abs(back.m - 4082) < 1, String(back.m));
+  });
+
+  it('a short movement (GPS jitter) or one over a long gap does not override the course', () => {
+    // 6 m east, course west: the course stands, driving against the route.
+    const jitter = matchPosition(shape, state(1000, { lastFixXY: { x: 1094, y: 0 } }), fix({ x: 1100, y: 0 }, 5, 30, 270), null, t);
+    assert.equal(jitter.m, null);
+    // 100 m east, but 60 s since the previous fix: the course stands.
+    const gap = matchPosition(shape, state(1000, { lastFixXY: { x: 1000, y: 0 } }), fix({ x: 1100, y: 0 }, 60, 30, 270), null, t);
+    assert.equal(gap.m, null);
+  });
+
   it('becomes off route after more than 60 s beyond 100 m, keeping progress', () => {
     const { s } = run(state(1000), [fix({ x: 1000, y: -300 }, 10), fix({ x: 1000, y: -300 }, 75)]);
     assert.deepEqual(s.offRouteSince, sec(10));

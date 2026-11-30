@@ -8,7 +8,9 @@
  * street, the two sides of a turn), a wrong match on the later pass would
  * fire later stops too early (the German School problem). Rules:
  * - passes are told apart geometrically (Polyline.candidates);
- * - the GPS course must match the direction of the route when moving;
+ * - the GPS course must match the direction of the route when moving; a
+ *   course the movement since the previous fix clearly contradicts is wrong
+ *   (an emulator, some phones), and the movement is the direction then;
  * - the match nearest ahead of the progress wins (near-ties: the schedule);
  *   a match continuing a pending confirmation wins instead if it is at
  *   least as close to the fix;
@@ -64,6 +66,13 @@ export function pickCandidate(
 
 /** Below this, the movement between two fixes says nothing about direction (m). */
 const MIN_CHORD_M = 5;
+/**
+ * From this movement between two fixes (m), at most COURSE_CHECK_MAX_GAP_S
+ * apart, the direction of movement overrides a GPS course that contradicts
+ * it. Long enough that GPS jitter cannot turn it around.
+ */
+const COURSE_CHECK_CHORD_M = 10;
+const COURSE_CHECK_MAX_GAP_S = 15;
 /** At most this many held fixes are kept for replay. */
 const MAX_HELD = 30;
 
@@ -85,12 +94,18 @@ export function matchPosition(
   const fits = (bearing: number, direction: number): boolean => bearingDifference(bearing, direction) <= t.headingToleranceDeg;
   const fitsDirection = (c: Projection, direction: number): boolean =>
     fits(c.bearing, direction) || (c.otherBearing !== undefined && fits(c.otherBearing, direction));
-  const course = fix.speedKmh >= t.headingCheckMinSpeedKmh ? fix.course : null;
-  const headingOk = (c: Projection): boolean => course === null || fitsDirection(c, course);
   // Direction of movement since the previous fix, when it says something.
-  const chord = prev.lastFixXY !== null && distance(prev.lastFixXY, xy) >= MIN_CHORD_M
+  const chordM = prev.lastFixXY !== null ? distance(prev.lastFixXY, xy) : 0;
+  const chord = prev.lastFixXY !== null && chordM >= MIN_CHORD_M
     ? ((Math.atan2(xy.x - prev.lastFixXY.x, xy.y - prev.lastFixXY.y) * 180) / Math.PI + 360) % 360
     : null;
+  // A GPS course the bus's own movement clearly contradicts is wrong (some
+  // devices and emulators report about 0° whatever the direction): the
+  // movement is the direction then (server#57).
+  const movement = chord !== null && chordM >= COURSE_CHECK_CHORD_M && dtFix <= COURSE_CHECK_MAX_GAP_S ? chord : null;
+  const reported = fix.speedKmh >= t.headingCheckMinSpeedKmh ? fix.course : null;
+  const course = reported !== null && movement !== null && !fits(reported, movement) ? movement : reported;
+  const headingOk = (c: Projection): boolean => course === null || fitsDirection(c, course);
 
   // Passes from ambiguityBehindM behind the progress to the end of the
   // window. A point clamped to the start of that range is not a pass (its
