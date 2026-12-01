@@ -330,10 +330,14 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
       // Claim the trip for this vehicle first. The row lock makes a second
       // vehicle starting the same "any vehicle" trip wait for this
       // transaction, and then see that the trip is taken.
+      // Also when it is already this vehicle's: a trip that is still planned
+      // in the database is locked before its stop events are written, the
+      // order an edit of its pattern's stops uses at commit (no deadlock,
+      // 20261212100000_save_pattern_stops.sql). Running trips match nothing.
       if (w.trip && w.trip.status !== 'planned') {
         await sql`
           update public.trip_instance set vehicle_id = ${v}
-           where id = ${w.trip.id} and vehicle_id is null and status = 'planned'`;
+           where id = ${w.trip.id} and status = 'planned' and (vehicle_id is null or vehicle_id = ${v})`;
       }
       // Only a trip this vehicle runs, not cancelled or completed (the trip
       // row itself is updated last, so this transaction may complete it).

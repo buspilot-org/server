@@ -117,7 +117,7 @@ Phones send their positions straight to the engine (server#41, internal concept 
 9. **Alerts** (below) are evaluated on the written state, in the background: they never delay or fail a position.
 10. **Live API** (below): the state just written, the position (on a trip only) and "at the first stop" are published to open streams.
 
-On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A restarted engine continues active trips from the database, with each vehicle's last fix (time and place) from `recent_position`; the positions it missed while down are still queued on the phones, which resend them in order.
+On start (and every few minutes) the engine loads vehicles, shapes, patterns and the scheduled and live trip instances around today. A change to a pattern, its stops, a trip, a route or a stop (notification `buspilot_live`, e.g. an Office save) reloads them within seconds, so a trip that starts after an edit of its pattern runs on the new stops; trips that have not started get their stop events rebuilt by the database, and running trips keep their stops (`20261212100000_save_pattern_stops.sql`). A restarted engine continues active trips from the database, with each vehicle's last fix (time and place) from `recent_position`; the positions it missed while down are still queued on the phones, which resend them in order.
 
 A periodic tick (every `TICK_SECONDS`) completes active trips whose window has closed, clears the stored coordinates of vehicles whose windows all closed without a new position, and ends "at the first stop" once its last fix is older than 2 minutes.
 

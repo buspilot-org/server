@@ -46,7 +46,17 @@ export interface HubOptions {
   minReloadIntervalMs?: number;
   /** Access data older than this (s) is not used for members (503). */
   maxAgeS?: number;
+  /**
+   * Called (debounced, with the reload it causes) after a change to a table
+   * the engine's trips are built from (TIMETABLE_TABLES), or after LISTEN
+   * (re)connects: the engine reloads its cache, so a trip that starts after
+   * an edit of its pattern uses the new stops (server#76).
+   */
+  onTimetableChange?: () => void;
 }
+
+/** Tables the engine's cache is built from (patterns, their stops, trips, active routes, stop locations). */
+export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip']);
 
 export class LiveHub implements TripObserver {
   readonly #store: LiveStore;
@@ -58,6 +68,9 @@ export class LiveHub implements TripObserver {
   readonly #debounceMs: number;
   readonly #minReloadIntervalMs: number;
   readonly #maxAgeS: number;
+  readonly #onTimetableChange: () => void;
+  /** A timetable table changed since the last debounced reload. */
+  #timetableChanged = false;
   #lastReloadStart = 0;
   #snapshot: LiveSnapshot | null = null;
   #dir: Directory | null = null;
@@ -82,6 +95,7 @@ export class LiveHub implements TripObserver {
     this.#debounceMs = o.debounceMs ?? 500;
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
     this.#maxAgeS = o.maxAgeS ?? 300;
+    this.#onTimetableChange = o.onTimetableChange ?? (() => undefined);
   }
 
   get loaded(): boolean {
@@ -196,10 +210,19 @@ export class LiveHub implements TripObserver {
     const part = table === null ? undefined : PART_OF_TABLE[table];
     if (part) this.#queued.add(part);
     else for (const p of LIVE_PARTS) this.#queued.add(p);
+    if (table === null || TIMETABLE_TABLES.has(table)) this.#timetableChanged = true;
     if (this.#timer) return;
     const wait = Math.max(this.#debounceMs, this.#lastReloadStart + this.#minReloadIntervalMs - Date.now());
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      if (this.#timetableChanged) {
+        this.#timetableChanged = false;
+        try {
+          this.#onTimetableChange();
+        } catch (err) {
+          this.#log.error('timetable change listener failed', { error: errorMessage(err) });
+        }
+      }
       this.reload([]).catch(() => undefined);
     }, wait);
   }

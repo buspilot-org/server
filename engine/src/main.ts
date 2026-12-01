@@ -39,6 +39,11 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
+  // A pattern's stops, a trip or a route changed (Office): reload the
+  // engine's cache now, not at the next periodic reload (server#76).
+  onTimetableChange: () => {
+    engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
+  },
 });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
