@@ -118,7 +118,7 @@ export function buildCache(rows: SnapshotRows): Cache {
       prevOffset = r.arrivalOffsetS;
       distM = Math.min(Math.max(distM, prevDist), shape.length);
       prevDist = distM;
-      return { sequence: r.sequence, distM, arrivalOffsetS: r.arrivalOffsetS, departureOffsetS: r.departureOffsetS, point };
+      return { sequence: r.sequence, stopId: r.stopId, distM, arrivalOffsetS: r.arrivalOffsetS, departureOffsetS: r.departureOffsetS, point };
     });
     patterns.set(p.id, { id: p.id, operatorId: p.operatorId, routeId: p.routeId, shape, stops });
   }
@@ -188,9 +188,14 @@ function buildItinerary(r: InstanceRow, op: Operator): Itinerary {
     const point = op.plane.toXY({ lon: p.lon, lat: p.lat });
     if (prev !== null) distM += distance(prev, point);
     prev = point;
-    return { sequence: p.sequence, point, lon: p.lon, lat: p.lat, plannedArrival: p.plannedArrival, plannedDeparture: p.plannedDeparture, distM };
+    return { sequence: p.sequence, stopId: p.stopId, point, lon: p.lon, lat: p.lat, plannedArrival: p.plannedArrival, plannedDeparture: p.plannedDeparture, distM };
   });
   return { stops };
+}
+
+/** The stops of a trip instance in order (pattern or planned stops; none for a position-only live trip). */
+export function tripStops(inst: TripInstance): readonly { sequence: number; stopId?: string }[] {
+  return inst.pattern?.stops ?? inst.itinerary?.stops ?? [];
 }
 
 /** The stop sequences of a trip instance in order (pattern or planned stops; none for a position-only live trip). */

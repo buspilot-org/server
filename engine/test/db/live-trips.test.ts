@@ -118,14 +118,13 @@ describe('live trips against the seeded database', () => {
   });
 
   it('loads subscriptions to a planned stop for devices that may see the trip (its audiences)', async () => {
-    const subs = (await store.loadSubscriptions()).filter((s) => Object.values(SUB).includes(s.id as never));
+    const subs = (await store.loadSubscriptions()).subscriptions.filter((s) => Object.values(SUB).includes(s.id as never));
     assert.deepEqual(subs.map((s) => s.id), [SUB.member]);
     const [s] = subs;
     assert.ok(s);
+    assert.equal(s.scope, 'live_trip', 'the old insert shape (trip_instance_id, stop_sequence) gets scope live_trip');
     assert.equal(s.tripInstanceId, L_TOUR);
-    assert.equal(s.patternId, null);
-    assert.equal(s.routeId, null);
-    assert.equal(s.routeName, null);
+    assert.equal(s.routeIds.size, 0);
     assert.equal(s.stopSequence, 20);
     assert.equal(s.pushToken, 'fid-live-member');
   });

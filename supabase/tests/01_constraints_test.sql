@@ -116,9 +116,9 @@ select is_empty(
 -- alert_delivery: one alert per subscription, trip instance, stop and kind.
 insert into auth.users (id, is_anonymous) values ('f0000000-0000-4000-8000-0000000000c1', true);
 insert into public.device (id) values ('f0000000-0000-4000-8000-0000000000c1');
-insert into public.subscription (id, operator_id, device_id, pattern_id, stop_sequence)
+insert into public.subscription (id, operator_id, device_id, stop_id)
 values ('d0000000-0000-4000-8000-00000000b001', 'd0000000-0000-4000-8000-000000000001',
-        'f0000000-0000-4000-8000-0000000000c1', 'd0000000-0000-4000-8000-000000000301', 5);
+        'f0000000-0000-4000-8000-0000000000c1', 'd0000000-0000-4000-8000-000000000202');
 
 insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, stop_sequence, kind, sent_at)
 values ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000b001',
@@ -139,10 +139,10 @@ select lives_ok(
 );
 
 select throws_ok(
-  $$ insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+  $$ insert into public.subscription (operator_id, device_id, stop_id)
      values ('d0000000-0000-4000-8000-000000000001', 'f0000000-0000-4000-8000-0000000000c1',
-             'd0000000-0000-4000-8000-000000000301', 99) $$,
-  '23503', null, 'subscription must point to an existing pattern stop'
+             'd0000000-0000-4000-8000-0000000002ff') $$,
+  '23503', null, 'subscription must point to an existing stop'
 );
 
 -- i18n text and times of day.

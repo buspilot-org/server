@@ -113,8 +113,15 @@ export interface LiveSnapshot {
   memberships: { deviceId: string; audienceId: string }[];
   audienceRoutes: { audienceId: string; routeId: string; canSeeMap: boolean }[];
   tripAudiences: { tripInstanceId: string; audienceId: string; canSeeMap: boolean }[];
-  /** Subscriptions with their stop resolved (pattern stop or planned stop). */
-  subscriptions: { deviceId: string; stopId: string; patternId: string | null; tripInstanceId: string | null }[];
+  /**
+   * Follows (server#73) with their stop resolved (live_trip: the stop now at
+   * the planned stop). `routeIds`: the chosen routes (scope routes);
+   * `tripPatternId`: the followed trip's pattern (scope trip).
+   */
+  subscriptions: {
+    deviceId: string; stopId: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip';
+    routeIds: string[]; tripId: string | null; tripPatternId: string | null; tripInstanceId: string | null;
+  }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
   followedStops: { deviceId: string; operatorId: string; stopId: string }[];
   /** Earlier slugs (route_slug_history, stop_slug_history, operator_slug_history): old links keep resolving. */
@@ -172,7 +179,7 @@ export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
   // Not notified by the current migration; mapped in case an older trigger exists.
-  subscription: 'follows', followed_stop_log: 'follows',
+  subscription: 'follows', subscription_route: 'follows', followed_stop_log: 'follows',
 };
 
 /** A loaded snapshot part: `loadedAt` plus the fields of the parts asked for. */

@@ -51,6 +51,8 @@ export function loopRoute(trips: TripDef[]): RouteDef {
     shape: pts,
     stops: pts.map((p, i) => ({
       sequence: i + 1, at: p, distM: dist[i] ?? 0, arrivalOffsetS: offsets[i]?.[0] ?? 0, departureOffsetS: offsets[i]?.[1] ?? 0,
+      // Stops 2 and 5 are one stop.
+      stopId: i === 4 ? 'stop-2' : `stop-${String(i + 1)}`,
     })),
     trips,
   };

@@ -31,9 +31,9 @@ select 'd0000000-0000-4000-8000-000000000001', d.id, 'd0000000-0000-4000-8000-00
   from (values ('f6000000-0000-4000-8000-000000000001'::uuid), ('f6000000-0000-4000-8000-000000000002'::uuid)) as d (id)
  cross join public.invite_code ic
  where ic.operator_id = 'd0000000-0000-4000-8000-000000000001';
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
-values ('d0000000-0000-4000-8000-000000000001', 'f6000000-0000-4000-8000-000000000001',
-        'd0000000-0000-4000-8000-000000000301', 3);
+insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id)
+values ('d0000000-0000-4000-8000-000000000001', 'f6000000-0000-4000-8000-000000000001', 'trip',
+        'd0000000-0000-4000-8000-000000000203', 'd0000000-0000-4000-8000-000000000801');
 
 -- Post categories -------------------------------------------------------------
 select is(

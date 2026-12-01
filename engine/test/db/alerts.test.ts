@@ -1,8 +1,9 @@
 /**
  * Alert persistence against the local Supabase database (`npx supabase db
- * reset` first): which subscriptions the engine may alert (access as RLS
- * decides it for riders), and exactly-once claims in `alert_delivery` with
- * two engine processes evaluating the same trip at the same time.
+ * reset` first): which follows the engine may alert (access as RLS decides
+ * it for riders), how they resolve for a trip (a loop: one target per pass),
+ * exactly-once claims in `alert_delivery` with two engine processes
+ * evaluating the same trip at the same time, and follow notices pushed once.
  *
  * Uses the seed's morning loop on 2027-03-03 and its own anonymous devices;
  * removes everything it created.
@@ -10,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { AlertDispatcher, defaultAlertConfig } from '../../src/alerts/dispatcher.ts';
+import { indexFollows, targetsOf } from '../../src/alerts/follows.ts';
 import type { TripUpdate } from '../../src/alerts/types.ts';
 import { buildCache, progressFromRow } from '../../src/core/cache.ts';
 import { silentLogger } from '../../src/log.ts';
@@ -20,7 +22,8 @@ const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@1
 const DATE = '2027-03-03';
 const OPERATOR = 'd0000000-0000-4000-8000-000000000001';
 const ROUTE = 'd0000000-0000-4000-8000-000000000101';
-const PATTERN = 'd0000000-0000-4000-8000-000000000301';
+const STOP_MOTOMACHI = 'd0000000-0000-4000-8000-000000000204';
+const STOP_KITANO = 'd0000000-0000-4000-8000-000000000202';
 const AUDIENCE = 'd0000000-0000-4000-8000-000000000601';
 const TRIP_0730 = 'd0000000-0000-4000-8000-000000000801';
 const NOW = new Date('2027-03-02T22:40:00Z'); // 07:40 JST
@@ -68,13 +71,19 @@ describe('alerts against the seeded database', () => {
         (${OPERATOR}, ${DEV.member}, ${AUDIENCE}, null),
         (${OPERATOR}, ${DEV.noToken}, ${AUDIENCE}, null),
         (${OPERATOR}, ${DEV.revoked}, ${AUDIENCE}, now())`;
-    await sql`
-      insert into public.subscription (id, operator_id, device_id, pattern_id, stop_sequence, trigger, trigger_value) values
-        (${SUB.member}, ${OPERATOR}, ${DEV.member}, ${PATTERN}, 4, 'minutes', 5),
-        (${SUB.memberLoop}, ${OPERATOR}, ${DEV.member}, ${PATTERN}, 5, 'stops', 1),
-        (${SUB.noToken}, ${OPERATOR}, ${DEV.noToken}, ${PATTERN}, 4, 'minutes', 5),
-        (${SUB.revoked}, ${OPERATOR}, ${DEV.revoked}, ${PATTERN}, 4, 'minutes', 5),
-        (${SUB.outsider}, ${OPERATOR}, ${DEV.outsider}, ${PATTERN}, 4, 'minutes', 5)`;
+    // A routes follow and its routes in one transaction (checked at commit).
+    await sql.begin(async (tx) => {
+      await tx`
+      insert into public.subscription (id, operator_id, device_id, scope, stop_id, trigger, trigger_value) values
+        (${SUB.member}, ${OPERATOR}, ${DEV.member}, 'stop', ${STOP_MOTOMACHI}, 'minutes', 5),
+        (${SUB.memberLoop}, ${OPERATOR}, ${DEV.member}, 'routes', ${STOP_KITANO}, 'stops', 1),
+        (${SUB.noToken}, ${OPERATOR}, ${DEV.noToken}, 'stop', ${STOP_MOTOMACHI}, 'minutes', 5),
+        (${SUB.revoked}, ${OPERATOR}, ${DEV.revoked}, 'stop', ${STOP_MOTOMACHI}, 'minutes', 5),
+        (${SUB.outsider}, ${OPERATOR}, ${DEV.outsider}, 'stop', ${STOP_MOTOMACHI}, 'minutes', 5)`;
+      await tx`
+      insert into public.subscription_route (operator_id, subscription_id, route_id)
+      values (${OPERATOR}, ${SUB.memberLoop}, ${ROUTE})`;
+    });
     const [row] = await sql<{ id: string }[]>`
       insert into public.trip_instance (operator_id, service_date, kind, trip_id, status)
       values (${OPERATOR}, ${DATE}, 'scheduled', ${TRIP_0730}, 'active')
@@ -89,28 +98,44 @@ describe('alerts against the seeded database', () => {
     await store2.close();
   });
 
-  it('loads only subscriptions of devices with a push target that may see the route', async () => {
-    const subs = (await store.loadSubscriptions()).filter((s) => Object.values(SUB).includes(s.id as never));
+  it('loads only follows of devices with a push target that may see a route', async () => {
+    const set = await store.loadSubscriptions();
+    const subs = set.subscriptions.filter((s) => Object.values(SUB).includes(s.id as never));
     assert.deepEqual(subs.map((s) => s.id).sort(), [SUB.member, SUB.memberLoop].sort());
     const s = subs.find((x) => x.id === SUB.member);
     assert.ok(s);
+    assert.equal(s.scope, 'stop');
     assert.equal(s.pushToken, 'fid-member');
     assert.equal(s.language, 'en-US');
     assert.equal(s.timezone, 'Asia/Tokyo');
-    assert.equal(s.routeId, ROUTE);
-    assert.equal(s.routeShortName, 'A');
-    assert.equal(s.routeName?.ja, '朝便A');
+    assert.deepEqual([...s.routeIds], [ROUTE], 'scope stop: the routes the device can see');
     assert.equal(s.stopName.en, 'Motomachi');
-    assert.equal(subs.find((x) => x.id === SUB.memberLoop)?.stopName.en, 'Kitano-zaka', 'the second visit of the loop');
+    const loop = subs.find((x) => x.id === SUB.memberLoop);
+    assert.ok(loop);
+    assert.equal(loop.scope, 'routes');
+    assert.deepEqual([...loop.routeIds], [ROUTE], 'scope routes: the chosen route');
+    const route = set.routes.find((r) => r.id === ROUTE);
+    assert.ok(route);
+    assert.equal(route.shortName, 'A');
+    assert.equal(route.name.ja, '朝便A');
 
     // The route made public: everyone with a push target.
     await sql`update public.route set visibility = 'public' where id = ${ROUTE}`;
     try {
-      const pub = (await store.loadSubscriptions()).filter((x) => Object.values(SUB).includes(x.id as never));
+      const pub = (await store.loadSubscriptions()).subscriptions.filter((x) => Object.values(SUB).includes(x.id as never));
       assert.deepEqual(pub.map((x) => x.id).sort(), [SUB.member, SUB.memberLoop, SUB.revoked, SUB.outsider].sort());
     } finally {
       await sql`update public.route set visibility = null where id = ${ROUTE}`;
     }
+  });
+
+  it('resolves follows for a trip: the loop stop gives one target per pass', async () => {
+    const cache = buildCache(await store.loadSnapshot(NOW));
+    const entry = cache.instances.get(tripInstanceId);
+    assert.ok(entry, 'trip instance in the cache');
+    const subs = (await store.loadSubscriptions()).subscriptions.filter((s) => Object.values(SUB).includes(s.id as never));
+    const targets = targetsOf(indexFollows(subs), entry.instance).map((t) => `${t.sub.id === SUB.member ? 'member' : 'loop'}@${t.sequence}`);
+    assert.deepEqual(targets.sort(), ['loop@2', 'loop@5', 'member@4']);
   });
 
   it('a claim succeeds exactly once, even from two connections at the same time', async () => {
@@ -164,5 +189,32 @@ describe('alerts against the seeded database', () => {
     await store.clearPushToken(DEV.revoked, 'fid-revoked');
     const [cleared] = await sql<{ push_token: string | null }[]>`select push_token from public.device where id = ${DEV.revoked}`;
     assert.equal(cleared?.push_token, null);
+  });
+
+  it('a follow notice is pushed once, also by two engines at the same time', async () => {
+    const [n] = await sql<{ id: string }[]>`
+      insert into public.follow_notice (device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name)
+      values (${DEV.member}, ${OPERATOR}, gen_random_uuid(), 'ended', 'stop_removed', 'stop', gen_random_uuid(),
+              '{"en": "Old stop", "ja": "旧停留所"}')
+      returning id`;
+    assert.ok(n);
+    const loaded = (await store.loadNotices()).filter((x) => x.id === n.id);
+    assert.equal(loaded.length, 1);
+    const clock = new FakeClock(NOW);
+    const senders = [new FakeSender(clock), new FakeSender(clock)];
+    const engines = [store, store2].map((st, i) => new AlertDispatcher({
+      store: st, sender: senders[i] ?? new FakeSender(clock), clock, log: silentLogger, config: { ...defaultAlertConfig, staleAfterS: 120 },
+    }));
+    await Promise.all(engines.map((d) => d.reloadSubscriptions()));
+    await Promise.all(engines.map((d) => d.idle()));
+    const sent = senders.flatMap((x) => x.sent).filter((m) => m.payload.data.notice_id === n.id);
+    const [msg] = sent;
+    assert.ok(msg);
+    assert.equal(sent.length, 1);
+    assert.equal(msg.payload.data.type, 'follow_notice');
+    assert.equal(msg.payload.notification.body, 'You no longer get alerts for Old stop. This stop was removed. Open the app to see more.');
+    const [row] = await sql<{ pushed: boolean }[]>`select pushed_at is not null as pushed from public.follow_notice where id = ${n.id}`;
+    assert.equal(row?.pushed, true);
+    assert.equal(await store.claimNotice(n.id), false, 'claimed already');
   });
 });

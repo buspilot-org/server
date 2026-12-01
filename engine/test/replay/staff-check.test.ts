@@ -9,7 +9,7 @@ import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { StaffStore, VehicleAccess } from '../../src/store/store.ts';
-import { OPERATOR, PATTERN, Scenario, Track, VEHICLE, VEHICLE_2 } from './harness.ts';
+import { OPERATOR, Scenario, Track, VEHICLE, VEHICLE_2 } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, stopId, TokenSigner, type LiveExtras } from './live.ts';
 import { germanSchool } from './routes.ts';
 
@@ -93,7 +93,7 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
   it('a test position arrives; with an audience that has members, riders can see the trip', async () => {
     const { s, get } = await setup({
       memberships: [{ deviceId: RIDER, audienceId: AUDIENCE }],
-      subscriptions: [{ deviceId: RIDER, stopId: stopId(3), patternId: PATTERN, tripInstanceId: null }],
+      subscriptions: [{ deviceId: RIDER, stopId: stopId(3), scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null }],
     });
     const track = new Track(s.shape, new Date(s.tripStart(TRIP).getTime() - 10 * 60_000)).dwell(10);
     await s.feed(track.fixes);

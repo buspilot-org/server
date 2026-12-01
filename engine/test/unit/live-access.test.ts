@@ -81,9 +81,9 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
       { tripInstanceId: 'live-over', audienceId: 'a-tour', canSeeMap: true },
     ],
     subscriptions: [
-      { deviceId: MEMBER, stopId: 's1', patternId: 'p-eta', tripInstanceId: null },
-      { deviceId: MEMBER, stopId: 's2', patternId: 'p-eta', tripInstanceId: null },
-      { deviceId: MEMBER, stopId: 's3', patternId: 'p-eta', tripInstanceId: null },
+      { deviceId: MEMBER, stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
+      { deviceId: MEMBER, stopId: 's2', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
+      { deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
     ],
     followedStops: [
       { deviceId: MEMBER, operatorId: OP, stopId: 's1' },

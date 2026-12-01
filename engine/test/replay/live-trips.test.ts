@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { serviceTime } from '../../src/core/time.ts';
 import type { XY } from '../../src/geo/plane.ts';
-import { ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2, subscription, type Fix } from './harness.ts';
+import { ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2, liveFollow, subscription, type Fix } from './harness.ts';
 import { EXAMPLE_M, exampleRoute, exampleRun } from './routes.ts';
 
 const DATE = '2026-11-24';
@@ -37,8 +37,7 @@ const tourStops = [
   { sequence: 2, at: TEMPLE, plannedArrival: local('09:10'), plannedDeparture: local('09:20') },
   { sequence: 3, at: MUSEUM, plannedArrival: local('09:30') },
 ];
-const liveSub = (id: string, seq: number, over = {}) =>
-  subscription(id, seq, { patternId: null, tripInstanceId: 'L2', routeId: null, routeName: null, ...over });
+const liveSub = (id: string, seq: number, over = {}) => liveFollow(id, 'L2', seq, over);
 
 /** Feeds fixes one at a time until the live trip is no longer active in the engine; returns how many were fed. */
 async function feedUntilReleased(s: Scenario, fixes: readonly Fix[], liveId: string): Promise<number> {

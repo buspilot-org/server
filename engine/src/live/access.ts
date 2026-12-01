@@ -198,10 +198,15 @@ export class AccessIndex {
     if (uid === null) return false;
     const operatorId = this.#stopOperator.get(stopId);
     if (operatorId === undefined || !this.#followed.get(uid)?.has(`${operatorId}:${stopId}`)) return false;
-    return (this.#subs.get(uid) ?? []).some((s) => s.stopId === stopId && (
-      s.patternId !== null ? this.patternAccess(uid, s.patternId) >= 1
-        : s.tripInstanceId !== null && this.tripAccess(uid, s.tripInstanceId, now) >= 1
-    ));
+    return (this.#subs.get(uid) ?? []).some((s) => {
+      if (s.stopId !== stopId) return false;
+      switch (s.scope) {
+        case 'stop': return this.stopAccess(uid, stopId, now) >= 1;
+        case 'routes': return s.routeIds.some((r) => this.routeAccess(uid, r) >= 1);
+        case 'trip': return s.tripPatternId !== null && this.patternAccess(uid, s.tripPatternId) >= 1;
+        case 'live_trip': return s.tripInstanceId !== null && this.tripAccess(uid, s.tripInstanceId, now) >= 1;
+      }
+    });
   }
 
   /**
@@ -209,7 +214,9 @@ export class AccessIndex {
    * Mirrors tripAccess for riders: a public active route, audiences of the
    * active route, and a live trip's own audiences (until visible_until).
    */
-  riderReach(instanceId: string, routeId: string | null, patternId: string | null, kind: 'scheduled' | 'live', visibleUntil: Date | null, now: Date): RiderReach {
+  riderReach(
+    instanceId: string, routeId: string | null, tripId: string | null, kind: 'scheduled' | 'live', visibleUntil: Date | null, now: Date,
+  ): RiderReach {
     const route = routeId === null ? undefined : this.#routes.get(routeId);
     const routeActive = route?.active ?? false;
     const audiences = new Set<string>();
@@ -224,8 +231,23 @@ export class AccessIndex {
       }
     }
     let followers = 0;
-    for (const subs of this.#subs.values()) {
-      if (subs.some((s) => (patternId !== null && s.patternId === patternId) || s.tripInstanceId === instanceId)) followers++;
+    // Follows of the trip: its live trip, its trip, or a stop its route
+    // serves (scope stop, or routes including its route) when the device
+    // can see the route. Schedules are not looked at.
+    const follows = (deviceId: string, s: LiveSnapshot['subscriptions'][number]): boolean => {
+      switch (s.scope) {
+        case 'live_trip': return s.tripInstanceId === instanceId;
+        case 'trip': return tripId !== null && s.tripId === tripId;
+        case 'routes':
+        case 'stop':
+          return routeId !== null
+            && (s.scope === 'stop' || s.routeIds.includes(routeId))
+            && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)
+            && this.routeAccess(deviceId, routeId) >= 1;
+      }
+    };
+    for (const [deviceId, subs] of this.#subs) {
+      if (subs.some((s) => follows(deviceId, s))) followers++;
     }
     return {
       routeActive,

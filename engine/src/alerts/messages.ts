@@ -9,7 +9,7 @@
  *   app is in the background without any app code.
  */
 import type { TripKind } from '../core/types.ts';
-import type { AlertVariant, I18nText, PushPayload, Subscription } from './types.ts';
+import type { AlertVariant, FollowNotice, I18nText, PushPayload, RouteInfo, Subscription } from './types.ts';
 
 export type Lang = 'ja' | 'en';
 
@@ -27,6 +27,12 @@ export function pick(text: I18nText, lang: Lang): string {
 export interface MessageInput {
   variant: AlertVariant;
   sub: Subscription;
+  /** The pass (stop_sequence) of the trip at the followed stop. */
+  sequence: number;
+  /** The trip's route (names), or null (a live trip without a route). */
+  route: RouteInfo | null;
+  /** The trip's pattern, or null. */
+  patternId: string | null;
   tripInstanceId: string;
   serviceDate: string;
   tripKind: TripKind;
@@ -61,8 +67,8 @@ function minutesUntil(eta: Date, now: Date): number {
 export function notificationText(m: MessageInput): { title: string; body: string } {
   const lang = languageOf(m.sub.language);
   const stop = pick(m.sub.stopName, lang);
-  const routeName = m.sub.routeName === null ? '' : pick(m.sub.routeName, lang);
-  const routeTitle = m.sub.routeShortName ? `${m.sub.routeShortName} ${routeName}` : routeName;
+  const routeName = m.route === null ? '' : pick(m.route.name, lang);
+  const routeTitle = m.route?.shortName ? `${m.route.shortName} ${routeName}` : routeName;
   // A live trip is known by its title (an away game, a tour), not its route.
   const title = m.tripKind === 'live' && m.tripTitle !== null ? pick(m.tripTitle, lang) || routeTitle : routeTitle;
   const tz = m.sub.timezone;
@@ -113,7 +119,7 @@ export function buildPayload(m: MessageInput): PushPayload {
   const ttlS = Math.max(60, Math.round(m.ttlS));
   // One notification per trip and stop on the phone: "the bus is at your
   // stop" replaces "arrives in 5 min".
-  const tag = `${m.tripInstanceId}:${m.sub.stopSequence}`;
+  const tag = `${m.tripInstanceId}:${m.sequence}`;
   return {
     data: {
       v: '1',
@@ -121,11 +127,12 @@ export function buildPayload(m: MessageInput): PushPayload {
       kind: m.variant,
       alert_id: m.deliveryId,
       operator_id: m.sub.operatorId,
-      route_id: m.sub.routeId ?? '',
-      pattern_id: m.sub.patternId ?? '',
+      route_id: m.route?.id ?? '',
+      pattern_id: m.patternId ?? '',
       stop_id: m.sub.stopId,
-      stop_sequence: String(m.sub.stopSequence),
+      stop_sequence: String(m.sequence),
       subscription_id: m.sub.id,
+      scope: m.sub.scope,
       trip_instance_id: m.tripInstanceId,
       trip_kind: m.tripKind,
       service_date: m.serviceDate,
@@ -146,6 +153,81 @@ export function buildPayload(m: MessageInput): PushPayload {
         'apns-collapse-id': tag,
       },
       payload: { aps: { 'thread-id': m.tripInstanceId, sound: 'default' } },
+    },
+  };
+}
+
+/**
+ * A follow ended or lost routes (`follow_notice`, server#73): one push,
+ * plain words, ja or en. `data.type` is `follow_notice`; the app shows the
+ * notice (it also reads `follow_notice` itself).
+ */
+export function noticeText(n: FollowNotice): { title: string; body: string } {
+  const lang = languageOf(n.language);
+  const stop = n.stopName === null ? null : pick(n.stopName, lang);
+  const title = { ja: 'フォローしている停留所のお知らせ', en: 'About a stop you follow' }[lang];
+  const at = stop === null
+    ? { ja: 'フォローしている停留所', en: 'a stop you follow' }[lang]
+    : { ja: `「${stop}」`, en: stop }[lang];
+  let body: string;
+  if (n.kind === 'narrowed') {
+    body = {
+      ja: `${at}に止まらなくなった路線があります。残りの路線のお知らせは続きます。`,
+      en: `Some routes you chose no longer stop at ${at}. Alerts for your other routes continue.`,
+    }[lang];
+  } else {
+    const why = {
+      stop_removed: { ja: 'この停留所はなくなりました。', en: 'This stop was removed.' },
+      trip_removed: { ja: 'この便はなくなりました。', en: 'This trip was removed.' },
+      trip_skips_stop: { ja: 'この便はこの停留所に止まらなくなりました。', en: 'This trip no longer stops here.' },
+      routes_gone: n.scope === 'stop'
+        ? { ja: 'この停留所に止まる路線がなくなりました。', en: 'No route you can see stops here any more.' }
+        : { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
+      route_removed: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
+      no_access: n.scope === 'live_trip'
+        ? { ja: 'この運行を見ることができなくなりました。', en: 'You can no longer see this trip.' }
+        : { ja: 'この路線を見ることができなくなりました。', en: 'You can no longer see this route.' },
+    }[n.reason][lang];
+    body = {
+      ja: `${at}のお知らせは届かなくなりました。${why}アプリで確認してください。`,
+      en: `You no longer get alerts for ${at}. ${why} Open the app to see more.`,
+    }[lang];
+  }
+  return { title, body };
+}
+
+export function buildNoticePayload(n: FollowNotice): PushPayload {
+  const ttlS = 24 * 3600;
+  const tag = `follow:${n.subscriptionId}`;
+  return {
+    data: {
+      v: '1',
+      type: 'follow_notice',
+      notice_id: n.id,
+      kind: n.kind,
+      reason: n.reason,
+      scope: n.scope,
+      operator_id: n.operatorId,
+      subscription_id: n.subscriptionId,
+      stop_id: n.stopId,
+      trip_id: n.tripId ?? '',
+      trip_instance_id: n.tripInstanceId ?? '',
+      route_ids: n.routeIds.join(','),
+      nearby_stop_id: n.nearbyStopId ?? '',
+    },
+    notification: noticeText(n),
+    android: {
+      priority: 'NORMAL',
+      ttl: `${ttlS}s`,
+      notification: { channel_id: 'trip_changes', tag, sound: 'default' },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '5',
+        'apns-expiration': String(Math.floor(n.createdAt.getTime() / 1000) + ttlS),
+        'apns-collapse-id': tag,
+      },
+      payload: { aps: { 'thread-id': tag, sound: 'default' } },
     },
   };
 }

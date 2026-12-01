@@ -51,6 +51,8 @@ export interface PatternRow {
 export interface PatternStopRow {
   patternId: string;
   sequence: number;
+  /** The stop (alerts match follows by stop); optional in test fixtures. */
+  stopId?: string;
   lon: number;
   lat: number;
   distAlongShape: number | null;
@@ -70,6 +72,8 @@ export interface StopEventRow {
 /** A planned stop of a live trip (`trip_instance_stop` with the stop's location). */
 export interface PlannedStopRow {
   sequence: number;
+  /** The stop (alerts match follows by stop); optional in test fixtures. */
+  stopId?: string;
   lon: number;
   lat: number;
   plannedArrival: Date | null;

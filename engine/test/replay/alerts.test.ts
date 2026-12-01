@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import type { Subscription } from '../../src/alerts/types.ts';
 import { ROUTE, Scenario, Track, subscription, type Fix } from './harness.ts';
 import { EXAMPLE_M, STOP_M, exampleRoute, exampleRun, germanSchool, loopRoute, normalRun } from './routes.ts';
 
@@ -264,10 +265,10 @@ describe('alerts: loops', () => {
     assert.ok(b[0] && leadS(b[0]) <= 60);
   });
 
-  it('a stop served twice: only the chosen visit alerts', async () => {
+  it('a stop served twice: the rider is alerted at each pass, each once', async () => {
     const def = loopRoute(T1);
     const s = await Scenario.create(def, {}, {
-      subscriptions: [subscription('first', 2, { trigger: 'stops', triggerValue: 1 }), subscription('second', 5, { trigger: 'stops', triggerValue: 1 })],
+      subscriptions: [subscription('second', 2, { trigger: 'stops', triggerValue: 1 })],
     });
     const dist = def.stops.map((x) => x.distM ?? 0);
     const t = new Track(s.shape, new Date(s.tripStart('T1').getTime() - 5 * 60_000));
@@ -276,10 +277,76 @@ describe('alerts: loops', () => {
     t.goTo({ x: -700, y: -300 }, 20);
     for (const f of t.fixes) {
       await s.feed([f]);
-      const second = s.sender.sent.filter((m) => m.payload.data.subscription_id === 'second').length;
-      assert.equal(second, s.state('T1', 4) === 'departed' ? 1 : 0, 'the second visit fires only after stop 4');
+      const second = s.sender.sent.filter((m) => m.payload.data.stop_sequence === '5').length;
+      assert.equal(second, s.state('T1', 4) === 'departed' ? 1 : 0, 'the second pass fires only after stop 4');
     }
     assert.deepEqual(s.sender.kinds(), ['approaching@2', 'approaching@5']);
+    assert.deepEqual(s.sender.sent.map((m) => m.payload.data.stop_id), ['stop-2', 'stop-2']);
+    assert.deepEqual(s.store.deliveries.map((d) => `${d.subscriptionId}:${String(d.stopSequence)}:${d.kind}`), ['second:2:approaching', 'second:5:approaching']);
+    assert.deepEqual(s.sender.sent.map((m) => m.payload.android.notification.tag), ['T1:2', 'T1:5'], 'one notification per pass');
+  });
+
+  it('a stop served twice: one cancelled alert per follow, not one per pass', async () => {
+    const s = await Scenario.create(loopRoute(T1), {}, { subscriptions: [subscription('A', 2)] });
+    s.clock.set(new Date(s.tripStart('T1').getTime() - 60 * 60_000));
+    const row = s.store.rows.instances.find((i) => i.id === 'T1');
+    assert.ok(row);
+    row.status = 'cancelled';
+    await s.reload();
+    assert.deepEqual(s.sender.kinds(), ['cancelled@2']);
+  });
+});
+
+describe('alerts: follows (server#73)', () => {
+  const T1T2 = [...T1, { id: 'T2', serviceDate: '2026-11-25', start: '07:30' }];
+  async function run(subs: Partial<Subscription>[]): Promise<string[]> {
+    const s = await Scenario.create(exampleRoute(T1T2), {}, { subscriptions: subs.map((o, i) => subscription(`F${String(i)}`, 4, o)) });
+    await s.feed(exampleRun(s, 'T1').fixes);
+    await s.feed(exampleRun(s, 'T2').fixes);
+    return s.sender.sent.map((m) => `${m.payload.data.subscription_id ?? ''}:${m.payload.data.trip_instance_id ?? ''}`);
+  }
+
+  it('scope stop: every trip of a route the device can see; not a route it cannot', async () => {
+    assert.deepEqual(await run([{}]), ['F0:T1', 'F0:T2']);
+    assert.deepEqual(await run([{ routeIds: new Set(['another-route']) }]), []);
+  });
+
+  it('scope routes: trips of the chosen routes only', async () => {
+    assert.deepEqual(await run([{ scope: 'routes' }, { scope: 'routes', routeIds: new Set(['another-route']) }]), ['F0:T1', 'F0:T2']);
+  });
+
+  it('scope trip: only that trip', async () => {
+    assert.deepEqual(await run([{ scope: 'trip', tripId: 'trip-T2' }]), ['F0:T2']);
+  });
+
+  it('schedules: every day the trip runs, selected weekdays, once', async () => {
+    // 2026-11-24 is a Tuesday (bit 1), 2026-11-25 a Wednesday (bit 2).
+    assert.deepEqual(await run([
+      { schedule: 'weekdays', weekdays: 0b0000010 },
+      { schedule: 'weekdays', weekdays: 0b0000001 },
+      { schedule: 'once', onDate: '2026-11-25' },
+      { schedule: 'weekdays', weekdays: 0b1111100 },
+    ]), ['F0:T1', 'F2:T2', 'F3:T2']);
+  });
+
+  it('a follow notice is pushed once, in the device language', async () => {
+    const s = await Scenario.create(exampleRoute(T1));
+    s.store.notices.push({
+      id: 'n1', operatorId: 'op', deviceId: 'dev', subscriptionId: 'A', kind: 'narrowed', reason: 'route_removed', scope: 'routes',
+      stopId: 'stop-4', stopName: { ja: '元町', en: 'Motomachi' }, tripId: null, tripInstanceId: null, routeIds: ['r2'], nearbyStopId: null,
+      createdAt: new Date(0), pushToken: 'fid-dev', language: 'ja', pushedAt: null,
+    });
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.idle();
+    assert.equal(s.sender.sent.length, 1);
+    const [m] = s.sender.sent;
+    assert.ok(m);
+    assert.equal(m.target, 'fid-dev');
+    assert.equal(m.payload.data.type, 'follow_notice');
+    assert.equal(m.payload.data.reason, 'route_removed');
+    assert.equal(m.payload.data.route_ids, 'r2');
+    assert.equal(m.payload.notification.body, '「元町」に止まらなくなった路線があります。残りの路線のお知らせは続きます。');
   });
 });
 

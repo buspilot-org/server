@@ -1,13 +1,14 @@
 /**
  * Alert dispatcher (engine.md, "Alert dispatcher").
  *
- * - Keeps the subscriptions the engine may alert in memory, by pattern and
- *   by live trip (reloaded every SUBSCRIPTION_RELOAD_SECONDS).
- * - After each processed position, evaluates the subscriptions of the trip:
- *   those of its pattern (every trip of the pattern, live trips on it
- *   included) and those of the trip instance itself (a planned stop of a
- *   live trip) (due.ts), and, for each due alert, claims it in `alert_delivery`
- *   (`INSERT … ON CONFLICT DO NOTHING`). Only the caller that inserted the
+ * - Keeps the follows the engine may alert in memory, by stop and by live
+ *   trip (reloaded every SUBSCRIPTION_RELOAD_SECONDS).
+ * - After each processed position, evaluates the follows of the trip: each
+ *   pass of the trip at a followed stop whose follow applies (scope,
+ *   routes, schedule: follows.ts), and the planned stop of a followed live
+ *   trip (due.ts), and, for each due alert, claims it in `alert_delivery`
+ *   (`INSERT … ON CONFLICT DO NOTHING`, keyed by subscription, trip
+ *   instance, stop_sequence and kind: a loop alerts at each pass). Only the caller that inserted the
  *   row sends; the result is stored on the row. This makes every alert
  *   exactly-once across positions, retries, restarts and several engine
  *   processes. (At most once: if the engine dies between the claim and the
@@ -17,6 +18,8 @@
  *   `device.push_token`.
  * - On each cache reload: `cancelled` alerts for trip instances staff
  *   cancelled.
+ * - On each subscription reload: pushes new follow notices (a follow ended
+ *   or lost routes, `follow_notice`) once each (`pushed_at`).
  * - Live trips: nothing once `visible_until` has passed (riders no longer
  *   see the trip); `delayed` only against planned arrival times.
  *
@@ -33,8 +36,10 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { DueConfig } from './due.ts';
 import { dueAlert, isMuted } from './due.ts';
-import { buildPayload } from './messages.ts';
-import type { AlertStore, AlertVariant, PushSender, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
+import type { FollowIndex, Target } from './follows.ts';
+import { indexFollows, stillApplies, targetsOf } from './follows.ts';
+import { buildNoticePayload, buildPayload } from './messages.ts';
+import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
 import { kindOf } from './types.ts';
 
 export interface AlertConfig extends DueConfig {
@@ -62,12 +67,16 @@ export interface AlertMetrics {
   /** Not sent because they were no longer useful when an attempt came up (bus left, muted, unsubscribed, trip ended). */
   alertsExpired: number;
   pushTokensCleared: number;
+  noticesSent: number;
+  noticesFailed: number;
   lastSubscriptionReloadAt: string | null;
 }
 
 interface Pending {
   variant: AlertVariant;
   sub: Subscription;
+  /** The pass (stop_sequence) of the trip at the followed stop. */
+  sequence: number;
   instance: TripInstance;
   eta: Date | null;
   delayS: number | null;
@@ -106,9 +115,12 @@ export class AlertDispatcher implements TripObserver {
   readonly #cfg: AlertConfig;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #limiter: Limiter;
-  #byPattern = new Map<string, Subscription[]>();
-  #byTrip = new Map<string, Subscription[]>();
-  /** Keys claimed (or being claimed) by this process, per trip instance: `subscription:stop:kind`. */
+  #index: FollowIndex = indexFollows([]);
+  #byId = new Map<string, Subscription>();
+  #routes = new Map<string, RouteInfo>();
+  /** Notices being pushed by this process. */
+  readonly #noticesInflight = new Set<string>();
+  /** Keys claimed (or being claimed) by this process, per trip instance: `subscription:stop_sequence:kind`. */
   readonly #claimed = new Map<string, Set<string>>();
   /** Latest state per trip instance, to drop retries of alerts that are no longer useful. */
   readonly #latest = new Map<string, { status: TripProgress['status']; stops: readonly StopProgress[] }>();
@@ -122,6 +134,8 @@ export class AlertDispatcher implements TripObserver {
     alertsFailed: 0,
     alertsExpired: 0,
     pushTokensCleared: 0,
+    noticesSent: 0,
+    noticesFailed: 0,
     lastSubscriptionReloadAt: null,
   };
 
@@ -143,21 +157,46 @@ export class AlertDispatcher implements TripObserver {
   }
 
   async reloadSubscriptions(): Promise<void> {
-    const subs = await this.#store.loadSubscriptions();
-    const byPattern = new Map<string, Subscription[]>();
-    const byTrip = new Map<string, Subscription[]>();
-    for (const s of subs) {
-      const [map, key] = s.patternId !== null ? [byPattern, s.patternId] : [byTrip, s.tripInstanceId];
-      if (key === null) continue;
-      const list = map.get(key) ?? [];
-      list.push(s);
-      map.set(key, list);
-    }
-    this.#byPattern = byPattern;
-    this.#byTrip = byTrip;
+    const { subscriptions: subs, routes } = await this.#store.loadSubscriptions();
+    this.#index = indexFollows(subs);
+    this.#byId = new Map(subs.map((s) => [s.id, s]));
+    this.#routes = new Map(routes.map((r) => [r.id, r]));
     this.#invalidTargets.clear();
     this.metrics.subscriptions = subs.length;
     this.metrics.lastSubscriptionReloadAt = this.#clock.now().toISOString();
+    this.#sendNotices();
+  }
+
+  /**
+   * Pushes follow notices not pushed yet, each once: claimed by setting
+   * `pushed_at` (also across processes), then sent once without retries
+   * (the rider app shows the notice anyway).
+   */
+  #sendNotices(): void {
+    const work = (async () => {
+      const notices = await this.#store.loadNotices();
+      for (const n of notices) {
+        if (this.#noticesInflight.has(n.id)) continue;
+        this.#noticesInflight.add(n.id);
+        this.#track((async () => {
+          try {
+            if (!(await this.#store.claimNotice(n.id))) return;
+            const res = await this.#limiter.run(() => this.#sender.send({ target: n.pushToken, payload: buildNoticePayload(n) }));
+            if (res.ok) {
+              this.metrics.noticesSent++;
+              this.#log.info('follow notice sent', { noticeId: n.id, reason: n.reason });
+            } else {
+              this.metrics.noticesFailed++;
+              this.#log.warn('follow notice send failed', { noticeId: n.id, code: res.code });
+              if (res.invalidTarget) await this.#store.clearPushToken(n.deviceId, n.pushToken);
+            }
+          } finally {
+            this.#noticesInflight.delete(n.id);
+          }
+        })());
+      }
+    })();
+    this.#track(work);
   }
 
   /** Resolves once all claims and sends started so far are done (tests, shutdown). */
@@ -168,31 +207,31 @@ export class AlertDispatcher implements TripObserver {
   tripUpdated(u: TripUpdate): void {
     try {
       this.#latest.set(u.instance.id, { status: u.progress.status, stops: u.progress.stops });
-      const subs = this.#subsOf(u.instance);
+      const targets = this.#targetsOf(u.instance);
       const now = this.#clock.now();
-      if (subs.length === 0 || hidden(u.instance, now)) return;
+      if (targets.length === 0 || hidden(u.instance, now)) return;
       const sequences = stopSequences(u.instance);
-      for (const sub of subs) {
-        if (!sequences.includes(sub.stopSequence)) continue;
+      for (const { sub, sequence } of targets) {
         const due = dueAlert({
           sub,
+          sequence,
           sequences,
           tripStatus: u.progress.status,
           stops: u.progress.stops,
           etas: u.etas,
-          scheduledArrival: scheduledArrival(u.instance, sub.stopSequence),
+          scheduledArrival: scheduledArrival(u.instance, sequence),
           offRoute: u.progress.offRouteSince !== null,
           fixAt: u.fixAt,
           now,
-          approachingClaimed: this.#isClaimed(u.instance.id, sub, 'approaching'),
+          approachingClaimed: this.#isClaimed(u.instance.id, sub, sequence, 'approaching'),
         }, this.#cfg);
         if (due === null) continue;
-        const passedAt = u.progress.stops.find((s) => s.sequence === sub.stopSequence)?.passedAt ?? now;
+        const passedAt = u.progress.stops.find((s) => s.sequence === sequence)?.passedAt ?? now;
         const expiresAt = due.variant === 'passed'
           ? addSeconds(passedAt, this.#cfg.passedMaxAgeS)
           // Approaching, arrived, delayed: useful until the bus leaves the stop (checked before each attempt), at most 30 min.
           : addSeconds(now, 30 * 60);
-        this.#dispatch({ variant: due.variant, sub, instance: u.instance, eta: due.eta, delayS: due.delayS, expiresAt });
+        this.#dispatch({ variant: due.variant, sub, sequence, instance: u.instance, eta: due.eta, delayS: due.delayS, expiresAt });
       }
     } catch (err) {
       this.#log.error('alert evaluation failed', { tripInstanceId: u.instance.id, error: errorMessage(err) });
@@ -217,43 +256,43 @@ export class AlertDispatcher implements TripObserver {
     }
   }
 
-  #subsOf(instance: TripInstance): Subscription[] {
-    const ofPattern = instance.pattern === null ? undefined : this.#byPattern.get(instance.pattern.id);
-    const ofTrip = this.#byTrip.get(instance.id);
-    return [...(ofPattern ?? []), ...(ofTrip ?? [])];
+  #targetsOf(instance: TripInstance): Target[] {
+    return targetsOf(this.#index, instance);
   }
 
   #cancelled(instance: TripInstance, progress: TripProgress, now: Date): void {
     if ((instance.startAt.getTime() - now.getTime()) / 1000 > this.#cfg.cancelLookaheadS || hidden(instance, now)) return;
     this.#latest.set(instance.id, { status: progress.status, stops: progress.stops });
-    const sequences = stopSequences(instance);
-    for (const sub of this.#subsOf(instance)) {
-      const state = progress.stops.find((s) => s.sequence === sub.stopSequence)?.state;
-      if (!sequences.includes(sub.stopSequence) || state === undefined || isFinalStopState(state) || isMuted(sub, now)) continue;
+    // One cancelled alert per follow and trip: on a loop, only the first pass not yet served.
+    const told = new Set<string>();
+    for (const { sub, sequence } of this.#targetsOf(instance)) {
+      const state = progress.stops.find((s) => s.sequence === sequence)?.state;
+      if (told.has(sub.id) || state === undefined || isFinalStopState(state) || isMuted(sub, now)) continue;
+      told.add(sub.id);
       // A trip that ran: every stop not yet served (it may run late). A trip
       // that never started: not once the bus would have been there already
       // (a live trip without planned times: until the end of its service day).
-      const scheduled = scheduledArrival(instance, sub.stopSequence) ?? instance.endAt;
+      const scheduled = scheduledArrival(instance, sequence) ?? instance.endAt;
       const started = progress.startedAt !== null;
       if (!started && scheduled <= now) continue;
       let expiresAt = started && scheduled < addSeconds(now, 30 * 60) ? addSeconds(now, 30 * 60) : scheduled;
       if (instance.visibleUntil !== null && instance.visibleUntil < expiresAt) expiresAt = instance.visibleUntil;
-      this.#dispatch({ variant: 'cancelled', sub, instance, eta: null, delayS: null, expiresAt });
+      this.#dispatch({ variant: 'cancelled', sub, sequence, instance, eta: null, delayS: null, expiresAt });
     }
   }
 
-  #key(sub: Subscription, kind: string): string {
-    return `${sub.id}:${sub.stopSequence}:${kind}`;
+  #key(sub: Subscription, sequence: number, kind: string): string {
+    return `${sub.id}:${sequence}:${kind}`;
   }
 
-  #isClaimed(tripInstanceId: string, sub: Subscription, kind: string): boolean {
-    return this.#claimed.get(tripInstanceId)?.has(this.#key(sub, kind)) ?? false;
+  #isClaimed(tripInstanceId: string, sub: Subscription, sequence: number, kind: string): boolean {
+    return this.#claimed.get(tripInstanceId)?.has(this.#key(sub, sequence, kind)) ?? false;
   }
 
   #dispatch(p: Pending): void {
     const kind = kindOf(p.variant);
     const tripId = p.instance.id;
-    const key = this.#key(p.sub, kind);
+    const key = this.#key(p.sub, p.sequence, kind);
     let set = this.#claimed.get(tripId);
     if (!set) {
       set = new Set();
@@ -265,7 +304,7 @@ export class AlertDispatcher implements TripObserver {
       let id: string | null;
       try {
         id = await this.#store.claimDelivery({
-          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: tripId, stopSequence: p.sub.stopSequence, kind,
+          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: tripId, stopSequence: p.sequence, kind,
         });
       } catch (err) {
         // Not claimed: the next position tries again.
@@ -289,23 +328,24 @@ export class AlertDispatcher implements TripObserver {
 
   /**
    * Checked right before each attempt (also after waiting for a send slot or
-   * a retry): the alert is still useful. Not expired; the subscription still
-   * exists, may still be alerted and is not muted (it is taken fresh from the
-   * last reload, with its current push target); for approaching, arrived and
+   * a retry): the alert is still useful. Not expired; the follow still
+   * exists, still applies to the trip (scope, routes, schedule), may still
+   * be alerted and is not muted (it is taken fresh from the last reload,
+   * with its current push target); for approaching, arrived and
    * delayed, the trip is still active and the bus has not left the stop. An
    * approaching alert whose bus has arrived meanwhile becomes "the bus is at
    * your stop" (same key).
    */
   #check(p: Pending, now: Date): Pending | null {
     if (now > p.expiresAt) return null;
-    const list = p.sub.patternId !== null ? this.#byPattern.get(p.sub.patternId) : this.#byTrip.get(p.sub.tripInstanceId ?? '');
-    const sub = list?.find((s) => s.id === p.sub.id && s.stopSequence === p.sub.stopSequence);
-    if (sub === undefined || isMuted(sub, now) || (p.variant === 'passed' && !sub.notifyPassed)) return null;
+    const sub = this.#byId.get(p.sub.id);
+    if (sub === undefined || !stillApplies(sub, p.instance, p.sequence)) return null;
+    if (isMuted(sub, now) || (p.variant === 'passed' && !sub.notifyPassed)) return null;
     if (hidden(p.instance, now)) return null;
     if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub };
     const trip = this.#latest.get(p.instance.id);
     if (trip?.status !== 'active') return null;
-    const state = trip.stops.find((s) => s.sequence === sub.stopSequence)?.state;
+    const state = trip.stops.find((s) => s.sequence === p.sequence)?.state;
     if (state === 'upcoming' || state === 'approaching') return p.variant === 'arrived' ? null : { ...p, sub };
     if (state !== 'arrived') return null;
     if (p.variant === 'approaching') return { ...p, sub, variant: 'arrived', eta: null };
@@ -323,8 +363,10 @@ export class AlertDispatcher implements TripObserver {
         if (current === null) return 'expired';
         p = current;
         if (this.#invalidTargets.get(p.sub.deviceId) === p.sub.pushToken) return 'invalid_token';
+        const route = p.instance.routeId === null ? null : this.#routes.get(p.instance.routeId) ?? null;
         const payload = buildPayload({
-          variant: p.variant, sub: p.sub, tripInstanceId: p.instance.id, serviceDate: p.instance.serviceDate,
+          variant: p.variant, sub: p.sub, sequence: p.sequence, route, patternId: p.instance.pattern?.id ?? null,
+          tripInstanceId: p.instance.id, serviceDate: p.instance.serviceDate,
           tripKind: p.instance.kind, tripTitle: p.instance.title, tripStart: p.instance.startAt, eta: p.eta, delayS: p.delayS, deliveryId: id, now,
           ttlS: (p.expiresAt.getTime() - now.getTime()) / 1000,
         });

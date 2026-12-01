@@ -13,8 +13,8 @@
  * - *Missed approaching*: a stop that is `arrived` gets "the bus is at your
  *   stop" (kind `approaching`, so it is sent only if no approaching alert
  *   went out).
- * - Only the subscribed `stop_sequence` counts: on a loop that serves a
- *   stop twice, the other visit never alerts.
+ * - Each pass is evaluated on its own (`sequence`): on a loop that serves
+ *   the followed stop twice, the rider is alerted at each pass (server#73).
  *
  * Whether an alert was already sent is not decided here: the dispatcher
  * claims each one in `alert_delivery` (exactly once).
@@ -34,17 +34,19 @@ export interface DueConfig {
 
 export interface DueInput {
   sub: Subscription;
+  /** The pass of the trip at the followed stop (its stop_sequence). */
+  sequence: number;
   /** The trip's stop sequences in order (pattern or planned stops). */
   sequences: readonly number[];
   tripStatus: TripStatus;
   stops: readonly StopProgress[];
   etas: ReadonlyMap<number, Date>;
-  /** Scheduled (or planned) arrival at the subscribed stop; null: none, so no `delayed`. */
+  /** Scheduled (or planned) arrival at this pass; null: none, so no `delayed`. */
   scheduledArrival: Date | null;
   offRoute: boolean;
   fixAt: Date;
   now: Date;
-  /** An approaching (or arrived) alert for this subscription, trip and stop is claimed already. */
+  /** An approaching (or arrived) alert for this subscription, trip and pass is claimed already. */
   approachingClaimed: boolean;
 }
 
@@ -65,7 +67,7 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
   const { sub, now } = input;
   if (isMuted(sub, now)) return null;
   if (input.offRoute || (now.getTime() - input.fixAt.getTime()) / 1000 > cfg.staleAfterS) return null;
-  const stop = input.stops.find((s) => s.sequence === sub.stopSequence);
+  const stop = input.stops.find((s) => s.sequence === input.sequence);
   if (stop === undefined) return null;
 
   if (stop.state === 'passed') {
@@ -78,7 +80,7 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
   if (input.tripStatus !== 'active') return null;
   if (stop.state === 'arrived') return { variant: 'arrived', eta: null, delayS: null };
 
-  const eta = input.etas.get(sub.stopSequence) ?? null;
+  const eta = input.etas.get(input.sequence) ?? null;
   if (triggerReached(input, eta)) return { variant: 'approaching', eta, delayS: null };
 
   if (cfg.delayThresholdS > 0 && eta !== null && input.scheduledArrival !== null && !input.approachingClaimed) {
@@ -96,12 +98,12 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
  * first stop itself has no stop before it: it only gets "the bus is at your
  * stop".
  */
-export function triggerReached(input: Pick<DueInput, 'sub' | 'sequences' | 'stops' | 'now'>, eta: Date | null): boolean {
+export function triggerReached(input: Pick<DueInput, 'sub' | 'sequence' | 'sequences' | 'stops' | 'now'>, eta: Date | null): boolean {
   const { sub } = input;
   if (sub.trigger === 'minutes') {
     return eta !== null && eta.getTime() - input.now.getTime() <= sub.triggerValue * 60_000;
   }
-  const idx = input.sequences.indexOf(sub.stopSequence);
+  const idx = input.sequences.indexOf(input.sequence);
   if (idx <= 0) return false;
   const trigger = input.sequences[Math.max(0, idx - sub.triggerValue)];
   const state = input.stops.find((s) => s.sequence === trigger)?.state;

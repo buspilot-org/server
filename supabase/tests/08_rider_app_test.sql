@@ -53,25 +53,25 @@ select is_empty(
   $$ select 1 from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   'riderA (arrival times only) gets no stop locations before following a stop'
 );
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+insert into public.subscription (operator_id, device_id, stop_id)
 values ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a',
-        'd0000000-0000-4000-8000-000000000301', 3);
+        'd0000000-0000-4000-8000-000000000203');
 select results_eq(
   $$ select id from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   $$ values ('d0000000-0000-4000-8000-000000000203'::uuid) $$,
   'riderA gets the location of the followed stop (Sannomiya) only'
 );
 -- At most two distinct followed stops per operator (30 days) show a location.
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence) values
-  ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000301', 1),
-  ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000301', 4);
+insert into public.subscription (operator_id, device_id, stop_id) values
+  ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000201'),
+  ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000204');
 select set_eq(
   $$ select id from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   array['d0000000-0000-4000-8000-000000000203', 'd0000000-0000-4000-8000-000000000201']::uuid[],
   'only the first two followed stops show a location; the third (Motomachi) does not'
 );
 delete from public.subscription
- where device_id = 'f8000000-0000-4000-8000-00000000000a' and stop_sequence in (1, 3);
+ where device_id = 'f8000000-0000-4000-8000-00000000000a' and stop_id in ('d0000000-0000-4000-8000-000000000201', 'd0000000-0000-4000-8000-000000000203');
 select is_empty(
   $$ select 1 from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   'unfollowing the first two does not unlock the location of other stops'
@@ -88,15 +88,15 @@ select is_empty(
   $$ select 1 from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   '... also after a purge when the places were held for more than 30 days'
 );
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
-values ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000301', 3);
+insert into public.subscription (operator_id, device_id, stop_id)
+values ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000203');
 select results_eq(
   $$ select id from public.stop_location where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
   $$ values ('d0000000-0000-4000-8000-000000000203'::uuid) $$,
   'following a stop again gets its old place back'
 );
 delete from public.subscription
- where device_id = 'f8000000-0000-4000-8000-00000000000a' and stop_sequence = 4;
+ where device_id = 'f8000000-0000-4000-8000-00000000000a' and stop_id = 'd0000000-0000-4000-8000-000000000204';
 select throws_ok(
   $$ select location from public.stop $$,
   '42501', null, 'riders still cannot read stop.location directly'
@@ -130,9 +130,9 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "f8000000-0000-4000-8000-00000000000b", "role": "authenticated", "is_anonymous": true}', true);
 
 select is_empty($$ select 1 from public.my_routes() $$, 'my_routes: empty for a device that follows nothing');
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+insert into public.subscription (operator_id, device_id, stop_id)
 values ('80000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000b',
-        '83000000-0000-4000-8000-000000000001', 1);
+        '82000000-0000-4000-8000-000000000001');
 select results_eq(
   $$ select id from public.my_routes() $$,
   $$ values ('81000000-0000-4000-8000-000000000001'::uuid) $$,
@@ -212,9 +212,9 @@ select is_empty(
 reset role;
 update public.membership set revoked_at = null
  where device_id = 'f8000000-0000-4000-8000-00000000000a';
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence)
+insert into public.subscription (operator_id, device_id, stop_id)
 values ('d0000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000a',
-        'd0000000-0000-4000-8000-000000000301', 3);
+        'd0000000-0000-4000-8000-000000000203');
 
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "f8000000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);
@@ -258,9 +258,9 @@ insert into public.membership (operator_id, device_id, audience_id) values
 
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "f8000000-0000-4000-8000-00000000000b", "role": "authenticated", "is_anonymous": true}', true);
-insert into public.subscription (operator_id, device_id, pattern_id, stop_sequence) values
-  ('80000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000b', '83000000-0000-4000-8000-000000000002', 1),
-  ('80000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000b', '83000000-0000-4000-8000-000000000002', 2);
+insert into public.subscription (operator_id, device_id, stop_id) values
+  ('80000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000b', '82000000-0000-4000-8000-000000000002'),
+  ('80000000-0000-4000-8000-000000000001', 'f8000000-0000-4000-8000-00000000000b', '82000000-0000-4000-8000-000000000003');
 select set_eq(
   $$ select id from public.stop_location where operator_id = '80000000-0000-4000-8000-000000000001' $$,
   array['82000000-0000-4000-8000-000000000001', '82000000-0000-4000-8000-000000000002',
@@ -290,7 +290,7 @@ select is(
 -- stop was followed), then the purge frees it.
 reset role;
 delete from public.subscription
- where device_id = 'f8000000-0000-4000-8000-00000000000b' and pattern_id = '83000000-0000-4000-8000-000000000002' and stop_sequence = 1;
+ where device_id = 'f8000000-0000-4000-8000-00000000000b' and stop_id = '82000000-0000-4000-8000-000000000002';
 select private.purge_expired_data();
 select is(
   (select count(*) from private.followed_stop_log where device_id = 'f8000000-0000-4000-8000-00000000000b'),

@@ -4,7 +4,7 @@
  * fed through Engine.handlePosition exactly as the HTTP endpoint does.
  */
 import { AlertDispatcher, defaultAlertConfig, type AlertConfig } from '../../src/alerts/dispatcher.ts';
-import type { AlertStore, DeliveryClaim, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
+import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
@@ -56,6 +56,8 @@ export interface DeliveryRow extends DeliveryClaim {
 export class MemoryStore implements Store, AlertStore {
   rows: SnapshotRows;
   subscriptions: Subscription[] = [];
+  /** follow_notice rows not pushed yet (pushedAt null) and pushed ones. */
+  notices: (FollowNotice & { pushedAt: Date | null })[] = [];
   deliveries: DeliveryRow[] = [];
   clearedTokens: string[] = [];
   failClaims = 0;
@@ -215,8 +217,22 @@ export class MemoryStore implements Store, AlertStore {
     return Promise.resolve(releaseApplied ? { tripApplied, releaseApplied } : { tripApplied, releaseApplied, releasedRow });
   }
 
-  loadSubscriptions(): Promise<Subscription[]> {
-    return Promise.resolve(structuredClone(this.subscriptions));
+  loadSubscriptions(): Promise<FollowSet> {
+    return Promise.resolve({
+      subscriptions: structuredClone(this.subscriptions),
+      routes: [{ id: ROUTE, name: { ja: '朝便A', en: 'Morning route A' }, shortName: null }],
+    });
+  }
+
+  loadNotices(): Promise<FollowNotice[]> {
+    return Promise.resolve(structuredClone(this.notices.filter((n) => n.pushedAt === null && n.pushToken !== '')));
+  }
+
+  claimNotice(id: string): Promise<boolean> {
+    const n = this.notices.find((x) => x.id === id);
+    if (!n || n.pushedAt !== null) return Promise.resolve(false);
+    n.pushedAt = new Date();
+    return Promise.resolve(true);
   }
 
   claimDelivery(c: DeliveryClaim): Promise<string | null> {
@@ -301,6 +317,8 @@ export interface StopDef {
   departureOffsetS: number;
   /** Leave out to let the cache project the stop onto the shape. */
   distM?: number;
+  /** The stop (default `stop-<sequence>`); a loop gives two sequences the same stop. */
+  stopId?: string;
 }
 
 export interface TripDef {
@@ -325,7 +343,7 @@ export interface LiveTripDef {
   vehicleId?: string | null;
   /** On the test pattern (no planned stops then). */
   onPattern?: boolean;
-  stops?: { sequence: number; at: XY; plannedArrival?: Date | null; plannedDeparture?: Date | null }[];
+  stops?: { sequence: number; at: XY; plannedArrival?: Date | null; plannedDeparture?: Date | null; stopId?: string }[];
   title?: I18nText;
   visibleUntil?: Date | null;
   /** When it was saved. Default: the start of the Unix epoch (long before). */
@@ -359,15 +377,25 @@ export class FakeSender implements PushSender {
   }
 }
 
-/** A subscription for the test route, with defaults. */
-export function subscription(id: string, stopSequence: number, opts: Partial<Subscription> = {}): Subscription {
+/**
+ * A follow of the test route's stop `stop-<n>` (scope stop: any trip of
+ * the route, which the device can see), with defaults.
+ */
+export function subscription(id: string, stopNumber: number, opts: Partial<Subscription> = {}): Subscription {
   return {
-    id, operatorId: OPERATOR, deviceId: `device-of-${id}`, patternId: PATTERN, tripInstanceId: null, stopSequence,
+    id, operatorId: OPERATOR, deviceId: `device-of-${id}`, scope: 'stop', stopId: `stop-${stopNumber}`, tripId: null,
+    tripInstanceId: null, stopSequence: null, routeIds: new Set([ROUTE]), schedule: 'service_days', weekdays: null, onDate: null,
     trigger: 'minutes', triggerValue: 5, notifyPassed: false, mutedUntil: null, createdAt: new Date(0),
-    pushToken: `fid-${id}`, language: 'en', timezone: TZ, routeId: ROUTE, routeName: { ja: '朝便A', en: 'Morning route A' },
-    routeShortName: null, stopId: `stop-${stopSequence}`, stopName: { ja: `停留所${stopSequence}`, en: `Stop ${stopSequence}` },
+    pushToken: `fid-${id}`, language: 'en', timezone: TZ, stopName: { ja: `停留所${stopNumber}`, en: `Stop ${stopNumber}` },
     ...opts,
   };
+}
+
+/** A follow of the planned stop `sequence` of a live trip. */
+export function liveFollow(id: string, tripInstanceId: string, sequence: number, opts: Partial<Subscription> = {}): Subscription {
+  return subscription(id, sequence, {
+    scope: 'live_trip', stopId: `live-stop-${sequence}`, tripInstanceId, stopSequence: sequence, routeIds: new Set(), ...opts,
+  });
 }
 
 export class Scenario {
@@ -410,7 +438,7 @@ export class Scenario {
       patternStops: def.stops.map((s) => {
         const [lon, lat] = ll(s.at);
         return {
-          patternId: PATTERN, sequence: s.sequence, lon, lat, distAlongShape: s.distM ?? null,
+          patternId: PATTERN, sequence: s.sequence, stopId: s.stopId ?? `stop-${s.sequence}`, lon, lat, distAlongShape: s.distM ?? null,
           arrivalOffsetS: s.arrivalOffsetS, departureOffsetS: s.departureOffsetS,
         };
       }),
@@ -487,7 +515,7 @@ export class Scenario {
       title: def.title ?? { ja: 'アウェー戦', en: 'Away game' }, visibleUntil: def.visibleUntil ?? null, createdAt: def.createdAt ?? new Date(0),
       plannedStops: stops.map((p) => {
         const ll = this.plane.toLonLat(p.at);
-        return { sequence: p.sequence, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null };
+        return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null };
       }),
     });
   }

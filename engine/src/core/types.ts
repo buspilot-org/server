@@ -41,6 +41,8 @@ export interface Vehicle {
 
 export interface PatternStop {
   sequence: number;
+  /** The stop; alerts match follows by stop. Optional in test fixtures. */
+  stopId?: string;
   /** Distance along the shape (m). */
   distM: number;
   /** Seconds from trip start. */
@@ -62,6 +64,8 @@ export interface Pattern {
 /** A planned stop of a live trip without a pattern (`trip_instance_stop`). */
 export interface ItineraryStop {
   sequence: number;
+  /** The stop; alerts match follows by stop. Optional in test fixtures. */
+  stopId?: string;
   /** Stop position in the operator's plane. */
   point: XY;
   /** The stop's location (the plane can change between reloads). */

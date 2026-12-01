@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, DeliveryClaim, I18nText, Subscription } from '../alerts/types.ts';
+import type { AlertStore, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
@@ -169,10 +169,10 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
       sql<{ id: string; operator_id: string; route_id: string; shape_id: string | null }[]>`
         select id, operator_id, route_id, shape_id from public.trip_pattern`,
       sql<{
-        pattern_id: string; stop_sequence: number; lon: number; lat: number;
+        pattern_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
         dist_along_shape: number | null; arrival_offset: number; departure_offset: number;
       }[]>`
-        select ps.pattern_id, ps.stop_sequence,
+        select ps.pattern_id, ps.stop_sequence, ps.stop_id,
                extensions.st_x(s.location::extensions.geometry) as lon,
                extensions.st_y(s.location::extensions.geometry) as lat,
                ps.dist_along_shape, ps.arrival_offset, ps.departure_offset
@@ -225,10 +225,10 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
           from public.stop_event
          where trip_instance_id = any(${ids}::uuid[])`,
       sql<{
-        trip_instance_id: string; stop_sequence: number; lon: number; lat: number;
+        trip_instance_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
         planned_arrival: Date | null; planned_departure: Date | null;
       }[]>`
-        select tis.trip_instance_id, tis.stop_sequence,
+        select tis.trip_instance_id, tis.stop_sequence, tis.stop_id,
                extensions.st_x(s.location::extensions.geometry) as lon,
                extensions.st_y(s.location::extensions.geometry) as lat,
                tis.planned_arrival, tis.planned_departure
@@ -245,7 +245,7 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
     const plannedByInstance = new Map<string, PlannedStopRow[]>();
     for (const p of planned) {
       const list = plannedByInstance.get(p.trip_instance_id) ?? [];
-      list.push({ sequence: p.stop_sequence, lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
+      list.push({ sequence: p.stop_sequence, stopId: p.stop_id, lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
@@ -263,7 +263,7 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
       shapes: shapes.map((s) => ({ id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m })),
       patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id })),
       patternStops: patternStops.map((s) => ({
-        patternId: s.pattern_id, sequence: s.stop_sequence, lon: s.lon, lat: s.lat,
+        patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, lon: s.lon, lat: s.lat,
         distAlongShape: s.dist_along_shape, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
       })),
       instances: [
@@ -427,51 +427,78 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
   }
 
   /**
-   * Subscriptions the engine may alert: the device has a push target, and
-   * - a stop of a pattern: the route is active, and the device may see it
-   *   (public, or a membership whose audience includes the route), as
-   *   `private.route_access` decides for riders;
-   * - a planned stop of a live trip: the device may see the trip (its active
-   *   route as above, or a membership in one of the trip's audiences), as
+   * Follows the engine may alert (server#73): the device has a push target,
+   * and, as `private.route_access` decides for riders (an active route that
+   * is public, or a membership whose audience includes it):
+   * - scope stop: every route of the operator the device can see (the
+   *   dispatcher matches the trips that serve the stop);
+   * - scope routes: the chosen routes it can still see (none: not loaded);
+   * - scope trip: the trip's route, if it can see it;
+   * - scope live_trip: the device may see the live trip (its active route as
+   *   above, or a membership in one of the trip's audiences), as
    *   `private.device_can_see_trip_instance` decides. visible_until is
    *   checked when an alert is due.
-   * Muting is checked when an alert is due.
+   * Schedule and muting are checked when an alert is due.
    */
-  async loadSubscriptions(): Promise<Subscription[]> {
+  async loadSubscriptions(): Promise<FollowSet> {
     type Row = {
-      id: string; operator_id: string; device_id: string; pattern_id: string | null; trip_instance_id: string | null; stop_sequence: number;
+      id: string; operator_id: string; device_id: string; scope: FollowScope; stop_id: string; trip_id: string | null;
+      trip_instance_id: string | null; stop_sequence: number | null; route_ids: string[] | null;
+      schedule: FollowSchedule; weekdays: number | null; on_date: string | null;
       trigger: 'minutes' | 'stops'; trigger_value: number; notify_passed: boolean; muted_until: Date | null; created_at: Date;
-      push_token: string; language: string | null; timezone: string; route_id: string | null; route_name: I18nText | null;
-      route_short_name: string | null; stop_id: string; stop_name: I18nText;
+      push_token: string; language: string | null; timezone: string; stop_name: I18nText;
     };
     const sql = this.sql;
-    const [ofPatterns, ofTrips] = await Promise.all([
+    const [ofStops, ofTrips, routes] = await Promise.all([
       sql<Row[]>`
-        select s.id, s.operator_id, s.device_id, s.pattern_id, null::uuid as trip_instance_id, s.stop_sequence, s.trigger::text as trigger,
-               s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               d.push_token, d.language, o.timezone, r.id as route_id, r.name as route_name,
-               r.short_name as route_short_name, st.id as stop_id, st.name as stop_name
-          from public.subscription s
-          join public.device d on d.id = s.device_id
-          join public.trip_pattern p on p.id = s.pattern_id
-          join public.route r on r.id = p.route_id
-          join public.operator o on o.id = r.operator_id
-          join public.pattern_stop ps on ps.pattern_id = s.pattern_id and ps.stop_sequence = s.stop_sequence
-          join public.stop st on st.id = ps.stop_id
-         where d.push_token is not null and d.push_token <> ''
-           and r.active
-           and (coalesce(r.visibility, o.default_visibility) = 'public'
-                or exists (select 1
-                             from public.audience_route ar
-                             join public.membership m on m.audience_id = ar.audience_id
-                            where ar.route_id = r.id
-                              and m.device_id = s.device_id
-                              and m.revoked_at is null))`,
+        with visible as (
+          select f.device_id, r.id as route_id
+            from (select distinct device_id, operator_id from public.subscription where scope <> 'live_trip') f
+            join public.route r on r.operator_id = f.operator_id
+            join public.operator o on o.id = r.operator_id
+           where r.active
+             and (coalesce(r.visibility, o.default_visibility) = 'public'
+                  or exists (select 1
+                               from public.audience_route ar
+                               join public.membership m on m.audience_id = ar.audience_id
+                              where ar.route_id = r.id
+                                and m.device_id = f.device_id
+                                and m.revoked_at is null))
+        )
+        select * from (
+          select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_id, s.trip_id,
+                 null::uuid as trip_instance_id, null::integer as stop_sequence,
+                 case s.scope
+                   when 'stop' then (select array_agg(v.route_id) from visible v where v.device_id = s.device_id)
+                   when 'routes' then (
+                     select array_agg(sr.route_id)
+                       from public.subscription_route sr
+                       join visible v on v.device_id = s.device_id and v.route_id = sr.route_id
+                      where sr.subscription_id = s.id)
+                   when 'trip' then (
+                     select array_agg(p.route_id)
+                       from public.trip t
+                       join public.trip_pattern p on p.id = t.pattern_id
+                       join visible v on v.device_id = s.device_id and v.route_id = p.route_id
+                      where t.id = s.trip_id)
+                 end as route_ids,
+                 s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
+                 s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
+                 d.push_token, d.language, o.timezone, st.name as stop_name
+            from public.subscription s
+            join public.device d on d.id = s.device_id
+            join public.operator o on o.id = s.operator_id
+            join public.stop st on st.id = s.stop_id
+           where s.scope <> 'live_trip'
+             and d.push_token is not null and d.push_token <> ''
+        ) x
+        where x.route_ids is not null`,
       sql<Row[]>`
-        select s.id, s.operator_id, s.device_id, null::uuid as pattern_id, s.trip_instance_id, s.stop_sequence, s.trigger::text as trigger,
-               s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               d.push_token, d.language, o.timezone, r.id as route_id, r.name as route_name,
-               r.short_name as route_short_name, st.id as stop_id, st.name as stop_name
+        select s.id, s.operator_id, s.device_id, s.scope::text as scope, st.id as stop_id, null::uuid as trip_id,
+               s.trip_instance_id, s.stop_sequence, '{}'::uuid[] as route_ids,
+               s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
+               s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
+               d.push_token, d.language, o.timezone, st.name as stop_name
           from public.subscription s
           join public.device d on d.id = s.device_id
           join public.trip_instance ti on ti.id = s.trip_instance_id
@@ -479,7 +506,8 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
           join public.trip_instance_stop tis on tis.trip_instance_id = s.trip_instance_id and tis.stop_sequence = s.stop_sequence
           join public.stop st on st.id = tis.stop_id
           left join public.route r on r.id = ti.route_id
-         where d.push_token is not null and d.push_token <> ''
+         where s.scope = 'live_trip'
+           and d.push_token is not null and d.push_token <> ''
            and ti.kind = 'live'
            and ((r.active
                  and (coalesce(r.visibility, o.default_visibility) = 'public'
@@ -495,13 +523,53 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
                             where tia.trip_instance_id = ti.id
                               and m.device_id = s.device_id
                               and m.revoked_at is null))`,
+      sql<{ id: string; name: I18nText; short_name: string | null }[]>`
+        select r.id, r.name, r.short_name
+          from public.route r
+         where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
     ]);
-    return [...ofPatterns, ...ofTrips].map((r) => ({
-      id: r.id, operatorId: r.operator_id, deviceId: r.device_id, patternId: r.pattern_id, tripInstanceId: r.trip_instance_id,
-      stopSequence: r.stop_sequence, trigger: r.trigger, triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
-      mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: r.push_token, language: r.language, timezone: r.timezone,
-      routeId: r.route_id, routeName: r.route_name, routeShortName: r.route_short_name, stopId: r.stop_id, stopName: r.stop_name,
+    return {
+      subscriptions: [...ofStops, ...ofTrips].map((r) => ({
+        id: r.id, operatorId: r.operator_id, deviceId: r.device_id, scope: r.scope, stopId: r.stop_id, tripId: r.trip_id,
+        tripInstanceId: r.trip_instance_id, stopSequence: r.stop_sequence, routeIds: new Set(r.route_ids ?? []),
+        schedule: r.schedule, weekdays: r.weekdays, onDate: r.on_date,
+        trigger: r.trigger, triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
+        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: r.push_token, language: r.language, timezone: r.timezone,
+        stopName: r.stop_name,
+      })),
+      routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
+    };
+  }
+
+  /** Follow notices not pushed (nor read) yet from the last day, of devices with a push target. */
+  async loadNotices(): Promise<FollowNotice[]> {
+    const rows = await this.sql<{
+      id: string; operator_id: string; device_id: string; subscription_id: string; kind: FollowNotice['kind'];
+      reason: FollowNotice['reason']; scope: FollowScope; stop_id: string; stop_name: I18nText | null; trip_id: string | null;
+      trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
+      push_token: string; language: string | null;
+    }[]>`
+      select n.id, n.operator_id, n.device_id, n.subscription_id, n.kind::text as kind, n.reason::text as reason,
+             n.scope::text as scope, n.stop_id, n.stop_name, n.trip_id, n.trip_instance_id, n.route_ids, n.nearby_stop_id, n.created_at,
+             d.push_token, d.language
+        from public.follow_notice n
+        join public.device d on d.id = n.device_id
+       where n.pushed_at is null
+         and n.read_at is null
+         and n.created_at > now() - interval '1 day'
+         and d.push_token is not null and d.push_token <> ''
+       order by n.created_at
+       limit 500`;
+    return rows.map((r) => ({
+      id: r.id, operatorId: r.operator_id, deviceId: r.device_id, subscriptionId: r.subscription_id, kind: r.kind, reason: r.reason,
+      scope: r.scope, stopId: r.stop_id, stopName: r.stop_name, tripId: r.trip_id, tripInstanceId: r.trip_instance_id,
+      routeIds: r.route_ids, nearbyStopId: r.nearby_stop_id, createdAt: r.created_at, pushToken: r.push_token, language: r.language,
     }));
+  }
+
+  async claimNotice(id: string): Promise<boolean> {
+    const rows = await this.sql`update public.follow_notice set pushed_at = now() where id = ${id} and pushed_at is null returning id`;
+    return rows.length > 0;
   }
 
   async claimDelivery(c: DeliveryClaim): Promise<string | null> {
