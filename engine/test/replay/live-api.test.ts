@@ -35,13 +35,16 @@ interface Setup {
   get(path: string, uid?: string | null, headers?: Record<string, string>): Promise<Response>;
 }
 
-async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; route?: 'loop'; maxAgeS?: number; clientIpHeader?: string } = {}): Promise<Setup> {
+async function setup(opts: {
+  extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; route?: 'loop'; maxAgeS?: number; clientIpHeader?: string; onTimetableChange?: () => void;
+} = {}): Promise<Setup> {
   const trips = [{ id: TRIP, serviceDate: DATE, start: '07:30' }];
   const s = await Scenario.create(opts.route === 'loop' ? loopRoute(trips) : germanSchool(trips));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE }], ...opts.extras });
   const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0,
     // The replay clock jumps hours ahead of the last load; freshness has its own test.
-    maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600 });
+    maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600,
+    ...(opts.onTimetableChange ? { onTimetableChange: opts.onTimetableChange } : {}) });
   s.observers.push(hub);
   await s.restart();
   await hub.reload();
@@ -228,6 +231,24 @@ describe('live API: members polling a route', () => {
     t.live.notify('unknown_table');
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(t.live.partsLoaded, [['access'], ['trips'], ['schedule', 'access', 'trips', 'follows']]);
+  });
+
+  it('a change to a pattern, its stops, a trip, a route or a stop also reloads the engine, once per burst (server#76)', async () => {
+    let calls = 0;
+    const t = await setup({ onTimetableChange: () => { calls++; } });
+    t.live.notify('membership');
+    t.live.notify('trip_instance_stop');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 0, 'not for access or trip instance changes');
+    t.live.notify('pattern_stop');
+    t.live.notify('trip_pattern');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 1, 'once for an Office save that writes the pattern and its stops');
+    for (const table of ['trip', 'route', 'stop']) {
+      t.live.notify(table);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(calls, 4);
   });
 
   it('starts without the live API when its snapshot fails, answers 503, and loads it later', async () => {
