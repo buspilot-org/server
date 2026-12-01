@@ -6,7 +6,7 @@
 -- ALL IMMEDIATE.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(45);
+select plan(55);
 
 -- p_stops from 'seq/stop/arrival/departure, …' (seq '-' = new; stop = the
 -- last three digits of a demo stop id).
@@ -142,6 +142,28 @@ select throws_ok(
        pg_temp.st('1/201/0/0, -/205/600/600')) $$,
   '22023', null, 'a new pattern has no stop_sequence yet'
 );
+select throws_ok(
+  $$ select public.save_pattern_stops(null, 'd0000000-0000-4000-8000-0000000001ff', 'New',
+       pg_temp.st('-/201/0/0, -/205/600/600')) $$,
+  'P0002', 'route not found', 'a new pattern on an unknown route'
+);
+select throws_ok(
+  $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, null,
+       '[{"stop_sequence": 1.5, "stop_id": "d0000000-0000-4000-8000-000000000201", "arrival_offset": 0, "departure_offset": 0},
+         {"stop_sequence": null, "stop_id": "d0000000-0000-4000-8000-000000000205", "arrival_offset": 60, "departure_offset": 60}]') $$,
+  '22023', null, 'a stop_sequence that is not an integer'
+);
+select throws_ok(
+  $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, null,
+       '[{"stop_sequence": 1, "stop_id": "nope", "arrival_offset": 0, "departure_offset": 0},
+         {"stop_sequence": null, "stop_id": "d0000000-0000-4000-8000-000000000205", "arrival_offset": 60, "departure_offset": 60}]') $$,
+  '22023', null, 'a stop_id that is not a uuid'
+);
+select throws_ok(
+  $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, null,
+       pg_temp.st('1/201/0/60, 2/202/300/330'), '2000-01-01T00:00:00Z') $$,
+  '40001', 'the pattern changed since it was loaded', 'a save of a list loaded before the pattern last changed'
+);
 
 -- =============================================================================
 -- While trip 801 runs (Monday)
@@ -159,6 +181,12 @@ select throws_ok(
 select throws_ok(
   $$ delete from public.pattern_stop where pattern_id = 'd0000000-0000-4000-8000-000000000301' and stop_sequence = 6 $$,
   '55006', null, 'also for a direct delete'
+);
+select throws_ok(
+  $$ insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset)
+     values ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000301', 0,
+             'd0000000-0000-4000-8000-000000000205', 0, 0) $$,
+  '55006', null, 'and for a direct insert before the running trip''s last stop'
 );
 select lives_ok(
   $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, 'Morning loop',
@@ -242,6 +270,39 @@ select isnt_empty($$ select 1 from public.subscription where id = (select stop20
 select is_empty($$ select 1 from public.follow_notice where subscription_id = (select stop203 from follow) $$,
   'with no notice');
 
+-- A reorder where a kept row is both renumbered and replaced, saved with the
+-- pattern's updated_at as loaded. A planned trip whose stop events are all
+-- upcoming already is not written to (same numbers).
+create temp table before_reorder as
+select string_agg(xmin::text, ',' order by stop_sequence) as x
+  from public.stop_event where trip_instance_id = (select planned from ti);
+create temp table loaded as
+select updated_at from public.trip_pattern where id = 'd0000000-0000-4000-8000-000000000301';
+grant select on before_reorder, loaded to authenticated;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e9000000-0000-4000-8000-000000000001", "role": "authenticated"}', true);
+select lives_ok(
+  $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, null,
+       pg_temp.st('1/201/0/60, 2/202/300/330, 4/205/540/600, 3/204/1000/1000, 5/202/1260/1290, 6/203/1800/1800'),
+       (select updated_at from loaded)) $$,
+  'a save with the updated_at it loaded'
+);
+set constraints all immediate;
+set constraints all deferred;
+reset role;
+select is(pg_temp.stops('d0000000-0000-4000-8000-000000000301'), '1:201,2:202,3:205,4:204,5:202,6:203',
+  'the kept 205 moved up, the kept row 3 moved down with a new stop (204)');
+select ok(
+  (select bool_and((dist_along_shape is null) = (stop_sequence in (4, 6))) from public.pattern_stop
+    where pattern_id = 'd0000000-0000-4000-8000-000000000301'),
+  'the moved 205 keeps its dist_along_shape; the replaced row has none'
+);
+select is(
+  (select string_agg(xmin::text, ',' order by stop_sequence) from public.stop_event where trip_instance_id = (select planned from ti)),
+  (select x from before_reorder),
+  'a clean planned trip is not rewritten by a reorder (its stop events carry no stop)'
+);
+
 -- =============================================================================
 -- A failure leaves nothing changed; a new pattern
 -- =============================================================================
@@ -249,10 +310,10 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "e9000000-0000-4000-8000-000000000001", "role": "authenticated"}', true);
 select throws_ok(
   $$ select public.save_pattern_stops('d0000000-0000-4000-8000-000000000301', null, 'Broken',
-       pg_temp.st('5/202/0/0, 1/201/300/330, -/204/600/500')) $$,
+       pg_temp.st('5/202/0/0, 1/201/300/330, -/203/600/500')) $$,
   '23514', null, 'a new row departing before it arrives fails the save (after the deletes and moves ran)'
 );
-select is(pg_temp.stops('d0000000-0000-4000-8000-000000000301'), '1:201,2:202,3:203,4:205,5:202,6:203', 'the stops are unchanged');
+select is(pg_temp.stops('d0000000-0000-4000-8000-000000000301'), '1:201,2:202,3:205,4:204,5:202,6:203', 'the stops are unchanged');
 select is((select name from public.trip_pattern where id = 'd0000000-0000-4000-8000-000000000301'), 'Morning loop B', 'and so is the name');
 
 create temp table created as
@@ -271,6 +332,7 @@ select lives_ok(
   $$ delete from public.trip_pattern where id = 'd0000000-0000-4000-8000-000000000301' $$,
   'deleting the whole pattern is not blocked by the running-trip guard'
 );
+select lives_ok($$ set constraints all immediate $$, 'and passes the checks at commit');
 
 select * from finish();
 rollback;

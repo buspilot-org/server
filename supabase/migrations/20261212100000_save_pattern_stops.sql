@@ -35,10 +35,28 @@ security definer
 set search_path = ''
 as $$
 begin
+  if tg_op = 'INSERT' then
+    -- A new stop is fine after the last stop a running trip has, not before
+    -- it (a number in a gap, or below the first).
+    if exists (
+         select 1
+           from public.trip_instance ti
+           join public.stop_event se on se.trip_instance_id = ti.id
+          where ti.pattern_id = new.pattern_id and ti.status = 'active'
+            and se.stop_sequence >= new.stop_sequence) then
+      raise exception 'a trip of this pattern is running: a stop can only be added after its last stop'
+        using errcode = 'object_in_use',
+              hint = 'Times can change, and stops can be added after the last one.';
+    end if;
+    return new;
+  end if;
   if tg_op = 'UPDATE'
      and new.pattern_id = old.pattern_id and new.stop_sequence = old.stop_sequence and new.stop_id = old.stop_id then
     return new;
   end if;
+  -- Best effort: a trip that starts after this check but before the save
+  -- commits is not seen (the engine locks the trip row when it starts; the
+  -- stop-event sync at commit then skips it as no longer planned).
   if exists (select 1 from public.trip_instance ti where ti.pattern_id = old.pattern_id and ti.status = 'active')
      -- Not when the pattern itself is being deleted (cascade from the
      -- pattern or its route; the running instance goes with it).
@@ -55,8 +73,13 @@ end;
 $$;
 
 create trigger pattern_stop_guard
-  before update of pattern_id, stop_sequence, stop_id or delete on public.pattern_stop
+  before insert or update of pattern_id, stop_sequence, stop_id or delete on public.pattern_stop
   for each row execute function private.pattern_stop_guard();
+
+-- The guard and the sync below look up the planned and running trips of a
+-- pattern; trip_instance had no index on pattern_id.
+create index trip_instance_pattern_open_idx on public.trip_instance (pattern_id)
+  where status in ('planned', 'active');
 
 -- -----------------------------------------------------------------------------
 -- 3. Stop events follow the pattern
@@ -171,6 +194,10 @@ create constraint trigger sync_pattern_stop_events
 --               own route (a pattern does not move to another route here).
 -- p_name        the pattern's name (trimmed); null keeps it. Required for a
 --               new pattern.
+-- p_loaded_updated_at  optional: trip_pattern.updated_at as loaded; if the
+--               pattern was saved since (this RPC or a name change), the save
+--               is refused (40001) instead of applying numbers that now mean
+--               other rows.
 -- p_stops       the new list in order, at least two entries:
 --               [{"stop_sequence": 3 | null, "stop_id": "…",
 --                 "arrival_offset": 0, "departure_offset": 60}, …]
@@ -183,14 +210,15 @@ create constraint trigger sync_pattern_stop_events
 -- or replaced stop). Rows of the pattern not listed are deleted.
 --
 -- Runs as the caller: the "editors write" policies decide. Errors:
+--   40001  p_loaded_updated_at given and the pattern changed since
 --   22023  p_stops is not a list of at least two stops, a stop_sequence is
 --          listed twice or the pattern has no such row (reload and retry),
 --          a missing name, or a route that is not the pattern's
 --   P0002  pattern, route or stop not found (or not visible)
 --   42501  the caller may not edit the pattern or the route
 --   55006  a trip of the pattern is running and the save would remove,
---          renumber or replace one of its stops (times and stops added at
---          the end are fine)
+--          renumber or replace one of its stops, or add one before its last
+--          stop (times and stops added at the end are fine)
 --   23514  a row breaks a table check (departure before arrival, a
 --          negative arrival)
 -- Any error rolls the whole save back. Returns the pattern's id.
@@ -198,7 +226,8 @@ create function public.save_pattern_stops(
   p_pattern_id uuid,
   p_route_id uuid,
   p_name text,
-  p_stops jsonb
+  p_stops jsonb,
+  p_loaded_updated_at timestamptz default null
 )
 returns uuid
 language plpgsql
@@ -211,6 +240,7 @@ declare
   v_route_id uuid;
   v_name text;
   v_old_name text;
+  v_updated_at timestamptz;
   v_from integer[];
   v_stop uuid[];
   v_arr integer[];
@@ -222,10 +252,14 @@ begin
      or exists (select 1 from jsonb_array_elements(p_stops) e
                  where jsonb_typeof(e) <> 'object'
                     or jsonb_typeof(e -> 'stop_id') is distinct from 'string'
+                    or (e ->> 'stop_id') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                     or jsonb_typeof(e -> 'arrival_offset') is distinct from 'number'
+                    or (e ->> 'arrival_offset') !~ '^-?[0-9]{1,9}$'
                     or jsonb_typeof(e -> 'departure_offset') is distinct from 'number'
-                    or coalesce(jsonb_typeof(e -> 'stop_sequence'), 'null') not in ('number', 'null')) then
-    raise exception 'p_stops must be a list of {stop_sequence, stop_id, arrival_offset, departure_offset}'
+                    or (e ->> 'departure_offset') !~ '^-?[0-9]{1,9}$'
+                    or coalesce(jsonb_typeof(e -> 'stop_sequence'), 'null') not in ('number', 'null')
+                    or (jsonb_typeof(e -> 'stop_sequence') = 'number' and (e ->> 'stop_sequence') !~ '^[0-9]{1,9}$')) then
+    raise exception 'p_stops must be a list of {stop_sequence (integer or null), stop_id (uuid), arrival_offset, departure_offset (integers)}'
       using errcode = 'invalid_parameter_value';
   end if;
   select array_agg((e ->> 'stop_sequence')::integer order by o),
@@ -261,7 +295,7 @@ begin
   else
     -- Locks the pattern, so two saves of it run one after the other. FOR
     -- UPDATE sees only rows the caller may update.
-    select p.operator_id, p.route_id, p.name into v_operator_id, v_route_id, v_old_name
+    select p.operator_id, p.route_id, p.name, p.updated_at into v_operator_id, v_route_id, v_old_name, v_updated_at
       from public.trip_pattern p where p.id = v_id
        for update;
     if v_operator_id is null then
@@ -269,6 +303,10 @@ begin
         raise exception 'not allowed to edit this pattern' using errcode = 'insufficient_privilege';
       end if;
       raise exception 'pattern not found' using errcode = 'no_data_found';
+    end if;
+    if p_loaded_updated_at is not null and p_loaded_updated_at <> v_updated_at then
+      raise exception 'the pattern changed since it was loaded' using errcode = 'serialization_failure',
+        hint = 'Reload the pattern and edit again.';
     end if;
     if p_route_id is not null and p_route_id <> v_route_id then
       raise exception 'the pattern belongs to another route' using errcode = 'invalid_parameter_value';
@@ -324,21 +362,22 @@ begin
   insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset)
   select v_operator_id, v_id, x.t, x.s, x.a, x.d
     from unnest(v_from, v_stop, v_arr, v_dep) with ordinality as x (f, s, a, d, t)
-   where x.f is null;
+   where x.f is null
+   order by x.t;
 
   if p_pattern_id is not null then
-    -- The name, and updated_at for "changed since you loaded it" checks.
+    -- The name, and updated_at for p_loaded_updated_at.
     update public.trip_pattern p set name = coalesce(v_name, p.name), updated_at = now() where p.id = v_id;
   end if;
   return v_id;
 end;
 $$;
 
-comment on function public.save_pattern_stops(uuid, uuid, text, jsonb) is
+comment on function public.save_pattern_stops(uuid, uuid, text, jsonb, timestamptz) is
   'Office route editor (server#75): save a pattern''s name and stop list in one transaction. Returns the pattern id.';
 
-revoke execute on function public.save_pattern_stops(uuid, uuid, text, jsonb) from public, anon;
-grant execute on function public.save_pattern_stops(uuid, uuid, text, jsonb) to authenticated;
+revoke execute on function public.save_pattern_stops(uuid, uuid, text, jsonb, timestamptz) from public, anon;
+grant execute on function public.save_pattern_stops(uuid, uuid, text, jsonb, timestamptz) to authenticated;
 
 revoke execute on function
   private.pattern_stop_guard(),
