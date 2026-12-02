@@ -5,10 +5,13 @@
 -- require it, and the data's quality is outside our control), and that the
 -- feed list comes from the GTFS data repository (its metadata is CC BY 4.0).
 --
--- One row per imported operator with an imported timetable. Runs with the
--- view owner's rights (like stop_location): riders can't read gtfs_source;
--- the view shows only these public columns, never statuses, errors, our
--- storage keys or the publishers' realtime addresses.
+-- One row per imported operator with an imported timetable that the caller
+-- may see (private.can_see_operator, as for the operator itself). Runs with
+-- the view owner's rights, like stop_location: riders can't read
+-- gtfs_source, and the view shows only these public columns, never statuses,
+-- errors, our storage keys or the publishers' realtime addresses. Supabase's
+-- linter flags owner's-rights views; this one is meant that way (with
+-- security_invoker the view would be empty for riders).
 
 create view public.gtfs_attribution
 with (security_barrier = true)
@@ -34,9 +37,10 @@ select
   'https://gtfs-data.jp/'::text as provider_url,
   'CC BY 4.0'::text as provider_licence_id
 from public.gtfs_source s
+join public.operator o on o.id = s.operator_id and o.source = 'import'
 join public.gtfs_source_version v on v.source_id = s.id and v.status = 'active'
-where s.operator_id is not null
-  and s.status not in ('excluded', 'gone');
+where s.status not in ('excluded', 'gone')
+  and private.can_see_operator(s.operator_id);
 
 comment on view public.gtfs_attribution is
   'Who published an imported operator''s timetable, its licence and "as of" date, and the repository it came from (server#46). Public: shown with imported routes and stops.';

@@ -19,11 +19,12 @@ const store = new PgStore(DATABASE_URL, { max: 3 });
 const sql = postgres(DATABASE_URL, { max: 1, onnotice: () => undefined });
 
 const OP = 'e6600000-0000-4000-8000-000000000001';
+const OFFICE = 'e6600000-0000-4000-8000-000000000002';
 const SOURCE = 'e6610000-0000-4000-8000-000000000001';
 
 async function cleanup(): Promise<void> {
   await sql`delete from public.gtfs_source where id = ${SOURCE}`;
-  await sql`delete from public.operator where id = ${OP}`;
+  await sql`delete from public.operator where id in (${OP}, ${OFFICE})`;
 }
 
 describe('attribution of imported timetables', () => {
@@ -31,6 +32,9 @@ describe('attribution of imported timetables', () => {
     await cleanup();
     await sql`insert into public.operator (id, slug, name, default_visibility, source)
               values (${OP}, 'gtfs-e66-town-loop', ${sql.json({ ja: 'テスト町' })}, 'public', 'import')`;
+    await sql`insert into public.route (operator_id, gtfs_id, name) values (${OP}, 'R1', ${sql.json({ ja: '循環線' })})`;
+    await sql`insert into public.operator (id, slug, name, default_visibility) values (${OFFICE}, 'e66-school', ${sql.json({ ja: '学校' })}, 'public')`;
+    await sql`insert into public.route (operator_id, name) values (${OFFICE}, ${sql.json({ ja: '朝便' })})`;
     await sql`insert into public.gtfs_source (id, organization_id, feed_id, pref_id, operator_id, organization_name, organization_url,
                 feed_name, feed_page_url, licence_id, licence_url, realtime, status)
               values (${SOURCE}, 'e66-town', 'loop', 28, ${OP}, 'テスト町', 'https://example.org/',
@@ -39,6 +43,8 @@ describe('attribution of imported timetables', () => {
     await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on, last_updated_at, applied_at)
               values (${SOURCE}, 'old', 'current', 'superseded', 'k0', ${'b'.repeat(64)}, '2026-04-01', '2026-11-30', '2026-03-01T10:00:00+09:00', now()),
                      (${SOURCE}, 'uid', 'current', 'active', 'k', ${'a'.repeat(64)}, '2026-12-01', '2027-03-31', '2026-10-04T15:16:46+09:00', now())`;
+    await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on)
+              values (${SOURCE}, 'next', 'next', 'staged', 'k2', ${'c'.repeat(64)}, '2027-04-01', '2028-03-31')`;
   });
 
   after(async () => {
@@ -62,8 +68,9 @@ describe('attribution of imported timetables', () => {
       timetableEndsOn: '2027-03-31',
       provider: { name: { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' }, url: 'https://gtfs-data.jp/', licenceId: 'CC BY 4.0' },
     });
-    const office = [...dir.operators.values()].find((o) => o.id !== OP);
-    assert.equal(office?.attribution ?? null, null, 'office operators have none');
+    const office = dir.operators.get(OFFICE);
+    assert.ok(office);
+    assert.equal(office.attribution, null, 'office operators have none');
   });
 
   it('is readable by riders, unlike the tables behind it', async () => {
@@ -79,10 +86,28 @@ describe('attribution of imported timetables', () => {
     }), /permission denied/);
   });
 
-  it('disappears when the feed is excluded or gone', async () => {
-    await sql`update public.gtfs_source set status = 'gone' where id = ${SOURCE}`;
-    const [n] = await sql<{ n: number }[]>`select count(*)::int as n from public.gtfs_attribution where operator_id = ${OP}`;
-    assert.equal(n?.n, 0);
-    await sql`update public.gtfs_source set status = 'ok' where id = ${SOURCE}`;
+  it('shows only these columns, from the active file only', async () => {
+    const rows = await sql`select * from public.gtfs_attribution where operator_id = ${OP}`;
+    assert.equal(rows.length, 1, 'the staged next file is not shown');
+    assert.deepEqual(Object.keys(rows[0] ?? {}).sort(), [
+      'as_of', 'feed_name', 'feed_page_url', 'licence_id', 'licence_url', 'operator_id', 'provider', 'provider_licence_id',
+      'provider_name', 'provider_url', 'publisher_has_realtime', 'publisher_name', 'publisher_url', 'timetable_ends_on', 'timetable_starts_on',
+    ]);
+  });
+
+  it('disappears when the feed is excluded or gone, or the operator no longer an import', async () => {
+    const count = async () => (await sql<{ n: number }[]>`select count(*)::int as n from public.gtfs_attribution where operator_id = ${OP}`)[0]?.n;
+    try {
+      await sql`update public.gtfs_source set status = 'gone' where id = ${SOURCE}`;
+      assert.equal(await count(), 0, 'gone');
+      await sql`update public.gtfs_source set status = 'excluded', excluded_reason = 'test' where id = ${SOURCE}`;
+      assert.equal(await count(), 0, 'excluded');
+      await sql`update public.gtfs_source set status = 'ok', excluded_reason = null where id = ${SOURCE}`;
+      await sql`update public.operator set source = 'office' where id = ${OP}`;
+      assert.equal(await count(), 0, 'claimed');
+    } finally {
+      await sql`update public.gtfs_source set status = 'ok', excluded_reason = null where id = ${SOURCE}`;
+      await sql`update public.operator set source = 'import' where id = ${OP}`;
+    }
   });
 });
