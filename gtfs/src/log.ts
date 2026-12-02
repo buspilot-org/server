@@ -34,9 +34,9 @@ export const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() 
 const secrets = new Set<string>();
 
 /**
- * Registers values to hide in logged error messages: the database user and
- * password, the bucket keys. Values shorter than 4 characters are ignored, so
- * a short user name such as "pg" can't blank out ordinary words.
+ * Registers values to hide in logged error messages: the database password,
+ * the bucket keys. Values shorter than 4 characters are ignored, so they
+ * can't blank out ordinary words.
  */
 export function addSecrets(...values: (string | undefined)[]): void {
   for (const v of values) {
@@ -49,9 +49,9 @@ export function clearSecrets(): void {
   secrets.clear();
 }
 
-/** Hides credentials in a message: registered secrets and `scheme://user:password@`. */
+/** Hides credentials in a message: registered secrets and the user info of `scheme://user:password@`. */
 export function redact(text: string): string {
-  let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, '$1[redacted]@');
+  let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s@/?#]*@/gi, '$1[redacted]@');
   // Longest first, so a secret that contains another is hidden as a whole.
   for (const s of [...secrets].sort((a, b) => b.length - a.length)) out = out.split(s).join('[redacted]');
   return out;

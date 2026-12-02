@@ -6,6 +6,7 @@ import type { StreamLimits } from './live/streams.ts';
 import { defaultStreamLimits } from './live/streams.ts';
 import type { PositionLimits } from './http/positions.ts';
 import { defaultPositionLimits } from './http/positions.ts';
+import { addSecrets } from './log.ts';
 
 /**
  * Engine configuration. Thresholds come from internal/concept/engine.md and
@@ -225,31 +226,41 @@ function clientIpHeader(env: NodeJS.ProcessEnv): string | null {
 }
 
 /**
- * Checks that DATABASE_URL parses as a postgres:// URL with a host name. A
- * special character in the password that isn't percent-encoded (`#` above
- * all) makes the URL parser cut the string; the user and password would then
- * be read as the host name and appear in connection errors (server#107). The
- * error never contains the value.
+ * Checks DATABASE_URL the way the Postgres driver (postgres.js) reads it and
+ * returns the password (decoded and as written), so it can be hidden in logs.
+ * The driver ends the host part at the first `/` or `?`. A `/` or `?` in the
+ * password that isn't percent-encoded therefore cuts it: the user and the
+ * start of the password become the host name and port, and appear in
+ * connection errors (server#107). Such a URL is refused here, with a message
+ * that never contains the value. A URL that works with the driver passes.
  */
-export function checkDatabaseUrl(value: string): void {
-  const hint = 'DATABASE_URL must be a postgres:// URL with a host name; percent-encode special characters in the user and password (for example # as %23, / as %2F, @ as %40, ? as %3F, % as %25)';
-  if (value.includes('#')) throw new Error(hint);
-  let url: URL;
+export function checkDatabaseUrl(value: string): string[] {
+  const hint = 'DATABASE_URL must be a postgres:// URL; percent-encode special characters in the user and password (for example / as %2F, ? as %3F, @ as %40, # as %23, % as %25)';
+  const m = /^(postgres|postgresql):\/\//.exec(value);
+  if (!m) throw new Error(hint);
+  const rest = value.slice(m[0].length);
+  const end = rest.search(/[/?]/);
+  const authority = end === -1 ? rest : rest.slice(0, end);
+  const at = authority.lastIndexOf('@');
+  // An "@" only after the host part: the user info was cut off.
+  if (at === -1 && rest.includes('@')) throw new Error(hint);
+  const userinfo = at === -1 ? '' : authority.slice(0, at);
+  const colon = userinfo.indexOf(':');
+  const password = colon === -1 ? '' : userinfo.slice(colon + 1);
+  let decoded: string;
   try {
-    url = new URL(value);
-    decodeURIComponent(url.username);
-    decodeURIComponent(url.password);
+    decoded = decodeURIComponent(password);
   } catch {
     throw new Error(hint);
   }
-  if ((url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') || url.hostname === '') throw new Error(hint);
+  return [password, decoded].filter((p) => p !== '');
 }
 
 /** Reads the configuration from the environment. Throws on missing or invalid values. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL ?? '';
   if (databaseUrl === '') throw new Error('DATABASE_URL is required');
-  checkDatabaseUrl(databaseUrl);
+  addSecrets(...checkDatabaseUrl(databaseUrl));
   const positions: PositionLimits = {
     perDevice: {
       perSecond: int(env, 'POSITIONS_RATE_PER_DEVICE', defaultPositionLimits.perDevice.perSecond),
