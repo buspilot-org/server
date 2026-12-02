@@ -5,6 +5,8 @@
 #   cp data/cloudflared/config.example.yml data/cloudflared/config.yml
 #   docker compose up -d --build
 #
+# Or let srv01 follow the published image: "Automatic updates" in README.md.
+#
 # Host-specific additions (the FCM key) go in
 # compose.override.yaml, which Compose merges automatically and git ignores:
 # see compose.override.example.yaml.
@@ -20,8 +22,12 @@ x-logging: &logging
 
 services:
   engine:
+    # Manual updates (default): Compose builds the image from ../engine and
+    # tags it buspilot-engine:local. Automatic updates: .env sets
+    # ENGINE_IMAGE=buspilot-engine:deployed, which engine-update.sh points to
+    # the published image (README.md, "Automatic updates").
     build: ../engine
-    image: buspilot-engine:local
+    image: ${ENGINE_IMAGE:-buspilot-engine:local}
     env_file:
       - .env
     # No published port: the engine is reached only through the tunnel.
