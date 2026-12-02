@@ -6,7 +6,7 @@
 #   ghcr.io/buspilot-org/buspilot-engine:main          the newest build whose
 #                                                      migrations are live
 #
-# srv01 follows the `main` tag (deploy/engine-update.sh, deploy/README.md).
+# The host follows the `main` tag (deploy/engine-update.sh, deploy/README.md).
 # `main` moves only after the Supabase GitHub integration has applied the
 # commit's migrations to the hosted project (check run "Supabase Preview"),
 # so the engine never starts before its schema.
