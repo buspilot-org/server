@@ -6,12 +6,15 @@
  * - `GET /healthz`
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
  * - the system check for staff (`/v1/staff/…`, see staff.ts)
+ * - area files for the rider app's search (`/v1/public/areas…`, see areas.ts)
  */
 import { Hono } from 'hono';
 import type { AlertMetrics } from '../alerts/dispatcher.ts';
+import type { AreaFiles } from '../areas/service.ts';
 import type { Engine } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import { registerAreaRoutes } from './areas.ts';
 import type { LiveDeps } from './live.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
@@ -34,6 +37,8 @@ export interface AppDeps {
   alertMetrics?: () => AlertMetrics;
   /** The live API (absent: no /v1/live and /v1/public routes). */
   live?: LiveDeps;
+  /** Area files (absent: no /v1/public/areas routes). */
+  areas?: AreaFiles;
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
 }
@@ -89,9 +94,11 @@ export function createApp(deps: AppDeps): Hono {
         reloadFailures: deps.live.hub.metrics.reloadFailures,
         streams: deps.live.streams.size,
       } : null,
+      areas: deps.areas ? { loaded: deps.areas.loaded, builds: deps.areas.metrics.builds, lastBuiltAt: deps.areas.metrics.lastBuiltAt } : null,
     }, ok ? 200 : 503);
   });
 
+  if (deps.areas) registerAreaRoutes(app, deps.areas);
   if (deps.live) registerLiveRoutes(app, deps.live);
   if (deps.staff) {
     registerStaffRoutes(app, {

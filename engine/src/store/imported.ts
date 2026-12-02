@@ -79,6 +79,7 @@ export class ImportedRows<T> {
   readonly #empty: () => T;
   #digest = '';
   #refreshing = false;
+  #generation = 0;
   readonly #tokens = new Map<string, string>();
   readonly #rows = new Map<string, T>();
   readonly stats: ImportedStats = { checks: 0, operatorLoads: 0, lastLoaded: [] };
@@ -86,6 +87,11 @@ export class ImportedRows<T> {
   constructor(load: ImportedLoader<T>, empty: () => T) {
     this.#load = load;
     this.#empty = empty;
+  }
+
+  /** Counts refreshes that changed anything (a token, an operator added or dropped); 0 before the first. */
+  get generation(): number {
+    return this.#generation;
   }
 
   /**
@@ -123,6 +129,7 @@ export class ImportedRows<T> {
       this.#tokens.delete(id);
     }
     this.#digest = digest;
+    this.#generation++;
     if (changed.length > 0) {
       this.stats.operatorLoads += changed.length;
       this.stats.lastLoaded = changed;

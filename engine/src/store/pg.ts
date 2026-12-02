@@ -24,6 +24,8 @@ import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
 import type { LiveSchedule } from './live.ts';
 import { emptyLiveSchedule, listenLiveChanges, loadImportedSchedules, loadLiveSnapshot } from './live.ts';
+import type { AreaOperatorRows } from './areas.ts';
+import { emptyAreaRows, loadAreaRows } from './areas.ts';
 import type { OperatorScope } from './imported.ts';
 import { ImportedRows, groupInto, inScope } from './imported.ts';
 import type {
@@ -40,6 +42,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
   /** Imported operators' timetables for the core cache and the live directory, loaded when their version changes (server#104). */
   readonly coreImports = new ImportedRows<CoreTimetable>(loadCoreTimetables, emptyCoreTimetable);
   readonly liveImports = new ImportedRows<LiveSchedule>(loadImportedSchedules, emptyLiveSchedule);
+  /** Imported operators' rows for the area files (server#95), loaded when their version changes. */
+  readonly areaImports = new ImportedRows<AreaOperatorRows>(loadAreaRows, emptyAreaRows);
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
     this.sql = postgres(databaseUrl, {
@@ -144,6 +148,19 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
   async listenShiftChanges(onChange: () => void, onConnect: () => void): Promise<() => Promise<void>> {
     const req = await this.sql.listen('buspilot_shift', () => { onChange(); }, () => { onConnect(); });
     return () => req.unlisten();
+  }
+
+  /**
+   * Imported operators' area rows (server#95): one short row while no
+   * import version changed. Callers must not overlap (AreaFiles.refresh
+   * runs one at a time).
+   */
+  async loadAreaRows(): Promise<{ rows: ReadonlyMap<string, AreaOperatorRows>; generation: number }> {
+    return this.sql.begin('isolation level repeatable read read only', async (sql) => {
+      await sql`set local statement_timeout = '60s'`;
+      const rows = await this.areaImports.refresh(sql);
+      return { rows, generation: this.areaImports.generation };
+    });
   }
 
   async loadSnapshot(now: Date): Promise<SnapshotRows> {

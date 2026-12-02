@@ -21,7 +21,7 @@ export const LIVE_CHANNEL = 'buspilot_live';
 type Tx = postgres.TransactionSql;
 
 /** A row of public.gtfs_attribution, as to_jsonb gives it. */
-interface AttributionRow {
+export interface AttributionRow {
   publisher_name: string | null;
   publisher_url: string | null;
   feed_name: string | null;
@@ -36,7 +36,7 @@ interface AttributionRow {
   provider_licence_id: string;
 }
 
-function attributionOf(a: AttributionRow): Attribution {
+export function attributionOf(a: AttributionRow): Attribution {
   return {
     publisherName: a.publisher_name,
     publisherUrl: a.publisher_url,

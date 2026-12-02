@@ -14,7 +14,7 @@ The rider app finds buses without sending the rider's position or search terms a
 | Version | First 16 hex characters of the SHA-256 of the uncompressed file. Same data, same version |
 | Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider |
 | Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions |
-| Size | Measured 2026-12-02: see "Sizes" below. Budget: under 1 MB gzipped per area, catalogue under 20 KB |
+| Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area, catalogue under 20 KB gzipped |
 
 `<engine>` is the engine address the app already uses for the live API.
 
@@ -49,12 +49,12 @@ An area file's address never changes its content, so it can be cached forever. T
       "attribution": { /* as in the area file */ }
     }]
   }],
-  "provider": { "name": { "ja": "GTFSデータリポジトリ", "en": "GTFS data repository" }, "url": "https://gtfs-data.jp/", "licenceId": "CC BY 4.0" },
+  "provider": { "name": { "ja": "GTFSデータリポジトリ", "en": "GTFS data repository" }, "url": "https://gtfs-data.jp/", "licenceId": "CC BY 4.0" },   // null when there is no area
   "processedBy": { "ja": "Buspilot が加工して作成", "en": "Processed by Buspilot" }
 }
 ```
 
-Areas are sorted by id, operators by name (`ja`). An area without any operator is not listed. The data page of the app ("each region with publisher, licence, validity dates, realtime yes/no") can be built from the catalogue alone.
+Areas are sorted by id, operators by slug (as in the area file). An area without any operator is not listed. The data page of the app ("each region with publisher, licence, validity dates, realtime yes/no") can be built from the catalogue alone.
 
 ## Area file
 
@@ -147,8 +147,8 @@ For example 「時刻表: 富山市（CC0 1.0）、2026年10月4日時点。GTFS
 
 | Request | Answer |
 |---|---|
-| Catalogue | `200`, `Cache-Control: public, max-age=300, s-maxage=300`, `ETag`; `304` with `If-None-Match` |
-| Area file, current or previous version | `200`, `Content-Encoding: gzip`, `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
+| Catalogue | `200`, gzipped when the request accepts it, `Cache-Control: public, max-age=300, s-maxage=300`, `ETag`; `304` with `If-None-Match` |
+| Area file, current or previous version | `200`, `Content-Encoding: gzip` (plain JSON for a request without `Accept-Encoding: gzip`), `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
 | Area file, unknown area or version | `404`, `Cache-Control: public, max-age=60, s-maxage=60` |
 | Engine starting, files not built yet | `503`, `Retry-After: 5`, `no-store` |
 
@@ -157,7 +157,7 @@ CORS is open (`*`, `GET`, no cookies), like the other public endpoints.
 ## How the server builds them
 
 - The **engine** builds the files in memory and serves them from memory. A request never reads the database.
-- The data comes from the same import version tokens as the engine's other caches (server#104): the engine checks them at its regular cache reload (`CACHE_RELOAD_SECONDS`, 5 minutes) and loads an imported operator's area rows only on its first load and when its version changed. While nothing changed, the check is one short row. Only areas with a changed operator are rebuilt.
+- The data comes from the same import version tokens as the engine's other caches (server#104): the engine checks them at its regular cache reload (`CACHE_RELOAD_SECONDS`, 5 minutes) and loads an imported operator's area rows only on its first load and when its version changed. While nothing changed, the check is one short row (131 bytes). When something changed, all areas are rebuilt in memory (about 30 ms for Hyogo and Toyama); an area whose data did not change gets the same version, so phones download nothing.
 - A new timetable becomes the active version at 04:00 JST on its start date (server#46); its area file follows within about 5 minutes.
 - Nothing is stored in a bucket and no Supabase feature beyond Postgres is used.
 - **Edge caching** (optional, host setting): Cloudflare does not cache JSON by default. A cache rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads. Without it the engine answers every download from memory, which is cheap too.
@@ -166,9 +166,14 @@ CORS is open (`*`, `GET`, no cookies), like the other public endpoints.
 
 Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama feeds (`GTFS_STORAGE=fs`, local copies, no requests to the repository):
 
-| Area | Operators | Routes | Stops | Patterns | Trips | JSON | gzip |
-|---|---|---|---|---|---|---|---|
-| (filled in by the PR) | | | | | | | |
+| Area | Operators | Routes | Stops | Patterns (stops) | Calendars | Trips | JSON | gzip |
+|---|---|---|---|---|---|---|---|---|
+| `jp-16` Toyama | 23 | 350 | 3,209 | 811 (22,453) | 75 | 2,569 | 1.40 MB | **335 KB** |
+| `jp-28` Hyogo | 32 | 184 | 4,741 | 744 (20,016) | 117 | 2,682 | 1.68 MB | **400 KB** |
+| Catalogue | | | | | | | 30 KB | 6.6 KB |
+
+- **Row ids** (UUIDs of stops and trips) are about 45 % of the gzipped size: without them Toyama would be 188 KB and Hyogo 209 KB. They stay, because follows (server#73) and the live API refer to rows. Leaving out the trips' feed ids would save only 3 %.
+- **Database egress:** the engine's first load of the area rows after a start is 8.2 MB (once per engine start, on top of the cache and live directory loads of server#104); a check while nothing changed is 131 bytes, every `CACHE_RELOAD_SECONDS`; a new timetable of one feed loads only that feed again.
 
 ## Not in v1
 

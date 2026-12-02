@@ -7,6 +7,7 @@
 import { serve } from '@hono/node-server';
 import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
+import { AreaFiles } from './areas/service.ts';
 import { FcmSender } from './alerts/fcm.ts';
 import { RetentionWarner } from './alerts/retention.ts';
 import { loadConfig } from './config.ts';
@@ -62,6 +63,9 @@ if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for membe
 const streams = new StreamRegistry(config.live.streams);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
+// Area files for the rider app's search (server#95), built from imported
+// timetables when their version changes and served from memory.
+const areas = new AreaFiles({ load: () => store.loadAreaRows(), log });
 const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
 engineRef = engine;
 
@@ -101,6 +105,7 @@ async function start(): Promise<void> {
 
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
+  areas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
   staff: { store, pushConfigured: alerts !== null },
 });
@@ -122,6 +127,10 @@ void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   });
 });
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
+// Area files: a first build in the background (until then /v1/public/areas
+// answers 503), then a version check at the cache reload interval.
+void areas.refresh().catch((err: unknown) => { log.warn('area files not built yet', { error: errorMessage(err) }); });
+timers.push(every('area files', config.cacheReloadS, () => areas.refresh()));
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
