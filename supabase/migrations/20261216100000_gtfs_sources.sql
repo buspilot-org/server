@@ -10,9 +10,10 @@
 -- - gtfs_source_version: one row per file of that feed we fetched. The
 --   repository serves each feed at two fixed addresses, `current` and `next`;
 --   `next` is the coming timetable when the publisher uploaded one ahead of
---   time. A version is received (copy stored, validated), rejected (guards or
---   validation failed), staged (a next timetable waiting for its start date),
---   active (in the schedule tables), superseded or withdrawn.
+--   time. A version is received (copy stored, validated), rejected (failed
+--   the guards, or later the import policy), duplicate (same content as an
+--   earlier file under a new uid), staged (a next timetable waiting for its
+--   start date), active (in the schedule tables), superseded or withdrawn.
 --
 -- Only the gtfs service (service role) reads or writes these tables. The
 -- attribution that riders see (publisher, licence, "as of") gets its own view
@@ -29,7 +30,8 @@ create type public.gtfs_source_status as enum (
 
 create type public.gtfs_version_status as enum (
   'received',    -- copy stored and validated, not applied yet
-  'rejected',    -- guards or validation failed: never applied
+  'rejected',    -- failed the guards (or, from part 2, the import policy): never applied
+  'duplicate',   -- same content as another version of the feed under a new uid: ignored
   'staged',      -- next timetable, applied on starts_on
   'active',      -- the version in the schedule tables
   'superseded',  -- was active, replaced by a newer one
@@ -98,14 +100,14 @@ create table public.gtfs_source_version (
   -- (shown to riders as "as of").
   published_at timestamptz,
   last_updated_at timestamptz,
-  -- Guard and validator results: { "blocking": [...], "findings": [...],
-  -- "tools": {...} } (gtfs/src/validate.ts).
+  -- Guard and validator results: { "guard": [findings], "tools": [results per
+  -- validator], "notes": [...] } (gtfs/src/check.ts, validate.ts).
   validation jsonb not null default '{}' check (jsonb_typeof(validation) = 'object'),
   fetched_at timestamptz not null default now(),
   applied_at timestamptz,
   created_at timestamptz not null default now(),
   unique (source_id, file_uid),
-  check (status = 'rejected' or (storage_key is not null and sha256 is not null)),
+  check (status in ('rejected', 'duplicate') or (storage_key is not null and sha256 is not null)),
   check ((status in ('active', 'superseded')) = (applied_at is not null))
 );
 

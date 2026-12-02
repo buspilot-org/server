@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # buspilot-gtfs: imports open GTFS / GTFS-JP feeds (server#46).
 #
 # Node runs the TypeScript sources directly, as in the engine. The image also

@@ -61,7 +61,11 @@ async function main(): Promise<void> {
 
   if (command === 'check') {
     const only: { prefId?: number; feed?: string } = {};
-    if (values.pref !== undefined) only.prefId = Number(values.pref);
+    if (values.pref !== undefined) {
+      const pref = Number(values.pref);
+      if (!Number.isInteger(pref) || pref < 1 || pref > 47) throw new Error('--pref must be a prefecture code from 1 to 47');
+      only.prefId = pref;
+    }
     if (values.feed !== undefined) only.feed = values.feed;
     process.exitCode = (await checkOnce(config, log, only)) ? 0 : 1;
     return;
@@ -77,6 +81,8 @@ async function main(): Promise<void> {
       void checkOnce(config, log).finally(() => { if (!stopping) schedule(); });
     }, ms);
   };
+  // A check in progress is not interrupted: Compose waits 15 s, then kills the
+  // process; the next run starts over (every step is idempotent).
   const stop = (): void => {
     stopping = true;
     if (timer) clearTimeout(timer);

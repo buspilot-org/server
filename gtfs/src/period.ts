@@ -7,7 +7,7 @@
  * gtfs-data.jp: old calendars to March, the next file starting in December),
  * so the switch goes by the new file's start, never by the old one's end.
  */
-import { parseCsv } from './csv.ts';
+import { CsvError, parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
 
 export interface FeedPeriod {
@@ -24,7 +24,17 @@ export function gtfsDate(s: string | undefined): string | null {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(iso) ? iso : null;
 }
 
-export function feedPeriod(feed: FeedFiles): FeedPeriod {
+/** Like readPeriod, but a file that can't be parsed gives no period instead of an error. */
+export function feedPeriod(feed: FeedFiles): FeedPeriod & { unreadable: boolean } {
+  try {
+    return { ...readPeriod(feed), unreadable: false };
+  } catch (err) {
+    if (err instanceof CsvError) return { startsOn: null, endsOn: null, feedVersion: null, unreadable: true };
+    throw err;
+  }
+}
+
+function readPeriod(feed: FeedFiles): FeedPeriod {
   let startsOn: string | null = null;
   let endsOn: string | null = null;
   let feedVersion: string | null = null;

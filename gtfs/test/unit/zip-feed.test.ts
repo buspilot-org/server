@@ -84,12 +84,13 @@ describe('openFeed', () => {
     assert.equal(code(() => openFeed(buildZip([{ name: 'a/stops.txt', data: 'a' }, { name: 'b/trips.txt', data: 'b' }]))), 'several-folders');
     assert.equal(code(() => openFeed(buildZip([{ name: 'a/b/stops.txt', data: 'a' }]))), 'nested-folders');
     assert.equal(code(() => openFeed(buildZip([{ name: '../stops.txt', data: 'a' }]))), 'bad-entry-name');
+    assert.equal(code(() => openFeed(buildZip([{ name: 'readme.pdf', data: 'z'.repeat(5000), declaredSize: 10 }]))), 'size-mismatch', 'files we ignore are checked too');
   });
 });
 
 describe('feedPeriod', () => {
   it('reads feed_info', () => {
-    assert.deepEqual(feedPeriod(openFeed(minimalFeed())), { startsOn: '2026-12-01', endsOn: '2027-03-31', feedVersion: 'v1' });
+    assert.deepEqual(feedPeriod(openFeed(minimalFeed())), { startsOn: '2026-12-01', endsOn: '2027-03-31', feedVersion: 'v1', unreadable: false });
   });
 
   it('falls back to calendars and added dates', () => {
@@ -97,7 +98,7 @@ describe('feedPeriod', () => {
       'feed_info.txt': 'feed_publisher_name,feed_publisher_url,feed_lang\nTest,https://example.org,ja\n',
       'calendar_dates.txt': 'service_id,date,exception_type\n平日,20270415,1\n平日,20261110,2\n',
     }));
-    assert.deepEqual(feedPeriod(feed), { startsOn: '2026-12-01', endsOn: '2027-04-15', feedVersion: null });
+    assert.deepEqual(feedPeriod(feed), { startsOn: '2026-12-01', endsOn: '2027-04-15', feedVersion: null, unreadable: false });
   });
 
   it('parses only real dates', () => {

@@ -82,15 +82,7 @@ export async function receiveFile(
   const key = feedKey(provider, source.organizationId, source.feedId, file.uid);
   await deps.storage.put(key, zip, sha256);
   const period = feedPeriod(feed);
-  const dir = await mkdtemp(join(tmpdir(), 'gtfs-feed-'));
-  let tools: ToolResult[];
-  try {
-    const path = join(dir, 'feed.zip');
-    await writeFile(path, zip);
-    tools = await (deps.validate ?? runValidators)(path, deps.tools);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const notes = period.unreadable ? [...feed.notes, 'period-unreadable'] : feed.notes;
   return {
     ...base,
     status: 'received',
@@ -98,8 +90,35 @@ export async function receiveFile(
     feedVersion: period.feedVersion,
     startsOn: period.startsOn,
     endsOn: period.endsOn,
-    validation: { guard: [], tools, notes: feed.notes },
+    validation: { guard: [], tools: await validateZip(deps, zip), notes },
   };
+}
+
+/** Runs the validators on a zip (written to a temporary file for them). */
+async function validateZip(deps: CheckDeps, zip: Buffer): Promise<ToolResult[]> {
+  const dir = await mkdtemp(join(tmpdir(), 'gtfs-feed-'));
+  try {
+    const path = join(dir, 'feed.zip');
+    await writeFile(path, zip);
+    return await (deps.validate ?? runValidators)(path, deps.tools);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Versions whose validation had a tool failure: validated again from our copy (no download). */
+async function revalidate(deps: CheckDeps, source: SourceRow, name: string, skip: Set<string>): Promise<void> {
+  for (const v of await deps.store.versionsToRevalidate(source.id)) {
+    if (skip.has(v.fileUid)) continue; // received in this run: tomorrow
+    const zip = await deps.storage.get(v.storageKey);
+    if (!zip) {
+      deps.log.warn('our copy is missing', { feed: name, key: v.storageKey });
+      continue;
+    }
+    const tools = await validateZip(deps, zip);
+    await deps.store.updateTools(v.id, tools);
+    deps.log.info('feed file validated again', { feed: name, uid: v.fileUid, failed_tools: tools.filter((t) => t.status === 'failed').map((t) => t.tool).join(',') || undefined });
+  }
 }
 
 async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, feed: RepoFeed | undefined, summary: CheckSummary): Promise<void> {
@@ -114,34 +133,54 @@ async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, f
   }
   try {
     const known = await store.knownVersions(source.id);
-    const wanted: { uid: string | null; rid: 'current' | 'next'; url: string }[] = [
+    const wanted: { uid: string; rid: 'current' | 'next'; url: string }[] = [
       { uid: file.fileUid, rid: 'current', url: file.fileUrl },
     ];
     const nextUid = await repo.resolveUid(file.organizationId, file.feedId, 'next');
-    if (nextUid !== file.fileUid) wanted.push({ uid: nextUid, rid: 'next', url: repo.fileAddress(file.organizationId, file.feedId, 'next') });
+    if (nextUid === null) {
+      // Never download blindly every day: without a uid, the next timetable
+      // waits until it becomes the current file (or the uid is readable again).
+      log.warn('next timetable not checked: no file uid in the redirect', { feed: name });
+    } else if (nextUid !== file.fileUid) {
+      wanted.push({ uid: nextUid, rid: 'next', url: repo.fileAddress(file.organizationId, file.feedId, 'next') });
+    }
+    const fetchedNow = new Set<string>();
     for (const w of wanted) {
-      if (w.uid !== null && known.has(w.uid)) continue;
+      if (known.has(w.uid)) continue;
+      fetchedNow.add(w.uid);
       const zip = await repo.download(w.url);
       const sha = sha256Hex(zip);
-      // No uid from the redirect: the file is new only if its content is.
-      const uid = w.uid ?? `sha-${sha.slice(0, 40)}`;
-      if (known.has(uid) || [...known.values()].some((k) => k.sha256 === sha)) continue;
-      const version = await receiveFile(deps, sources.provider, source, {
-        uid,
+      const meta = {
+        uid: w.uid,
         rid: w.rid,
         publishedAt: w.rid === 'current' ? file.publishedAt : null,
         lastUpdatedAt: w.rid === 'current' ? file.lastUpdatedAt : null,
-      }, zip);
+      };
+      const same = [...known.entries()].find(([, k]) => k.sha256 === sha);
+      let version: VersionWrite;
+      if (same) {
+        // Same content under a new uid (e.g. a next file that became current):
+        // recorded, so it is never downloaded again, and otherwise ignored.
+        version = {
+          sourceId: source.id, fileUid: w.uid, rid: w.rid, status: 'duplicate', storageKey: same[1].storageKey,
+          sizeBytes: zip.length, sha256: sha, feedVersion: null, startsOn: null, endsOn: null,
+          publishedAt: meta.publishedAt, lastUpdatedAt: meta.lastUpdatedAt,
+          validation: { guard: [], tools: [], notes: [`same-as:${same[0]}`] },
+        };
+      } else {
+        version = await receiveFile(deps, sources.provider, source, meta, zip);
+        summary.fetched++;
+        if (version.status === 'rejected') summary.rejected++;
+      }
       await store.insertVersion(version);
-      known.set(uid, { sha256: sha, status: version.status });
-      summary.fetched++;
-      if (version.status === 'rejected') summary.rejected++;
+      known.set(w.uid, { sha256: sha, status: version.status, storageKey: version.storageKey });
       const failedTools = version.validation.tools.filter((t) => t.status === 'failed').map((t) => t.tool);
       log.info('feed file received', {
-        feed: name, rid: w.rid, uid, status: version.status, bytes: zip.length,
+        feed: name, rid: w.rid, uid: w.uid, status: version.status, bytes: zip.length,
         starts_on: version.startsOn, failed_tools: failedTools.join(',') || undefined,
       });
     }
+    await revalidate(deps, source, name, fetchedNow);
     await store.markChecked(source.id, null);
   } catch (err) {
     summary.failed++;
@@ -155,23 +194,31 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
   const feeds = await deps.repo.listFeeds();
   const byKey = new Map(feeds.map((f) => [`${f.organizationId}/${f.feedId}`, f]));
   const prefs = only?.prefId !== undefined ? [only.prefId] : sources.prefectures;
-  const listed: { organizationId: string; feedId: string }[] = [];
   for (const pref of prefs) {
     const files = await deps.repo.listFiles(pref);
+    const listed: { organizationId: string; feedId: string }[] = [];
     for (const file of files) {
       const key = `${file.organizationId}/${file.feedId}`;
-      listed.push({ organizationId: file.organizationId, feedId: file.feedId });
-      if (only?.feed !== undefined && only.feed !== key) continue;
       const feed = byKey.get(key);
       if (feed?.discontinued) continue; // listed but discontinued: treated as gone below
+      listed.push({ organizationId: file.organizationId, feedId: file.feedId });
+      if (only?.feed !== undefined && only.feed !== key) continue;
       summary.feeds++;
       await checkFeed(deps, sources, file, feed, summary);
     }
-  }
-  if (only?.feed === undefined) {
-    const stillListed = listed.filter((l) => !byKey.get(`${l.organizationId}/${l.feedId}`)?.discontinued);
-    summary.gone = await deps.store.markGone(sources.provider, prefs, stillListed);
-    for (const g of summary.gone) deps.log.warn('feed no longer listed', { feed: g });
+    if (only?.feed !== undefined) continue;
+    // A feed is gone when the repository stops listing it. But an empty or
+    // much shorter listing is more likely a problem of the (beta) API than
+    // half the feeds of a prefecture vanishing in one day: then nothing is
+    // marked, and the anomaly is logged for a person to look at.
+    const before = await deps.store.countListed(sources.provider, pref);
+    if (files.length === 0 || listed.length < before / 2) {
+      deps.log.warn('feed listing much shorter than before: nothing marked gone', { pref, listed: listed.length, before });
+      continue;
+    }
+    const gone = await deps.store.markGone(sources.provider, [pref], listed);
+    for (const g of gone) deps.log.warn('feed no longer listed', { feed: g });
+    summary.gone.push(...gone);
   }
   return summary;
 }

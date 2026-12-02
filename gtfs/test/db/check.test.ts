@@ -51,14 +51,13 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     }
     if (p === '/v2/files') {
       res.setHeader('content-type', 'application/json');
-      const body = url.searchParams.get('pref') === '28' && listed ? [
-        { organization_id: 'test-town', organization_name: 'テスト町', feed_id: 'loop', feed_name: '循環バス', feed_pref_id: 28,
-          feed_license_id: 'CC BY 4.0', feed_license_url: 'https://creativecommons.org/licenses/by/4.0/deed.ja',
-          file_uid: 'uid-current', file_url: `${base}/v2/organizations/test-town/feeds/loop/files/feed.zip?uid=uid-current`,
-          file_last_updated_at: '2026-10-04T15:16:46+09:00', file_published_at: '2026-10-04T15:17:15+09:00' },
-        { organization_id: 'chitetsu', organization_name: '富山地方鉄道', feed_id: 'chitetsubus', feed_name: 'バス', feed_pref_id: 28,
-          file_uid: 'uid-x', file_url: `${base}/v2/organizations/chitetsu/feeds/chitetsubus/files/feed.zip?uid=uid-x` },
-      ] : [];
+      const town = { organization_id: 'test-town', organization_name: 'テスト町', feed_id: 'loop', feed_name: '循環バス', feed_pref_id: 28,
+        feed_license_id: 'CC BY 4.0', feed_license_url: 'https://creativecommons.org/licenses/by/4.0/deed.ja',
+        file_uid: 'uid-current', file_url: `${base}/v2/organizations/test-town/feeds/loop/files/feed.zip?uid=uid-current`,
+        file_last_updated_at: '2026-10-04T15:16:46+09:00', file_published_at: '2026-10-04T15:17:15+09:00' };
+      const excluded = { organization_id: 'chitetsu', organization_name: '富山地方鉄道', feed_id: 'chitetsubus', feed_name: 'バス', feed_pref_id: 28,
+        file_uid: 'uid-x', file_url: `${base}/v2/organizations/chitetsu/feeds/chitetsubus/files/feed.zip?uid=uid-x` };
+      const body = url.searchParams.get('pref') !== '28' ? [] : listed ? [town, excluded] : [excluded];
       res.end(JSON.stringify({ code: 200, body }));
       return;
     }
@@ -146,6 +145,23 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     assert.deepEqual(rows.map((r) => [r.file_uid, r.rid, r.starts_on]), [['uid-current', 'current', '2026-12-01'], ['uid-next', 'next', '2026-12-02']]);
   });
 
+  it('validates a file again from our copy after a tool failure', async () => {
+    const [src] = await store.sql<{ id: string }[]>`select id from public.gtfs_source where organization_id = 'test-town'`;
+    assert.ok(src);
+    await store.sql`
+      update public.gtfs_source_version
+      set validation = jsonb_set(validation, '{tools}', '[{"tool": "gtfs-jp-kit", "status": "failed", "ms": 1, "findings": []}]')
+      where source_id = ${src.id} and file_uid = 'uid-current'`;
+    assert.equal((await store.versionsToRevalidate(src.id)).length, 1);
+    let calls = 0;
+    await runCheck({ ...deps(), validate: () => { calls++; return Promise.resolve([{ tool: 'gtfs-jp-kit', status: 'ok', ms: 1, findings: [] }]); } }, sources);
+    assert.equal(calls, 1);
+    assert.equal((await store.versionsToRevalidate(src.id)).length, 0);
+    const [v] = await store.sql<{ status: string }[]>`
+      select validation -> 'tools' -> 0 ->> 'status' as status from public.gtfs_source_version where source_id = ${src.id} and file_uid = 'uid-current'`;
+    assert.equal(v?.status, 'ok');
+  });
+
   it('marks a feed that is no longer listed as gone, and back when it returns', async () => {
     listed = false;
     const s = await runCheck(deps(), sources);
@@ -153,6 +169,6 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     listed = true;
     await runCheck(deps(), sources);
     const [src] = await store.sql<{ status: string }[]>`select status from public.gtfs_source where organization_id = 'test-town'`;
-    assert.equal(src?.status, 'new');
+    assert.equal(src?.status, 'ok', 'listed again and checked');
   });
 });

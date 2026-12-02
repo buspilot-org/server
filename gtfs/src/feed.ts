@@ -53,8 +53,17 @@ export function openFeed(zip: Buffer, limits: ZipLimits = defaultZipLimits): Fee
     }
     const parts = e.name.split('/');
     const base = parts[parts.length - 1] ?? '';
-    if (base.startsWith('.') || e.name.startsWith('__MACOSX/')) continue;
-    if (!knownFiles.has(base)) continue;
+    if (base.startsWith('.') || e.name.startsWith('__MACOSX/') || !knownFiles.has(base)) {
+      // Not read by us, but the validators see the whole zip: check that it
+      // inflates to its declared size like everything else.
+      try {
+        readEntry(zip, e);
+      } catch (err) {
+        if (err instanceof ZipError) throw new FeedError(err.code, err.message);
+        throw err;
+      }
+      continue;
+    }
     if (parts.length > 2) throw new FeedError('nested-folders', `${e.name} is more than one folder deep`);
     if (parts.length === 2) folders.add(parts[0] ?? '');
     if (text.has(base)) throw new FeedError('duplicate-file', `${base} appears twice`);

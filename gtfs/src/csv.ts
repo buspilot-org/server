@@ -110,7 +110,8 @@ export function parseCsv(text: string): CsvTable {
   for (let r = 1; r < records.length; r++) {
     const rec = records[r] ?? [];
     if (rec.length > header.length && rec.slice(header.length).some((v) => v.trim() !== '')) long = true;
-    const row: Record<string, string> = {};
+    // No prototype: a column named __proto__ is just a column.
+    const row = Object.create(null) as Record<string, string>;
     header.forEach((h, j) => {
       if (h !== '') row[h] = (rec[j] ?? '').trim();
     });

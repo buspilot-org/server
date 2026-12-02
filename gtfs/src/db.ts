@@ -13,7 +13,9 @@ export interface SourceRow {
   status: string;
 }
 
-export type VersionStatus = 'received' | 'rejected' | 'staged' | 'active' | 'superseded' | 'withdrawn';
+export type VersionStatus = 'received' | 'rejected' | 'duplicate' | 'staged' | 'active' | 'superseded' | 'withdrawn';
+
+export interface KnownVersion { sha256: string | null; status: VersionStatus; storageKey: string | null }
 
 export interface VersionWrite {
   sourceId: string;
@@ -35,8 +37,14 @@ export interface SourceStore {
   /** Inserts or updates a feed as the repository lists it; returns its row. */
   upsertSource(provider: string, file: RepoFile, feed: RepoFeed | undefined, excludedReason: string | null): Promise<SourceRow>;
   /** File uids we already have for a source (any status). */
-  knownVersions(sourceId: string): Promise<Map<string, { sha256: string | null; status: VersionStatus }>>;
+  knownVersions(sourceId: string): Promise<Map<string, KnownVersion>>;
   insertVersion(v: VersionWrite): Promise<void>;
+  /** Received or staged versions whose validation had a tool failure. */
+  versionsToRevalidate(sourceId: string): Promise<{ id: string; fileUid: string; storageKey: string }[]>;
+  /** Replaces the tool results of a version. */
+  updateTools(versionId: string, tools: ToolResult[]): Promise<void>;
+  /** Sources of a prefecture that are listed (neither gone nor excluded). */
+  countListed(provider: string, prefId: number): Promise<number>;
   /** Marks the outcome of today's check. */
   markChecked(sourceId: string, error: string | null): Promise<void>;
   /** Sources of these prefectures that the repository no longer lists → gone. */
@@ -86,10 +94,33 @@ export class PgSourceStore implements SourceStore {
     return { id: r.id, organizationId: r.organization_id, feedId: r.feed_id, status: r.status };
   }
 
-  async knownVersions(sourceId: string): Promise<Map<string, { sha256: string | null; status: VersionStatus }>> {
-    const rows = await this.sql<{ file_uid: string; sha256: string | null; status: VersionStatus }[]>`
-      select file_uid, sha256, status from public.gtfs_source_version where source_id = ${sourceId}`;
-    return new Map(rows.map((r) => [r.file_uid, { sha256: r.sha256, status: r.status }]));
+  async knownVersions(sourceId: string): Promise<Map<string, KnownVersion>> {
+    const rows = await this.sql<{ file_uid: string; sha256: string | null; status: VersionStatus; storage_key: string | null }[]>`
+      select file_uid, sha256, status, storage_key from public.gtfs_source_version where source_id = ${sourceId}`;
+    return new Map(rows.map((r) => [r.file_uid, { sha256: r.sha256, status: r.status, storageKey: r.storage_key }]));
+  }
+
+  async versionsToRevalidate(sourceId: string): Promise<{ id: string; fileUid: string; storageKey: string }[]> {
+    const rows = await this.sql<{ id: string; file_uid: string; storage_key: string }[]>`
+      select id, file_uid, storage_key from public.gtfs_source_version
+      where source_id = ${sourceId} and status in ('received', 'staged') and storage_key is not null
+        and validation -> 'tools' @> '[{"status": "failed"}]'::jsonb
+      order by fetched_at`;
+    return rows.map((r) => ({ id: r.id, fileUid: r.file_uid, storageKey: r.storage_key }));
+  }
+
+  async updateTools(versionId: string, tools: ToolResult[]): Promise<void> {
+    await this.sql`
+      update public.gtfs_source_version
+      set validation = jsonb_set(validation, '{tools}', ${this.sql.json(JSON.parse(JSON.stringify(tools)) as postgres.JSONValue)})
+      where id = ${versionId}`;
+  }
+
+  async countListed(provider: string, prefId: number): Promise<number> {
+    const [r] = await this.sql<{ n: number }[]>`
+      select count(*)::int as n from public.gtfs_source
+      where provider = ${provider} and pref_id = ${prefId} and status not in ('gone', 'excluded')`;
+    return r?.n ?? 0;
   }
 
   async insertVersion(v: VersionWrite): Promise<void> {
@@ -108,7 +139,7 @@ export class PgSourceStore implements SourceStore {
     if (error === null) {
       await this.sql`
         update public.gtfs_source set last_checked_at = now(), failed_since = null, last_error = null,
-          status = case when status = 'failed' then 'ok'::public.gtfs_source_status else status end
+          status = case when status in ('new', 'failed') then 'ok'::public.gtfs_source_status else status end
         where id = ${sourceId}`;
     } else {
       await this.sql`

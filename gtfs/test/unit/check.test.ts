@@ -7,7 +7,8 @@ import type { CheckDeps } from '../../src/check.ts';
 import { runCheck } from '../../src/check.ts';
 import type { SourceList } from '../../src/config.ts';
 import { parseSources } from '../../src/config.ts';
-import type { SourceRow, SourceStore, VersionStatus, VersionWrite } from '../../src/db.ts';
+import type { KnownVersion, SourceRow, SourceStore, VersionWrite } from '../../src/db.ts';
+import type { ToolResult } from '../../src/validate.ts';
 import type { RepoFeed, RepoFile } from '../../src/gtfsdatajp.ts';
 import { silentLogger } from '../../src/log.ts';
 import { msUntilHourJst } from '../../src/main.ts';
@@ -26,8 +27,24 @@ class MemoryStore implements SourceStore {
     return Promise.resolve(row);
   }
 
-  knownVersions(sourceId: string): Promise<Map<string, { sha256: string | null; status: VersionStatus }>> {
-    return Promise.resolve(new Map(this.versions.filter((v) => v.sourceId === sourceId).map((v) => [v.fileUid, { sha256: v.sha256, status: v.status }])));
+  knownVersions(sourceId: string): Promise<Map<string, KnownVersion>> {
+    return Promise.resolve(new Map(this.versions.filter((v) => v.sourceId === sourceId).map((v) => [v.fileUid, { sha256: v.sha256, status: v.status, storageKey: v.storageKey }])));
+  }
+
+  versionsToRevalidate(sourceId: string): Promise<{ id: string; fileUid: string; storageKey: string }[]> {
+    return Promise.resolve(this.versions
+      .filter((v) => v.sourceId === sourceId && v.status === 'received' && v.storageKey && v.validation.tools.some((t) => t.status === 'failed'))
+      .map((v) => ({ id: v.fileUid, fileUid: v.fileUid, storageKey: v.storageKey ?? '' })));
+  }
+
+  updateTools(versionId: string, tools: ToolResult[]): Promise<void> {
+    const v = this.versions.find((x) => x.fileUid === versionId);
+    if (v) v.validation.tools = tools;
+    return Promise.resolve();
+  }
+
+  countListed(_provider: string, prefId: number): Promise<number> {
+    return Promise.resolve([...this.sources.values()].filter((s) => s.prefId === prefId && s.status !== 'gone' && s.status !== 'excluded').length);
   }
 
   insertVersion(v: VersionWrite): Promise<void> {
@@ -101,6 +118,7 @@ describe('daily check', () => {
   let repo: FakeRepo;
   let deps: CheckDeps;
   let validated = 0;
+  let toolStatus: 'ok' | 'failed' = 'ok';
 
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'gtfs-check-'));
@@ -113,10 +131,14 @@ describe('daily check', () => {
     store = new MemoryStore();
     repo = new FakeRepo();
     validated = 0;
+    toolStatus = 'ok';
     deps = {
       repo, store, storage: new FsStorage(dir), log: silentLogger,
       tools: { gtfsJpKit: null, mobilityDataJar: null, java: 'java', timeoutMs: 1000, memoryMb: 256 },
-      validate: () => { validated++; return Promise.resolve([]); },
+      validate: () => {
+        validated++;
+        return Promise.resolve([{ tool: 'gtfs-jp-kit', status: toolStatus, ms: 1, findings: [] }]);
+      },
     };
   }
 
@@ -154,17 +176,81 @@ describe('daily check', () => {
     ]);
   });
 
-  it('falls back to the content hash when the next uid is unknown', async () => {
+  it('never downloads the next file blindly when its uid is unknown', async () => {
     setup();
     const f = file('a', 'b', 'uid-1');
     repo.files = [f];
-    const zip = minimalFeed();
-    repo.zips.set(f.fileUrl, zip);
+    repo.zips.set(f.fileUrl, minimalFeed());
     repo.next.set('a/b', null);
-    repo.zips.set('https://api.gtfs-data.jp/v2/organizations/a/feeds/b/files/feed.zip?rid=next', zip);
-    const s = await runCheck(deps, sources);
-    assert.equal(s.fetched, 1, 'same content as current: not a new version');
+    await runCheck(deps, sources);
+    await runCheck(deps, sources);
+    assert.equal(repo.downloads.length, 1, 'only the current file, once');
+  });
+
+  it('records a file with known content under a new uid as a duplicate, once', async () => {
+    setup();
+    const zip = minimalFeed();
+    const a = file('a', 'b', 'uid-1');
+    repo.files = [a];
+    repo.zips.set(a.fileUrl, zip);
+    await runCheck(deps, sources);
+    const b = file('a', 'b', 'uid-2');
+    repo.files = [b];
+    repo.zips.set(b.fileUrl, zip);
+    const s1 = await runCheck(deps, sources);
+    const s2 = await runCheck(deps, sources);
+    assert.equal(s1.fetched + s2.fetched, 0);
     assert.equal(repo.downloads.length, 2);
+    assert.deepEqual(store.versions.map((v) => [v.fileUid, v.status, v.storageKey]), [
+      ['uid-1', 'received', 'gtfs-data.jp/a/b/uid-1.zip'],
+      ['uid-2', 'duplicate', 'gtfs-data.jp/a/b/uid-1.zip'],
+    ]);
+  });
+
+  it('validates again from our copy after a tool failure, without downloading', async () => {
+    setup();
+    const f = file('a', 'b', 'uid-1');
+    repo.files = [f];
+    repo.zips.set(f.fileUrl, minimalFeed());
+    toolStatus = 'failed';
+    await runCheck(deps, sources);
+    toolStatus = 'ok';
+    await runCheck(deps, sources);
+    await runCheck(deps, sources);
+    assert.equal(validated, 2, 'once on receipt, once again, then never');
+    assert.equal(repo.downloads.length, 1);
+    assert.equal(store.versions[0]?.validation.tools[0]?.status, 'ok');
+  });
+
+  it('records a file whose calendar cannot be parsed, without a period', async () => {
+    setup();
+    const f = file('a', 'b', 'uid-1');
+    repo.files = [f];
+    repo.zips.set(f.fileUrl, minimalFeed({
+      'feed_info.txt': 'feed_publisher_name,feed_publisher_url,feed_lang\nT,https://example.org,ja\n',
+      'calendar.txt': 'service_id,start_date\n"a"b,20261201\n',
+    }));
+    const s = await runCheck(deps, sources);
+    assert.equal(s.failed, 0);
+    const v = store.versions[0];
+    assert.ok(v);
+    assert.equal(v.status, 'received');
+    assert.equal(v.startsOn, null);
+    assert.ok(v.validation.notes.includes('period-unreadable'));
+  });
+
+  it('marks nothing gone when a listing comes back empty or much shorter', async () => {
+    setup();
+    const all = ['one', 'two', 'three', 'four'].map((n) => file('t', n, `u-${n}`));
+    for (const f of all) repo.zips.set(f.fileUrl, minimalFeed());
+    repo.files = all;
+    await runCheck(deps, sources);
+    repo.files = [];
+    assert.deepEqual((await runCheck(deps, sources)).gone, []);
+    repo.files = all.slice(0, 1);
+    assert.deepEqual((await runCheck(deps, sources)).gone, []);
+    repo.files = all.slice(0, 3);
+    assert.deepEqual((await runCheck(deps, sources)).gone, ['t/four']);
   });
 
   it('records a file that fails the guards as rejected, without validating or storing it', async () => {
@@ -204,7 +290,8 @@ describe('daily check', () => {
     const s1 = await runCheck(deps, sources);
     assert.equal(s1.failed, 1);
     assert.match(store.sources.get('b/two')?.error ?? '', /no zip/);
-    repo.files = [a];
+    repo.files = [a, file('c', 'three', 'u4')];
+    repo.zips.set(file('c', 'three', 'u4').fileUrl, minimalFeed());
     const s2 = await runCheck(deps, sources);
     assert.deepEqual(s2.gone, ['b/two']);
   });
