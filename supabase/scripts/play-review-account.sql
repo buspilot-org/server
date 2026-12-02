@@ -11,9 +11,10 @@
 --   psql "$DEMO_DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/scripts/play-review-account.sql
 --
 -- It
--- 1. makes sure the demo operator (Kitano Demo International School) has an
---    active bus that needs sign-in: "Bus 2" if there is one, else the first
---    such bus, else it adds "Bus 2";
+-- 1. makes sure the demo operator (Kitano Demo International School) has
+--    "Bus 2", active and needing sign-in (it adds it if missing). Keep that
+--    bus for app review only: a review trip is always due on it, so a live
+--    trip without a planned time doesn't start on it;
 -- 2. makes the account a driver of the demo operator with that bus, and lists
 --    it in private.review_account, the only accounts that may sign in with a
 --    password;
@@ -27,13 +28,19 @@
 --    published in seed.sql) for the audience "Parents – morning route A",
 --    with no expiry, no use limit and not revoked.
 --
--- Safe to run again: it changes nothing that is already there, except that
--- the calendar is extended to two years from the day it runs. Run it again
--- before the calendar ends (the notice says when).
+-- Safe to run again. A second run extends the calendar to two years from
+-- that day, puts the review trips back on Bus 2, and clears an expiry, use
+-- limit or revocation on DEMO-KOBE-2026; it adds nothing twice. Run it again
+-- before the calendar ends (the last notice gives the date). If staff
+-- deactivated the route or archived its pattern, it stops and says what to do.
+--
+-- Fixed IDs (seed.sql's scheme): route …0190, pattern …0390, calendar …0590,
+-- trips …0900–…0923 (hour), Bus 2 …0702.
 --
 -- To remove: delete the user in the dashboard (its role and review entry go
--- with it), and delete the route "App review" (slug app-review) and the
--- calendar "Every day (app review)" in Office or SQL. The bus stays.
+-- with it); then delete the route "App review" (slug app-review) first and
+-- the calendar "Every day (app review)" after it (the trips use the
+-- calendar), in Office or SQL. The bus stays.
 
 do $$
 declare
@@ -80,22 +87,23 @@ begin
     raise exception 'User % is not confirmed: delete it and add it again with Auto Confirm User on.', c_email;
   end if;
 
-  -- 1. A bus of the demo operator that needs sign-in, "Bus 2" if there is one.
+  -- 1. "Bus 2", the review bus (the Play Console text names it): the one with
+  -- the fixed ID, else the demo operator's bus named "Bus 2", else a new one.
   select v.id, v.name into v_vehicle, v_vehicle_name
     from public.vehicle v
    where v.operator_id = c_operator
-     and v.active
-     and v.sign_in_required
-   order by (v.name = 'Bus 2') desc, v.name, v.id
+     and (v.id = c_bus2 or v.name = 'Bus 2')
+   order by (v.id = c_bus2) desc, v.created_at, v.id
    limit 1;
   if v_vehicle is null then
-    if exists (select 1 from public.vehicle v where v.id = c_bus2) then
-      raise exception 'Bus % exists but is inactive or needs no sign-in: switch it back in Office (Buses), then run this again.', c_bus2;
-    end if;
     insert into public.vehicle (id, operator_id, name, sign_in_required)
     values (c_bus2, c_operator, 'Bus 2', true)
     returning id, name into v_vehicle, v_vehicle_name;
     raise notice 'Added % (%), a bus that needs sign-in.', v_vehicle_name, v_vehicle;
+  elsif v_vehicle_name <> 'Bus 2' then
+    raise exception 'Bus % is now called "%": the Play Console text says "Bus 2". Rename it back in Office (Buses), then run this again.', v_vehicle, v_vehicle_name;
+  elsif not exists (select 1 from public.vehicle v where v.id = v_vehicle and v.active and v.sign_in_required) then
+    raise exception 'Bus 2 (%) is inactive or needs no sign-in: switch it back in Office (Buses), then run this again.', v_vehicle;
   end if;
 
   -- 2. The account: a driver of the demo operator with exactly this bus.
@@ -123,6 +131,21 @@ begin
     if not exists (select 1 from public.pattern_stop ps where ps.pattern_id = c_source_pattern) then
       raise exception 'The demo pattern "Morning loop" (%) is missing or has no stops: the review trips copy its stops.', c_source_pattern;
     end if;
+    -- Hourly trips are always due only if a trip lasts at least 15 minutes
+    -- (window: 15 minutes before the start to 30 minutes after the end).
+    if (select max(ps.arrival_offset) from public.pattern_stop ps where ps.pattern_id = c_source_pattern) < 15 * 60 then
+      raise exception 'The demo pattern "Morning loop" (%) takes less than 15 minutes: hourly review trips would leave gaps.', c_source_pattern;
+    end if;
+    if exists (
+      select 1 from public.route r
+       where r.operator_id = c_operator and r.id <> c_route and (r.slug = 'app-review' or r.gtfs_id = 'app-review')
+    ) or exists (
+      select 1 from public.route_slug_history h where h.operator_id = c_operator and h.slug = 'app-review' and h.route_id <> c_route
+    ) then
+      raise exception 'Another route uses (or used) the slug or GTFS ID "app-review": rename it in Office, then run this again.';
+    end if;
+    -- The review pattern shares the Morning loop's shape: that shape can't be
+    -- deleted while the review route exists.
     select p.shape_id into v_shape from public.trip_pattern p where p.id = c_source_pattern;
 
     -- invited_eta and no audience: riders never see it, whatever the
@@ -141,6 +164,17 @@ begin
      where ps.pattern_id = c_source_pattern;
   end if;
 
+  -- A later run repairs nothing here: say so if staff changed it in Office.
+  if not exists (
+    select 1
+      from public.trip_pattern p
+      join public.route r on r.id = p.route_id
+     where p.id = c_pattern and p.route_id = c_route and r.active and p.archived_at is null
+       and exists (select 1 from public.pattern_stop ps where ps.pattern_id = p.id)
+  ) then
+    raise exception 'The route "App review" (%) is inactive, its pattern (%) is archived, moved or has no stops: delete the route and the calendar "Every day (app review)", then run this again.', c_route, c_pattern;
+  end if;
+
   -- Every day, national holidays included, for two years from today.
   insert into public.service_calendar (id, operator_id, gtfs_id, name, weekdays, start_date, end_date, skip_national_holidays)
   values (c_calendar, c_operator, 'app-review-every-day', 'Every day (app review)', 127, v_today, v_until, false)
@@ -157,7 +191,8 @@ begin
   on conflict (id) do update
     set vehicle_id = excluded.vehicle_id;
 
-  -- Today's and tomorrow's runs now, instead of at the scheduler's next run.
+  -- Today's and tomorrow's runs of the demo operator now, instead of at the
+  -- scheduler's next run (it would make the same ones).
   perform private.create_trip_instances(v_today, v_today + 1, c_operator);
 
   -- 4. The rider app's review code: the demo code published in seed.sql
@@ -166,6 +201,13 @@ begin
   if not exists (select 1 from public.audience a where a.id = c_audience and a.operator_id = c_operator) then
     raise exception 'The demo audience % is missing: the rider review code joins it.', c_audience;
   end if;
+  if not exists (
+    select 1 from public.audience_route ar
+      join public.route r on r.id = ar.route_id
+     where ar.audience_id = c_audience and r.active
+  ) then
+    raise exception 'The demo audience % has no active route: a rider who joins with % would see nothing. Give it route A in Office.', c_audience, c_rider_code;
+  end if;
   select ic.* into v_invite
     from public.invite_code ic
    where ic.code_hash = private.hash_invite_code(c_rider_code);
@@ -173,8 +215,8 @@ begin
     insert into public.invite_code (operator_id, audience_id, code_hash, label)
     values (c_operator, c_audience, private.hash_invite_code(c_rider_code), 'Demo code (published in the repository)');
     raise notice 'Added the rider demo code % (no expiry, no use limit).', c_rider_code;
-  elsif v_invite.operator_id <> c_operator then
-    raise exception 'The rider demo code % belongs to another operator (%): check it by hand.', c_rider_code, v_invite.operator_id;
+  elsif v_invite.operator_id <> c_operator or v_invite.audience_id <> c_audience then
+    raise exception 'The rider demo code % is for another operator or audience (%, %): check it by hand.', c_rider_code, v_invite.operator_id, v_invite.audience_id;
   elsif v_invite.expires_at is not null or v_invite.max_uses is not null or v_invite.revoked_at is not null then
     update public.invite_code
        set expires_at = null, max_uses = null, revoked_at = null
