@@ -51,6 +51,8 @@ export interface LivePatternRow {
   id: string;
   operatorId: string;
   routeId: string;
+  /** trip_pattern.archived_at is set (server#78): staff only, serves no stop. */
+  archived?: boolean;
 }
 
 export interface LivePatternStopRow {

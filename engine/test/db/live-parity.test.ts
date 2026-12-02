@@ -36,7 +36,7 @@ const USERS = {
   editor: id('b1'), driver: id('b2'), driverNoVehicle: id('b3'),
 };
 const ROUTES = { pub: id('101'), map: id('102'), eta: id('103'), off: id('104') };
-const STOPS = { s1: id('201'), s2: id('202'), s3: id('203'), s4: id('204'), s5: id('205'), tour: id('206') };
+const STOPS = { s1: id('201'), s2: id('202'), s3: id('203'), s4: id('204'), s5: id('205'), tour: id('206'), s6: id('207') };
 
 const FIXTURE = `
 insert into auth.users (id, email, is_anonymous) values
@@ -60,16 +60,21 @@ insert into public.stop (id, operator_id, name, location) values
   ('${STOPS.s3}', '${OP}', '{"en": "s3"}', 'SRID=4326;POINT(135.22 34.70)'),
   ('${STOPS.s4}', '${OP}', '{"en": "s4"}', 'SRID=4326;POINT(135.23 34.70)'),
   ('${STOPS.s5}', '${OP}', '{"en": "s5"}', 'SRID=4326;POINT(135.24 34.70)'),
-  ('${STOPS.tour}', '${OP}', '{"en": "tour"}', 'SRID=4326;POINT(135.78 34.99)');
+  ('${STOPS.tour}', '${OP}', '{"en": "tour"}', 'SRID=4326;POINT(135.78 34.99)'),
+  ('${STOPS.s6}', '${OP}', '{"en": "s6"}', 'SRID=4326;POINT(135.25 34.70)');
 insert into public.trip_pattern (id, operator_id, route_id, name) values
   ('${id('301')}', '${OP}', '${ROUTES.pub}', 'pub'), ('${id('302')}', '${OP}', '${ROUTES.map}', 'map'),
   ('${id('303')}', '${OP}', '${ROUTES.eta}', 'eta'), ('${id('304')}', '${OP}', '${ROUTES.off}', 'off');
+-- An archived pattern of the public route (server#78): s6 only it serves.
+insert into public.trip_pattern (id, operator_id, route_id, name, archived_at) values
+  ('${id('305')}', '${OP}', '${ROUTES.pub}', 'old pub', now());
 insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
   ('${OP}', '${id('301')}', 1, '${STOPS.s4}', 0, 0),
   ('${OP}', '${id('302')}', 1, '${STOPS.s2}', 0, 0), ('${OP}', '${id('302')}', 2, '${STOPS.s5}', 60, 60),
   ('${OP}', '${id('303')}', 1, '${STOPS.s1}', 0, 0), ('${OP}', '${id('303')}', 2, '${STOPS.s2}', 60, 60),
   ('${OP}', '${id('303')}', 3, '${STOPS.s3}', 120, 120),
-  ('${OP}', '${id('304')}', 1, '${STOPS.s5}', 0, 0);
+  ('${OP}', '${id('304')}', 1, '${STOPS.s5}', 0, 0),
+  ('${OP}', '${id('305')}', 1, '${STOPS.s6}', 0, 0), ('${OP}', '${id('305')}', 2, '${STOPS.s4}', 60, 60);
 insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
   ('${id('501')}', '${OP}', 'all', 127, '2026-01-01', '2027-12-31');
 insert into public.vehicle (id, operator_id, name) values ('${id('701')}', '${OP}', 'V1'), ('${id('702')}', '${OP}', 'V2');
@@ -96,6 +101,9 @@ insert into public.trip_instance (id, operator_id, service_date, kind, route_id,
 -- A live trip on the eta route's pattern with its own audience (no planned stops).
 insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id, status, title) values
   ('${id('916')}', '${OP}', current_date, 'live', '${id('303')}', 'active', '{"en": "on pattern"}');
+-- A run on the archived pattern that ended two hours ago (still loaded).
+insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id, status, title, ended_at) values
+  ('${id('919')}', '${OP}', current_date, 'live', '${id('305')}', 'completed', '{"en": "archived"}', now() - interval '2 hours');
 insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id) values
   ('${OP}', '${id('911')}', 1, '${STOPS.tour}'), ('${OP}', '${id('911')}', 2, '${STOPS.s1}'),
   ('${OP}', '${id('913')}', 1, '${STOPS.s3}'),
@@ -135,6 +143,8 @@ delete from public.subscription where device_id = '${USERS.member}' and stop_id 
 
 async function cleanup(): Promise<void> {
   await sql`delete from public.operator where id = ${OP}`;
+  // The slug of a deleted operator stays reserved; free it so the test can run again.
+  await sql`delete from public.operator_slug_history where slug = 'live-parity-test'`;
   await sql`delete from public.membership where device_id = any(${Object.values(USERS)}::uuid[])`;
   await sql`delete from auth.users where id = any(${Object.values(USERS)}::uuid[])`;
 }
