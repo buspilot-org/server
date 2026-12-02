@@ -30,7 +30,34 @@ export function createLogger(level: LogLevel, write: (line: string) => void = (l
 
 export const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
-/** Message of an unknown error, for logs. */
+/** Secrets that must never appear in a logged message (server#107). */
+const secrets = new Set<string>();
+
+/**
+ * Registers values to hide in logged error messages: the database password,
+ * the bucket keys. Values shorter than 4 characters are ignored, so they
+ * can't blank out ordinary words.
+ */
+export function addSecrets(...values: (string | undefined)[]): void {
+  for (const v of values) {
+    if (v && v.length >= 4) secrets.add(v);
+  }
+}
+
+/** Forgets the registered secrets (tests only). */
+export function clearSecrets(): void {
+  secrets.clear();
+}
+
+/** Hides credentials in a message: registered secrets and the user info of `scheme://user:password@`. */
+export function redact(text: string): string {
+  let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s@/?#]*@/gi, '$1[redacted]@');
+  // Longest first, so a secret that contains another is hidden as a whole.
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) out = out.split(s).join('[redacted]');
+  return out;
+}
+
+/** Message of an unknown error, for logs, with credentials hidden. */
 export function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return redact(err instanceof Error ? err.message : String(err));
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds, loadConfig } from '../../src/config.ts';
+import { clearSecrets, errorMessage } from '../../src/log.ts';
 
 describe('config', () => {
   const base = { DATABASE_URL: 'postgres://x' };
@@ -18,6 +19,28 @@ describe('config', () => {
     assert.equal(c.thresholds.atStartStopM, 100);
     assert.throws(() => loadConfig({ ...base, TRIP_WINDOW_AFTER_MINUTES: '-5' }), /TRIP_WINDOW_AFTER_MINUTES/);
     assert.equal(loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '0' }).thresholds.tripWindowBeforeS, 0, 'no window before the start');
+  });
+
+  it('refuses a database URL the driver would cut, without echoing it, and hides the password in logs (server#107)', () => {
+    for (const bad of [
+      'postgres://postgres.ref:1234/abcd@pooler.example:5432/postgres',
+      'postgres://postgres.ref:ex?mple@pooler.example:5432/postgres',
+      'mysql://user:secretpw@db.example/x',
+      'postgres://user:%E0%A4%A@db.example/x',
+    ]) {
+      assert.throws(() => loadConfig({ ...base, DATABASE_URL: bad }), (err: Error) => {
+        assert.match(err.message, /percent-encode/);
+        assert.ok(!/1234|abcd|ex\?mple|secretpw|%E0/.test(err.message), 'the value is never in the error');
+        return true;
+      }, bad);
+    }
+    for (const ok of ['postgres://postgres.ref:pa#ss@pooler.example:5432/postgres', 'postgres://u:pw@h1:5432,h2:5432/db', 'postgres://u:pw@/db?host=/tmp']) {
+      assert.doesNotThrow(() => loadConfig({ ...base, DATABASE_URL: ok }), ok);
+    }
+    clearSecrets();
+    loadConfig({ ...base, DATABASE_URL: 'postgres://postgres:pa%2Fss%40word@pooler.example:5432/postgres' });
+    assert.equal(errorMessage(new Error('auth failed for postgres: pa/ss@word')), 'auth failed for postgres: [redacted]');
+    clearSecrets();
   });
 
   it('requires a database URL and valid numbers', () => {
