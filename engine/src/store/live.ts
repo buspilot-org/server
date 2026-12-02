@@ -11,17 +11,50 @@
 import type postgres from 'postgres';
 import type { I18nText } from '../alerts/types.ts';
 import type { StopState, TripStatus } from '../core/types.ts';
-import type { LiveInstanceRow, LivePart, LiveSnapshotPart, StaffRole, Visibility } from '../live/types.ts';
+import type { Attribution, LiveInstanceRow, LivePart, LiveSnapshotPart, StaffRole, Visibility } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
 
 export const LIVE_CHANNEL = 'buspilot_live';
 
 type Tx = postgres.TransactionSql;
 
+/** A row of public.gtfs_attribution, as to_jsonb gives it. */
+interface AttributionRow {
+  publisher_name: string | null;
+  publisher_url: string | null;
+  feed_name: string | null;
+  feed_page_url: string | null;
+  licence_id: string | null;
+  licence_url: string | null;
+  as_of: string | null;
+  timetable_starts_on: string | null;
+  timetable_ends_on: string | null;
+  provider_name: I18nText;
+  provider_url: string;
+  provider_licence_id: string;
+}
+
+function attributionOf(a: AttributionRow): Attribution {
+  return {
+    publisherName: a.publisher_name,
+    publisherUrl: a.publisher_url,
+    feedName: a.feed_name,
+    feedPageUrl: a.feed_page_url,
+    licenceId: a.licence_id,
+    licenceUrl: a.licence_url,
+    // jsonb gives timestamptz as text with an offset; keep it ISO 8601 in UTC.
+    asOf: a.as_of ? new Date(a.as_of).toISOString() : null,
+    timetableStartsOn: a.timetable_starts_on,
+    timetableEndsOn: a.timetable_ends_on,
+    provider: { name: a.provider_name, url: a.provider_url, licenceId: a.provider_licence_id },
+  };
+}
+
 async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, operatorHistory, sheets, codes] = await Promise.all([
-    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
-      select id, slug, name, timezone, default_visibility from public.operator`,
+    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null }[]>`
+      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution
+        from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id`,
     tx<{
       id: string; operator_id: string; slug: string; name: I18nText; short_name: string | null;
       color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean;
@@ -51,7 +84,10 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
         from public.public_code`,
   ]);
   return {
-    operators: operators.map((o) => ({ id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility })),
+    operators: operators.map((o) => ({
+      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
+      attribution: o.attribution ? attributionOf(o.attribution) : null,
+    })),
     routes: routes.map((r) => ({
       id: r.id, operatorId: r.operator_id, slug: r.slug, name: r.name, shortName: r.short_name,
       color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
