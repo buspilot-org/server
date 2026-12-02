@@ -1,7 +1,8 @@
 # Builds the engine image on every push to main that changes engine/ and
 # publishes it to GHCR (public, no credentials needed to pull):
 #
-#   ghcr.io/buspilot-org/buspilot-engine:sha-<7 hex>   every build, never moved
+#   ghcr.io/buspilot-org/buspilot-engine:sha-<7 hex>   one per commit (a manual
+#                                                      rebuild replaces it)
 #   ghcr.io/buspilot-org/buspilot-engine:main          the newest build whose
 #                                                      migrations are live
 #
@@ -23,10 +24,11 @@ on:
 
 permissions: {}
 
-# Runs queue instead of overlapping, so an older build finishing late never
-# moves `main` backwards.
+# Runs on main queue instead of overlapping, so an older build finishing late
+# never moves `main` backwards. Per ref, so a dispatch on another branch never
+# cancels a queued main run.
 concurrency:
-  group: engine-image
+  group: engine-image-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -87,39 +89,48 @@ jobs:
         run: docker push "${IMAGE}:sha-${GITHUB_SHA::7}"
 
       # The Supabase GitHub integration applies migrations when main moves and
-      # reports it as the check run "Supabase Preview" on the same commit
-      # (usually within a minute). Move `main` only after it succeeded. If a
-      # newer commit is on main meanwhile, its own run moves the tag instead.
+      # reports it as the check run "Supabase Preview" on that commit (usually
+      # within a minute). Move `main` once that check succeeded on the head of
+      # main: the integration deploys the whole branch, so a check on a newer
+      # commit covers this one's migrations too (and a superseded commit's own
+      # check may never finish). If a newer commit on main changes the engine,
+      # its own run moves the tag instead.
       - name: Wait for the migrations
         id: wait
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          repo="repos/${GITHUB_REPOSITORY}"
           deadline=$(( $(date +%s) + 900 ))
-          while :; do
-            head=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
+          result=none
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            head=$(gh api "${repo}/commits/main" --jq .sha) || { sleep 15; continue; }
             if [ "$head" != "$GITHUB_SHA" ]; then
-              echo "::notice::main is now at ${head::7}; its own run moves the main tag."
-              echo "move=false" >> "$GITHUB_OUTPUT"
-              exit 0
+              newer=$(gh api "${repo}/compare/${GITHUB_SHA}...${head}" \
+                --jq '[.files[].filename | select(startswith("engine/") or . == ".github/workflows/engine-image.yml")] | length') \
+                || { sleep 15; continue; }
+              if [ "$newer" != "0" ]; then
+                echo "::notice::main is now at ${head::7}, which changes the engine; its own run moves the main tag."
+                echo "move=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
-            result=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?check_name=Supabase%20Preview" \
-              --jq '[.check_runs[] | select(.app.slug == "supabase")] | sort_by(.started_at) | last | if . == null then "missing" else (.status + "/" + (.conclusion // "")) end')
+            result=$(gh api "${repo}/commits/${head}/check-runs?check_name=Supabase%20Preview" \
+              --jq '[.check_runs[] | select(.app.slug == "supabase")] | sort_by(.started_at) | last | if . == null then "missing" else (.status + "/" + (.conclusion // "")) end') \
+              || { sleep 15; continue; }
             case "$result" in
               completed/success)
-                echo "Supabase check passed: the migrations are live."
+                echo "Supabase check passed on ${head::7}: the migrations are live."
                 echo "move=true" >> "$GITHUB_OUTPUT"
                 exit 0 ;;
               completed/*)
-                echo "::error::Supabase check ended with ${result#completed/}; main tag not moved. sha-${GITHUB_SHA::7} is published and can be pinned by hand."
+                echo "::error::Supabase check on ${head::7} ended with ${result#completed/}; main tag not moved. sha-${GITHUB_SHA::7} is published and can be pinned by hand."
                 exit 1 ;;
             esac
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::No successful Supabase check after 15 minutes (state: ${result}); main tag not moved."
-              exit 1
-            fi
             sleep 15
           done
+          echo "::error::No successful Supabase check after 15 minutes (last state: ${result}); main tag not moved."
+          exit 1
 
       - name: Move main tag
         if: steps.wait.outputs.move == 'true'

@@ -3,7 +3,7 @@
 #
 #   ./engine-update.sh               follow ghcr.io/buspilot-org/buspilot-engine:main
 #                                    (what the systemd timer runs every 5 minutes)
-#   ./engine-update.sh rollback      go back to the image that ran before, and stay there
+#   ./engine-update.sh rollback      go back to the image that ran before (local, no pull), and stay there
 #   ./engine-update.sh pin sha-abc1234   run that build, and stay there
 #   ./engine-update.sh unpin         follow main again
 #   ./engine-update.sh status        what runs, what ran before, what is pinned or skipped
@@ -30,7 +30,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 STATE="data/engine-update"
 mkdir -p "$STATE"
 
-log() { printf '%s engine-update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+log() { printf '%s engine-update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 die() { log "error: $*"; exit 1; }
 
 compose() { docker compose "$@"; }
@@ -60,8 +60,14 @@ running_image() {
   docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true
 }
 
+uses_deployed() { # Compose's engine image is $DEPLOYED (no pipe into grep -q: SIGPIPE under pipefail)
+  local images
+  images=$(compose config --images 2>/dev/null) || return 1
+  grep -x "$DEPLOYED" <<<"$images" >/dev/null
+}
+
 check_auto_mode() {
-  compose config --images 2>/dev/null | grep -qx "$DEPLOYED" \
+  uses_deployed \
     || die "the engine service does not use $DEPLOYED. Set ENGINE_IMAGE=$DEPLOYED in .env first (README.md, \"Automatic updates\")."
 }
 
@@ -80,26 +86,53 @@ start_and_wait() {
   return 1
 }
 
-deploy() { # $1: tag on $REMOTE to run
-  local tag="$1" new_id cur_id old_prev_id log_pull
-  check_auto_mode
+show_logs() {
+  compose logs --no-color --tail 20 engine 2>&1 | sed 's/^/    /' || true
+}
 
-  log_pull=$(docker pull --quiet "$REMOTE:$tag" 2>&1) || die "pull of $REMOTE:$tag failed: $log_pull"
-  new_id=$(image_id "$REMOTE:$tag")
-  [ -n "$new_id" ] || die "no image for $REMOTE:$tag after the pull"
+# The image ID to run for a pin or for main. A pin is either a published tag
+# (sha-abc1234, pulled) or a local image ID (image:sha256:..., written by
+# rollback, never pulled, so a rollback works without GHCR).
+target_id() { # $1: sha-<7 hex>, image:<id> or main
+  local ref="$1" out
+  case "$ref" in
+    image:*)
+      out=$(image_id "${ref#image:}")
+      [ -n "$out" ] || die "the pinned image ${ref#image:} is gone; pin a published build: $0 pin sha-<commit>"
+      printf '%s' "$out" ;;
+    *)
+      out=$(docker pull --quiet "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref failed: $out"
+      out=$(image_id "$REMOTE:$ref")
+      [ -n "$out" ] || die "no image for $REMOTE:$ref after the pull"
+      printf '%s' "$out" ;;
+  esac
+}
+
+deploy() { # $1: what to run (see target_id)
+  local ref="$1" new_id cur_id old_prev_id
+  check_auto_mode
+  new_id=$(target_id "$ref")
 
   cur_id=$(image_id "$DEPLOYED")
   # First run after switching from the source build: the running image is
   # the one to go back to.
   [ -n "$cur_id" ] || cur_id=$(running_image)
-  if [ "$new_id" = "$cur_id" ] && [ "$(running_image)" = "$new_id" ]; then
-    return 0 # already running it: stay quiet, this runs every 5 minutes
+
+  if [ "$new_id" = "$cur_id" ]; then
+    [ "$(running_image)" = "$new_id" ] && return 0 # already running it: stay quiet, this runs every 5 minutes
+    # Right image, but no engine running it (e.g. after `docker compose down`):
+    # start it, and keep the tags as they are.
+    log "starting the engine on $(describe "$new_id")"
+    if start_and_wait; then log "engine healthy on $(describe "$new_id")"; return 0; fi
+    log "error: the engine did not become healthy within ${HEALTH_TIMEOUT}s. Last log lines:"
+    show_logs
+    die "engine not healthy on $(describe "$new_id"): check the database and .env"
   fi
   if [ "$new_id" = "$(cat "$STATE/failed" 2>/dev/null || true)" ]; then
     return 0 # failed its health check before; wait for a newer image (status shows it)
   fi
 
-  log "updating the engine: $(describe "$DEPLOYED") → $(describe "$new_id") ($REMOTE:$tag)"
+  log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
   old_prev_id=$(image_id "$PREVIOUS")
   if [ -n "$cur_id" ]; then docker tag "$cur_id" "$PREVIOUS"; fi
   docker tag "$new_id" "$DEPLOYED"
@@ -116,7 +149,7 @@ deploy() { # $1: tag on $REMOTE to run
   fi
 
   log "error: the engine did not become healthy within ${HEALTH_TIMEOUT}s on $(describe "$new_id"). Last log lines:"
-  compose logs --no-color --tail 20 engine 2>&1 | sed 's/^/    /' || true
+  show_logs
   if [ -z "$cur_id" ]; then
     die "no previous image to go back to; the engine stays on $(describe "$new_id")"
   fi
@@ -148,20 +181,23 @@ case "${1:-follow}" in
     if [ -s "$STATE/pin" ]; then deploy "$(cat "$STATE/pin")"; else deploy main; fi
     ;;
   pin)
-    tag="${2:-}"
-    [[ "$tag" =~ ^sha-[0-9a-f]{7}$ ]] || die "pin needs a tag like sha-abc1234 (see the image's tags on GitHub, or git log --oneline)"
+    arg="${2:-}"
+    [[ "$arg" =~ ^sha-[0-9a-f]{7,40}$ ]] || die "pin needs a tag like sha-abc1234 (git log --format=%h --abbrev=7 -- :/engine, or the package page)"
+    tag="${arg:0:11}" # images are tagged with 7 hex digits
     printf '%s\n' "$tag" > "$STATE/pin"
     rm -f "$STATE/failed" # a pin is a deliberate choice: try it even if it failed before
     log "pinned to $tag; the timer keeps the engine there until: $0 unpin"
     deploy "$tag"
     ;;
   rollback)
-    rev=$(revision "$PREVIOUS")
-    [ "$rev" != "unknown" ] || die "no previous image known; use: $0 pin sha-<commit>"
-    printf 'sha-%s\n' "$rev" > "$STATE/pin"
+    # Local only: works while GHCR is unreachable, and back to the source
+    # build too.
+    prev_id=$(image_id "$PREVIOUS")
+    [ -n "$prev_id" ] || die "no previous image on this host; use: $0 pin sha-<commit>"
+    printf 'image:%s\n' "$prev_id" > "$STATE/pin"
     rm -f "$STATE/failed"
-    log "rolling back to sha-$rev and pinning it; follow main again with: $0 unpin"
-    deploy "sha-$rev"
+    log "rolling back to $(describe "$prev_id") and pinning it; follow main again with: $0 unpin"
+    deploy "image:$prev_id"
     ;;
   unpin)
     rm -f "$STATE/pin"
@@ -172,9 +208,9 @@ case "${1:-follow}" in
     echo "running:  $(describe "$(running_image)")"
     echo "deployed: $(describe "$DEPLOYED")"
     echo "previous: $(describe "$PREVIOUS")"
-    if [ -s "$STATE/pin" ]; then echo "pinned:   $(cat "$STATE/pin") (follow main again: $0 unpin)"; else echo "follows:  $REMOTE:main"; fi
-    if [ -s "$STATE/failed" ]; then echo "skipped:  $(cut -c1-19 "$STATE/failed") failed its health check"; fi
-    if compose config --images 2>/dev/null | grep -qx "$DEPLOYED"; then
+    if [ -s "$STATE/pin" ]; then echo "pinned:   $(cut -c1-25 "$STATE/pin") (follow main again: $0 unpin)"; else echo "follows:  $REMOTE:main"; fi
+    if [ -s "$STATE/failed" ]; then echo "skipped:  $(cut -c1-19 "$STATE/failed") failed its health check (try it again: rm $STATE/failed)"; fi
+    if uses_deployed; then
       echo "mode:     automatic (ENGINE_IMAGE=$DEPLOYED)"
     else
       echo "mode:     manual (git pull && docker compose up -d --build); engine-update.sh does nothing"

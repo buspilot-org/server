@@ -168,9 +168,9 @@ srv01, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? �
                                                                                                 └─ no ─▶ previous image again
 ```
 
-**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for every build (never moved; the commit is also in the label `org.opencontainers.image.revision`) and `main`. The package is public, so srv01 pulls without credentials and stores none.
+**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is `linux/amd64`. The package is public, so srv01 pulls without credentials and stores none.
 
-**Migrations first.** The `main` tag moves only once the Supabase GitHub integration's check run "Supabase Preview" on the same commit has succeeded, i.e. once that commit's migrations are applied to the hosted project (usually within a minute of the merge). If the check fails or does not finish within 15 minutes, `main` stays where it is and the run fails; the `sha-` image is published and can be pinned by hand once the migration is fixed. If another commit lands on `main` meanwhile, that commit's run moves the tag.
+**Migrations first.** The `main` tag moves only once the Supabase GitHub integration's check run "Supabase Preview" has succeeded on the head of `main`, i.e. once the migrations up to that commit are applied to the hosted project (usually within a minute of the merge). If the check fails or does not succeed within 15 minutes, `main` stays where it is and the run fails; the `sha-` image is published and can be pinned by hand once the migration is fixed. If a newer commit that changes the engine lands on `main` meanwhile, that commit's run moves the tag; a newer commit that doesn't (docs, `deploy/`, `supabase/` only) is waited for, and then this run moves it.
 
 **On srv01.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
 
@@ -178,7 +178,7 @@ srv01, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? �
 2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
 3. recreates only the `engine` service (`docker compose up -d --no-deps --no-build --pull never --force-recreate engine`): never cloudflared, never another project's container, never a prune;
 4. waits up to 180 s for Docker's health check (`/healthz`: database reachable, caches loaded);
-5. if the engine is not healthy, logs its last 20 lines, starts the previous image again and skips the failed image until a newer one is published. If the previous image is not healthy either, the cause is probably the database or `.env`, not the image: nothing is skipped and the next run tries again.
+5. if the engine is not healthy, logs its last 20 lines, starts the previous image again and skips the failed image until a newer one is published. If the previous image is not healthy either, the cause is probably the database or `.env`, not the image: nothing is skipped and the next run tries again (so while the database is down and a new image is waiting, the engine restarts every few minutes; it is down anyway). If the database comes back during such a run, the new image may be marked failed although it is fine: `./engine-update.sh status` shows it, `rm data/engine-update/failed` lets the next run try it again.
 
 The engine is unreachable for a few seconds during the restart (cloudflared answers `502`), as with a manual update. A run takes a lock, so the timer and a manual command never overlap. Everything is logged to the journal: `journalctl -u buspilot-engine-update`.
 
@@ -189,7 +189,7 @@ What stays manual: changes to `deploy/` itself (`compose.yaml`, this script, the
 Before the first time, the package must exist and be public:
 
 1. Merge a change under `engine/` (or run **Engine image** from the Actions tab on `main`) and wait for the run to finish.
-2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Check under "Manage Actions access" that the repository `server` has *Write* (a package first pushed by this repository's workflow gets that automatically).
+2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Under "Manage Actions access" the repository `server` is listed (a package first pushed by this repository's workflow gets that automatically).
 3. Check that pulling works without logging in: `docker pull ghcr.io/buspilot-org/buspilot-engine:main` on srv01 (or `docker logout ghcr.io` first if you are logged in).
 
 If the organization does not allow public packages (Organization settings → Packages → Package creation), allow *Public* there first.
@@ -199,7 +199,7 @@ Then on srv01:
 ```bash
 cd /srv/buspilot-engine/deploy
 git pull                                             # brings engine-update.sh and systemd/
-echo 'ENGINE_IMAGE=buspilot-engine:deployed' >> .env
+printf '\nENGINE_IMAGE=buspilot-engine:deployed\n' >> .env
 ./engine-update.sh                                   # first update by hand: pull, restart engine, health check
 ./engine-update.sh status
 
@@ -210,7 +210,9 @@ sudo systemctl enable --now buspilot-engine-update.timer
 systemctl list-timers buspilot-engine-update.timer
 ```
 
-The service runs as your user (it needs the `docker` group, like your manual commands) in `/srv/buspilot-engine/deploy`; if the clone is elsewhere, change both paths in the unit file. The first `./engine-update.sh` keeps the image built from source as `buspilot-engine:previous`, so it can roll back to it.
+The service runs as your user (it needs the `docker` group, like your manual commands) in `/srv/buspilot-engine/deploy`; if the clone is elsewhere, change both paths in the unit file. The first `./engine-update.sh` keeps the image built from source as `buspilot-engine:previous`, so both the automatic rollback and `./engine-update.sh rollback` can go back to it.
+
+The image is built for `linux/amd64` only; check with `uname -m` (`x86_64`). An `arm64` host needs a multi-platform build in the workflow first.
 
 #### Everyday commands
 
@@ -218,13 +220,13 @@ The service runs as your user (it needs the `docker` group, like your manual com
 cd /srv/buspilot-engine/deploy
 ./engine-update.sh status                 # running, previous, pinned, skipped, mode
 journalctl -u buspilot-engine-update -n 50 # what the timer did
-./engine-update.sh rollback               # back to the previous image, and stay there
-./engine-update.sh pin sha-abc1234        # run that build (tags: the package page, or git log --oneline), and stay there
+./engine-update.sh rollback               # back to the previous image (already on the host, no pull), and stay there
+./engine-update.sh pin sha-abc1234        # run that build, and stay there (tags: git log --format=%h --abbrev=7 -- :/engine)
 ./engine-update.sh unpin                  # follow main again
 ./engine-update.sh                        # update now instead of waiting for the timer
 ```
 
-`rollback` and `pin` keep the engine on that image until `unpin`, so the timer does not bring the bad one back. They go through the same health check. A rollback of the engine does not roll back database migrations.
+`rollback` and `pin` keep the engine on that image until `unpin`, so the timer does not bring the bad one back. They go through the same health check. Only commits that changed `engine/` have an image. A rollback of the engine does not roll back database migrations.
 
 #### Back to manual updates
 
