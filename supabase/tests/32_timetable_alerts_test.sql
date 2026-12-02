@@ -3,7 +3,7 @@
 -- so a pass is alerted once from the timetable or live, not both.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(12);
 
 -- An imported operator with one trip, and a rider following its stop.
 insert into public.operator (id, slug, name, source, default_visibility) values
@@ -83,11 +83,25 @@ select throws_ok($$
           'a9400000-0000-4000-8000-000000000801', '2026-12-05', 2, 'approaching') $$,
   '23505', null, 'and the timetable does not repeat a pass alerted live');
 
--- (c) Office alerts as before: the seed's trip instances alert per instance.
+-- (c) The migration's backfill: a row written before it (no trip or service
+-- date; the trigger is off to write one) gets them from its trip instance.
+alter table public.alert_delivery disable trigger alert_delivery_set_trip;
+insert into public.alert_delivery (id, operator_id, subscription_id, trip_instance_id, stop_sequence, kind) values
+  ('a9400000-0000-4000-8000-0000000000f1', 'a9400000-0000-4000-8000-000000000001', 'a9400000-0000-4000-8000-0000000000e1',
+   'a9400000-0000-4000-8000-000000000a03', 1, 'approaching');
+alter table public.alert_delivery enable trigger alert_delivery_set_trip;
+update public.alert_delivery ad
+   set trip_id = ti.trip_id, service_date = ti.service_date
+  from public.trip_instance ti
+ where ti.id = ad.trip_instance_id;
+select is((select array[trip_id::text, service_date::text] from public.alert_delivery where id = 'a9400000-0000-4000-8000-0000000000f1'),
+  array['a9400000-0000-4000-8000-000000000801', '2026-12-03'], 'the backfill sets trip and service date');
+
+-- (d) Office alerts as before: the seed's trip instances alert per instance.
 select ok((select count(*) from public.alert_delivery where trip_id is null and trip_instance_id is not null
             and service_date is null) = 0, 'every existing live alert has its service date');
 
--- (d) A trip the new file no longer has: its alerts go with it.
+-- (e) A trip the new file no longer has: its alerts go with it.
 delete from public.trip where id = 'a9400000-0000-4000-8000-000000000801';
 select is((select count(*)::int from public.alert_delivery where subscription_id = 'a9400000-0000-4000-8000-0000000000e1'), 0,
   'deleting a trip deletes its alerts');

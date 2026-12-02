@@ -30,7 +30,7 @@
  *   key also covers both (trip and service date), so a pass alerted from the
  *   timetable is not alerted again when live alerts take over.
  */
-import { localDate, serviceTime } from '../core/time.ts';
+import { localDate, serviceDayStart, serviceTime } from '../core/time.ts';
 import type { CalendarRow, ImportedTimetable, PatternStopRow } from '../store/store.ts';
 import { isMuted } from './due.ts';
 import { onSchedule, weekdayBit } from './follows.ts';
@@ -162,8 +162,15 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
   const at = idx.byStop.get(sub.stopId);
   if (at === undefined) return [];
   const today = localDate(now, idx.timezone);
-  // Trips start up to 48 h after their service day begins, and run a few hours.
-  const dates = [addDays(today, -2), addDays(today, -1), today];
+  // Trips start up to 48 h after their service day begins and run a few
+  // hours; a trigger before midnight can be for a trip early the next day.
+  // Cheap filters first, and each date's start computed once (Intl is slow):
+  // a stop can have thousands of trips.
+  const days = [-2, -1, 0, 1].map((d) => addDays(today, d)).filter((date) => onSchedule(sub, date))
+    .map((date) => ({ date, startMs: serviceDayStart(date, idx.timezone).getTime() }));
+  if (days.length === 0) return [];
+  const nowMs = now.getTime();
+  const runs = new Map<string, boolean>();
   const out: TimetablePass[] = [];
   for (const { patternId, index } of at) {
     const pattern = idx.patterns.get(patternId);
@@ -173,16 +180,19 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
       if (sub.scope === 'trip' && sub.tripId !== trip.id) continue;
       const cal = idx.calendars.get(trip.calendarId);
       if (cal === undefined) continue;
-      for (const date of dates) {
-        const time = (s: number): Date => serviceTime(date, s, idx.timezone);
-        const arrival = time(trip.startTimeS + stop.arrivalOffsetS);
-        if (arrival <= now) continue;
+      for (const { date, startMs } of days) {
+        const arrivalMs = startMs + (trip.startTimeS + stop.arrivalOffsetS) * 1000;
+        if (arrivalMs <= nowMs) continue;
+        const time = (sec: number): Date => new Date(startMs + sec * 1000);
         const trigger = triggerAt(sub, pattern.stops, index, time, trip.startTimeS);
-        if (trigger > now) continue;
-        if (!onSchedule(sub, date) || !runsOn(cal, date, idx.holidays) || live.has(tripDateKey(trip.id, date))) continue;
+        if (trigger.getTime() > nowMs) continue;
+        const key = `${cal.id}:${date}`;
+        let running = runs.get(key);
+        if (running === undefined) runs.set(key, running = runsOn(cal, date, idx.holidays));
+        if (!running || live.has(tripDateKey(trip.id, date))) continue;
         out.push({
           sub, tripId: trip.id, routeId: pattern.routeId, patternId, serviceDate: date, sequence: stop.sequence,
-          tripStart: time(trip.startTimeS), arrival, triggerAt: trigger,
+          tripStart: time(trip.startTimeS), arrival: new Date(arrivalMs), triggerAt: trigger,
         });
       }
     }

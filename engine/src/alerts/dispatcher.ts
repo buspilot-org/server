@@ -141,7 +141,7 @@ export class AlertDispatcher implements TripObserver {
   readonly #noticesInflight = new Set<string>();
   /** Keys claimed (or being claimed) by this process, per trip instance: `subscription:stop_sequence:kind`. */
   readonly #claimed = new Map<string, Set<string>>();
-  /** Timetable alerts claimed (or being claimed) by this process: `subscription:trip:service_date:stop_sequence` → forget after. */
+  /** Timetable alerts claimed (or being claimed) by this process: `subscription:trip:service_date:stop_sequence:kind` → forget after. */
   readonly #timetableClaimed = new Map<string, Date>();
   /** Imported operators' timetables (server#94), by operator, and their indexes (built once per timetable version). */
   #timetables: ReadonlyMap<string, ImportedTimetable> = new Map();

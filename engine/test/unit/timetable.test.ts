@@ -97,6 +97,13 @@ describe('timetable alerts: which passes are due', () => {
     assert.deepEqual(due(subscription('A', 2), at('2026-12-02T01:12:00')), ['NIGHT@2/2026-12-01']);
   });
 
+  it('a trigger before midnight for a trip early the next day', () => {
+    // EARLY starts 00:01 on 12-03, at stop 2 at 00:06; ten minutes before: 23:56 on 12-02.
+    const ten = subscription('A', 2, { triggerValue: 10 });
+    assert.deepEqual(due(ten, at('2026-12-02T23:55:59')), []);
+    assert.deepEqual(due(ten, at('2026-12-02T23:56:00')), ['EARLY@2/2026-12-03']);
+  });
+
   it('a trip with a trip instance that day is left to live alerts', () => {
     assert.deepEqual(due(subscription('A', 2), at('2026-12-02T08:03:00'), new Set([tripDateKey('T0800', '2026-12-02')])), []);
     assert.deepEqual(due(subscription('A', 2), at('2026-12-02T08:03:00'), new Set([tripDateKey('T0800', '2026-12-01')])), ['T0800@2/2026-12-02']);

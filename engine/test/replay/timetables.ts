@@ -34,6 +34,7 @@ export function timetable(over: Partial<ImportedTimetable> = {}): ImportedTimeta
       { id: 'T0800', patternId: 'P1', startTimeS: hhmm('08:00'), calendarId: 'wk' },
       { id: 'T0900', patternId: 'P1', startTimeS: hhmm('09:00'), calendarId: 'wk' },
       { id: 'NIGHT', patternId: 'P1', startTimeS: hhmm('25:10'), calendarId: 'daily' },
+      { id: 'EARLY', patternId: 'P1', startTimeS: hhmm('00:01'), calendarId: 'daily' },
       { id: 'L1000', patternId: 'LOOP', startTimeS: hhmm('10:00'), calendarId: 'daily' },
       { id: 'H1100', patternId: 'P1', startTimeS: hhmm('11:00'), calendarId: 'holidays-off' },
       { id: 'O0800', patternId: 'OTHER', startTimeS: hhmm('08:00'), calendarId: 'daily' },

@@ -138,5 +138,10 @@ describe('timetable alerts (server#94)', () => {
     await s.engine.reload();
     await evaluate(s, '2026-11-24T07:31:00');
     assert.deepEqual(s.sender.sent.map((m) => m.payload.data.trip_id), ['X']);
+    // One key for both: a pass alerted from the timetable is not alerted live, nor the other way round.
+    const claim = { operatorId: OPERATOR, subscriptionId: 'A', stopSequence: 2, kind: 'approaching' as const };
+    assert.ok(await s.store.claimDelivery({ ...claim, tripInstanceId: null, timetable: { tripId: 'trip-T1', serviceDate: '2026-11-24' } }));
+    assert.equal(await s.store.claimDelivery({ ...claim, tripInstanceId: 'T1' }), null);
+    assert.ok(await s.store.claimDelivery({ ...claim, tripInstanceId: 'T1', kind: 'passed' }));
   });
 });
