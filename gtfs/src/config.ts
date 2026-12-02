@@ -1,0 +1,94 @@
+/**
+ * Configuration of the gtfs service, from the environment. Secrets (database
+ * password, bucket keys) come only from the environment, never from files in
+ * the repository.
+ */
+import { readFileSync } from 'node:fs';
+import type { LogLevel } from './log.ts';
+import type { S3Config } from './storage.ts';
+import type { ToolConfig } from './validate.ts';
+
+export interface SourceList {
+  provider: 'gtfs-data.jp';
+  prefectures: number[];
+  exclude: { organization_id: string; feed_id: string; reason: string }[];
+}
+
+export interface Config {
+  databaseUrl: string;
+  logLevel: LogLevel;
+  storage: { kind: 's3'; s3: S3Config } | { kind: 'fs'; dir: string };
+  tools: ToolConfig;
+  sources: SourceList;
+  /** Hour of the daily check, Japan time (0–23). */
+  dailyHourJst: number;
+  /** Pause between two requests to the repository (ms). */
+  pauseMs: number;
+  /** Repository API root (default: gtfs-data.jp; tests only). */
+  apiBase: string | undefined;
+}
+
+export function parseSources(json: string): SourceList {
+  const data = JSON.parse(json) as Partial<SourceList>;
+  if (data.provider !== 'gtfs-data.jp') throw new Error('sources: unknown provider');
+  const prefectures = Array.isArray(data.prefectures) ? data.prefectures : [];
+  if (!prefectures.every((p) => Number.isInteger(p) && p >= 1 && p <= 47)) throw new Error('sources: bad prefecture code');
+  const exclude = Array.isArray(data.exclude) ? data.exclude : [];
+  for (const e of exclude) {
+    if (typeof e.organization_id !== 'string' || typeof e.feed_id !== 'string' || typeof e.reason !== 'string' || e.reason === '') {
+      throw new Error('sources: exclude entries need organization_id, feed_id and reason');
+    }
+  }
+  return { provider: 'gtfs-data.jp', prefectures, exclude };
+}
+
+function int(env: NodeJS.ProcessEnv, name: string, def: number, min: number, max: number): number {
+  const v = env[name];
+  if (v === undefined || v === '') return def;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be an integer from ${String(min)} to ${String(max)}`);
+  return n;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = new URL('../sources.json', import.meta.url)): Config {
+  const databaseUrl = env.DATABASE_URL;
+  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  const level = (env.LOG_LEVEL ?? 'info') as LogLevel;
+  if (!['debug', 'info', 'warn', 'error'].includes(level)) throw new Error('LOG_LEVEL must be debug, info, warn or error');
+
+  let storage: Config['storage'];
+  const kind = env.GTFS_STORAGE ?? 's3';
+  if (kind === 's3') {
+    const endpoint = env.GTFS_S3_ENDPOINT;
+    const bucket = env.GTFS_S3_BUCKET;
+    const accessKeyId = env.GTFS_S3_ACCESS_KEY_ID;
+    const secretAccessKey = env.GTFS_S3_SECRET_ACCESS_KEY;
+    if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+      throw new Error('GTFS_STORAGE=s3 needs GTFS_S3_ENDPOINT, GTFS_S3_BUCKET, GTFS_S3_ACCESS_KEY_ID and GTFS_S3_SECRET_ACCESS_KEY');
+    }
+    storage = { kind: 's3', s3: { endpoint, bucket, accessKeyId, secretAccessKey, region: env.GTFS_S3_REGION ?? 'auto' } };
+  } else if (kind === 'fs') {
+    const dir = env.GTFS_STORAGE_DIR;
+    if (!dir) throw new Error('GTFS_STORAGE=fs needs GTFS_STORAGE_DIR');
+    storage = { kind: 'fs', dir };
+  } else {
+    throw new Error('GTFS_STORAGE must be s3 or fs');
+  }
+
+  return {
+    databaseUrl,
+    logLevel: level,
+    storage,
+    tools: {
+      gtfsJpKit: env.GTFS_JP_KIT === 'off' ? null : (env.GTFS_JP_KIT ?? 'gtfs-jp'),
+      mobilityDataJar: env.MOBILITYDATA_JAR === 'off' ? null : (env.MOBILITYDATA_JAR ?? '/opt/gtfs-validator/gtfs-validator-cli.jar'),
+      java: env.JAVA ?? 'java',
+      timeoutMs: int(env, 'GTFS_TOOL_TIMEOUT_S', 300, 10, 3600) * 1000,
+      memoryMb: int(env, 'GTFS_TOOL_MEMORY_MB', 1536, 256, 16384),
+    },
+    sources: parseSources(readFileSync(sourcesPath, 'utf8')),
+    dailyHourJst: int(env, 'GTFS_DAILY_HOUR_JST', 4, 0, 23),
+    pauseMs: int(env, 'GTFS_REQUEST_PAUSE_MS', 2000, 500, 60000),
+    apiBase: env.GTFS_DATA_JP_API || undefined,
+  };
+}

@@ -13,11 +13,12 @@ Phones send their positions straight to the engine (server#41, internal concept 
 |---|---|
 | `compose.yaml` | `engine` (built from `../engine`, or the published image) and `cloudflared` |
 | `.env.example` | Engine settings; copy to `.env` |
+| `gtfs.env.example` | gtfs service settings (profile `gtfs`); copy to `gtfs.env` |
 | `compose.override.example.yaml` | Host-specific additions (FCM key); copy to `compose.override.yaml` |
 | `data/cloudflared/config.example.yml` | Tunnel ingress; copy to `config.yml` |
 | `engine-update.sh`, `systemd/` | Optional automatic updates from GHCR (see [Automatic updates](#automatic-updates)) |
 
-`.env`, `compose.override.yaml` and everything in `data/` except the example (including the updater's state in `data/engine-update/`) are ignored by git, so `git pull` never touches them.
+`.env`, `gtfs.env`, `compose.override.yaml` and everything in `data/` except the example (including the updater's state in `data/engine-update/`) are ignored by git, so `git pull` never touches them.
 
 What the containers get, compared with a plain `docker run`:
 
@@ -239,6 +240,23 @@ docker compose up -d --build              # builds buspilot-engine:local again
 ```
 
 To remove the timer for good: `sudo rm /etc/systemd/system/buspilot-engine-update.{service,timer} && sudo systemctl daemon-reload`. Old images: `docker image rm buspilot-engine:deployed buspilot-engine:previous` and the `ghcr.io/buspilot-org/buspilot-engine` ones in `docker image ls`.
+
+## gtfs service
+
+The gtfs service (`../gtfs`, server#46) imports open GTFS-JP feeds. It is in `compose.yaml` under the Compose profile `gtfs`, so `docker compose up -d` leaves it off. **Don't switch it on before server#93 is deployed**: until then, imported timetables would make the scheduler create planned trips every day that are never deleted.
+
+1. Create the bucket and its token ([gtfs/README.md](../gtfs/README.md#the-bucket-cloudflare-r2)).
+2. `cp gtfs.env.example gtfs.env && chmod 600 gtfs.env`, fill in.
+3. One check by hand, then the daily service:
+
+   ```bash
+   docker compose --profile gtfs build gtfs
+   docker compose --profile gtfs run --rm gtfs node src/main.ts check --pref 28
+   docker compose --profile gtfs up -d gtfs
+   docker compose logs -f gtfs
+   ```
+
+It runs as `node` on a read-only file system with no capabilities, `/tmp` as a 512 MB tmpfs, and a 2 GB memory limit (Node plus one validator at a time). It publishes no port.
 
 ## Logs and status
 

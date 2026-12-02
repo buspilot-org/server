@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+# buspilot-gtfs: imports open GTFS / GTFS-JP feeds (server#46).
+#
+# Node runs the TypeScript sources directly, as in the engine. The image also
+# carries the two validators the service runs as subprocesses:
+# - gtfs-jp-kit (Python, MIT, no dependencies), pinned to a commit;
+# - MobilityData's gtfs-validator (Java), pinned to a release, checked by sha256.
+#
+# The Node base is pinned like the engine's (same release); to update, change
+# both Dockerfiles. To update a validator, change its pin here and check the
+# import on the measured feeds before merging.
+
+FROM node:26.13.1-alpine3.24 AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+
+FROM node:26.13.1-alpine3.24 AS tools
+# gtfs-jp-kit at a fixed commit, installed without network access to PyPI
+# (no dependencies; setuptools comes from Alpine).
+ARG GTFS_JP_KIT_COMMIT=b98e69a4489d42d456681471e465c75641b3599c
+RUN apk add --no-cache python3 py3-setuptools \
+  && python3 -m venv --system-site-packages /opt/gtfs-jp-kit \
+  && /opt/gtfs-jp-kit/bin/pip install --no-cache-dir --no-deps --no-build-isolation \
+       "https://github.com/Jasonin2099/gtfs-jp-kit/archive/${GTFS_JP_KIT_COMMIT}.tar.gz"
+# MobilityData gtfs-validator release jar, verified.
+ADD --checksum=sha256:80aaf4d745058c77e67307565048a40d42c521a55887f2c8f197481af3e14350 \
+  https://github.com/MobilityData/gtfs-validator/releases/download/v9.0.0/gtfs-validator-9.0.0-cli.jar \
+  /opt/gtfs-validator/gtfs-validator-cli.jar
+
+FROM node:26.13.1-alpine3.24
+ENV NODE_ENV=production
+RUN apk add --no-cache python3 openjdk21-jre-headless
+COPY --from=tools /opt/gtfs-jp-kit /opt/gtfs-jp-kit
+COPY --from=tools /opt/gtfs-validator /opt/gtfs-validator
+RUN chmod 0444 /opt/gtfs-validator/gtfs-validator-cli.jar
+ENV PATH="/opt/gtfs-jp-kit/bin:${PATH}"
+WORKDIR /app
+
+# Owned by root and read-only for the `node` user the service runs as. It
+# writes only to /tmp (a tmpfs in Compose): each feed while it is checked.
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json sources.json ./
+COPY src ./src
+
+USER node
+CMD ["node", "src/main.ts", "run"]

@@ -53,6 +53,30 @@ services:
     mem_limit: 384m
     logging: *logging
 
+  gtfs:
+    # Imports open GTFS-JP feeds (server#46): a daily check of the GTFS data
+    # repository, our copies in an S3-compatible bucket, the validators. Off
+    # until the host opts in (`docker compose --profile gtfs up -d`), and not
+    # before server#93 (scheduler) is deployed: see README.md, "gtfs service".
+    profiles: ["gtfs"]
+    build: ../gtfs
+    image: buspilot-gtfs:local
+    env_file:
+      - gtfs.env
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      # Each feed is unpacked and validated here (largest measured: 8 MB unzipped).
+      - /tmp:size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Node, plus one validator at a time (GTFS_TOOL_MEMORY_MB, default 1536).
+    mem_limit: 2g
+    logging: *logging
+
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).

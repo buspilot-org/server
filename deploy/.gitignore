@@ -1,5 +1,6 @@
 # Host-only files: secrets, tunnel credentials and local overrides.
 .env
+gtfs.env
 compose.override.yaml
 data/*
 !data/cloudflared/
