@@ -597,7 +597,7 @@
       "component": "release-path",
       "caller_must_enforce": "trusted",
       "provenance": "documented",
-      "source": "deploy/README.md \"On srv01\""
+      "source": "deploy/README.md \"Automatic updates\""
     }
   ],
   "environment": {
@@ -941,7 +941,7 @@
       "severity_tier": "correctness",
       "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
       "provenance": "documented",
-      "source": "deploy/README.md \"Migrations first\": \"so the engine never starts before its schema\"; \"On srv01\", step 5"
+      "source": "deploy/README.md \"Migrations first\": \"so the engine never starts before its schema\"; \"Automatic updates\", step 5"
     }
   ],
   "properties_not_provided": [
@@ -1119,7 +1119,7 @@
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare .",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string .",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand .",
-    "delete ~/.cloudflared-buspilot/cert.pem once the tunnel works; it can manage every tunnel and DNS record of the zone .",
+    "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone .",
     "apply a migration and update the Engine in the order the change says (for example, privacy windows: stop the Engine, merge, start the new Engine) .",
     "use one update mode at a time; in automatic mode do not build on the host; keep write access to the GHCR package as narrow as merge rights; pin or roll back with engine-update.sh, remembering that migrations do not roll back .",
     "keep only fictional riders, staff and routes in the demo operator, whose review code is public .",

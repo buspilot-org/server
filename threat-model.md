@@ -7,8 +7,7 @@
   Function) and the Engine (position intake, trip matching, arrival alerts,
   live API) with its Docker Compose deployment behind a Cloudflare tunnel.
 - **Version binding**: commit `f3fbecd3fdaf2b91198f3dfe493c8a08569730bf` on
-  `main` (2026-12-02, "Engine: publish images to GHCR and let srv01 follow
-  them"). The first draft was bound to `01c7b64`; the re-binding covers
+  `main` (2026-12-02, buspilot-org/server#84, the Engine image on GHCR). The first draft was bound to `01c7b64`; the re-binding covers
   buspilot-org/server#82 (the app-review script) and #84 (the Engine image
   workflow and the update timer on the host).
   The repository has no release tags, so the model is bound to the commit. A
@@ -478,7 +477,7 @@ are trigger functions or are granted to `service_role` only.
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
 | `.github/workflows/engine-image.yml` | the trigger: a push to `main` that changes `engine/`, or a manual run (publishes only from `main`) | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, deploy/README.md "Automatic updates", "The image")* |
 | `.github/workflows/engine-image.yml` | the Supabase check run on the head of `main` | no: the Supabase GitHub app, a trusted collaborator | collaborator-implementation | trusted | *(documented, deploy/README.md "Migrations first")* |
-| `deploy/engine-update.sh` | the image behind `ghcr.io/buspilot-org/buspilot-engine:main` (or a pinned tag) | no: whoever can write the package, trusted (`D-IMAGE-NOT-VERIFIED`) | serialized-state | trusted | *(documented, deploy/README.md "On srv01")* |
+| `deploy/engine-update.sh` | the image behind `ghcr.io/buspilot-org/buspilot-engine:main` (or a pinned tag) | no: whoever can write the package, trusted (`D-IMAGE-NOT-VERIFIED`) | serialized-state | trusted | *(documented, deploy/README.md "Automatic updates")* |
 
 ### Size, shape and rate
 
@@ -568,7 +567,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | engine-alerts | resource complexity | claimed | at most 8 FCM requests at a time; retries 3 times, at most 60 s apart | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Sending")* |
 | engine-alerts | x-location-privacy | claimed | no positions in pushes; only devices that may still see the route get alerts | §1.11 `P-PUSH-NO-POSITIONS` | *(documented, engine/README.md "Push message format": "No positions")* |
 | deploy-host | numeric domain | N/A — configuration, no request input | — | — | *(maintainer, 2026-12)* |
-| deploy-host | failure atomicity | claimed | an update that does not become healthy within 180 s is rolled back to the previous image, which then stays until a newer image is published | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "On srv01", step 5)* |
+| deploy-host | failure atomicity | claimed | an update that does not become healthy within 180 s is rolled back to the previous image, which then stays until a newer image is published | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Automatic updates", step 5)* |
 | deploy-host | recursive/cyclic topology | N/A — configuration files | — | — | *(maintainer, 2026-12)* |
 | deploy-host | callback execution | N/A — no client code | — | — | *(maintainer, 2026-12)* |
 | deploy-host | serialization/reconstruction | N/A — no client data | — | — | *(maintainer, 2026-12)* |
@@ -581,7 +580,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | release-path | callback execution | disclaimed | whatever is merged to `main` runs in the hosted database and Auth | §1.12 `D-MERGE-IS-DEPLOY` | *(documented, README "Hosted project (demo)", "Deploys")* |
 | release-path | serialization/reconstruction | disclaimed | the host runs the image the `main` tag names; it checks no signature or digest | §1.12 `D-IMAGE-NOT-VERIFIED` | *(assumption, Q8)* |
 | release-path | reference lifecycle | N/A | — | — | *(maintainer, 2026-12)* |
-| release-path | concurrency/reentrancy | claimed | the image workflow runs one at a time on `main` and moves the `main` tag only after the Supabase check succeeded on the head of `main`, so the published Engine never runs before its migrations; the host's updater runs one at a time (a lock) | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Migrations first"; "On srv01": "A run takes a lock")* |
+| release-path | concurrency/reentrancy | claimed | the image workflow runs one at a time on `main` and moves the `main` tag only after the Supabase check succeeded on the head of `main`, so the published Engine never runs before its migrations; the host's updater runs one at a time (a lock) | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Migrations first"; "Automatic updates": "A run takes a lock")* |
 | release-path | resource complexity | N/A | — | — | *(maintainer, 2026-12)* |
 
 ## 1.8 Assumptions and guarantees about outputs
@@ -686,7 +685,7 @@ plugin's closed set use an `x-` value.
 - **`P-RETENTION`** — the database deletes these on a schedule: raw positions after 48 hours (hourly), alert deliveries, follow notices, vehicle and boarding events after 30 days, rider devices and their anonymous accounts after 90 days without activity, one-time follows two days after their date, live-trip follows after the trip, the shift log and trip tracks after the operator's retention (30–1830 days, default 365), alcohol-check records after one year. Coordinates in `vehicle_state` are cleared by the Engine's tick, not by the database. Not deleted by time: `trip_instance`, `stop_event`, `route_recording.track` until it is turned into a pattern, scan counts. Symptom: `x-data-retained`. Tier: security-critical. *(documented, README "Follows", "Live trips"; deploy/README.md "Positions in the database"; `supabase/migrations/20261123111634_retention.sql` header table)*. Voided by: a pg_cron job that is not running on the hosted project (§1.13 `R-PLATFORM-SETTINGS`).
 - **`P-ALERT-AT-MOST-ONCE`** — each alert (follow, trip, stop pass, kind) is sent at most once, across resent positions, restarts and several Engine processes; an alert lost between its claim and its send is not sent again. Symptom: `wrong-output`. Tier: correctness-only. *(documented, engine/README.md "Exactly once": "that alert is lost rather than sent twice")*. Voided by: nothing.
 - **`P-MIGRATIONS-FROM-MAIN`** — the hosted project's schema, policies, Edge Functions and Auth settings in `config.toml` are what `main` holds, applied by the Supabase GitHub integration on merge; `seed.sql` never runs there. Symptom: `wrong-output`. Tier: correctness-only. *(documented, README "Hosted project (demo)", "Deploys")*. Voided by: settings changed by hand in the dashboard (§1.6), and `config push` or `db push` run by hand, which the README forbids.
-- **`P-ENGINE-AFTER-MIGRATIONS`** — with automatic updates, the host runs a published Engine image only after the migrations of its commit are live on the hosted project: the workflow moves the `main` tag only once the Supabase check run succeeded on the head of `main`, and the host's updater rolls back an image that does not become healthy within 180 s. Symptom: `wrong-output`. Tier: correctness-only. *(documented, deploy/README.md "Migrations first": "so the engine never starts before its schema"; "On srv01", step 5)*. Voided by: `engine-update.sh pin` of an older or newer build, manual updates (`docker compose up --build`), and a manual run of the workflow on `main`, which publishes the same commit again.
+- **`P-ENGINE-AFTER-MIGRATIONS`** — with automatic updates, the host runs a published Engine image only after the migrations of its commit are live on the hosted project: the workflow moves the `main` tag only once the Supabase check run succeeded on the head of `main`, and the host's updater rolls back an image that does not become healthy within 180 s. Symptom: `wrong-output`. Tier: correctness-only. *(documented, deploy/README.md "Migrations first": "so the engine never starts before its schema"; "Automatic updates", step 5)*. Voided by: `engine-update.sh pin` of an older or newer build, manual updates (`docker compose up --build`), and a manual run of the workflow on `main`, which publishes the same commit again.
 
 ### Worked routing examples
 
@@ -768,7 +767,7 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **`R-FCM-KEY`** — a dedicated service account with only the FCM role, the
   key readable only by the Engine, never committed, rotated by hand
   *(documented, engine/README.md "Firebase service account")*.
-- **`R-TUNNEL-CERT`** — delete `~/.cloudflared-buspilot/cert.pem` once the
+- **`R-TUNNEL-CERT`** — delete the `cert.pem` that `cloudflared tunnel login` created once the
   tunnel works; it can manage every tunnel and DNS record of the zone
   *(documented, deploy/README.md "Tunnel and DNS")*.
 - **`R-DEPLOY-ORDER`** — apply a migration and update the Engine in the

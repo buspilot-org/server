@@ -140,6 +140,11 @@ Q62), Q11 per-account and per-process limits and a Cloudflare cache rule
   for *review or demo data in a production project*: "We believe data made
   for store reviewers (a public code, an always-due trip) lives only in a
   fictional operator. Proposed: an obligation to keep it fictional." (Q9.)
+- **Own setup kept out**: public files name no host, address, path of
+  our own, co-hosted service or password-manager entry; the model says "the
+  host". buspilot-org/server#88 removes such details from `deploy/`; once it
+  is merged, the `deploy/README.md` citations (cited by the stable heading
+  "Automatic updates") are checked against main again.
 - **Citations**: the re-binding changed no cited file under `engine/src` or
   `supabase/migrations`, so no `file:line` citation moved; the validator
   confirms every one resolves.

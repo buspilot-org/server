@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:3f868cca50f7961c01be798681b4996a030ba1008113deb91f21831fd97903dc
+prose_version: threat-model.md@sha256:b996fb416c42b09d30772ff6e14e61b530127727db1c31dde977ab82d12ed315
 model_status: under-review
 triage_policy: strict
 confidence:
@@ -704,7 +704,7 @@ entry_points:
     caller_must_enforce: trusted
     provenance:
       kind: documented
-      source: deploy/README.md "On srv01"
+      source: deploy/README.md "Automatic updates"
     obligation_id: ob-trusted
 contract_dimensions:
 - component: database
@@ -1087,7 +1087,7 @@ contract_dimensions:
   property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
     kind: documented
-    source: deploy/README.md "On srv01", step 5
+    source: deploy/README.md "Automatic updates", step 5
 - component: deploy-host
   dimension: recursive-cyclic-topology
   status: not-applicable
@@ -1187,7 +1187,7 @@ contract_dimensions:
   property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
     kind: documented
-    source: 'deploy/README.md "Migrations first"; "On srv01": "A run takes a lock"'
+    source: 'deploy/README.md "Migrations first"; "Automatic updates": "A run takes a lock"'
 - component: release-path
   dimension: resource-complexity
   status: not-applicable
@@ -2044,7 +2044,8 @@ properties_claimed:
   - wrong-output
   provenance:
     kind: documented
-    source: 'deploy/README.md "Migrations first": "so the engine never starts before its schema"; "On srv01", step 5'
+    source: 'deploy/README.md "Migrations first": "so the engine never starts before its schema"; "Automatic updates", step
+      5'
 properties_disclaimed:
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
@@ -2359,8 +2360,8 @@ downstream_responsibilities:
     source: engine/README.md "Firebase service account"
 - id: R-TUNNEL-CERT
   component: deploy-host
-  statement: delete ~/.cloudflared-buspilot/cert.pem once the tunnel works; it can manage every tunnel and DNS record of the
-    zone .
+  statement: delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and
+    DNS record of the zone .
   enforces: []
   provenance:
     kind: documented
