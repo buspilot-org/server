@@ -262,6 +262,50 @@ describe('live API access = RLS (parity)', () => {
     });
   }
 
+  // server#87: a trip's vehicle and progress along the route are for staff.
+  // The API roles cannot select them on the tables at all; staff read them
+  // through public.staff_trip_instance, which shows exactly the trips at
+  // level 3. The live API never sends them, at any level.
+  for (const [name, uid] of viewers) {
+    it(`${name}: vehicle and progress only for staff, never in a trip view`, async () => {
+      const db = await asUser(uid, async (tx) => {
+        const refused: Record<string, boolean> = {};
+        for (const [label, query] of [
+          ['trip_instance.progress_m', 'select progress_m from public.trip_instance limit 1'],
+          ['trip_instance.vehicle_id', 'select vehicle_id from public.trip_instance limit 1'],
+          ['trip.vehicle_id', 'select vehicle_id from public.trip limit 1'],
+        ] as const) {
+          try {
+            await (tx as unknown as { savepoint: (f: (sp: typeof sql) => Promise<unknown>) => Promise<unknown> })
+              .savepoint((sp) => sp.unsafe(query));
+            refused[label] = false;
+          } catch (e) {
+            refused[label] = (e as { code?: string }).code === '42501';
+          }
+        }
+        const levels = await tx<{ id: string; level: number }[]>`select id, private.trip_instance_access(id) as level from unnest(${tripIds}::uuid[]) as id`;
+        // anon has no privilege on the staff view at all.
+        const staff = uid === null
+          ? []
+          : await tx<{ id: string }[]>`select id from public.staff_trip_instance where id = any(${tripIds}::uuid[])`;
+        return { refused, levels, staff: new Set(staff.map((r) => r.id)) };
+      });
+      for (const [label, r] of Object.entries(db.refused)) assert.equal(r, true, `${label} refused`);
+      for (const r of db.levels) {
+        assert.equal(db.staff.has(r.id), r.level === 3, `trip instance ${r.id} in staff_trip_instance`);
+        if (loaded.has(r.id)) assert.equal(index.tripAccess(uid, r.id, now) === 3, db.staff.has(r.id), `trip instance ${r.id}: engine level 3`);
+      }
+      const ctx = { dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now, staleAfterS: 120 };
+      for (const t of loaded) {
+        const v = tripOnlyView(ctx, { uid }, t);
+        if (!v) continue;
+        const keys = JSON.stringify(v).match(/"[A-Za-z_]+":/g) ?? [];
+        assert.ok(!keys.some((k) => /progress|vehicle_?id/i.test(k)), `trip ${t}: no progress or vehicle id in the live API`);
+        if (index.tripAccess(uid, t, now) < 2) assert.equal(v.trip.vehicle, null, `trip ${t}: no position below map level`);
+      }
+    });
+  }
+
   it('the fixture covers every level', () => {
     const seen = new Set<number>();
     for (const [, uid] of viewers) {

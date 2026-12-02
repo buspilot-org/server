@@ -1,5 +1,7 @@
 -- Trip progress and vehicle for staff only (server#87):
--- 20261214100000_staff_trip_views.sql.
+-- 20261214100000_staff_trip_views.sql (staff views) and
+-- 20261215100000_hide_trip_vehicle_progress.sql (column privileges,
+-- save_live_trip).
 --
 -- Fixture (operator Q, default visibility invited_eta)
 --   routes: RE (invited_eta), RM (invited_map), RP (public), one pattern and
@@ -10,9 +12,10 @@
 --              aud_L (live trip IL, arrival times)
 --   riders: riderE in aud_E, riderM in aud_M, riderL in aud_L; anon
 --   staff: editor E, driver D (drives V1), driver D2 (drives nothing)
+--   positions: V1 on IM (map route), V2 on IP (public route)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(30);
+select plan(64);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e2800000-0000-4000-8000-0000000000e1', 'editor-q@example.test', false),
@@ -79,6 +82,10 @@ insert into public.membership (operator_id, device_id, audience_id) values
   ('28000000-0000-4000-8000-000000000001', 'f2800000-0000-4000-8000-00000000000e', '28800000-0000-4000-8000-0000000000e0'),
   ('28000000-0000-4000-8000-000000000001', 'f2800000-0000-4000-8000-00000000000a', '28800000-0000-4000-8000-0000000000a0'),
   ('28000000-0000-4000-8000-000000000001', 'f2800000-0000-4000-8000-00000000000c', '28800000-0000-4000-8000-0000000000c0');
+
+insert into public.vehicle_state (vehicle_id, operator_id, phase, trip_instance_id, location, recorded_at) values
+  ('28500000-0000-4000-8000-000000000001', '28000000-0000-4000-8000-000000000001', 'on_trip', '28700000-0000-4000-8000-0000000000a0', 'SRID=4326;POINT(135.75 35.0)', now()),
+  ('28500000-0000-4000-8000-000000000002', '28000000-0000-4000-8000-000000000001', 'on_trip', '28700000-0000-4000-8000-0000000000b0', 'SRID=4326;POINT(135.76 35.0)', now());
 
 -- Privileges -----------------------------------------------------------------
 
@@ -188,6 +195,151 @@ select ok((select count(*) from public.trip_instance where id = '28700000-0000-4
   'anon: reads the public trip itself (sanity)');
 select throws_ok($$select * from public.staff_trip_instance$$, '42501', null, 'anon: staff_trip_instance is refused');
 select throws_ok($$select * from public.staff_trip$$, '42501', null, 'anon: staff_trip is refused');
+
+reset role;
+
+-- Column privileges (step 3) ----------------------------------------------------
+
+-- The API roles read every column but the hidden ones; a column added later
+-- fails here until a migration decides whether riders may read it.
+select results_eq(
+  $$select column_name::text from information_schema.columns
+     where table_schema = 'public' and table_name = 'trip_instance'
+       and column_name not in ('progress_m', 'vehicle_id') order by 1$$,
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip_instance'
+       and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1$$,
+  'authenticated selects every trip_instance column but progress_m and vehicle_id');
+select results_eq(
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip_instance'
+       and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1$$,
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip_instance'
+       and grantee = 'anon' and privilege_type = 'SELECT' order by 1$$,
+  'anon selects the same trip_instance columns');
+select results_eq(
+  $$select column_name::text from information_schema.columns
+     where table_schema = 'public' and table_name = 'trip'
+       and column_name <> 'vehicle_id' order by 1$$,
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip'
+       and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1$$,
+  'authenticated selects every trip column but vehicle_id');
+select results_eq(
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip'
+       and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1$$,
+  $$select column_name::text from information_schema.column_privileges
+     where table_schema = 'public' and table_name = 'trip'
+       and grantee = 'anon' and privilege_type = 'SELECT' order by 1$$,
+  'anon selects the same trip columns');
+-- The staff views keep every column of their table.
+select results_eq(
+  $$select column_name::text from information_schema.columns where table_schema = 'public' and table_name = 'staff_trip_instance' order by 1$$,
+  $$select column_name::text from information_schema.columns where table_schema = 'public' and table_name = 'trip_instance' order by 1$$,
+  'staff_trip_instance has every trip_instance column');
+select results_eq(
+  $$select column_name::text from information_schema.columns where table_schema = 'public' and table_name = 'staff_trip' order by 1$$,
+  $$select column_name::text from information_schema.columns where table_schema = 'public' and table_name = 'trip' order by 1$$,
+  'staff_trip has every trip column');
+
+-- Arrival-time route rider: times and stop states, no vehicle or progress.
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f2800000-0000-4000-8000-00000000000e", "role": "authenticated", "is_anonymous": true}', true);
+select throws_ok($$select progress_m from public.trip_instance$$, '42501', null, 'eta rider: progress_m is refused');
+select throws_ok($$select vehicle_id from public.trip_instance$$, '42501', null, 'eta rider: trip_instance.vehicle_id is refused');
+select throws_ok($$select * from public.trip_instance$$, '42501', null, 'eta rider: select * on trip_instance is refused');
+select throws_ok($$select vehicle_id from public.trip$$, '42501', null, 'eta rider: trip.vehicle_id is refused');
+select throws_ok($$select count(*) from public.trip_instance where vehicle_id is not null$$, '42501', null, 'eta rider: no filtering on vehicle_id either');
+select throws_ok($$select count(*) from public.trip_instance where progress_m > 1000$$, '42501', null, 'eta rider: no filtering on progress_m either');
+-- What the rider app reads (rider-app supabase_api.dart fetchTripInstances).
+select is(
+  (select count(*)::int from (
+     select id, operator_id, trip_id, pattern_id, route_id, service_date, kind, status,
+            off_route_since, progress_at, title, visible_until, updated_at
+       from public.trip_instance where id = '28700000-0000-4000-8000-0000000000e0') x),
+  1, 'eta rider: still reads the columns the rider app asks for');
+select lives_ok(
+  $$select stop_sequence, state, eta, arrived_at, departed_at, passed_at, updated_at
+      from public.stop_event where trip_instance_id = '28700000-0000-4000-8000-0000000000e0'$$,
+  'eta rider: still reads stop states and ETAs (stop_event)');
+select is((select count(*)::int from public.trip where id = '28600000-0000-4000-8000-0000000000e0' and start_time = 25200), 1,
+  'eta rider: still reads the trip''s start time');
+select results_eq(
+  $$select trip_instance_id from public.vehicle_state where operator_id = '28000000-0000-4000-8000-000000000001'$$,
+  $$values ('28700000-0000-4000-8000-0000000000b0'::uuid)$$,
+  'eta rider: no position on the map route, only the public route''s bus');
+
+-- Live-trip arrival-time audience.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f2800000-0000-4000-8000-00000000000c", "role": "authenticated", "is_anonymous": true}', true);
+select throws_ok($$select progress_m, vehicle_id from public.trip_instance where id = '28700000-0000-4000-8000-0000000000c0'$$, '42501', null,
+  'live-trip eta rider: progress and vehicle are refused');
+select is((select title->>'en' from public.trip_instance where id = '28700000-0000-4000-8000-0000000000c0'), 'IL',
+  'live-trip eta rider: still reads the live trip');
+
+-- Map route rider: loses the raw columns, keeps the position.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f2800000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);
+select throws_ok($$select progress_m, vehicle_id from public.trip_instance where id = '28700000-0000-4000-8000-0000000000a0'$$, '42501', null,
+  'map rider: progress and vehicle columns are refused');
+select results_eq(
+  $$select trip_instance_id from public.vehicle_state where operator_id = '28000000-0000-4000-8000-000000000001' order by 1$$,
+  $$values ('28700000-0000-4000-8000-0000000000a0'::uuid), ('28700000-0000-4000-8000-0000000000b0'::uuid)$$,
+  'map rider: still sees the bus on the map trip (and the public one) in vehicle_state');
+
+-- Not signed in: the public route.
+reset role;
+set local role anon;
+select set_config('request.jwt.claims', '{"role": "anon"}', true);
+select throws_ok($$select progress_m from public.trip_instance$$, '42501', null, 'anon: progress_m is refused');
+select throws_ok($$select vehicle_id from public.trip$$, '42501', null, 'anon: trip.vehicle_id is refused');
+select is((select status::text from public.trip_instance where id = '28700000-0000-4000-8000-0000000000b0'), 'active',
+  'anon: still reads the public trip');
+select results_eq(
+  $$select trip_instance_id from public.vehicle_state where operator_id = '28000000-0000-4000-8000-000000000001'$$,
+  $$values ('28700000-0000-4000-8000-0000000000b0'::uuid)$$,
+  'anon: still sees the bus on the public trip (vehicle_state), not the map route''s');
+
+-- Staff: the tables refuse the columns too; the views and writes work.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e2800000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
+select throws_ok($$select vehicle_id from public.trip_instance$$, '42501', null, 'editor: trip_instance.vehicle_id is refused on the table');
+select is((select vehicle_id from public.staff_trip_instance where id = '28700000-0000-4000-8000-0000000000e0'),
+  '28500000-0000-4000-8000-000000000001'::uuid, 'editor: reads the vehicle through staff_trip_instance');
+select lives_ok($$update public.trip_instance set vehicle_id = '28500000-0000-4000-8000-000000000002' where id = '28700000-0000-4000-8000-0000000000e0'$$,
+  'editor: changes a trip''s vehicle');
+select is((select vehicle_id from public.staff_trip_instance where id = '28700000-0000-4000-8000-0000000000e0'),
+  '28500000-0000-4000-8000-000000000002'::uuid, 'editor: the change is saved');
+select lives_ok($$update public.trip set vehicle_id = '28500000-0000-4000-8000-000000000002' where id = '28600000-0000-4000-8000-0000000000e0'$$,
+  'editor: changes a trip''s usual vehicle');
+select is((select vehicle_id from public.staff_trip where id = '28600000-0000-4000-8000-0000000000e0'),
+  '28500000-0000-4000-8000-000000000002'::uuid, 'editor: the usual vehicle is saved');
+select lives_ok($$insert into public.trip_instance (operator_id, service_date, kind, vehicle_id, title)
+                  values ('28000000-0000-4000-8000-000000000001', current_date, 'live', '28500000-0000-4000-8000-000000000001', '{"en": "new"}')$$,
+  'editor: starts a trip with a vehicle');
+
+-- save_live_trip (runs with the caller's rights) still works for a driver.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e2800000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+create temp table saved on commit drop as
+select public.save_live_trip(
+  p_operator_id => '28000000-0000-4000-8000-000000000001', p_title => '{"en": "D1"}',
+  p_vehicle_id => '28500000-0000-4000-8000-000000000001') as r;
+select is((select r->'trip'->>'vehicle_id' from saved), '28500000-0000-4000-8000-000000000001',
+  'driver: save_live_trip creates a trip and returns its vehicle');
+select is(
+  (public.save_live_trip(p_trip_id => (select (r->>'id')::uuid from saved), p_title => '{"en": "D1 renamed"}',
+     p_vehicle_id => '28500000-0000-4000-8000-000000000001'))->'trip'->>'title',
+  '{"en": "D1 renamed"}', 'driver: save_live_trip edits the trip');
+select throws_ok(
+  $$select public.save_live_trip(p_trip_id => '28700000-0000-4000-8000-0000000000b0', p_title => '{"en": "x"}')$$,
+  '42501', null, 'driver: save_live_trip refuses a trip on another vehicle');
 
 reset role;
 select * from finish();
