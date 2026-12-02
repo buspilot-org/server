@@ -1,0 +1,147 @@
+/**
+ * Timetable-based alerts (server#94) against the local Supabase database
+ * (`npx supabase start` and `npx supabase db reset` first): the imported
+ * operator's trips and calendars come with its cached timetable (loaded only
+ * when its version changes), a follow of its stop gets one alert from the
+ * timetable, keyed by trip and service date, and live alerts of a trip
+ * instance for the same trip and date do not repeat it.
+ *
+ * Uses its own imported operator and anonymous device on 2027-03-03 (a
+ * Wednesday). Removes what it created.
+ */
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import postgres from 'postgres';
+import { AlertDispatcher, defaultAlertConfig } from '../../src/alerts/dispatcher.ts';
+import { silentLogger } from '../../src/log.ts';
+import { PgStore } from '../../src/store/pg.ts';
+import { FakeClock, FakeSender } from '../replay/harness.ts';
+
+const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:55322/postgres';
+const store = new PgStore(DATABASE_URL, { max: 3 });
+const sql = postgres(DATABASE_URL, { max: 1, onnotice: () => undefined });
+
+const id = (n: string): string => `e0940000-0000-4000-8000-${n.padStart(12, '0')}`;
+const OP = id('1');
+const SOURCE = id('2');
+const ROUTE = id('101');
+const STOP_2 = id('202');
+const PATTERN = id('301');
+const CALENDAR = id('501');
+const TRIP = id('801');
+const DEVICE = id('d1');
+const SUB = id('e1');
+const DATE = '2027-03-03';
+const at = (local: string): Date => new Date(`${DATE}T${local}+09:00`);
+
+async function cleanup(): Promise<void> {
+  await sql`delete from public.gtfs_source where id = ${SOURCE}`;
+  await sql`delete from public.operator where id = ${OP}`;
+  await sql`delete from public.operator_slug_history where slug = 'e094-import'`;
+  await sql`delete from auth.users where id = ${DEVICE}`;
+}
+
+function dispatcher(clock: FakeClock, sender: FakeSender): AlertDispatcher {
+  return new AlertDispatcher({ store, sender, clock, log: silentLogger, config: { ...defaultAlertConfig, staleAfterS: 120 } });
+}
+
+describe('timetable alerts against the database (server#94)', () => {
+  before(async () => {
+    await cleanup();
+    await sql`insert into public.operator (id, slug, name, default_visibility, source)
+              values (${OP}, 'e094-import', ${sql.json({ ja: '取込' })}, 'public', 'import')`;
+    await sql`insert into public.gtfs_source (id, organization_id, feed_id, operator_id, status)
+              values (${SOURCE}, 'e094-town', 'feed', ${OP}, 'ok')`;
+    await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, applied_at)
+              values (${SOURCE}, 'e094-v1', 'current', 'active', 'e094-v1', ${'a'.repeat(64)}, now())`;
+    await sql`insert into public.route (id, operator_id, name, short_name) values (${ROUTE}, ${OP}, ${sql.json({ ja: '本線', en: 'Main line' })}, '1')`;
+    await sql`insert into public.stop (id, operator_id, name, location) values
+                (${id('201')}, ${OP}, ${sql.json({ ja: '駅前' })}, 'SRID=4326;POINT(135.20 34.70)'),
+                (${STOP_2}, ${OP}, ${sql.json({ ja: '病院前', en: 'Hospital' })}, 'SRID=4326;POINT(135.21 34.70)')`;
+    await sql`insert into public.trip_pattern (id, operator_id, route_id, name) values (${PATTERN}, ${OP}, ${ROUTE}, 'p')`;
+    await sql`insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+                (${OP}, ${PATTERN}, 1, ${id('201')}, 0, 0),
+                (${OP}, ${PATTERN}, 2, ${STOP_2}, 600, 600)`;
+    // Weekdays; not on 2027-03-04; also on Sunday 2027-03-07.
+    await sql`insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays)
+              values (${CALENDAR}, ${OP}, 'weekdays', 31, '2027-01-01', '2027-12-31', false)`;
+    await sql`insert into public.calendar_exception (operator_id, calendar_id, start_date, end_date, type) values
+                (${OP}, ${CALENDAR}, '2027-03-04', '2027-03-04', 'removed'),
+                (${OP}, ${CALENDAR}, '2027-03-07', '2027-03-07', 'added')`;
+    await sql`insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time)
+              values (${TRIP}, ${OP}, ${PATTERN}, ${CALENDAR}, ${8 * 3600})`;
+    await sql`insert into auth.users (id, is_anonymous) values (${DEVICE}, true)`;
+    await sql`insert into public.device (id, push_token, platform, language) values (${DEVICE}, 'fid-e094', 'android', 'ja')`;
+    await sql`insert into public.subscription (id, operator_id, device_id, scope, stop_id) values (${SUB}, ${OP}, ${DEVICE}, 'stop', ${STOP_2})`;
+  });
+
+  after(async () => {
+    await cleanup();
+    await store.close();
+    await sql.end();
+  });
+
+  it('the cached timetable has the trips and calendars, loaded once per version', async () => {
+    const rows = await store.loadSnapshot(at('07:00'));
+    const t = rows.importedTimetables?.get(OP);
+    assert.ok(t, 'the imported operator has a timetable');
+    assert.equal(t.timezone, 'Asia/Tokyo');
+    assert.deepEqual(t.trips, [{ id: TRIP, patternId: PATTERN, startTimeS: 8 * 3600, calendarId: CALENDAR }]);
+    assert.deepEqual(t.calendars.map((c) => ({ ...c, added: c.added, removed: c.removed })), [{
+      id: CALENDAR, weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31', skipNationalHolidays: false,
+      added: [{ start: '2027-03-07', end: '2027-03-07' }], removed: [{ start: '2027-03-04', end: '2027-03-04' }],
+    }]);
+    assert.deepEqual(t.holidays, [], 'imports list holidays themselves');
+    const loads = store.coreImports.stats.operatorLoads;
+    const again = await store.loadSnapshot(at('07:01'));
+    assert.equal(again.importedTimetables?.get(OP), t, 'the same object while the version is unchanged');
+    assert.equal(store.coreImports.stats.operatorLoads, loads, 'not loaded again');
+    assert.equal(again.instances.filter((i) => i.operatorId === OP).length, 0, 'no trip instances (server#93)');
+  });
+
+  it('a follow gets one alert from the timetable, in two engines, recorded by trip and service date', async () => {
+    const clock = new FakeClock(at('08:06'));
+    const sender = new FakeSender(clock);
+    const rows = await store.loadSnapshot(clock.now());
+    const engines = [dispatcher(clock, sender), dispatcher(clock, sender)];
+    for (const d of engines) {
+      await d.reloadSubscriptions();
+      d.timetablesReloaded(rows.importedTimetables ?? new Map());
+      d.tripsReloaded([]);
+    }
+    for (const d of engines) d.evaluateTimetables();
+    await Promise.all(engines.map((d) => d.idle()));
+    assert.equal(sender.sent.length, 1);
+    const msg = sender.sent[0];
+    assert.ok(msg);
+    assert.equal(msg.target, 'fid-e094');
+    assert.equal(msg.payload.notification.title, '1 本線（時刻表）');
+    assert.equal(msg.payload.notification.body, '時刻表では4分後（08:10）に病院前に着く予定です。');
+    assert.equal(msg.payload.data.source, 'timetable');
+    const stored = await sql<{ trip_instance_id: string | null; trip_id: string; service_date: string; stop_sequence: number; kind: string; result: string }[]>`
+      select trip_instance_id, trip_id, service_date::text as service_date, stop_sequence, kind::text as kind, result
+        from public.alert_delivery where subscription_id = ${SUB}`;
+    assert.deepEqual(stored.map((r) => ({ ...r })), [
+      { trip_instance_id: null, trip_id: TRIP, service_date: DATE, stop_sequence: 2, kind: 'approaching', result: 'sent' },
+    ]);
+  });
+
+  it('live alerts of a trip instance for the same trip and date do not repeat it; other dates do', async () => {
+    const live = id('a01');
+    const other = id('a02');
+    await sql`insert into public.trip_instance (id, operator_id, service_date, kind, trip_id) values
+                (${live}, ${OP}, ${DATE}, 'scheduled', ${TRIP}),
+                (${other}, ${OP}, '2027-03-05', 'scheduled', ${TRIP})`;
+    const claim = (tripInstanceId: string, kind: 'approaching' | 'passed') =>
+      store.claimDelivery({ operatorId: OP, subscriptionId: SUB, tripInstanceId, stopSequence: 2, kind });
+    assert.equal(await claim(live, 'approaching'), null, 'the pass was alerted from the timetable');
+    assert.ok(await claim(live, 'passed'), 'other kinds still go out');
+    assert.ok(await claim(other, 'approaching'), 'another date');
+    assert.equal(await store.claimDelivery({
+      operatorId: OP, subscriptionId: SUB, tripInstanceId: null, timetable: { tripId: TRIP, serviceDate: '2027-03-05' }, stopSequence: 2, kind: 'approaching',
+    }), null, 'and the timetable does not repeat a pass alerted live');
+    assert.equal(await store.claimDelivery({
+      operatorId: OP, subscriptionId: SUB, tripInstanceId: null, timetable: { tripId: id('899'), serviceDate: DATE }, stopSequence: 2, kind: 'approaching',
+    }), null, 'a trip deleted meanwhile: nothing to send');
+  });
+});

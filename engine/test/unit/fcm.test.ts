@@ -150,7 +150,8 @@ describe('push messages', () => {
   const now = new Date('2026-11-24T07:35:00+09:00');
   const base = {
     sub: subscription('A', 4), sequence: 4, route: { id: 'route-1', name: { ja: '朝便A', en: 'Morning route A' }, shortName: 'A' },
-    patternId: 'pattern-1', tripInstanceId: 'T1', serviceDate: '2026-11-24', tripKind: 'scheduled' as const, tripTitle: null,
+    patternId: 'pattern-1', tripInstanceId: 'T1' as string | null, tripId: 'trip-1' as string | null, serviceDate: '2026-11-24', fromTimetable: false,
+    tripKind: 'scheduled' as const, tripTitle: null,
     tripStart: new Date('2026-11-24T07:30:00+09:00'), eta: new Date(now.getTime() + 290_000), delayS: null, deliveryId: 'd1', now, ttlS: 1800,
   };
 
@@ -187,5 +188,25 @@ describe('push messages', () => {
     assert.equal(p.data.eta, base.eta.toISOString());
     assert.equal(p.data.delay_s, '');
     assert.equal(buildPayload({ ...base, variant: 'cancelled', ttlS: 5 }).android.ttl, '60s', 'at least a minute');
+    assert.equal(p.data.source, 'live');
+    assert.equal(p.data.scheduled_arrival, '');
+  });
+
+  it('timetable alerts (server#94): labelled as from the timetable in title, text and data, never as live', () => {
+    const tt = { ...base, variant: 'approaching' as const, tripInstanceId: null, fromTimetable: true };
+    const ja = notificationText({ ...tt, sub: subscription('A', 4, { language: 'ja' }) });
+    assert.equal(ja.title, 'A 朝便A（時刻表）');
+    assert.equal(ja.body, '時刻表では5分後（07:39）に停留所4に着く予定です。');
+    const en = notificationText({ ...tt, sub: subscription('A', 4, { language: 'en' }) });
+    assert.equal(en.title, 'A Morning route A (timetable)');
+    assert.equal(en.body, 'By the timetable, the bus is due at Stop 4 in 5 min (07:39).');
+    const p = buildPayload(tt);
+    assert.equal(p.data.source, 'timetable');
+    assert.equal(p.data.eta, '', 'no ETA: an app that does not know the flag shows nothing live');
+    assert.equal(p.data.scheduled_arrival, base.eta.toISOString());
+    assert.equal(p.data.trip_instance_id, '');
+    assert.equal(p.data.trip_id, 'trip-1');
+    assert.equal(p.apns.headers['apns-collapse-id'], 'trip-1:2026-11-24:4');
+    assert.equal(p.apns.payload.aps['thread-id'], 'trip-1:2026-11-24');
   });
 });

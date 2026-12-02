@@ -355,6 +355,9 @@ export class Engine {
     this.#applyShifts(load, cache.shifts);
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#notify((o) => { o.tripsReloaded(this.#trips.values()); });
+    // Imported operators' timetables (timetable-based alerts, server#94): cached objects, unchanged until a new version.
+    const timetables = rows.importedTimetables ?? new Map();
+    this.#notify((o) => { o.timetablesReloaded?.(timetables); });
     if (cache.stopsWithoutDist > 0) {
       this.#log.warn('pattern stops without dist_along_shape are projected by the engine', { count: cache.stopsWithoutDist });
     }

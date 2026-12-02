@@ -240,7 +240,17 @@ export class MemoryStore implements Store, AlertStore {
       this.failClaims--;
       return Promise.reject(new Error('simulated database failure'));
     }
-    const exists = this.deliveries.some((d) => d.subscriptionId === c.subscriptionId && d.tripInstanceId === c.tripInstanceId
+    // As in the database: keyed by trip instance, and by trip and service
+    // date (a live alert of a trip instance that runs a timetable trip too).
+    const tripKey = (d: DeliveryClaim): string | null => {
+      if (d.timetable) return `${d.timetable.tripId}:${d.timetable.serviceDate}`;
+      const i = this.rows.instances.find((x) => x.id === d.tripInstanceId);
+      return i?.tripId ? `${i.tripId}:${i.serviceDate}` : null;
+    };
+    const key = tripKey(c);
+    const same = (d: DeliveryClaim): boolean => (c.tripInstanceId !== null && d.tripInstanceId === c.tripInstanceId)
+      || (key !== null && tripKey(d) === key);
+    const exists = this.deliveries.some((d) => d.subscriptionId === c.subscriptionId && same(d)
       && d.stopSequence === c.stopSequence && d.kind === c.kind);
     if (exists) return Promise.resolve(null);
     const id = `delivery-${this.deliveries.length + 1}`;

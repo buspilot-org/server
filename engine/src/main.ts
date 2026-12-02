@@ -20,6 +20,8 @@ import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
 
 const config = loadConfig();
+/** How often timetable-based alerts are worked out (s). */
+const TIMETABLE_EVAL_SECONDS = 30;
 const log = createLogger(config.logLevel);
 const store = new PgStore(config.databaseUrl);
 const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
@@ -169,7 +171,11 @@ void start().then(async () => {
     }),
     every('tick', config.tickS, () => engine.tick()),
   );
-  if (alerts) timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
+  if (alerts) {
+    timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
+    // Timetable-based alerts for routes without realtime (server#94): in memory, no database reads until one is due.
+    timers.push(every('timetable alerts', TIMETABLE_EVAL_SECONDS, () => { alerts.evaluateTimetables(); return Promise.resolve(); }));
+  }
   timers.push(every('device activity flush', 60, () => activity.flush()));
   if (retention) {
     timers.push(every('retention warnings', 3600, () => retention.run()));

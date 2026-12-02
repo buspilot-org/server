@@ -133,6 +133,51 @@ export interface ShiftRow {
   vehicleActive: boolean;
 }
 
+/** A date range (YYYY-MM-DD, both ends included). */
+export interface DateRange {
+  start: string;
+  end: string;
+}
+
+/** A service calendar with its exceptions (`service_calendar`, `calendar_exception`). */
+export interface CalendarRow {
+  id: string;
+  /** Bit 0 = Monday … bit 6 = Sunday. */
+  weekdays: number;
+  startDate: string;
+  endDate: string;
+  skipNationalHolidays: boolean;
+  added: DateRange[];
+  removed: DateRange[];
+}
+
+/** A trip of an imported timetable (`trip`). */
+export interface TimetableTripRow {
+  id: string;
+  patternId: string;
+  /** Seconds since the service day start (< 48 h). */
+  startTimeS: number;
+  calendarId: string;
+}
+
+/**
+ * An imported operator's timetable for timetable-based alerts (server#94):
+ * patterns, trips and service calendars, from which the engine works out
+ * when a trip is at a stop without trip instances (server#93). Cached with
+ * the operator's other imported rows and loaded again only when its version
+ * changes (server#104): the same object while unchanged.
+ */
+export interface ImportedTimetable {
+  operatorId: string;
+  timezone: string;
+  patterns: readonly PatternRow[];
+  patternStops: readonly PatternStopRow[];
+  trips: readonly TimetableTripRow[];
+  calendars: readonly CalendarRow[];
+  /** National holidays (YYYY-MM-DD) in the range of the calendars that skip them (imports never do: their files list holidays). */
+  holidays: readonly string[];
+}
+
 export interface SnapshotRows {
   operators: OperatorRow[];
   /** Active vehicles. */
@@ -143,6 +188,8 @@ export interface SnapshotRows {
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
   instances: InstanceRow[];
+  /** Imported operators' timetables (timetable-based alerts, server#94), by operator. */
+  importedTimetables?: ReadonlyMap<string, ImportedTimetable>;
 }
 
 export interface PersistResult {
