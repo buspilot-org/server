@@ -21,7 +21,8 @@ tag left, and its triage policy stays `strict`.
 | Backtest, sidecar, JSON export, validator | about 15 min | Synthesized only: the repository has no advisories, security-labelled issues or "by design" rulings. The validator passed on the first run. |
 | Fresh-subagent review of the draft, fixes | about 20 min | A reviewer on another model found no blocking problem and about 25 corrections: properties that claimed more than their source (positions shown only when fresh holds in the Engine, not in the database policy; "nothing stored" about unknown IDs, which live as rate-limit keys; logs; retention), limits cited to READMEs that only the code states, a proposed answer on TLS the repository could not support, and repository settings that should not be listed in a public file. All were fixed before wave 1 was sent. |
 | Apply wave 1, re-bind to `f3fbecd` (#82, #84: the Engine image workflow, the update timer, the review data), wave 2, `SECURITY.md` | about 30 min | Tags promoted by script; the new release path needed rows in §1.2, §1.4, §1.6, §1.7, §1.9, §1.10, §1.12 and §1.13, one property and two disclaimers. One validator round. |
-| **Total so far** | **about 130 min agent time** | Plus the maintainer's reading; wave 2 is still to come. |
+| Re-binding to `2294c13`, wave 2, final fresh-subagent review and fixes | about 40 min | The final review found no blocking problem; its corrections (a property that reached past the fix's scope, quotes that were stale or only in the code, this note's stale counts) were applied before the PR was marked ready. |
+| **Total** | **about 170 min agent time** | Plus the maintainer's reading of two waves. |
 
 Counts (accepted: 232 documented / 52 maintainer / 0 inferred / 0 assumption): first draft 219 documented / 0 maintainer / 4 inferred / 39
 assumption; after wave 1 and the re-binding 230 documented / 45 maintainer /
@@ -39,9 +40,10 @@ From the Geolonia bank (`geolonia-skills:threat-model-geolonia`,
 - **C. Multi-tenant service**: Q60 (the tenant boundary and its enforcement
   points), Q61 (the co-tenant), Q62 (attribute limits), Q67 (shared
   capacity), Q68 (retention), Q70 (one model for several entry points).
-- **E. CLI and GitHub Action**: only Q94's idea (a contributor's pull
-  request). The repository has no workflows, so the section mostly did not
-  apply; the merge path is covered by Q52 and Q74 instead.
+- **E. CLI and GitHub Action**: Q94's idea (a contributor's pull request)
+  and, after buspilot-org/server#84 added the Engine image workflow, its
+  trigger and token questions (Q93, Q96); the merge path is covered by Q52
+  and Q74.
 - **F. Infrastructure**: Q99, Q100 and Q103 applied to the Compose
   deployment and the Supabase GitHub integration, not to CDK.
 - **G. Meta**: Q110 (binding), Q111 (policy), Q112 (reporting channel).
@@ -67,8 +69,8 @@ Buspilot extension:
 
 ## What did not fit
 
-- **Length.** The validator warns at about 16,200 words (it expects 800 to
-  7,000). Seven families, a 44-row input table and a 62-row matrix are what
+- **Length.** The validator warns at about 16,600 words (it expects 800 to
+  7,000). Seven families, a 47-row input table and a 62-row matrix are what
   a multi-tenant service needs; the earlier hosted-service pilot ended at a
   similar length.
 - **Library dimensions.** Recursive topology and callback execution are
@@ -195,7 +197,8 @@ by documented claims, so no third wave was asked:
 ## Candidate issues (kept out of the model)
 
 The model describes the server as it is. These came up while reading and
-belong in issues, not in the model; none was filed by this run.
+belong in issues, not in the model. This run filed none; the maintainer
+filed the ones marked with an issue number.
 
 1. `alert_delivery` (optional, Q7): the policy "editors read alert
    deliveries" shows follow activity per pseudonymous follow to editors.
@@ -217,22 +220,23 @@ belong in issues, not in the model; none was filed by this run.
 8. The rate-limit map evicts the oldest of 100,000 keys, so a flood of
    random device IDs can reset a victim's bucket; consider eviction that
    prefers full buckets.
-9. No Engine limit on member polling or public `GET`s; check that a
-   Cloudflare cache rule caches the public JSON (Cloudflare does not cache
-   JSON by default).
+9. No Engine limit on member polling or public `GET`s. The cache rule for
+   the public JSON is now an obligation (`R-EDGE-CACHE`, Q11); a limit in
+   the Engine itself remains a candidate.
 10. Upper bounds for `speed` and `accuracy` (a huge value can fail the
     `real` column, answer `503` and make the phone resend forever) and for
     `TRIP_WINDOW_*_MINUTES`.
 11. `/healthz` is public through the tunnel; consider a smaller public
     answer.
-12. Repository settings: a CI workflow that runs `supabase test db` and
-    `npm run check`, private vulnerability reporting, and the merge rules
+12. Repository settings: a workflow that runs `supabase test db` and
+    `npm run check` before a merge (the image workflow runs the Engine's
+    checks only after it), private vulnerability reporting, and the merge rules
     the maintainer settles in Q5 and Q6.
 13. A pgTAP test that no function in `public` is executable by `PUBLIC` or
     `anon` unless listed (today only `private` has such a test).
 14. Caps on follows per device, `trigger_value`, invite labels, live-trip
     titles and stop lists, and `device.push_token` (Q10: the maintainer
-    disclaimed input sizes for now and named caps a candidate issue).
+    disclaimed input sizes for now; filed as buspilot-org/server#98).
 15. Base images pinned by digest. (Images built in CI and pulled on the
     host: done in buspilot-org/server#84.)
 16. engine/README.md says that nothing about an unknown device is stored,
@@ -247,8 +251,8 @@ belong in issues, not in the model; none was filed by this run.
 19. Default privileges cannot keep `execute` on new `public` functions from
     `PUBLIC`; item 13's test is the guard.
 20. Signed Engine images or provenance attestations, checked by
-    `engine-update.sh` before it runs an image (Q8: the maintainer named it
-    a candidate issue).
+    `engine-update.sh` before it runs an image (Q8; filed as
+    buspilot-org/server#97).
 
 Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 (buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).
@@ -266,7 +270,7 @@ Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 - `threat-model.json` — the flat export (`schema.json`, spec 1), completed
   by hand after each export: `description` and the `trust_boundaries` texts
   are set from fixed strings, and their provenance to `documented` (§1.4).
-- `.threat-model/backtest.md` — producer-side routing table of the 18
+- `.threat-model/backtest.md` — producer-side routing table of the 22
   synthesized cases, ignored by git; only the figures in §1.1 are published.
 - The plugin's skills live in `.claude/skills/` in the working tree and are
   not committed.

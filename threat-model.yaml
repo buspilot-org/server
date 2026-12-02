@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b5fde66c6be8dceb295b50c0f5d2e5504b6e0b181b7ad953d267297870d927e1
+prose_version: threat-model.md@sha256:c6d0176a27272ab873f42fe73c46e58928b5c0117170154eb4f5cee12a77e8f2
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1868,7 +1868,8 @@ properties_claimed:
   - database
   - engine-live
   tier: security-critical
-  conditions: positions only at map level, active trip, on route (fresh in the Engine); never history
+  conditions: 'positions only at map level, active trip, on route (fresh in the Engine); never history; since #90 riders cannot
+    read trip_instance.progress_m, trip_instance.vehicle_id or trip.vehicle_id (staff through staff_trip_instance and staff_trip)'
   violation_symptoms:
   - info-leak
   provenance:
@@ -2156,7 +2157,7 @@ properties_disclaimed:
     lists of RPCs, and device.push_token
   conditions: 'database, engine-alerts (trigger_value); the Data API, Supabase''s request limits and the free plan''s database
     size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer
-    ruling: disclaimed for now, caps are a candidate issue'
+    ruling: disclaimed for now, caps are tracked in buspilot-org/server#98'
   tier: security-critical
   false_friend: false
   provenance:
@@ -2225,7 +2226,8 @@ properties_disclaimed:
   false_friend: false
   provenance:
     kind: documented
-    source: 'README "Deploys": "Don''t run config push or db push by hand; merging deploys", "(there is no CI'
+    source: 'README "Deploys": "Don''t run config push or db push by hand; merging deploys"; deploy/README.md "The image",
+      "Migrations first"'
 - id: D-IMAGE-NOT-VERIFIED
   components:
   - release-path
@@ -2234,7 +2236,7 @@ properties_disclaimed:
     credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the
     Engine'
   conditions: 'release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations
-    are a candidate issue'
+    are tracked in buspilot-org/server#97'
   tier: security-critical
   false_friend: false
   provenance:
@@ -2383,8 +2385,8 @@ downstream_responsibilities:
     source: "engine/README.md \"Deploying\n  the migration\"; deploy/README.md \"Updating\""
 - id: R-ENGINE-UPDATES
   component: release-path
-  statement: use one update mode at a time; in automatic mode do not build on the host; keep write access to the GHCR package
-    as narrow as merge rights; pin or roll back with engine-update.sh, remembering that migrations do not roll back .
+  statement: use one update mode at a time; in automatic mode do not build on the host; pin or roll back with engine-update.sh,
+    remembering that migrations do not roll back .
   enforces: []
   provenance:
     kind: documented
