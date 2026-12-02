@@ -1,0 +1,193 @@
+# Area files (rider search data)
+
+Format `v: 1`. Issue: server#95. Consumer: the rider app's search and trip planner (rider-app#68).
+
+The rider app finds buses without sending the rider's position or search terms anywhere: it downloads the timetable of a whole **area** (a prefecture) and searches and plans on the phone. The server learns only which area was downloaded.
+
+## In short
+
+| | |
+|---|---|
+| Catalogue | `GET <engine>/v1/public/areas`: every area with id, name, bounding box, version, download address and size, validity dates, operators with attribution |
+| Area file | `GET <engine>/v1/public/areas/<id>/<version>.json`: operators, routes, stops, patterns, calendars and trips of one area, gzip |
+| Area | One prefecture, id `jp-<JIS code>` (`jp-28` Hyogo, `jp-16` Toyama) |
+| Version | First 16 hex characters of the SHA-256 of the uncompressed file. Same data, same version |
+| Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider |
+| Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions |
+| Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area; the catalogue grows by about 120 bytes gzipped per operator (attribution included) |
+
+`<engine>` is the engine address the app already uses for the live API.
+
+## How the app uses them
+
+1. On start (and before showing results for tomorrow), fetch the catalogue with `If-None-Match` (the ETag of the last answer). `304`: nothing changed.
+2. For each area the app keeps (the rider's choice, or all of them while there are few), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed. Never derive the area from the phone's position.
+3. Search and plan on the stored files. Show the attribution of the operator wherever its data is shown (below).
+
+An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. Replaced versions are held in memory only, so after an engine restart only current versions answer (an edge-cached catalogue may then point to a missing file for up to 5 minutes, if the data changed meanwhile; retry later).
+
+## Catalogue
+
+`GET /v1/public/areas`
+
+```jsonc
+{
+  "v": 1,
+  "areas": [{
+    "id": "jp-28",
+    "name": { "ja": "兵庫県", "en": "Hyogo" },
+    "bbox": [134.25, 34.15, 135.47, 35.67],        // [west, south, east, north] of its stops
+    "version": "3f9c0a1b2c3d4e5f",
+    "url": "/v1/public/areas/jp-28/3f9c0a1b2c3d4e5f.json",   // relative to <engine>
+    "bytes": 412345,                                 // gzipped download size
+    "validFrom": "2026-04-01",                       // earliest timetableStartsOn of its operators (null if none has one)
+    "validTo": "2027-03-31",                         // latest timetableEndsOn (null if none has one)
+    "counts": { "operators": 29, "routes": 140, "stops": 4200, "trips": 2900 },
+    "operators": [{
+      "id": "…", "name": { "ja": "明石市", "en": "Akashi City" },
+      "realtime": false,
+      "attribution": { /* as in the area file */ }
+    }]
+  }],
+  "provider": { "name": { "ja": "GTFSデータリポジトリ", "en": "GTFS data repository" }, "url": "https://gtfs-data.jp/", "licenceId": "CC BY 4.0" },   // null when there is no area
+  "processedBy": { "ja": "Buspilot が加工して作成", "en": "Processed by Buspilot" }
+}
+```
+
+Areas are sorted by id, operators by slug (as in the area file). An area without any operator is not listed. The data page of the app ("each region with publisher, licence, validity dates, realtime yes/no") can be built from the catalogue alone.
+
+## Area file
+
+`GET /v1/public/areas/<id>/<version>.json`. JSON, UTF-8, served gzipped (`Content-Encoding: gzip`; Dart's `HttpClient` and the `http` package decompress it).
+
+References between lists are **indexes** into the lists of the same file (0-based), so the file stays small and needs no lookup tables. Every row also has its Buspilot **row id** (`id`), which is what follows (server#73), the live API and future live snapshots use. Optional fields are left out when empty (no `null`), except where noted.
+
+```jsonc
+{
+  "v": 1,
+  "area": { "id": "jp-16", "name": { "ja": "富山県", "en": "Toyama" } },
+  "provider": { … },                 // as in the catalogue
+  "processedBy": { … },              // as in the catalogue
+  "operators": [{
+    "id": "…", "slug": "gtfs-toyamacity-maidohayabus",
+    "name": { "ja": "富山市", "en": "Toyama City" },
+    "timeZone": "Asia/Tokyo",
+    "source": "import",              // "import" (open data); "office" reserved for Buspilot operators
+    "realtime": false,               // Buspilot shows live status for this operator; false: label everything "timetable"
+    "publisherHasRealtime": true,    // the publisher lists GTFS-RT (server#47), not shown by Buspilot yet
+    "fare": null,                    // flat fare in yen when the feed has exactly one price; always null in v1 (not imported yet)
+    "attribution": {
+      "publisherName": "富山市", "publisherUrl": "https://…",
+      "feedName": "まいどはやバス", "feedPageUrl": "https://gtfs-data.jp/…",
+      "licenceId": "CC0 1.0", "licenceUrl": "https://…",
+      "asOf": "2026-10-04T00:00:00.000Z",          // when the publisher last updated the timetable
+      "timetableStartsOn": "2026-10-01", "timetableEndsOn": "2027-03-31"
+    }
+  }],
+  "routes": [{
+    "id": "…", "op": 0,              // index into operators
+    "gtfsId": "west",                // route_id in the feed
+    "name": { "ja": "西ルート", "en": "West Route" },
+    "shortName": "西",
+    "color": "E60012", "textColor": "FFFFFF",      // both or neither, checked by the import
+    "type": 3                        // GTFS route_type (3 bus)
+  }],
+  "stops": [{
+    "id": "…", "op": 0, "gtfsId": "1001_01",
+    "name": { "ja": "富山駅前", "ja-Hrkt": "とやまえきまえ", "en": "Toyama Station" },
+    "lon": 137.212345, "lat": 36.701234,           // 6 decimals
+    "platform": "1",                 // platform_code, when the feed has one
+    "group": 17                      // pole group: same operator and same Japanese name (two poles of one stop)
+  }],
+  "patterns": [{
+    "route": 0,                      // index into routes
+    "direction": 0,                  // GTFS direction_id, when the feed has one
+    "stops": [3, 4, 9],              // indexes into stops, in order (a loop can visit a stop twice)
+    "times": [0, 0, 120, 120, 300, 300]   // arrival and departure of each stop, seconds from the trip's start
+  }],
+  "calendars": [{
+    "op": 0,
+    "weekdays": 31,                  // bit 0 Monday … bit 6 Sunday
+    "start": "2026-10-01", "end": "2027-03-31",
+    "added": [["2026-12-30", "2026-12-30"]],       // runs on these dates (inclusive ranges), whatever the weekday
+    "removed": [["2026-12-29", "2027-01-03"]]      // does not run on these dates
+  }],
+  "trips": [{
+    "id": "…", "gtfsId": "平日_1_0700",
+    "pattern": 0,                    // index into patterns
+    "calendar": 0,                   // index into calendars
+    "start": 25200,                  // seconds after midnight of the service day; can be 24:00 or later
+    "headsign": { "ja": "富山駅", "en": "Toyama Station" }
+  }]
+}
+```
+
+### Rules
+
+- **Service day and times.** A trip runs on a service date when its calendar runs on that date: an `added` range covers it, or the date is within `start`…`end`, its weekday bit is set and no `removed` range covers it. Its stop times are that date's midnight (in the operator's `timeZone`) + `start` + the pattern's offset. Times past 24:00 belong to the previous service date: look at yesterday's trips after midnight too.
+- **Holidays** are already in the calendars: GTFS-JP feeds list them as `added`/`removed` dates themselves. The app needs no holiday table. (Should Buspilot operators' routes join later, the server expands national holidays into `removed` for their calendars that skip them.)
+- **Only what the import kept.** A trip whose times go backwards or that refers to something missing is dropped by the import (server#46) and is not in the file. Only active routes of feeds that are neither excluded nor gone, and only routes, stops, patterns, calendars and trips that belong to them.
+- **Pole groups.** In these feeds a stop with two poles is usually two stops with the same name and no parent station. `group` is the same number for stops of the same operator with the same `name.ja`; it is unique within the file. Search lists a group once (「のりば 2か所」); the next stop of each departure tells the poles apart.
+- **Names** always carry `ja`; stop names also `ja-Hrkt` (reading) and `en`, operator and route names and headsigns `en`, when the feed has them. A name the feed has only in English shows that under `ja` too. Missing reading: show the kanji and match romaji from `en`.
+- **Ordering** is stable, so the same data always gives the same file and the same version: operators by slug; within an operator, routes by sort order, feed id, row id; stops and calendars by feed id, row id; patterns by route, row id; trips by pattern, start, feed id, row id.
+- **Pole groups** need a Japanese name: a stop without one in the feed is a group of its own.
+- **Calendars that would need a holiday table** (Buspilot calendars that skip national holidays) are never shipped as they are; their trips are left out until the server expands the holidays.
+- **Live status** is not in this file. `realtime: false` means: label times as 時刻表 (timetable), also in alerts. Live data per operator is server#47.
+- Unknown fields must be ignored. A breaking change raises `v` (and the path, if needed).
+
+## Attribution (required)
+
+Every feed is under its publisher's licence (CC BY 4.0, CC BY 2.1 JP or CC0 1.0); the GTFS data repository's metadata is CC BY 4.0, and its terms ask us to name the publisher and licence. Wherever imported data is shown (search results, a departure, a stop, the data page), show for that operator:
+
+- `publisherName` and `licenceId` (linked to `licenceUrl`),
+- "as of" `asOf` as a date in the operator's time zone (not by cutting the UTC string),
+- the repository (`provider`) and `processedBy`.
+
+For example 「時刻表: 富山市（CC0 1.0）、2026年10月4日時点。GTFSデータリポジトリより、Buspilot が加工して作成」. The data page lists each area with its operators, licences and `timetableStartsOn`…`timetableEndsOn`.
+
+## Caching and answers
+
+| Request | Answer |
+|---|---|
+| Catalogue | `200`, gzipped when the request accepts it, `Cache-Control: public, max-age=300, s-maxage=300`, `ETag`; `304` with `If-None-Match` |
+| Area file, current or previous version | `200`, `Content-Encoding: gzip` (plain JSON for a request without `Accept-Encoding: gzip`), `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
+| Area file, unknown area or version | `404`, `Cache-Control: public, max-age=60, s-maxage=60` |
+| Engine starting, files not built yet | `503`, `Retry-After: 5`, `no-store` |
+
+CORS is open (`*`, `GET`, no cookies), like the other public endpoints.
+
+## How the server builds them
+
+- The **engine** builds the files in memory and serves them from memory. A request never reads the database.
+- The data comes from the same import version tokens as the engine's other caches (server#104): the engine checks them at its regular cache reload (`CACHE_RELOAD_SECONDS`, 5 minutes) and loads an imported operator's area rows only on its first load and when its version changed. While nothing changed, the check is one short row (131 bytes). When something changed, all areas are rebuilt in memory (about 30 ms for Hyogo and Toyama); an area whose data did not change gets the same version, so phones download nothing.
+- A new timetable becomes the active version at 04:00 JST on its start date (server#46); its area file follows within about 5 minutes.
+- Nothing is stored in a bucket and no Supabase feature beyond Postgres is used.
+- **Edge caching** (optional, host setting): Cloudflare does not cache JSON by default. A cache rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads. Without it the engine answers every download from memory, which is cheap too.
+
+## Sizes
+
+Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama feeds (`GTFS_STORAGE=fs`, local copies, no requests to the repository):
+
+| Area | Operators | Routes | Stops | Patterns (stops) | Calendars | Trips | JSON | gzip |
+|---|---|---|---|---|---|---|---|---|
+| `jp-16` Toyama | 23 | 350 | 3,209 | 811 (22,453) | 75 | 2,569 | 1.40 MB | **335 KB** |
+| `jp-28` Hyogo | 32 | 184 | 4,741 | 744 (20,016) | 117 | 2,682 | 1.68 MB | **400 KB** |
+| Catalogue | | | | | | | 30 KB | 6.6 KB |
+
+- **Row ids** (UUIDs of stops and trips) are about 45 % of the gzipped size: without them Toyama would be 188 KB and Hyogo 209 KB. They stay, because follows (server#73) and the live API refer to rows. Leaving out the trips' feed ids would save only 3 %.
+- **Database egress:** the engine's first load of the area rows after a start is 8.2 MB (once per engine start, on top of the cache and live directory loads of server#104); a check while nothing changed is 131 bytes, every `CACHE_RELOAD_SECONDS`; a new timetable of one feed loads only that feed again.
+
+## Decisions (maintainer, 2026-12-02)
+
+- **Area = prefecture**, v1 = imported open data only.
+- **Buspilot operators' public routes** join only through a "listed in search" switch, off by default for existing operators (server#113). The format already has `source`.
+- **Flat fare:** `fare` stays `null` in v1; the import will store one value per feed when it has exactly one price (server#111).
+- **Shapes:** not in v1; later a separate, optional, simplified download (server#112).
+- **Edge caching** is an optional host setting (above); nothing depends on it.
+- **Row ids** stay in the file, although they are about 45 % of its size.
+
+## Not in v1
+
+- **Boarding and alighting rules, stop headsigns** (`pickup_type`, `drop_off_type`, `stop_headsign`): the import does not keep them yet (server#114). Planned as optional pattern fields `noPickup`, `noDropOff` (positions in the pattern's `stops`) and `headsigns` (`{ja, en}` or `null` per position), additive within `v: 1`. Until then the app treats every stop as boardable except a pattern's last and alightable except its first.
+- **Places** (stations, hospitals, sights) for destination search: source and licence still open.
+- **Notices** per area or operator: server#91. **Live snapshots** per realtime operator: server#47.

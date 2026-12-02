@@ -64,7 +64,8 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 | | |
 |---|---|
 | `POST /v1/positions` (also `GET`) | Positions from the crew app and other OsmAnd senders, see [Positions](#positions-osmand). `200 {"result":"ok"}` taken or dropped on purpose (the same answer for unknown devices), `400` no device ID, `429` rate limit (`Retry-After`), `503` not ready or the database write failed (the phone resends) |
-| `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices that send to `/v1/positions`), alert counters (`alerts`: sent, failed, expired, push tokens cleared; `null` when push is off) and the live API (`live`: loaded, fresh, age of the access data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams) |
+| `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices that send to `/v1/positions`), alert counters (`alerts`: sent, failed, expired, push tokens cleared; `null` when push is off) and the live API (`live`: loaded, fresh, age of the access data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams), and the area files (`areas`: built, builds, last build) |
+| `GET /v1/public/areas`, `GET /v1/public/areas/:id/:version.json` | Area files for the rider app's offline search, see [Area files](#area-files) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
 | `GET /v1/staff/vehicles/:id/check`, `GET /v1/staff/operators/:id/status` | System check for the crew app and Office, see [System check](#system-check) |
 
@@ -569,6 +570,15 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 - **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
 - **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
 - Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
+
+## Area files
+
+The rider app searches and plans trips on the phone over the timetable of a whole area (a prefecture) that it downloads (server#95, rider-app#68). The engine builds these files and serves them from memory: the catalogue `GET /v1/public/areas` (5 minutes, ETag) and one file per area `GET /v1/public/areas/<id>/<version>.json` (gzip, immutable; the current and the previous version answer). Anyone may fetch them; nothing in a request depends on the rider. Format, rules, attribution and measured sizes: [docs/area-files.md](../docs/area-files.md). Code: `src/areas/`, `src/store/areas.ts`, `src/http/areas.ts`.
+
+- **Contents:** imported open data only (operators with `source = 'import'` whose feed has an attribution and a prefecture), their active public routes with trips, and the stops, patterns, calendars and trips of those routes. Office operators' public routes are not included yet (they wait for a "listed in search" decision).
+- **Loading:** like the other caches (below), through the import version tokens: an operator's area rows are loaded on the first build and again only when its token changed, checked every `CACHE_RELOAD_SECONDS`. The first build runs in the background after start; until it is done the endpoints answer `503`. A request never reads the database.
+- **Egress:** 8.2 MB once per engine start for Hyogo and Toyama, 131 bytes per check while nothing changed.
+- **Edge caching:** Cloudflare caches JSON only with a cache rule; a rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads (optional).
 
 ## Imported timetables and database egress
 
