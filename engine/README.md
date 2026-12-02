@@ -536,6 +536,20 @@ navigator.sendBeacon(`${engineUrl}/v1/public/scans`, JSON.stringify({ src }));
 
 The answer is always `204` with `Cache-Control: no-store` (unknown sheets, malformed bodies, bodies over 1 KiB, scans over the limit and scans before the live data has loaded are ignored silently), so it reveals nothing. The engine counts per sheet and local day (the operator's time zone) in memory and adds the counts to `print_sheet_scan` once a minute and at shutdown (kept and retried if the database is unreachable). Limits: 60 scans at once and one every 2 s per sheet, and, when `LIVE_CLIENT_IP_HEADER` is set, 10 at once and one every 10 s per client IP. Sheet IDs are printed in public, so counts are only trustworthy with `LIVE_CLIENT_IP_HEADER` set (behind Cloudflare); without it one client can add up to the per-sheet limit, or use it up so real scans go uncounted. If a write commits but its answer is lost, those scans are counted again (acceptable for aggregates). Nothing per visitor is stored; the per-IP limiter keeps a token count per IP in memory only until it is full again (minutes).
 
+## Demo drive (simulated buses)
+
+`tools/demo-drive.ts` drives the buses of the demo operators made by [`supabase/scripts/demo-operators.sql`](../supabase/scripts/demo-operators.sql) (やまぶき自動車学校 and ホテルあさぎ神戸, #81), so a demo shows moving buses, ETAs and alerts without a real bus. It reads today's and tomorrow's scheduled trip instances (not cancelled ones) with their shapes and stop times from the database, and every 5 seconds sends each bus's position to the engine like the crew app does (`POST /v1/positions`, the bus's fixed device ID). The engine does the rest, exactly as for a real bus.
+
+```bash
+DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
+```
+
+- **Read only** in the database; its only writes go through the engine. A read-only role is enough.
+- **Only demo buses:** operators with `plan = 'demo'` and the slugs in `DEMO_OPERATORS` (default `yamabuki-driving-school,hotel-asagi-kobe`), buses that need no sign-in and have a fixed device ID (the script gives each one a random ID).
+- **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
+- **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
+- Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
+
 ## Tests
 
 ```bash
