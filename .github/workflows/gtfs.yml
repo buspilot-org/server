@@ -1,0 +1,44 @@
+# Checks the gtfs service (server#46): lint, typecheck and unit tests on
+# every pull request and push to main that changes gtfs/. No image is
+# published yet: the service is built on the host (deploy/compose.yaml,
+# profile gtfs) until it runs in production.
+
+name: gtfs service
+
+on:
+  pull_request:
+    paths:
+      - "gtfs/**"
+      - ".github/workflows/gtfs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "gtfs/**"
+      - ".github/workflows/gtfs.yml"
+
+permissions: {}
+
+concurrency:
+  group: gtfs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, typecheck, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: gtfs
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          # Same release as the Dockerfile's base image.
+          node-version: 26.13.1
+      - run: npm ci --ignore-scripts
+      - run: npm run check

@@ -6,7 +6,8 @@ Server side of [Buspilot](https://buspilot.org), a bus tracking service for priv
 |---|---|
 | `supabase/` | Supabase project: `config.toml`, SQL migrations (schema, PostGIS, row-level security), seed data for a demo operator |
 | `engine/` | Service that receives vehicle positions (OsmAnd protocol from the crew app), assigns positions to trips, tracks progress along the route, stop events, ETAs, arrival alerts by push, and the live API for the rider app and public pages (see [engine/README.md](engine/README.md)) |
-| `deploy/` | Docker Compose deployment of the engine with a Cloudflare tunnel (see [deploy/README.md](deploy/README.md)) |
+| `gtfs/` | Service that imports open GTFS / GTFS-JP feeds from the GTFS data repository (gtfs-data.jp): daily check, our own copy of each file, guards and validators (see [gtfs/README.md](gtfs/README.md)) |
+| `deploy/` | Docker Compose deployment of the engine with a Cloudflare tunnel, and of the gtfs service (see [deploy/README.md](deploy/README.md)) |
 
 Positions come straight from the crew app (the [Traccar Client SDK](https://github.com/traccar/traccar-client-sdk), OsmAnd protocol) to the engine; the Traccar server is no longer in the path. The engine turns them into trip state; Supabase stores schedules, trip state, access and content, 48 hours of raw positions and one simplified track per trip that ran.
 
@@ -155,6 +156,19 @@ node --env-file=.env src/main.ts
 ```
 
 Details, configuration and the position endpoint: [engine/README.md](engine/README.md). Deployment on a server (Docker Compose, Cloudflare tunnel): [deploy/README.md](deploy/README.md).
+
+## gtfs service
+
+The gtfs service (`gtfs/`, TypeScript on Node.js 26, its own process and image) imports open GTFS-JP feeds into read-only operators (server#46). Part 1 (this folder today): the daily check of the GTFS data repository for the prefectures in `gtfs/sources.json`, our copy of every new file in an S3-compatible bucket, guards, gtfs-jp-kit and MobilityData's validator, and the record in `gtfs_source` / `gtfs_source_version`. Mapping into the schedule tables follows in part 2.
+
+```bash
+cd gtfs
+npm install
+npm run check          # lint, typecheck, unit tests
+DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
+```
+
+Details and configuration: [gtfs/README.md](gtfs/README.md).
 
 ## Contributing
 

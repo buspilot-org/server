@@ -1,0 +1,17 @@
+{
+  "$comment": "Which feeds of the GTFS data repository (gtfs-data.jp) are imported. prefectures: JIS codes (28 Hyogo, 16 Toyama). exclude: feeds left out on purpose, with the reason shown in the database.",
+  "provider": "gtfs-data.jp",
+  "prefectures": [28, 16],
+  "exclude": [
+    {
+      "organization_id": "chitetsu",
+      "feed_id": "chitetsubus",
+      "reason": "Licence unclear: listed as CC0 1.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-02)."
+    },
+    {
+      "organization_id": "oyabecity",
+      "feed_id": "oyabecitybus",
+      "reason": "Licence unclear: listed as CC0 1.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-02)."
+    }
+  ]
+}
