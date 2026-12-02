@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the Buspilot engine on srv01 at the newest published image.
+# Keeps the Buspilot engine on the host at the newest published image.
 #
 #   ./engine-update.sh               follow ghcr.io/buspilot-org/buspilot-engine:main
 #                                    (what the systemd timer runs every 5 minutes)
