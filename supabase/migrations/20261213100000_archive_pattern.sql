@@ -8,14 +8,18 @@
 -- 1. trip_pattern.archived_at: null while in use. Staff set and clear it
 --    with a plain update (RLS "editors write": owners and editors).
 -- 2. Archiving is refused (55006 object_in_use) while a timetable trip uses
---    the pattern, or a run of it is running or planned for the days ahead.
---    Staff move or remove those trips first (Office's 時刻表 page).
+--    the pattern, or a run of it is running or planned (from two days ago
+--    on; older plans that never started do not count). Staff move or delete
+--    those trips first (Office's 時刻表 page). Deleting a trip deletes its
+--    runs too (on delete cascade): only a move keeps them.
 -- 3. An archived pattern gets no new trips or runs: a trip added to it or
 --    moved onto it, and a new planned or running run on it, are refused
 --    (55000 object_not_in_prerequisite_state). The scheduler skips it.
 -- 4. Riders do not see it: the pattern, its stops and trips are for staff
 --    only, and a stop or route line seen only through archived patterns is
---    hidden like one that no pattern uses.
+--    hidden like one that no pattern uses. Its past runs stay visible as
+--    before (trip_instance access goes by route). The engine's live API
+--    mirrors this (engine/src/live/access.ts).
 -- 5. Follows: an archived pattern no longer stops anywhere. At commit of the
 --    archive, the follows at its stops are reconciled as if the stops had
 --    left it (private.reconcile_follows, 20261211100000_stop_follows.sql):
@@ -47,14 +51,19 @@ begin
   if exists (select 1 from public.trip t where t.pattern_id = new.id) then
     raise exception 'pattern in use by timetable trips'
       using errcode = 'object_in_use',
-            hint = 'Move or remove the trips of this pattern first.';
+            hint = 'Move the trips to another pattern first, or delete them (their past runs are deleted with them).';
   end if;
   -- Runs planned for a past day that never started do not count: the
   -- engine leaves them planned. A trip of service date D can run until D+2.
+  -- A scheduled run counts only while its trip is still on this pattern: a
+  -- run keeps the pattern_id it was made with when its trip moves on
+  -- (trip_instance_before_write sets it again only when the run is written).
   if exists (
     select 1 from public.trip_instance ti
      where ti.pattern_id = new.id
        and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date >= current_date - 2))
+       and (ti.trip_id is null
+            or exists (select 1 from public.trip t where t.id = ti.trip_id and t.pattern_id = new.id))
   ) then
     raise exception 'pattern has planned or running trips'
       using errcode = 'object_in_use',
@@ -87,11 +96,15 @@ begin
     return new;
   end if;
   if tg_table_name = 'trip_instance' then
-    -- Only new runs; history and runs that end are written as before.
+    -- Only new runs; history and runs that end are written as before. A
+    -- run already planned or running on the pattern goes on (the archive
+    -- waited for those), unless it moves to another day: an old plan that
+    -- never started does not come back on an archived pattern.
     if new.status not in ('planned', 'active') then
       return new;
     end if;
     if tg_op = 'UPDATE' and new.pattern_id is not distinct from old.pattern_id
+       and new.service_date = old.service_date
        and old.status in ('planned', 'active') then
       return new;
     end if;
@@ -116,7 +129,7 @@ create trigger pattern_in_use_guard
 -- After trip_instance_before_write ("trip_instance_before_write" < "z…"):
 -- a scheduled run gets its pattern from its trip there.
 create trigger z_pattern_in_use_guard
-  before insert or update of pattern_id, trip_id, status on public.trip_instance
+  before insert or update of pattern_id, trip_id, status, service_date on public.trip_instance
   for each row execute function private.pattern_in_use_guard();
 
 -- The scheduler skips archived patterns (they have no trips anyway, by 2
@@ -215,6 +228,8 @@ as $$
       ), 0),
       -- Only live trips that are running, planned (from yesterday on) or
       -- ended within a day, so old tours do not slow down every stop read.
+      -- Afterwards a rider may still see an old trip's planned stops but no
+      -- longer the stop names and locations.
       coalesce((
         select max(private.trip_instance_access(tis.trip_instance_id))
         from public.trip_instance_stop tis
@@ -278,6 +293,7 @@ create or replace function public.my_routes()
 returns setof public.route
 language sql
 stable
+security invoker
 set search_path = ''
 as $$
   select r.*

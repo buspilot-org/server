@@ -9,7 +9,9 @@
  *                         (stop_access ≥ 2 or private.follows_stop)
  *
  * (migrations 20261123111629_row_level_security.sql,
- * 20261126100300_trip_access.sql, 20261126100400_rider_app.sql). The parity
+ * 20261126100300_trip_access.sql, 20261126100400_rider_app.sql,
+ * 20261213100000_archive_pattern.sql: an archived pattern is for staff only
+ * and serves no stop). The parity
  * test (test/db/live-parity.test.ts) compares these with the SQL functions
  * for the seed and fixtures; change both together.
  *
@@ -32,6 +34,7 @@ export class AccessIndex {
   readonly #routes: Map<string, { operatorId: string; active: boolean; visibility: Visibility }>;
   readonly #stopOperator: Map<string, string>;
   readonly #patternRoute: Map<string, string>;
+  readonly #archived: Set<string>;
   readonly #tripVehicle: Map<string, string | null>;
   readonly #instances: Map<string, LiveInstanceRow>;
   /** userId → operatorId → role */
@@ -42,7 +45,7 @@ export class AccessIndex {
   readonly #member = new Map<string, Set<string>>();
   readonly #audienceRoutes = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
   readonly #tripAudiences = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
-  /** stopId → route IDs of patterns serving it */
+  /** stopId → route IDs of patterns in use serving it */
   readonly #stopRoutes = new Map<string, Set<string>>();
   /** stopId → trip instances with a planned stop there (same operator) */
   readonly #stopPlanned = new Map<string, LiveInstanceRow[]>();
@@ -59,6 +62,7 @@ export class AccessIndex {
     }]));
     this.#stopOperator = new Map(s.stops.map((st) => [st.id, st.operatorId]));
     this.#patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
+    this.#archived = new Set(s.patterns.filter((p) => p.archived).map((p) => p.id));
     this.#tripVehicle = new Map(s.trips.map((t) => [t.id, t.vehicleId]));
     this.#instances = new Map(s.instances.map((i) => [i.id, i]));
     for (const r of s.staffRoles) {
@@ -79,6 +83,7 @@ export class AccessIndex {
     for (const ar of s.audienceRoutes) push(this.#audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
     for (const ta of s.tripAudiences) push(this.#tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
     for (const ps of s.patternStops) {
+      if (this.#archived.has(ps.patternId)) continue;
       const routeId = this.#patternRoute.get(ps.patternId);
       if (routeId === undefined) continue;
       let set = this.#stopRoutes.get(ps.stopId);
@@ -141,10 +146,12 @@ export class AccessIndex {
     return map && r.visibility === 'invited_map' ? 2 : 1;
   }
 
-  /** private.pattern_access */
+  /** private.pattern_access (archived: staff only) */
   patternAccess(uid: string | null, patternId: string): Level {
     const routeId = this.#patternRoute.get(patternId);
-    return routeId === undefined ? 0 : this.routeAccess(uid, routeId);
+    if (routeId === undefined) return 0;
+    const level = this.routeAccess(uid, routeId);
+    return this.#archived.has(patternId) && level < 3 ? 0 : level;
   }
 
   /** private.trip_instance_access */

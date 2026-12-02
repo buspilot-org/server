@@ -32,8 +32,8 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
              extensions.st_x(location::extensions.geometry) as lon,
              extensions.st_y(location::extensions.geometry) as lat
         from public.stop`,
-    tx<{ id: string; operator_id: string; route_id: string }[]>`
-      select id, operator_id, route_id from public.trip_pattern`,
+    tx<{ id: string; operator_id: string; route_id: string; archived: boolean }[]>`
+      select id, operator_id, route_id, archived_at is not null as archived from public.trip_pattern`,
     tx<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
       select pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset from public.pattern_stop`,
     tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
@@ -57,7 +57,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
     })),
     stops: stops.map((s) => ({ id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat })),
-    patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id })),
+    patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, archived: p.archived })),
     patternStops: patternStops.map((p) => ({
       patternId: p.pattern_id, sequence: p.stop_sequence, stopId: p.stop_id, arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
     })),

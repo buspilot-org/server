@@ -8,7 +8,7 @@
 -- ALL IMMEDIATE.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(46);
 
 insert into auth.users (id) values
   ('e8000000-0000-4000-8000-000000000001'),
@@ -215,6 +215,45 @@ set local session_replication_role = replica;
 update public.trip_pattern set archived_at = null where id = 'd0000000-0000-4000-8000-000000000301';
 set local session_replication_role = origin;
 select is(private.create_trip_instances('2027-03-03', '2027-03-03'), 2, 'and runs again once it is in use');
+
+-- A scheduled run takes its pattern from its trip (trip_instance_before_write
+-- runs before the guard): a run of a trip on an archived pattern is refused.
+set local session_replication_role = replica;
+update public.trip_pattern set archived_at = now() where id = 'd0000000-0000-4000-8000-000000000301';
+set local session_replication_role = origin;
+select throws_ok(
+  $$ insert into public.trip_instance (operator_id, service_date, kind, trip_id)
+     values ('d0000000-0000-4000-8000-000000000001', '2027-03-04', 'scheduled', 'd0000000-0000-4000-8000-000000000801') $$,
+  '55000', 'pattern archived', 'a scheduled run of a trip on an archived pattern is refused');
+set local session_replication_role = replica;
+update public.trip_pattern set archived_at = null where id = 'd0000000-0000-4000-8000-000000000301';
+set local session_replication_role = origin;
+
+-- An old plan that never started does not come back on an archived pattern
+-- by moving it to today (what save_live_trip does with a new date).
+select throws_ok(
+  $$ update public.trip_instance set service_date = current_date where id = 'd0000000-0000-4000-8000-000000000951' $$,
+  '55000', 'pattern archived', 'a stale plan on an archived pattern cannot move to today');
+select lives_ok(
+  $$ update public.trip_instance set status = 'cancelled' where id = 'd0000000-0000-4000-8000-000000000951' $$,
+  'it can still be cancelled');
+
+-- Trips moved to another pattern: their runs planned before the move still
+-- name the old pattern, and do not hold its archive.
+insert into public.trip_pattern (id, operator_id, route_id, name) values
+  ('d0000000-0000-4000-8000-000000000304', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000101', 'New A');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000304', 1, 'd0000000-0000-4000-8000-000000000201', 0, 0),
+  ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000304', 2, 'd0000000-0000-4000-8000-000000000205', 900, 900);
+update public.trip set pattern_id = 'd0000000-0000-4000-8000-000000000304'
+ where pattern_id = 'd0000000-0000-4000-8000-000000000301';
+select ok((select count(*) from public.trip_instance
+            where pattern_id = 'd0000000-0000-4000-8000-000000000301' and status = 'planned' and trip_id is not null) > 0,
+  'runs planned before the move still name the old pattern');
+select pg_temp.as_staff('e8000000-0000-4000-8000-000000000001');
+select is(pg_temp.archive('d0000000-0000-4000-8000-000000000301'), 1,
+  'the old pattern can be archived once its trips moved on');
+reset role;
 
 -- =============================================================================
 -- Show again
