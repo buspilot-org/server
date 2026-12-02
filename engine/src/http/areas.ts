@@ -8,7 +8,8 @@
  * Anyone, no token, no query parameters: nothing in a request depends on the
  * rider. Answered from memory (src/areas/service.ts).
  */
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip as gunzipCb } from 'node:zlib';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { cors } from 'hono/cors';
@@ -18,6 +19,8 @@ export const CACHE_CATALOGUE = 'public, max-age=300, s-maxage=300';
 export const CACHE_AREA_FILE = 'public, max-age=31536000, s-maxage=31536000, immutable';
 const CACHE_AREA_MISS = 'public, max-age=60, s-maxage=60';
 
+const gunzip = promisify(gunzipCb);
+
 const AREA_ID = /^jp-\d{2}$/;
 const FILE = /^([0-9a-f]{16})\.json$/;
 
@@ -26,13 +29,19 @@ function matches(c: Context, etag: string): boolean {
   return !!header && header.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
 }
 
-function acceptsGzip(c: Context): boolean {
-  return /\bgzip\b/i.test(c.req.header('Accept-Encoding') ?? '');
+/** Whether the request accepts gzip (`gzip` or `*` without `q=0`). */
+export function acceptsGzip(header: string | undefined): boolean {
+  for (const part of (header ?? '').split(',')) {
+    const [coding = '', ...params] = part.trim().toLowerCase().split(';').map((x) => x.trim());
+    if (coding !== 'gzip' && coding !== '*') continue;
+    const q = params.find((p) => p.startsWith('q='));
+    if (q === undefined || Number(q.slice(2)) > 0) return true;
+  }
+  return false;
 }
 
 export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
   app.use('/v1/public/areas', cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
-  app.use('/v1/public/areas/*', cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
 
   const notReady = (c: Context): Response => {
     c.header('Cache-Control', 'no-store');
@@ -48,12 +57,12 @@ export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
     c.header('Vary', 'Accept-Encoding');
     if (matches(c, catalogue.etag)) return c.body(null, 304);
     c.header('Content-Type', 'application/json; charset=utf-8');
-    if (!acceptsGzip(c)) return c.body(catalogue.json, 200);
+    if (!acceptsGzip(c.req.header('Accept-Encoding'))) return c.body(catalogue.json, 200);
     c.header('Content-Encoding', 'gzip');
     return c.body(new Uint8Array(catalogue.gzip), 200);
   });
 
-  app.get('/v1/public/areas/:id/:file', (c) => {
+  app.get('/v1/public/areas/:id/:file', async (c) => {
     if (!areas.loaded) return notReady(c);
     const id = c.req.param('id');
     const version = FILE.exec(c.req.param('file'))?.[1];
@@ -68,7 +77,8 @@ export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
     c.header('Vary', 'Accept-Encoding');
     if (matches(c, etag)) return c.body(null, 304);
     c.header('Content-Type', 'application/json; charset=utf-8');
-    if (!acceptsGzip(c)) return c.body(new Uint8Array(gunzipSync(file.gzip)), 200);
+    // Rare (apps and the edge send Accept-Encoding: gzip); off the main thread.
+    if (!acceptsGzip(c.req.header('Accept-Encoding'))) return c.body(new Uint8Array(await gunzip(file.gzip)), 200);
     c.header('Content-Encoding', 'gzip');
     return c.body(new Uint8Array(file.gzip), 200);
   });

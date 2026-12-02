@@ -25,6 +25,18 @@ export interface AreaFile {
   gzip: Buffer;
 }
 
+/**
+ * How long a replaced file still answers: the catalogue's max-age at the edge
+ * plus at the client (300 s each), with a margin. A catalogue cached anywhere
+ * before a rebuild still points to a file that answers.
+ */
+export const KEEP_REPLACED_MS = 11 * 60 * 1000;
+
+interface Kept extends AreaFile {
+  /** When the catalogue stopped naming this version (null: it names it now). */
+  replacedAt: number | null;
+}
+
 export interface Catalogue {
   json: string;
   gzip: Buffer;
@@ -37,15 +49,15 @@ export class AreaFiles {
   #generation = -1;
   #refreshing: Promise<void> | null = null;
   #catalogue: Catalogue | null = null;
-  /** Per area: its files by version (current and previous). */
-  #files = new Map<string, Map<string, AreaFile>>();
-  /** Per area: the version the catalogue names. */
-  #currentVersion = new Map<string, string>();
+  /** Per area: its files by version, the current one and those replaced within KEEP_REPLACED_MS. */
+  #files = new Map<string, Map<string, Kept>>();
+  readonly #now: () => number;
   readonly metrics = { builds: 0, lastBuiltAt: null as string | null };
 
-  constructor(o: { load: AreaRowsLoader; log: Logger }) {
+  constructor(o: { load: AreaRowsLoader; log: Logger; now?: () => number }) {
     this.#load = o.load;
     this.#log = o.log;
+    this.#now = o.now ?? Date.now;
   }
 
   /** Built at least once (until then the endpoints answer 503). */
@@ -58,7 +70,10 @@ export class AreaFiles {
   }
 
   file(areaId: string, version: string): AreaFile | null {
-    return this.#files.get(areaId)?.get(version) ?? null;
+    const f = this.#files.get(areaId)?.get(version);
+    if (!f) return null;
+    if (f.replacedAt !== null && this.#now() - f.replacedAt > KEEP_REPLACED_MS) return null;
+    return f;
   }
 
   /** Loads changed rows and rebuilds if anything changed. Concurrent calls share one run. */
@@ -77,21 +92,21 @@ export class AreaFiles {
       const gz = current?.gzip ?? await gzip(a.json, { level: constants.Z_BEST_COMPRESSION });
       return { ...a, gzip: gz, bytes: gz.length };
     }));
-    const files = new Map<string, Map<string, AreaFile>>();
+    const now = this.#now();
+    const files = new Map<string, Map<string, Kept>>();
     for (const a of areas) {
-      const previous = this.#currentVersion.get(a.id);
-      const old = this.#files.get(a.id);
-      // Unchanged: keep both files. Changed: the new one, and the one the
-      // catalogue named until now (catalogues cached at the edge still point to it).
-      if (previous === a.version && old) { files.set(a.id, old); continue; }
-      const versions = new Map<string, AreaFile>([[a.version, { version: a.version, gzip: a.gzip }]]);
-      const prevFile = previous === undefined ? undefined : old?.get(previous);
-      if (previous !== undefined && prevFile) versions.set(previous, prevFile);
+      const versions = new Map<string, Kept>([[a.version, { version: a.version, gzip: a.gzip, replacedAt: null }]]);
+      // Files replaced earlier stay for KEEP_REPLACED_MS after they were
+      // replaced (catalogues cached at the edge or on phones still name them).
+      for (const [v, f] of this.#files.get(a.id) ?? []) {
+        if (v === a.version) continue;
+        const replacedAt = f.replacedAt ?? now;
+        if (now - replacedAt <= KEEP_REPLACED_MS) versions.set(v, { ...f, replacedAt });
+      }
       files.set(a.id, versions);
     }
     const json = catalogueJson(areas, built.provider);
     this.#files = files;
-    this.#currentVersion = new Map(areas.map((a) => [a.id, a.version]));
     this.#catalogue = { json, gzip: await gzip(json, { level: constants.Z_BEST_COMPRESSION }), etag: `"${versionOf(json)}"` };
     this.#generation = generation;
     this.metrics.builds++;

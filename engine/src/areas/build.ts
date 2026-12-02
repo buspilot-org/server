@@ -92,12 +92,16 @@ function pick(text: I18nText | null | undefined, langs: readonly string[]): Text
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Like pick, but never empty: a name in another language stands in for Japanese. */
-function nameOf(text: I18nText, langs: readonly string[]): Text {
-  const picked = pick(text, langs);
-  if (picked) return picked;
-  const first = Object.values(text).find((v) => typeof v === 'string' && v !== '');
-  return { ja: first ?? '' };
+/**
+ * Like pick, but always with `ja`: a name without Japanese gets the English
+ * one, else the reading, else any, else `fallback` there (the spec promises
+ * `ja` on every name).
+ */
+function nameOf(text: I18nText, langs: readonly string[], fallback = ''): Text {
+  const picked = pick(text, langs) ?? {};
+  if (picked.ja) return picked;
+  const any = Object.values(text).find((v) => typeof v === 'string' && v !== '');
+  return { ja: picked.en ?? picked['ja-Hrkt'] ?? any ?? fallback, ...picked };
 }
 
 const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
@@ -112,7 +116,11 @@ export const areaFileUrl = (id: string, version: string): string => `/v1/public/
 /** What one operator contributes once filtered to public routes with trips; null when nothing is left. */
 function shownRows(rows: AreaOperatorRows) {
   const routes = new Map(rows.routes.filter((r) => r.shown).map((r) => [r.id, r]));
-  const calendars = new Map(rows.calendars.map((c) => [c.id, c]));
+  // A calendar that skips national holidays would need them expanded into
+  // `removed` dates first; imported GTFS-JP calendars never do (they list
+  // holidays themselves), so such a calendar's trips are left out rather
+  // than shipped with wrong service days.
+  const calendars = new Map(rows.calendars.filter((c) => !c.skipNationalHolidays).map((c) => [c.id, c]));
   const patterns = new Map(rows.patterns.filter((p) => !p.archived && routes.has(p.routeId)).map((p) => [p.id, p]));
   const stopsOf = new Map<string, { sequence: number; stopId: string; arrivalS: number; departureS: number }[]>();
   for (const ps of rows.patternStops) {
@@ -163,10 +171,11 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
   let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
   let validFrom: string | null = null, validTo: string | null = null;
 
-  members.forEach(({ rows, shown }, op) => {
+  for (const { rows, shown } of members) {
     const o = rows.operator;
     const a = o?.attribution;
-    if (!o || !a) return;
+    if (!o || !a) continue;
+    const op = body.operators.length;
     const attribution: FileOperator['attribution'] = {
       publisherName: a.publisherName, publisherUrl: a.publisherUrl, feedName: a.feedName, feedPageUrl: a.feedPageUrl,
       licenceId: a.licenceId, licenceUrl: a.licenceUrl, asOf: a.asOf, timetableStartsOn: a.timetableStartsOn, timetableEndsOn: a.timetableEndsOn,
@@ -192,8 +201,10 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
     const stops = [...shown.stops].sort((x, y) => cmp(x.gtfsId ?? '', y.gtfsId ?? '') || cmp(x.id, y.id));
     for (const s of stops) {
       stopIndex.set(s.id, body.stops.length);
-      const stopName = nameOf(s.name, NAME_LANGS);
-      const key = `${op}\u0000${stopName.ja ?? ''}`;
+      const stopName = nameOf(s.name, NAME_LANGS, s.gtfsId ?? '');
+      // Poles of one stop share the operator and the Japanese name; a stop without one is its own group.
+      const ja = (s.name).ja;
+      const key = ja ? `${op}\u0000${ja}` : `\u0001${s.id}`;
       let group = groups.get(key);
       if (group === undefined) groups.set(key, group = groups.size);
       const lon = round6(s.lon), lat = round6(s.lat);
@@ -243,7 +254,7 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
       if (headsign) trip.headsign = headsign;
       body.trips.push(sortKeys(trip, ['id', 'gtfsId', 'pattern', 'calendar', 'start', 'headsign']));
     }
-  });
+  }
 
   if (provider) body.provider = provider;
   const json = JSON.stringify(body);

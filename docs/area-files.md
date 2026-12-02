@@ -14,7 +14,7 @@ The rider app finds buses without sending the rider's position or search terms a
 | Version | First 16 hex characters of the SHA-256 of the uncompressed file. Same data, same version |
 | Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider |
 | Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions |
-| Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area, catalogue under 20 KB gzipped |
+| Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area; the catalogue grows by about 120 bytes gzipped per operator (attribution included) |
 
 `<engine>` is the engine address the app already uses for the live API.
 
@@ -24,7 +24,7 @@ The rider app finds buses without sending the rider's position or search terms a
 2. For each area the app keeps (the rider's choice, or all of them while there are few), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed. Never derive the area from the phone's position.
 3. Search and plan on the stored files. Show the attribution of the operator wherever its data is shown (below).
 
-An area file's address never changes its content, so it can be cached forever. The engine keeps the current and the previous version of each area: a catalogue cached a few minutes at the edge still points to a file that answers. An older version answers `404`; fetch the catalogue again.
+An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. Replaced versions are held in memory only, so after an engine restart only current versions answer (an edge-cached catalogue may then point to a missing file for up to 5 minutes, if the data changed meanwhile; retry later).
 
 ## Catalogue
 
@@ -40,8 +40,8 @@ An area file's address never changes its content, so it can be cached forever. T
     "version": "3f9c0a1b2c3d4e5f",
     "url": "/v1/public/areas/jp-28/3f9c0a1b2c3d4e5f.json",   // relative to <engine>
     "bytes": 412345,                                 // gzipped download size
-    "validFrom": "2026-04-01",                       // earliest timetableStartsOn of its operators
-    "validTo": "2027-03-31",                         // latest timetableEndsOn
+    "validFrom": "2026-04-01",                       // earliest timetableStartsOn of its operators (null if none has one)
+    "validTo": "2027-03-31",                         // latest timetableEndsOn (null if none has one)
     "counts": { "operators": 29, "routes": 140, "stops": 4200, "trips": 2900 },
     "operators": [{
       "id": "…", "name": { "ja": "明石市", "en": "Akashi City" },
@@ -128,8 +128,10 @@ References between lists are **indexes** into the lists of the same file (0-base
 - **Holidays** are already in the calendars: GTFS-JP feeds list them as `added`/`removed` dates themselves. The app needs no holiday table. (Should Buspilot operators' routes join later, the server expands national holidays into `removed` for their calendars that skip them.)
 - **Only what the import kept.** A trip whose times go backwards or that refers to something missing is dropped by the import (server#46) and is not in the file. Only active routes of feeds that are neither excluded nor gone, and only routes, stops, patterns, calendars and trips that belong to them.
 - **Pole groups.** In these feeds a stop with two poles is usually two stops with the same name and no parent station. `group` is the same number for stops of the same operator with the same `name.ja`; it is unique within the file. Search lists a group once (「のりば 2か所」); the next stop of each departure tells the poles apart.
-- **Names** carry `ja`, and `ja-Hrkt` (reading) and `en` when the feed has them. Missing reading: show the kanji and match romaji from `en`.
-- **Ordering** is stable (by operator slug, then feed id or row id), so the same data always gives the same file and the same version.
+- **Names** always carry `ja`; stop names also `ja-Hrkt` (reading) and `en`, operator and route names and headsigns `en`, when the feed has them. A name the feed has only in English shows that under `ja` too. Missing reading: show the kanji and match romaji from `en`.
+- **Ordering** is stable, so the same data always gives the same file and the same version: operators by slug; within an operator, routes by sort order, feed id, row id; stops and calendars by feed id, row id; patterns by route, row id; trips by pattern, start, feed id, row id.
+- **Pole groups** need a Japanese name: a stop without one in the feed is a group of its own.
+- **Calendars that would need a holiday table** (Buspilot calendars that skip national holidays) are never shipped as they are; their trips are left out until the server expands the holidays.
 - **Live status** is not in this file. `realtime: false` means: label times as 時刻表 (timetable), also in alerts. Live data per operator is server#47.
 - Unknown fields must be ignored. A breaking change raises `v` (and the path, if needed).
 

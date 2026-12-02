@@ -127,10 +127,7 @@ void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   });
 });
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
-// Area files: a first build in the background (until then /v1/public/areas
-// answers 503), then a version check at the cache reload interval.
-void areas.refresh().catch((err: unknown) => { log.warn('area files not built yet', { error: errorMessage(err) }); });
-timers.push(every('area files', config.cacheReloadS, () => areas.refresh()));
+
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
@@ -163,7 +160,25 @@ async function listenShifts(): Promise<void> {
   );
 }
 
+// Area files (server#95): the first build once the engine has loaded (not
+// competing with its first load), retried every 10 s until it succeeds
+// (until then /v1/public/areas answers 503); then a version check at the
+// cache reload interval.
+async function buildAreasFirst(): Promise<void> {
+  while (!stopping && !areas.loaded) {
+    try {
+      await areas.refresh();
+    } catch (err) {
+      log.warn('area files not built yet, retrying in 10 s', { error: errorMessage(err) });
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+  }
+}
+
 void start().then(async () => {
+  void buildAreasFirst().then(() => {
+    if (!stopping) timers.push(every('area files', config.cacheReloadS, () => areas.refresh()));
+  });
   await listenShifts().catch((err: unknown) => {
     log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
   });

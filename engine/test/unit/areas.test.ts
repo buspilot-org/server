@@ -5,8 +5,8 @@ import { Hono } from 'hono';
 import type { AreaFileBody } from '../../src/areas/build.ts';
 import { buildAreas, catalogueJson } from '../../src/areas/build.ts';
 import { prefectureAreaId } from '../../src/areas/prefectures.ts';
-import { AreaFiles } from '../../src/areas/service.ts';
-import { CACHE_AREA_FILE, CACHE_CATALOGUE, registerAreaRoutes } from '../../src/http/areas.ts';
+import { AreaFiles, KEEP_REPLACED_MS } from '../../src/areas/service.ts';
+import { CACHE_AREA_FILE, CACHE_CATALOGUE, acceptsGzip, registerAreaRoutes } from '../../src/http/areas.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { Attribution } from '../../src/live/types.ts';
 import type { AreaOperatorRows } from '../../src/store/areas.ts';
@@ -25,7 +25,7 @@ function operator(n: number, prefId: number | null, opts: { attribution?: boolea
   const r = emptyAreaRows();
   r.operator = {
     id: id('1'), slug: `gtfs-op-${n}`, name: { ja: `町${n}`, en: `Town ${n}`, de: 'Stadt' }, timezone: 'Asia/Tokyo', prefId,
-    attribution: opts.attribution === false ? null : attribution(`2026-0${n}-01`, `2027-0${n}-31`), publisherHasRealtime: n === 2,
+    attribution: opts.attribution === false ? null : attribution(`2026-0${n}-01`, `2027-0${n}-28`), publisherHasRealtime: n === 2,
   };
   const route = { gtfsId: null, shortName: null, color: null, textColor: null, type: 3, sortOrder: 0 };
   r.routes.push(
@@ -154,9 +154,53 @@ describe('area files: build', () => {
     assert.equal(e.bytes, 1234);
     assert.deepEqual(e.bbox, [134.123457, 35, 134.3, 35.2]);
     assert.equal(e.validFrom, '2026-01-01');
-    assert.equal(e.validTo, '2027-02-31');
+    assert.equal(e.validTo, '2027-02-28');
     assert.deepEqual(e.counts, { operators: 2, routes: 2, stops: 6, trips: 6 });
     assert.equal((e.operators as unknown[]).length, 2);
+  });
+
+  it('leaves out what cannot be shown correctly', () => {
+    const r = operator(1, 28);
+    const id = (k: string): string => `00000001-0000-4000-8000-${k.padStart(12, '0')}`;
+    // A pattern with one stop, one with an unknown stop, a trip on a missing calendar, a calendar that skips holidays.
+    r.patterns.push({ id: id('305'), routeId: id('101'), direction: null, archived: false }, { id: id('306'), routeId: id('101'), direction: null, archived: false });
+    r.patternStops.push(
+      { patternId: id('305'), sequence: 1, stopId: id('201'), arrivalS: 0, departureS: 0 },
+      { patternId: id('306'), sequence: 1, stopId: id('201'), arrivalS: 0, departureS: 0 },
+      { patternId: id('306'), sequence: 2, stopId: id('299'), arrivalS: 60, departureS: 60 },
+    );
+    r.calendars.push({ id: id('503'), gtfsId: 'holidays-skipped', weekdays: 127, start: '2026-04-01', end: '2027-03-31', skipNationalHolidays: true });
+    r.trips.push(
+      { id: id('806'), gtfsId: 'T6', patternId: id('305'), calendarId: id('501'), startS: 1, headsign: null },
+      { id: id('807'), gtfsId: 'T7', patternId: id('306'), calendarId: id('501'), startS: 1, headsign: null },
+      { id: id('808'), gtfsId: 'T8', patternId: id('301'), calendarId: id('599'), startS: 1, headsign: null },
+      { id: id('809'), gtfsId: 'T9', patternId: id('301'), calendarId: id('503'), startS: 1, headsign: null },
+    );
+    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    assert.deepEqual(f.trips.map((t) => t.gtfsId ?? null).sort(), ['T1', 'T2', null].sort());
+    assert.equal(f.patterns.length, 2);
+    assert.equal(f.calendars.length, 1);
+
+    const hidden = operator(2, 28);
+    for (const route of hidden.routes) route.shown = false;
+    const built = buildAreas([hidden]);
+    assert.deepEqual(built.areas, []);
+    assert.deepEqual(built.skipped, [{ operatorId: hidden.operator?.id, reason: 'nothing to show' }]);
+  });
+
+  it('every name has ja; a stop without one is its own pole group', () => {
+    const r = operator(1, 28);
+    const [a, b, c] = r.stops;
+    assert.ok(a && b && c);
+    a.name = { en: 'Station', 'ja-Hrkt': 'えき' };
+    b.name = { en: 'Station' };
+    c.name = {};
+    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    const [s1, s2, s3] = f.stops;
+    assert.deepEqual(s1?.name, { ja: 'Station', 'ja-Hrkt': 'えき', en: 'Station' });
+    assert.deepEqual(s2?.name, { ja: 'Station', en: 'Station' });
+    assert.deepEqual(s3?.name, { ja: 'S2' });
+    assert.equal(new Set(f.stops.map((s) => s.group)).size, 3);
   });
 
   it('area ids', () => {
@@ -229,6 +273,67 @@ describe('area files: service and HTTP', () => {
     }
   });
 
+  it('Accept-Encoding', () => {
+    assert.equal(acceptsGzip('gzip, deflate, br'), true);
+    assert.equal(acceptsGzip('br;q=1.0, gzip;q=0.5'), true);
+    assert.equal(acceptsGzip('*'), true);
+    assert.equal(acceptsGzip('gzip;q=0'), false);
+    assert.equal(acceptsGzip('identity'), false);
+    assert.equal(acceptsGzip(undefined), false);
+  });
+
+  it('HEAD, weak ETags, overlapping refreshes and a failed load', async () => {
+    let calls = 0;
+    let fail = false;
+    const rows = new Map([['x', operator(1, 28)]]);
+    const files = new AreaFiles({
+      load: async () => { calls++; await new Promise((r) => setTimeout(r, 5)); if (fail) throw new Error('db down'); return { rows, generation: 1 }; },
+      log: silentLogger,
+    });
+    const app = new Hono();
+    registerAreaRoutes(app, files);
+    await Promise.all([files.refresh(), files.refresh()]);
+    assert.equal(calls, 1, 'one load for overlapping refreshes');
+    const cat = JSON.parse(files.catalogue()?.json ?? '') as CatalogueBody;
+    const url = cat.areas[0]?.url ?? '';
+    const head = await app.request(url, { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-encoding'), 'gzip');
+    const etag = files.catalogue()?.etag ?? '';
+    assert.equal((await app.request('/v1/public/areas', { headers: { 'If-None-Match': `W/${etag}` } })).status, 304);
+    fail = true;
+    await assert.rejects(files.refresh());
+    assert.equal((await app.request(url)).status, 200, 'the last files keep answering');
+  });
+
+  it('a replaced file answers for KEEP_REPLACED_MS after it was replaced, however many rebuilds come between', async () => {
+    let now = 1_000_000;
+    let rows = new Map<string, AreaOperatorRows>();
+    let generation = 0;
+    const files = new AreaFiles({ load: () => Promise.resolve({ rows, generation }), log: silentLogger, now: () => now });
+    const app = new Hono();
+    registerAreaRoutes(app, files);
+    const set = (list: AreaOperatorRows[]): void => { rows = new Map(list.map((r) => [r.operator?.id ?? '', r])); generation++; };
+    const version = (start: number): AreaOperatorRows => { const r = operator(1, 28); if (r.trips[0]) r.trips[0].startS = start; return r; };
+    const url = (): string => (JSON.parse(files.catalogue()?.json ?? '') as CatalogueBody).areas[0]?.url ?? '';
+    set([version(100)]);
+    await files.refresh();
+    const v1 = url();
+    for (const start of [200, 300, 400]) { now += 60_000; set([version(start)]); await files.refresh(); }
+    const v4 = url();
+    assert.equal((await app.request(v1)).status, 200, 'three rebuilds within minutes: still there');
+    now += KEEP_REPLACED_MS - 2 * 60_000;
+    assert.equal((await app.request(v1)).status, 200);
+    now += 2 * 60_000;
+    assert.equal((await app.request(v1)).status, 404, 'expired');
+    assert.equal((await app.request(v4)).status, 200, 'the current one never expires');
+    // An unrelated rebuild drops expired files and keeps the current one.
+    set([version(400), operator(3, 16)]);
+    await files.refresh();
+    assert.equal((await app.request(v1)).status, 404);
+    assert.equal((await app.request(v4)).status, 200);
+  });
+
   it('keeps the previous version after a change, rebuilds only when the rows changed', async () => {
     const { files, app, set } = serve();
     set([operator(1, 28)]);
@@ -257,7 +362,7 @@ describe('area files: service and HTTP', () => {
     if (third.trips[0]) third.trips[0].startS += 120;
     set([third]);
     await files.refresh();
-    assert.equal((await app.request(first.url)).status, 404, 'two versions back is gone');
+    assert.equal((await app.request(first.url)).status, 200, 'two versions back, but replaced only just now');
     assert.equal((await app.request(second.url)).status, 200);
     assert.deepEqual((JSON.parse(files.catalogue()?.json ?? '') as CatalogueBody).areas.map((a) => a.id), ['jp-28']);
   });

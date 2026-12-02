@@ -119,7 +119,10 @@ export async function loadAreaRows(tx: Tx, operatorIds: string[]): Promise<Map<s
       attribution: (AttributionRow & { publisher_has_realtime: boolean | null }) | null;
     }[]>`
       select o.id, o.slug, o.name, o.timezone,
-             (select s.pref_id from public.gtfs_source s where s.operator_id = o.id order by s.id limit 1) as pref_id,
+             -- The source behind the attribution (one per imported operator). Not in the
+             -- version token: a feed re-filed under another prefecture moves with its next version.
+             (select s.pref_id from public.gtfs_source s
+               where s.operator_id = o.id and s.status not in ('excluded', 'gone') order by s.id limit 1) as pref_id,
              to_jsonb(a) as attribution
         from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id
        where o.id = any(${ids}::uuid[]) and o.source = 'import'`,
