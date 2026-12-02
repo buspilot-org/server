@@ -224,10 +224,32 @@ function clientIpHeader(env: NodeJS.ProcessEnv): string | null {
   return h.toLowerCase();
 }
 
+/**
+ * Checks that DATABASE_URL parses as a postgres:// URL with a host name. A
+ * special character in the password that isn't percent-encoded (`#` above
+ * all) makes the URL parser cut the string; the user and password would then
+ * be read as the host name and appear in connection errors (server#107). The
+ * error never contains the value.
+ */
+export function checkDatabaseUrl(value: string): void {
+  const hint = 'DATABASE_URL must be a postgres:// URL with a host name; percent-encode special characters in the user and password (for example # as %23, / as %2F, @ as %40, ? as %3F, % as %25)';
+  if (value.includes('#')) throw new Error(hint);
+  let url: URL;
+  try {
+    url = new URL(value);
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
+  } catch {
+    throw new Error(hint);
+  }
+  if ((url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') || url.hostname === '') throw new Error(hint);
+}
+
 /** Reads the configuration from the environment. Throws on missing or invalid values. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL ?? '';
   if (databaseUrl === '') throw new Error('DATABASE_URL is required');
+  checkDatabaseUrl(databaseUrl);
   const positions: PositionLimits = {
     perDevice: {
       perSecond: int(env, 'POSITIONS_RATE_PER_DEVICE', defaultPositionLimits.perDevice.perSecond),

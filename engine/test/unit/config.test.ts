@@ -20,6 +20,23 @@ describe('config', () => {
     assert.equal(loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '0' }).thresholds.tripWindowBeforeS, 0, 'no window before the start');
   });
 
+  it('rejects a database URL the parser would cut, without echoing it (server#107)', () => {
+    for (const bad of [
+      'postgres://postgres.ref:pa#ss@pooler.example:5432/postgres',
+      'postgres://postgres.ref:pa/ss@pooler.example:5432/postgres',
+      'mysql://user:secretpw@db.example/x',
+      'not a url secretpw',
+      'postgres://user:%E0%A4%A@db.example/x',
+    ]) {
+      assert.throws(() => loadConfig({ ...base, DATABASE_URL: bad }), (err: Error) => {
+        assert.match(err.message, /percent-encode/);
+        assert.ok(!/pa#ss|pa\/ss|secretpw|%E0/.test(err.message), 'the value is never in the error');
+        return true;
+      }, bad);
+    }
+    assert.doesNotThrow(() => loadConfig({ ...base, DATABASE_URL: 'postgres://postgres.ref:pa%23ss%40x@pooler.example:5432/postgres' }));
+  });
+
   it('requires a database URL and valid numbers', () => {
     assert.throws(() => loadConfig({ ...base, DATABASE_URL: '' }), /DATABASE_URL/);
     assert.throws(() => loadConfig({ ...base, PORT: 'abc' }), /PORT/);

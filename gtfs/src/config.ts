@@ -5,6 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type { LogLevel } from './log.ts';
+import { addSecrets } from './log.ts';
 import type { S3Config } from './storage.ts';
 import type { ToolConfig } from './validate.ts';
 
@@ -50,9 +51,37 @@ function int(env: NodeJS.ProcessEnv, name: string, def: number, min: number, max
   return n;
 }
 
+/**
+ * Checks DATABASE_URL and returns its user and password (decoded and as
+ * written), so they can be hidden in logs. A special character in the
+ * password that isn't percent-encoded (`#` above all) makes the URL parser
+ * cut the string, and the user and password would then be read as the host
+ * name and appear in connection errors (server#107). The error never
+ * contains the value.
+ */
+export function checkDatabaseUrl(value: string): string[] {
+  const hint = 'DATABASE_URL must be a postgres:// URL with a host name; percent-encode special characters in the user and password (for example # as %23, / as %2F, @ as %40, ? as %3F, % as %25)';
+  if (value.includes('#')) throw new Error(hint);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(hint);
+  }
+  if ((url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') || url.hostname === '') throw new Error(hint);
+  const parts = [url.username, url.password];
+  try {
+    parts.push(decodeURIComponent(url.username), decodeURIComponent(url.password));
+  } catch {
+    throw new Error(hint);
+  }
+  return parts.filter((p) => p !== '');
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = new URL('../sources.json', import.meta.url)): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  addSecrets(...checkDatabaseUrl(databaseUrl));
   const level = (env.LOG_LEVEL ?? 'info') as LogLevel;
   if (!['debug', 'info', 'warn', 'error'].includes(level)) throw new Error('LOG_LEVEL must be debug, info, warn or error');
 
@@ -66,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
       throw new Error('GTFS_STORAGE=s3 needs GTFS_S3_ENDPOINT, GTFS_S3_BUCKET, GTFS_S3_ACCESS_KEY_ID and GTFS_S3_SECRET_ACCESS_KEY');
     }
+    addSecrets(accessKeyId, secretAccessKey);
     storage = { kind: 's3', s3: { endpoint, bucket, accessKeyId, secretAccessKey, region: env.GTFS_S3_REGION ?? 'auto' } };
   } else if (kind === 'fs') {
     const dir = env.GTFS_STORAGE_DIR;
