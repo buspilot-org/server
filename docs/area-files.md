@@ -175,10 +175,17 @@ Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama fe
 - **Row ids** (UUIDs of stops and trips) are about 45 % of the gzipped size: without them Toyama would be 188 KB and Hyogo 209 KB. They stay, because follows (server#73) and the live API refer to rows. Leaving out the trips' feed ids would save only 3 %.
 - **Database egress:** the engine's first load of the area rows after a start is 8.2 MB (once per engine start, on top of the cache and live directory loads of server#104); a check while nothing changed is 131 bytes, every `CACHE_RELOAD_SECONDS`; a new timetable of one feed loads only that feed again.
 
+## Decisions (maintainer, 2026-12-02)
+
+- **Area = prefecture**, v1 = imported open data only.
+- **Buspilot operators' public routes** join only through a "listed in search" switch, off by default for existing operators (server#113). The format already has `source`.
+- **Flat fare:** `fare` stays `null` in v1; the import will store one value per feed when it has exactly one price (server#111).
+- **Shapes:** not in v1; later a separate, optional, simplified download (server#112).
+- **Edge caching** is an optional host setting (above); nothing depends on it.
+- **Row ids** stay in the file, although they are about 45 % of its size.
+
 ## Not in v1
 
-- **Buspilot operators' public routes** (hotel shuttles, driving schools with visibility `public`): wait for the maintainer's decision on "listed in search" (internal `concept/find-my-bus.md`, "Public is not yet listed"). The format already has `source`.
-- **Flat fares:** the import does not store fares yet; `fare` stays `null`.
-- **Shapes** for the map: a separate, optional download later, simplified to a few metres.
+- **Boarding and alighting rules, stop headsigns** (`pickup_type`, `drop_off_type`, `stop_headsign`): the import does not keep them yet (server#114). Planned as optional pattern fields `noPickup`, `noDropOff` (positions in the pattern's `stops`) and `headsigns` (`{ja, en}` or `null` per position), additive within `v: 1`. Until then the app treats every stop as boardable except a pattern's last and alightable except its first.
 - **Places** (stations, hospitals, sights) for destination search: source and licence still open.
 - **Notices** per area or operator: server#91. **Live snapshots** per realtime operator: server#47.
