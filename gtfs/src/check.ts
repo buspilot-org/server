@@ -14,6 +14,9 @@ import { join } from 'node:path';
 import type { SourceList } from './config.ts';
 import type { SourceRow, SourceStore, VersionWrite } from './db.ts';
 import { FeedError, openFeed } from './feed.ts';
+import type { Importer } from './importer.ts';
+import { buildModel } from './model.ts';
+import { decide } from './policy.ts';
 import type { GtfsDataJp, RepoFeed, RepoFile } from './gtfsdatajp.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
@@ -31,6 +34,8 @@ export interface CheckDeps {
   log: Logger;
   /** Runs the validators; replaced in tests. */
   validate?: (zipPath: string, tools: ToolConfig) => Promise<ToolResult[]>;
+  /** Puts versions into the schedule tables (part 2); without it, versions are only recorded. */
+  importer?: Importer;
 }
 
 export interface CheckSummary {
@@ -83,14 +88,27 @@ export async function receiveFile(
   await deps.storage.put(key, zip, sha256);
   const period = feedPeriod(feed);
   const notes = period.unreadable ? [...feed.notes, 'period-unreadable'] : feed.notes;
+  // The import policy, already now: a broken next timetable shows days ahead.
+  const model = buildModel(feed);
+  const decision = decide(model);
   return {
     ...base,
-    status: 'received',
+    status: decision.ok ? 'received' : 'rejected',
     storageKey: key,
     feedVersion: period.feedVersion,
     startsOn: period.startsOn,
     endsOn: period.endsOn,
-    validation: { guard: [], tools: await validateZip(deps, zip), notes },
+    validation: {
+      guard: [],
+      tools: await validateZip(deps, zip),
+      notes,
+      import: {
+        ok: decision.ok,
+        blocking: decision.blocking,
+        findings: model.findings,
+        counts: { ...model.counts, trips: model.trips.length, stops: model.stops.length, routes: model.routes.length, patterns: model.patterns.length },
+      },
+    },
   };
 }
 
@@ -129,6 +147,7 @@ async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, f
   if (excluded) {
     summary.excluded++;
     log.info('feed excluded', { feed: name });
+    await deps.importer?.deactivate(source.id);
     return;
   }
   try {
@@ -182,6 +201,8 @@ async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, f
     }
     await revalidate(deps, source, name, fetchedNow);
     await store.markChecked(source.id, null);
+    // Offered today: the current file and, if readable, the next one.
+    await deps.importer?.settle(source.id, nextUid === null ? null : new Set([file.fileUid, nextUid]));
   } catch (err) {
     summary.failed++;
     log.warn('feed check failed', { feed: name, error: errorMessage(err) });
@@ -217,8 +238,11 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
       continue;
     }
     const gone = await deps.store.markGone(sources.provider, [pref], listed);
-    for (const g of gone) deps.log.warn('feed no longer listed', { feed: g });
-    summary.gone.push(...gone);
+    for (const g of gone) {
+      deps.log.warn('feed no longer listed', { feed: g.key });
+      await deps.importer?.deactivate(g.id);
+    }
+    summary.gone.push(...gone.map((g) => g.key));
   }
   return summary;
 }

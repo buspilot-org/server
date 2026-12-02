@@ -4,6 +4,10 @@
  *   node src/main.ts run                        daily check at GTFS_DAILY_HOUR_JST, until stopped
  *   node src/main.ts check [--pref 28] [--feed <organization_id>/<feed_id>]
  *                                               one check now, then exit
+ *   node src/main.ts apply --feed <organization_id>/<feed_id> [--force]
+ *                                               put the due file of a feed into the
+ *                                               schedule tables now; --force releases
+ *                                               a feed held by the brake
  *
  * Configuration: environment variables (src/config.ts, README.md).
  */
@@ -12,6 +16,7 @@ import { runCheck } from './check.ts';
 import type { Config } from './config.ts';
 import { loadConfig } from './config.ts';
 import { PgSourceStore } from './db.ts';
+import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import type { Logger } from './log.ts';
 import { createLogger, errorMessage } from './log.ts';
@@ -24,13 +29,15 @@ function storageFor(config: Config): Storage {
 
 async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<boolean> {
   const store = new PgSourceStore(config.databaseUrl);
+  const storage = storageFor(config);
   try {
     const summary = await runCheck({
       repo: new GtfsDataJp({ pauseMs: config.pauseMs, ...(config.apiBase ? { apiBase: config.apiBase } : {}) }),
       store,
-      storage: storageFor(config),
+      storage,
       tools: config.tools,
       log,
+      importer: new PgImporter(store.sql, storage, log),
     }, config.sources, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
     return summary.failed === 0;
@@ -53,7 +60,7 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
 async function main(): Promise<void> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { pref: { type: 'string' }, feed: { type: 'string' } },
+    options: { pref: { type: 'string' }, feed: { type: 'string' }, force: { type: 'boolean' } },
   });
   const command = positionals[0] ?? 'run';
   const config = loadConfig();
@@ -68,6 +75,21 @@ async function main(): Promise<void> {
     }
     if (values.feed !== undefined) only.feed = values.feed;
     process.exitCode = (await checkOnce(config, log, only)) ? 0 : 1;
+    return;
+  }
+  if (command === 'apply') {
+    const [org, feed] = (values.feed ?? '').split('/');
+    if (!org || !feed) throw new Error('apply needs --feed <organization_id>/<feed_id>');
+    const store = new PgSourceStore(config.databaseUrl);
+    try {
+      const [src] = await store.sql<{ id: string }[]>`
+        select id from public.gtfs_source where provider = ${config.sources.provider} and organization_id = ${org} and feed_id = ${feed}`;
+      if (!src) throw new Error(`no feed ${org}/${feed}`);
+      if (values.force) await store.sql`update public.gtfs_source set status = 'ok' where id = ${src.id} and status = 'held'`;
+      await new PgImporter(store.sql, storageFor(config), log).settle(src.id, null, { force: values.force ?? false });
+    } finally {
+      await store.close();
+    }
     return;
   }
   if (command !== 'run') throw new Error(`unknown command ${command}`);

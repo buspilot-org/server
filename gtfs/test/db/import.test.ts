@@ -1,0 +1,232 @@
+/**
+ * Importing a feed into the schedule tables, against a local database:
+ * first import, a refresh that keeps follows, the brake, a next timetable
+ * switched on its date, a feed that disappears.
+ *
+ *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
+ */
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import postgres from 'postgres';
+import { PgImporter } from '../../src/importer.ts';
+import { silentLogger } from '../../src/log.ts';
+import { FsStorage, sha256Hex } from '../../src/storage.ts';
+import { buildZip } from '../zipbuilder.ts';
+
+const databaseUrl = process.env.DATABASE_URL;
+
+interface FeedSpec {
+  stops: string[];
+  /** trip id → [start time "HH:MM", stop ids] */
+  trips: Record<string, [string, string[]]>;
+  stopNames?: Record<string, string>;
+  startsOn?: string;
+}
+
+/** A feed with one route, stops on a line, trips every weekday. */
+function feed(spec: FeedSpec): Buffer {
+  const stops = spec.stops.map((id, i) => `${id},${spec.stopNames?.[id] ?? `停留所${id}`},34.${String(70000 + i * 100)},135.${String(20000 + i * 100)}`);
+  const st: string[] = [];
+  for (const [trip, [start, ids]] of Object.entries(spec.trips)) {
+    const [h, m] = start.split(':').map(Number);
+    ids.forEach((s, i) => {
+      const t = (h ?? 0) * 60 + (m ?? 0) + i * 3;
+      const hhmm = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}:00`;
+      st.push(`${trip},${hhmm},${hhmm},${s},${String(i + 1)}`);
+    });
+  }
+  const starts = spec.startsOn ?? '20261201';
+  const files: Record<string, string> = {
+    'agency.txt': 'agency_id,agency_name,agency_url,agency_timezone\nA,テスト町,https://example.org,Asia/Tokyo\n',
+    'stops.txt': `stop_id,stop_name,stop_lat,stop_lon\n${stops.join('\n')}\n`,
+    'routes.txt': 'route_id,agency_id,route_long_name,route_type,route_color,route_text_color\nR1,A,循環線,3,1B6EC2,FFFFFF\n',
+    'trips.txt': `route_id,service_id,trip_id\n${Object.keys(spec.trips).map((t) => `R1,平日,${t}`).join('\n')}\n`,
+    'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${st.join('\n')}\n`,
+    'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n平日,1,1,1,1,1,0,0,${starts},20270331\n`,
+    'calendar_dates.txt': 'service_id,date,exception_type\n平日,20261229,2\n平日,20261230,2\n平日,20261231,2\n',
+    'feed_info.txt': `feed_publisher_name,feed_publisher_url,feed_lang,feed_start_date,feed_end_date,feed_version\nテスト町,https://example.org,ja,${starts},20270331,v\n`,
+  };
+  return buildZip(Object.entries(files).map(([name, data]) => ({ name, data })));
+}
+
+const twelve = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12'];
+const trips = (n: number, stops = twelve): Record<string, [string, string[]]> =>
+  Object.fromEntries(Array.from({ length: n }, (_, i) => [`T${String(i + 1)}`, [`${String(7 + i).padStart(2, '0')}:00`, stops]]));
+
+describe('import into the schedule tables (database)', { skip: databaseUrl ? false : 'DATABASE_URL not set' }, () => {
+  let sql: postgres.Sql;
+  let dir = '';
+  let storage: FsStorage;
+  let importer: PgImporter;
+  let sourceId = '';
+  let n = 0;
+  const device = 'f9600000-0000-4000-8000-00000000000a';
+
+  /** Records a file as received (as the daily check would) and returns its uid. */
+  async function receive(zip: Buffer, rid: 'current' | 'next', startsOn: string): Promise<string> {
+    n++;
+    const uid = `uid-${String(n)}`;
+    const key = `gtfs-data.jp/test-import/loop/${uid}.zip`;
+    const sha = sha256Hex(zip);
+    await storage.put(key, zip, sha);
+    await sql`
+      insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, size_bytes, sha256, starts_on, fetched_at)
+      values (${sourceId}, ${uid}, ${rid}, 'received', ${key}, ${zip.length}, ${sha}, ${startsOn}, now() + ${`${String(n)} seconds`}::interval)`;
+    return uid;
+  }
+  const status = async (uid: string) => (await sql<{ status: string }[]>`select status from public.gtfs_source_version where file_uid = ${uid} and source_id = ${sourceId}`)[0]?.status;
+  const operatorId = async () => (await sql<{ operator_id: string | null }[]>`select operator_id from public.gtfs_source where id = ${sourceId}`)[0]?.operator_id ?? null;
+
+  before(async () => {
+    sql = postgres(databaseUrl ?? '', { max: 2, onnotice: () => undefined });
+    await cleanup();
+    dir = await mkdtemp(join(tmpdir(), 'gtfs-import-'));
+    storage = new FsStorage(dir);
+    importer = new PgImporter(sql, storage, silentLogger);
+    const [src] = await sql<{ id: string }[]>`
+      insert into public.gtfs_source (organization_id, feed_id, pref_id, feed_name) values ('test-import', 'loop', 28, '循環バス') returning id`;
+    sourceId = src?.id ?? '';
+    await sql`insert into auth.users (id, is_anonymous) values (${device}, true)`;
+    await sql`insert into public.device (id) values (${device})`;
+  });
+
+  async function cleanup(): Promise<void> {
+    const ops = await sql<{ operator_id: string }[]>`select operator_id from public.gtfs_source where organization_id = 'test-import' and operator_id is not null`;
+    await sql`delete from public.gtfs_source where organization_id = 'test-import'`;
+    for (const o of ops) await sql`delete from public.operator where id = ${o.operator_id}`;
+    await sql`delete from auth.users where id = ${device}`;
+  }
+
+  after(async () => {
+    await cleanup();
+    await sql.end();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('imports a feed into a new read-only public operator', async () => {
+    const uid = await receive(feed({ stops: twelve, trips: trips(12) }), 'current', '2026-12-01');
+    await importer.settle(sourceId, null, { now: new Date('2026-12-02T00:00:00Z') });
+    assert.equal(await status(uid), 'active');
+    const op = await operatorId();
+    assert.ok(op);
+    const [o] = await sql<{ source: string; default_visibility: string; name: unknown; slug: string }[]>`
+      select source, default_visibility, name, slug from public.operator where id = ${op}`;
+    assert.deepEqual({ ...o }, { source: 'import', default_visibility: 'public', name: { ja: 'テスト町' }, slug: 'gtfs-test-import-loop' });
+    const [c] = await sql<{ stops: number; trips: number; patterns: number; ps: number; ex: number; route_type: number; color: string; skip: boolean }[]>`
+      select (select count(*)::int from public.stop where operator_id = ${op}) as stops,
+             (select count(*)::int from public.trip where operator_id = ${op}) as trips,
+             (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
+             (select count(*)::int from public.pattern_stop where operator_id = ${op}) as ps,
+             (select count(*)::int from public.calendar_exception where operator_id = ${op}) as ex,
+             (select route_type from public.route where operator_id = ${op}) as route_type,
+             (select color from public.route where operator_id = ${op}) as color,
+             (select skip_national_holidays from public.service_calendar where operator_id = ${op}) as skip`;
+    assert.deepEqual({ ...c }, { stops: 12, trips: 12, patterns: 1, ps: 12, ex: 1, route_type: 3, color: '1B6EC2', skip: false });
+    const [{ runs } = { runs: null }] = await sql<{ runs: boolean }[]>`
+      select private.calendar_runs_on(c.id, c.weekdays, c.start_date, c.end_date, c.skip_national_holidays, '2026-12-30') as runs
+        from public.service_calendar c where c.operator_id = ${op}`;
+    assert.equal(runs, false, 'the removed dates are one range and apply');
+    const [code] = await sql<{ n: number }[]>`
+      select count(*)::int as n from public.public_code pc join public.route r on r.id = pc.route_id where r.operator_id = ${op} and pc.revoked_at is null`;
+    assert.equal(code?.n, 1, 'a public route gets its short code');
+  });
+
+  it('nobody can be staff of an imported operator', async () => {
+    const op = await operatorId();
+    await sql`insert into auth.users (id) values ('f9600000-0000-4000-8000-00000000000b')`;
+    try {
+      await assert.rejects(sql`insert into public.staff_role (operator_id, user_id, role) values (${op}, 'f9600000-0000-4000-8000-00000000000b', 'owner')`, /no staff/);
+    } finally {
+      await sql`delete from auth.users where id = 'f9600000-0000-4000-8000-00000000000b'`;
+    }
+  });
+
+  it('a refresh keeps stops, routes and follows; a removed trip ends its follow with a notice', async () => {
+    const op = await operatorId();
+    assert.ok(op);
+    const [s1] = await sql<{ id: string }[]>`select id from public.stop where operator_id = ${op} and gtfs_id = 'S1'`;
+    const [t12] = await sql<{ id: string }[]>`select id from public.trip where operator_id = ${op} and gtfs_id = 'T12'`;
+    const [route] = await sql<{ id: string }[]>`select id from public.route where operator_id = ${op}`;
+    assert.ok(s1 && t12 && route);
+    await sql`insert into public.subscription (operator_id, device_id, scope, stop_id) values (${op}, ${device}, 'stop', ${s1.id})`;
+    await sql`insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id) values (${op}, ${device}, 'trip', ${s1.id}, ${t12.id})`;
+
+    // New timetable: T12 gone, T1 later, S2 renamed.
+    const next = trips(11);
+    next.T1 = ['06:30', twelve];
+    const uid = await receive(feed({ stops: twelve, trips: next, stopNames: { S2: '新しい名前' } }), 'current', '2026-12-01');
+    await importer.settle(sourceId, null, { now: new Date('2026-12-03T00:00:00Z') });
+    assert.equal(await status(uid), 'active');
+    assert.equal(await status('uid-1'), 'superseded');
+
+    const [s1after] = await sql<{ id: string }[]>`select id from public.stop where operator_id = ${op} and gtfs_id = 'S1'`;
+    assert.equal(s1after?.id, s1.id, 'same stop row');
+    const [routeAfter] = await sql<{ id: string }[]>`select id from public.route where operator_id = ${op}`;
+    assert.equal(routeAfter?.id, route.id, 'same route row');
+    const follows = await sql<{ scope: string }[]>`select scope from public.subscription where device_id = ${device}`;
+    assert.deepEqual(follows.map((f) => f.scope), ['stop'], 'the stop follow stays');
+    const notices = await sql<{ reason: string; kind: string }[]>`select reason, kind from public.follow_notice where device_id = ${device}`;
+    assert.deepEqual(notices.map((x) => ({ ...x })), [{ reason: 'trip_removed', kind: 'ended' }]);
+    const [c] = await sql<{ trips: number; patterns: number; name: unknown }[]>`
+      select (select count(*)::int from public.trip where operator_id = ${op}) as trips,
+             (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
+             (select name from public.stop where operator_id = ${op} and gtfs_id = 'S2') as name`;
+    assert.deepEqual({ ...c }, { trips: 11, patterns: 1, name: { ja: '新しい名前' } });
+  });
+
+  it('holds a file that would delete most stops, and applies it only when forced', async () => {
+    const uid = await receive(feed({ stops: ['S1', 'S2', 'S3'], trips: trips(11, ['S1', 'S2', 'S3']) }), 'current', '2026-12-01');
+    await importer.settle(sourceId, null, { now: new Date('2026-12-04T00:00:00Z') });
+    assert.equal(await status(uid), 'received');
+    const [src] = await sql<{ status: string; last_error: string }[]>`select status, last_error from public.gtfs_source where id = ${sourceId}`;
+    assert.ok(src);
+    assert.equal(src.status, 'held');
+    assert.match(src.last_error, /would delete 9 of 12 stops/);
+    const op = await operatorId();
+    const [before] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(before?.n, 12, 'nothing changed');
+    await importer.settle(sourceId, null, { now: new Date('2026-12-04T00:00:00Z'), force: true });
+    assert.equal(await status(uid), 'active');
+    const [afterForce] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(afterForce?.n, 3);
+  });
+
+  it('stages a next timetable and switches to it on its start date', async () => {
+    const op = await operatorId();
+    const uid = await receive(feed({ stops: ['S1', 'S2', 'S3', 'S4'], trips: trips(11, ['S1', 'S2', 'S3', 'S4']), startsOn: '20261210' }), 'next', '2026-12-10');
+    await importer.settle(sourceId, new Set(['uid-3', uid]), { now: new Date('2026-12-05T00:00:00Z') });
+    assert.equal(await status(uid), 'staged');
+    const [a] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(a?.n, 3, 'the current timetable stays until the start date');
+    // 2026-12-10 04:00 JST
+    await importer.settle(sourceId, new Set(['uid-3', uid]), { now: new Date('2026-12-09T19:00:00Z') });
+    assert.equal(await status(uid), 'active');
+    const [b] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(b?.n, 4);
+  });
+
+  it('rejects a file that the policy blocks, and keeps the last good one', async () => {
+    const zip = buildZip([{ name: 'stops.txt', data: 'stop_id,stop_name,stop_lat,stop_lon\nS1,a,34.7,135.2\n' }]);
+    const uid = await receive(zip, 'current', '2026-12-01');
+    await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
+    assert.equal(await status(uid), 'rejected');
+    const op = await operatorId();
+    const [b] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(b?.n, 4);
+  });
+
+  it('hides the routes of a feed that is gone, and shows them when it is back', async () => {
+    const op = await operatorId();
+    await sql`update public.gtfs_source set status = 'gone' where id = ${sourceId}`;
+    await importer.deactivate(sourceId);
+    const [r1] = await sql<{ active: boolean }[]>`select active from public.route where operator_id = ${op}`;
+    assert.equal(r1?.active, false);
+    await sql`update public.gtfs_source set status = 'ok' where id = ${sourceId}`;
+    await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
+    const [r2] = await sql<{ active: boolean }[]>`select active from public.route where operator_id = ${op}`;
+    assert.equal(r2?.active, true);
+  });
+});

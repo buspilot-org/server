@@ -159,7 +159,7 @@ Details, configuration and the position endpoint: [engine/README.md](engine/READ
 
 ## gtfs service
 
-The gtfs service (`gtfs/`, TypeScript on Node.js 26, its own process and image) imports open GTFS-JP feeds into read-only operators (server#46). Part 1 (this folder today): the daily check of the GTFS data repository for the prefectures in `gtfs/sources.json`, our copy of every new file in an S3-compatible bucket, guards, gtfs-jp-kit and MobilityData's validator, and the record in `gtfs_source` / `gtfs_source_version`. Mapping into the schedule tables follows in part 2.
+The gtfs service (`gtfs/`, TypeScript on Node.js 26, its own process and image) imports open GTFS-JP feeds into read-only operators (server#46). It checks the GTFS data repository daily for the prefectures in `gtfs/sources.json`, keeps our copy of every new file in an S3-compatible bucket, guards and validates it (gtfs-jp-kit, MobilityData), and maps it into the schedule tables of one read-only operator per feed, keeping routes, stops and follows across timetable changes and switching to a next timetable on its start date.
 
 ```bash
 cd gtfs

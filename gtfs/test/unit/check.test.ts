@@ -57,13 +57,13 @@ class MemoryStore implements SourceStore {
     return Promise.resolve();
   }
 
-  markGone(_provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<string[]> {
+  markGone(_provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<{ id: string; key: string }[]> {
     const keys = new Set(listed.map((l) => `${l.organizationId}/${l.feedId}`));
-    const gone: string[] = [];
+    const gone: { id: string; key: string }[] = [];
     for (const [k, s] of this.sources) {
       if (prefIds.includes(s.prefId) && !keys.has(k) && s.status !== 'gone' && s.status !== 'excluded') {
         s.status = 'gone';
-        gone.push(k);
+        gone.push({ id: s.id, key: k });
       }
     }
     return Promise.resolve(gone);
@@ -222,7 +222,7 @@ describe('daily check', () => {
     assert.equal(store.versions[0]?.validation.tools[0]?.status, 'ok');
   });
 
-  it('records a file whose calendar cannot be parsed, without a period', async () => {
+  it('rejects a file whose calendar cannot be parsed, without failing the check', async () => {
     setup();
     const f = file('a', 'b', 'uid-1');
     repo.files = [f];
@@ -234,9 +234,10 @@ describe('daily check', () => {
     assert.equal(s.failed, 0);
     const v = store.versions[0];
     assert.ok(v);
-    assert.equal(v.status, 'received');
+    assert.equal(v.status, 'rejected', 'no calendar, so no trip can run');
     assert.equal(v.startsOn, null);
     assert.ok(v.validation.notes.includes('period-unreadable'));
+    assert.deepEqual(v.validation.import?.blocking.map((b) => b.code), ['no-calendar', 'no-trips', 'too-many-trips-dropped']);
   });
 
   it('marks nothing gone when a listing comes back empty or much shorter', async () => {

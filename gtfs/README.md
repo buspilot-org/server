@@ -4,7 +4,7 @@ Imports open GTFS / GTFS-JP feeds into Buspilot (server#46). Design: internal `c
 
 It runs as its own process next to the engine, so a slow import never delays position matching, and the engine image stays small. It talks to Postgres (like the engine, with a role that bypasses RLS), to the GTFS data repository, and to one S3-compatible bucket. Riders' phones never call the repository.
 
-## What it does (part 1)
+## What it does
 
 Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefectures in [`sources.json`](sources.json):
 
@@ -19,7 +19,36 @@ Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefect
 
 A feed that the repository no longer lists, or marks discontinued, becomes `gone`; one that comes back starts over. If a prefecture's listing comes back empty or with less than half the feeds it had, nothing is marked: that is more likely a problem of the (beta) API, and it is logged instead. Feeds on the exclude list in `sources.json` are recorded with their reason and never fetched.
 
-**Not yet:** which findings block an import, mapping into the schedule tables, applying next timetables on their start date (part 2); the attribution view for riders (part 3). Before any of it reaches the hosted project: server#93.
+Then each feed is **settled** (below): the right file goes into the schedule tables.
+
+**Not yet:** the attribution view for riders (part 3). Before any of it reaches the hosted project: server#93.
+
+## Import into the schedule tables
+
+Each feed gets **one read-only operator** (`operator.source = 'import'`, public, no staff: a trigger rejects staff roles), created on its first import with the agency's name (or the feed's, if it has several agencies) and the slug `gtfs-<organization>-<feed>`.
+
+**Mapping** ([`src/model.ts`](src/model.ts)):
+
+| GTFS / GTFS-JP | Buspilot |
+|---|---|
+| `routes.txt` | `route`: `gtfs_id` = route_id, name {ja, en …} from the long (else short) name and translations, colours only as a valid pair, `route_type` (trams and ferries too) |
+| `stops.txt` (location_type 0) | `stop`: `gtfs_id` = stop_id, name {ja, ja-Hrkt, en …}, position, `platform_code` |
+| `shapes.txt` | `shape` (source `import`) |
+| `calendar.txt` | `service_calendar`, `skip_national_holidays = false`: GTFS-JP feeds list holidays themselves |
+| `calendar_dates.txt` | `calendar_exception`, consecutive dates merged into ranges; a service only in calendar_dates runs on its added dates |
+| `trips.txt` + `stop_times.txt` | `trip` (`gtfs_id` = trip_id, start = first arrival, headsign) on a `trip_pattern` per distinct route, direction, shape, stops and times, keyed by `import_key`; stop_sequence kept as in the feed |
+| `translations.txt` | names in every language tag Buspilot can store, from the v3/v4 layout (record_id or field_value) and the old `trans_id` layout |
+| not imported | fares, `office_jp`, `transfers`, `pattern_jp`, `frequencies`; only routes, stops, shapes and calendars that imported trips use |
+
+**Lenient** (decided 2026-12-02): a single faulty record is repaired (a bad colour is dropped) or dropped with a finding (a trip whose times go backwards, with an unknown route, service or stop, without times; a stop outside Japan, e.g. with swapped coordinates, and its trips). The **policy** ([`src/policy.ts`](src/policy.ts)) blocks a file only when the timetable as a whole is wrong or empty: a required file missing or unreadable, no calendar, no usable trip, or more than a fifth of its trips or stops dropped. Validator findings are stored but never block on their own, so a new upstream rule can't stop an import. The decision is made when a file arrives (a broken next timetable shows days ahead) and again before it is applied.
+
+**Refresh** ([`src/apply.ts`](src/apply.ts)): one transaction per feed. Rows are matched by `gtfs_id` (patterns by `import_key`) and updated only if something changed, so what stays the same keeps its row: a rider's stop follow survives a timetable change while the feed keeps the stop_id (server#73), a trip follow while it keeps the trip_id. What the new file no longer has is deleted, and the existing follow triggers end those follows with a notice. **Brake:** if a file would delete more than 30 % of the operator's stops or trips, nothing changes and the feed is `held`; `node src/main.ts apply --feed <org>/<feed> --force` applies it after a person has looked.
+
+**Next timetables** ([`src/versions.ts`](src/versions.ts)): Buspilot switches by the next file's own start date, not by the repository's swap (which can come later, and the old file's calendars often run on). A received file whose period has started is applied (of several, the one that starts latest); a next file that starts later is `staged` and applied by the daily run on its start date (04:00 Japan time, after the last trips of the day before); a staged file the repository no longer offers is `withdrawn`.
+
+**Gone or excluded:** the operator's routes are set inactive, so riders no longer see them and their follows end; when the feed is listed again they are shown again. Nothing is deleted yet.
+
+Measured locally on the 58 current Hyogo and Toyama files (2026-12-02): 55 imported (新温泉 rejected: its calendar files are named `.csv`; two excluded), 7,953 stops and 5,244 trips, about 27 MB in the database, under 2 minutes with both validators; the next day's run downloads nothing and changes no row.
 
 ### The repository's terms
 
