@@ -11,12 +11,13 @@ Phones send their positions straight to the engine (server#41, internal concept 
 
 | File | |
 |---|---|
-| `compose.yaml` | `engine` (built from `../engine`) and `cloudflared` |
+| `compose.yaml` | `engine` (built from `../engine`, or the published image) and `cloudflared` |
 | `.env.example` | Engine settings; copy to `.env` |
 | `compose.override.example.yaml` | Host-specific additions (FCM key); copy to `compose.override.yaml` |
 | `data/cloudflared/config.example.yml` | Tunnel ingress; copy to `config.yml` |
+| `engine-update.sh`, `systemd/` | Optional automatic updates from GHCR (see [Automatic updates](#automatic-updates)) |
 
-`.env`, `compose.override.yaml` and everything in `data/` except the example are ignored by git, so `git pull` never touches them.
+`.env`, `compose.override.yaml` and everything in `data/` except the example (including the updater's state in `data/engine-update/`) are ignored by git, so `git pull` never touches them.
 
 What the containers get, compared with a plain `docker run`:
 
@@ -127,6 +128,17 @@ Watch the first positions arrive: `metrics.positionsProcessed` in `/healthz` (an
 
 ## Updating
 
+There are two ways; use one at a time.
+
+- **Manual** (the default): `git pull` and Compose builds the engine on srv01. About 30 s, one SSH session per change.
+- **Automatic**: GitHub Actions builds the engine image on every merge to `main` and publishes it to GHCR; a systemd timer on srv01 pulls it every 5 minutes and restarts the engine when it changed. See [Automatic updates](#automatic-updates).
+
+Database migrations are not part of either: merging to `main` deploys them to the hosted project through the Supabase GitHub integration (see the [main README](../README.md#hosted-project-demo)). A manual update after the merge always comes after the migration; automatic updates wait for it (below).
+
+**Base images** are pinned: `node:26.x.y-alpine3.z` in `engine/Dockerfile` (both `FROM` lines) and `cloudflare/cloudflared:YYYY.M.P` in `compose.yaml` and in the `cfd` helper above. Update them in a pull request, then deploy as below. For Node, stay on major version 26 unless the engine's `package.json` changes.
+
+### Manual
+
 ```bash
 cd /srv/buspilot-engine/deploy
 git pull
@@ -135,11 +147,7 @@ docker compose ps
 docker image prune -f                # remove the replaced image
 ```
 
-Database migrations are not part of this: merging to `main` deploys them to the hosted project through the Supabase GitHub integration (see the [main README](../README.md#hosted-project-demo)). When a change needs both, its migration is live once it is merged, before the engine is updated.
-
-**Base images** are pinned: `node:26.x.y-alpine3.z` in `engine/Dockerfile` (both `FROM` lines) and `cloudflare/cloudflared:YYYY.M.P` in `compose.yaml` and in the `cfd` helper above. Update them in a pull request, then deploy as above. For Node, stay on major version 26 unless the engine's `package.json` changes.
-
-## Rolling back
+Rolling back:
 
 ```bash
 git log --oneline -10 -- :/engine :/deploy
@@ -148,6 +156,89 @@ docker compose up -d --build
 ```
 
 Back to the current version: `git checkout main && git pull && docker compose up -d --build`. A rollback of the engine does not roll back database migrations.
+
+### Automatic updates
+
+```text
+merge to main ─▶ GitHub Actions: lint, typecheck, test ─▶ build ─▶ ghcr.io/buspilot-org/buspilot-engine:sha-<commit>
+                                                                   │ waits for the "Supabase Preview" check (migrations live)
+                                                                   ▼
+                                                          ghcr.io/buspilot-org/buspilot-engine:main
+srv01, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─▶ restart engine only ─▶ healthy? ─▶ done
+                                                                                                └─ no ─▶ previous image again
+```
+
+**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is `linux/amd64`. The package is public, so srv01 pulls without credentials and stores none.
+
+**Migrations first.** The `main` tag moves only once the Supabase GitHub integration's check run "Supabase Preview" has succeeded on the head of `main`, i.e. once the migrations up to that commit are applied to the hosted project (usually within a minute of the merge). If the check fails or does not succeed within 15 minutes, `main` stays where it is and the run fails; the `sha-` image is published and can be pinned by hand once the migration is fixed. If a newer commit that changes the engine lands on `main` meanwhile, that commit's run moves the tag; a newer commit that doesn't (docs, `deploy/`, `supabase/` only) is waited for, and then this run moves it.
+
+**On srv01.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
+
+1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag); if it is the image that already runs, it ends without a word;
+2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
+3. recreates only the `engine` service (`docker compose up -d --no-deps --no-build --pull never --force-recreate engine`): never cloudflared, never another project's container, never a prune;
+4. waits up to 180 s for Docker's health check (`/healthz`: database reachable, caches loaded);
+5. if the engine is not healthy, logs its last 20 lines, starts the previous image again and skips the failed image until a newer one is published. If the previous image is not healthy either, the cause is probably the database or `.env`, not the image: nothing is skipped and the next run tries again (so while the database is down and a new image is waiting, the engine restarts every few minutes; it is down anyway). If the database comes back during such a run, the new image may be marked failed although it is fine: `./engine-update.sh status` shows it, `rm data/engine-update/failed` lets the next run try it again.
+
+The engine is unreachable for a few seconds during the restart (cloudflared answers `502`), as with a manual update. A run takes a lock, so the timer and a manual command never overlap. Everything is logged to the journal: `journalctl -u buspilot-engine-update`.
+
+What stays manual: changes to `deploy/` itself (`compose.yaml`, this script, the unit files) and to `.env` still need `git pull` (and, for the unit files, the copy below). In automatic mode, don't run `docker compose up -d --build`: it would build from the clone and replace the published image until the next update.
+
+#### One-time setup on srv01
+
+Before the first time, the package must exist and be public:
+
+1. Merge a change under `engine/` (or run **Engine image** from the Actions tab on `main`) and wait for the run to finish.
+2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Under "Manage Actions access" the repository `server` is listed (a package first pushed by this repository's workflow gets that automatically).
+3. Check that pulling works without logging in: `docker pull ghcr.io/buspilot-org/buspilot-engine:main` on srv01 (or `docker logout ghcr.io` first if you are logged in).
+
+If the organization does not allow public packages (Organization settings → Packages → Package creation), allow *Public* there first.
+
+Then on srv01:
+
+```bash
+cd /srv/buspilot-engine/deploy
+git pull                                             # brings engine-update.sh and systemd/
+printf '\nENGINE_IMAGE=buspilot-engine:deployed\n' >> .env
+./engine-update.sh                                   # first update by hand: pull, restart engine, health check
+./engine-update.sh status
+
+sed "s/@USER@/$USER/" systemd/buspilot-engine-update.service | sudo tee /etc/systemd/system/buspilot-engine-update.service >/dev/null
+sudo cp systemd/buspilot-engine-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now buspilot-engine-update.timer
+systemctl list-timers buspilot-engine-update.timer
+```
+
+The service runs as your user (it needs the `docker` group, like your manual commands) in `/srv/buspilot-engine/deploy`; if the clone is elsewhere, change both paths in the unit file. The first `./engine-update.sh` keeps the image built from source as `buspilot-engine:previous`, so both the automatic rollback and `./engine-update.sh rollback` can go back to it.
+
+The image is built for `linux/amd64` only; check with `uname -m` (`x86_64`). An `arm64` host needs a multi-platform build in the workflow first.
+
+#### Everyday commands
+
+```bash
+cd /srv/buspilot-engine/deploy
+./engine-update.sh status                 # running, previous, pinned, skipped, mode
+journalctl -u buspilot-engine-update -n 50 # what the timer did
+./engine-update.sh rollback               # back to the previous image (already on the host, no pull), and stay there
+./engine-update.sh pin sha-abc1234        # run that build, and stay there (tags: git log --format=%h --abbrev=7 -- :/engine)
+./engine-update.sh unpin                  # follow main again
+./engine-update.sh                        # update now instead of waiting for the timer
+```
+
+`rollback` and `pin` keep the engine on that image until `unpin`, so the timer does not bring the bad one back. They go through the same health check. Only commits that changed `engine/` have an image. A rollback of the engine does not roll back database migrations.
+
+#### Back to manual updates
+
+```bash
+cd /srv/buspilot-engine/deploy
+sudo systemctl disable --now buspilot-engine-update.timer
+sed -i '/^ENGINE_IMAGE=/d' .env
+git pull
+docker compose up -d --build              # builds buspilot-engine:local again
+```
+
+To remove the timer for good: `sudo rm /etc/systemd/system/buspilot-engine-update.{service,timer} && sudo systemctl daemon-reload`. Old images: `docker image rm buspilot-engine:deployed buspilot-engine:previous` and the `ghcr.io/buspilot-org/buspilot-engine` ones in `docker image ls`.
 
 ## Logs and status
 
