@@ -1,0 +1,2577 @@
+# threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
+schema: threat-model-sidecar/v2
+project: buspilot-server
+prose_version: threat-model.md@sha256:c506515472196a212658ec7393d98ae4ad424f84e25c7c33caf46ba57b3cd92a
+model_status: accepted
+triage_policy: strict
+confidence:
+  documented: 232
+  maintainer: 52
+  inferred: 0
+  assumption: 0
+generation:
+  model: Claude Opus 5.5 (claude-opus-5-5)
+  effort: default
+  plugins:
+  - threat-model
+  - threat-model-recon
+  - threat-model-surface
+  - threat-model-interview
+  - threat-model-authoring
+  - threat-model-backtest
+  - threat-model-sidecar
+  - geolonia-skills:threat-model-geolonia
+components:
+- name: database
+  scope: in
+  reachability_precondition: reachable through the Data API or an RPC by a rider device, staff or the anon key, or from a
+    trigger such a request fires
+  provenance:
+    kind: documented
+    source: README "Database"
+- name: edge-invite-staff
+  scope: in
+  reachability_precondition: reachable with any access token; acts only for an owner of the named operator
+  provenance:
+    kind: documented
+    source: README "Staff"
+- name: engine-positions
+  scope: in
+  reachability_precondition: reachable from the body or query string of /v1/positions by anyone; changes trip state only for
+    a device ID of an open tracking shift or a vehicle without sign-in
+  provenance:
+    kind: documented
+    source: engine/README.md "Positions (OsmAnd)"
+- name: engine-live
+  scope: in
+  reachability_precondition: reachable by anyone for /v1/public, /v1/public/scans and /healthz; with a valid access token
+    for /v1/live and /v1/staff
+  provenance:
+    kind: documented
+    source: engine/README.md "Live API"
+- name: engine-alerts
+  scope: in
+  reachability_precondition: 'reachable only through state the other families write: follows, trip state, push tokens'
+  provenance:
+    kind: documented
+    source: engine/README.md "Arrival alerts"
+- name: deploy-host
+  scope: in
+  reachability_precondition: reachable only by the operator of the deployment
+  provenance:
+    kind: documented
+    source: deploy/README.md
+- name: release-path
+  scope: in
+  reachability_precondition: reachable only by whoever can merge to main, run the image workflow on main, write the GHCR package,
+    or update the host
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo)", "Deploys"
+- name: seed-and-scripts
+  scope: out
+  reason: local demo data and operator tools run by hand, per §1.3
+  provenance:
+    kind: documented
+    source: 'README "Hosted project (demo)": seed.sql never runs on the hosted project'
+- name: tests-and-tooling
+  scope: out
+  reason: not shipped, per §1.3
+  provenance:
+    kind: documented
+    source: README "Local development"
+host_side_effects:
+- effect: network-outbound
+  stance: conditional
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  conditions: only the database, the JWKS URL, Google's token endpoint and FCM
+  provenance: &id001
+    kind: assumption
+    question_id: Q4
+- effect: network-outbound
+  stance: absent
+  components:
+  - database
+  conditions: no pg_net or http extension; only PostGIS, pgcrypto, pg_cron
+  provenance: *id001
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-invite-staff
+  conditions: Supabase Auth admin API and the database only
+  provenance: *id001
+- effect: child-processes
+  stance: absent
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  conditions: no child_process; the container healthcheck runs wget
+  provenance: *id001
+- effect: filesystem
+  stance: conditional
+  components:
+  - engine-alerts
+  conditions: reads the FCM key file once at start; writes no file
+  provenance: *id001
+- effect: env-reads
+  stance: conditional
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  conditions: only in engine/src/config.ts
+  provenance: *id001
+- effect: logging
+  stance: present
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  - deploy-host
+  conditions: JSON lines; no coordinates, request paths, tokens, push targets or IPs; device IDs only at debug
+  provenance:
+    kind: documented
+    source: deploy/README.md "Logs and status"
+- effect: scheduled-jobs
+  stance: present
+  components:
+  - database
+  conditions: 'pg_cron: purge-expired-data daily, purge-positions hourly, keep-alive every 6 hours'
+  provenance:
+    kind: documented
+    source: deploy/README.md "Positions in the database"; README "Keep-alive"
+- effect: global-state
+  stance: present
+  components:
+  - engine-live
+  - engine-positions
+  conditions: in-memory snapshot of every operator's access tables and the latest fix per vehicle
+  provenance:
+    kind: documented
+    source: engine/README.md "Who sees what"
+entry_points:
+- id: GET/POST /v1/positions
+  component: engine-positions
+  parameters:
+  - name: id / deviceid
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-POSITION-SENDER-BOUND; the operator of the deployment and the bus operator's staff keep
+      device IDs secret (R-DEVICE-ID-SECRET)
+    provenance:
+      kind: documented
+      source: engine/README.md "Positions (OsmAnd
+  - name: lat, lon, timestamp, speed, bearing, accuracy, valid
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — ranges checked, invalid or too old fixes dropped with 200
+    provenance:
+      kind: documented
+      source: engine/README.md "Positions (OsmAnd
+    obligation_id: ob-none-ranges-checked-invalid-or-too-old-fixes-dro
+  - name: body size; fields in the query string
+    attacker_controllable: true
+    control_kinds:
+    - size
+    caller_must_enforce: none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID
+      in proxy logs (R-DEVICE-ID-SECRET)
+    provenance:
+      kind: documented
+      source: deploy/README.md "What reaches the logs"
+    obligation_id: ob-none-8-kib-body-limit-413-at-engine-src-http-pos
+  - name: request rate
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none — 5/s per device ID, 50/s per client IP (429)
+    provenance:
+      kind: documented
+      source: engine/README.md "Positions (OsmAnd
+    obligation_id: ob-none-5-s-per-device-id-50-s-per-client-ip-429
+  - name: client IP header
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: set LIVE_CLIENT_IP_HEADER only behind the proxy (R-CLIENT-IP-HEADER)
+    provenance:
+      kind: documented
+      source: engine/README.md "Running", LIVE_CLIENT_IP_HEADER
+    obligation_id: ob-set-live-client-ip-header-only-behind-the-proxy
+- id: GET /healthz
+  component: engine-live
+  parameters:
+  - name: none
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: none — public counters only (D-HEALTHZ-PUBLIC)
+    provenance:
+      kind: documented
+      source: engine/README.md "API" table
+    obligation_id: ob-none-public-counters-only-d-healthz-public
+- id: GET /v1/live/… (routes, trips, stops, streams)
+  component: engine-live
+  parameters:
+  - name: 'Authorization: Bearer <access token>'
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-JWT-VERIFIED
+    provenance:
+      kind: documented
+      source: engine/README.md "Live API", "Members"
+- id: GET /v1/live/…
+  component: engine-live
+  parameters:
+  - name: :routeId, :tripInstanceId, :stopId
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-LIVE-MIRRORS-RLS: unknown, malformed and forbidden IDs all answer 404'
+    provenance:
+      kind: documented
+      source: engine/README.md "Who sees what"
+  - name: If-None-Match
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — compared with the ETag only
+    provenance:
+      kind: documented
+      source: engine/README.md "Polling, caching and streams"
+    obligation_id: ob-none-compared-with-the-etag-only
+- id: GET /v1/live/…/stream
+  component: engine-live
+  parameters:
+  - name: number of open streams
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none — 4 per user, 20 per client IP, 2000 in all (429)
+    provenance:
+      kind: documented
+      source: engine/README.md "Polling, caching and streams"
+    obligation_id: ob-none-4-per-user-20-per-client-ip-2000-in-all-429
+- id: GET /v1/live/… (polling)
+  component: engine-live
+  parameters:
+  - name: request rate
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none claimed — D-RATE-LIMITS
+    provenance:
+      kind: documented
+      source: 'engine/README.md "Polling, caching and streams": "Every 10–30 s while visible is plenty"'
+    obligation_id: ob-none-claimed-d-rate-limits
+- id: GET /v1/public/routes/c/:code, /stops/c/:code
+  component: engine-live
+  parameters:
+  - name: :code
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; 7 characters, matched in lower case
+    provenance:
+      kind: documented
+      source: engine/README.md "Short codes (public addresses
+- id: GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)
+  component: engine-live
+  parameters:
+  - name: slugs
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; an earlier slug redirects only while the route is public
+    provenance:
+      kind: documented
+      source: engine/README.md "Stable links (slug history, deprecated
+- id: GET /v1/public/…
+  component: engine-live
+  parameters:
+  - name: request rate
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none in the Engine; responses are cacheable for 5 s at the edge (D-RATE-LIMITS)
+    provenance:
+      kind: documented
+      source: engine/README.md "Polling, caching and streams", public pages
+    obligation_id: ob-none-in-the-engine-responses-are-cacheable-for-5
+- id: POST /v1/public/scans
+  component: engine-live
+  parameters:
+  - name: body {"src"}
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - size
+    - rate
+    caller_must_enforce: none — always 204; unknown sheets and bodies over 1 KiB ignored; per-sheet and per-IP limits (D-SCAN-COUNTS)
+    provenance:
+      kind: documented
+      source: engine/README.md "Printed sheets (scan counts
+    obligation_id: ob-none-always-204-unknown-sheets-and-bodies-over-1
+- id: GET /v1/staff/vehicles/:id/check, /operators/:id/status
+  component: engine-live
+  parameters:
+  - name: access token
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-JWT-VERIFIED; anonymous accounts answer 404
+    provenance:
+      kind: documented
+      source: engine/README.md "System check", "Endpoints"
+- id: GET /v1/staff/…
+  component: engine-live
+  parameters:
+  - name: :vehicleId, :operatorId
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-TENANT-RLS (read from the database per request); unknown and forbidden IDs both 404
+    provenance:
+      kind: documented
+      source: 'engine/README.md "System check": "Unknown IDs and IDs the caller may not check both answer 404"'
+- id: POST /functions/v1/invite-staff
+  component: engine-live
+  parameters:
+  - name: access token
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-INVITE-STAFF-OWNER-ONLY (verify_jwt and a second check)
+    provenance:
+      kind: documented
+      source: supabase/config.toml [functions.invite-staff] verify_jwt; README "Staff"
+  - name: operator_id, email, role, display_name
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: none — only owners of operator_id add staff; at most 10 per operator and 15 per project per hour
+    provenance:
+      kind: documented
+      source: README "Staff"
+    obligation_id: ob-none-only-owners-of-operator-id-add-staff-at-mos
+- id: Data API (/rest/v1/<table>)
+  component: engine-live
+  parameters:
+  - name: any table, column, filter, select embedding
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — P-TENANT-RLS, P-ANON-READ-ONLY; max_rows 1000 per response
+    provenance:
+      kind: documented
+      source: README "RLS"; supabase/migrations/20261123111629_row_level_security.sql header
+- id: Data API
+  component: database
+  parameters:
+  - name: row writes (insert, update, delete)
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — RLS with check and column grants; composite foreign keys keep a row inside its operator
+    provenance:
+      kind: documented
+      source: supabase/migrations/20261123111627_schema.sql header comment on composite keys
+    obligation_id: ob-none-rls-with-check-and-column-grants-composite
+  - name: sizes of text, jsonb and arrays in writes (invite_code.label, live trip titles, device.push_token, pattern names,
+      checklist answers)
+    attacker_controllable: true
+    control_kinds:
+    - size
+    caller_must_enforce: none claimed — D-INPUT-SIZE
+    provenance:
+      kind: documented
+      source: supabase/migrations/20261123111627_schema.sql column definitions
+    obligation_id: ob-none-claimed-d-input-size
+- id: Storage bucket operator-branding
+  component: database
+  parameters:
+  - name: uploads under <operator_id>/
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - size
+    caller_must_enforce: none — owners of that operator only; PNG, JPEG or WebP, at most 2 MiB; public read by URL
+    provenance:
+      kind: documented
+      source: README "Branding"
+    obligation_id: ob-none-owners-of-that-operator-only-png-jpeg-or-we
+- id: redeem_invite_code(code)
+  component: database
+  parameters:
+  - name: code
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - rate
+    caller_must_enforce: none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE)
+    provenance:
+      kind: documented
+      source: README "Riders"; supabase/migrations/20261123111632_invite_codes.sql header
+- id: create_invite_code, revoke_invite_code, reissue_invite_code
+  component: database
+  parameters:
+  - name: audience_id, code id, label, expires_at, max_uses
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — editors of the code's operator only
+    provenance:
+      kind: documented
+      source: README "Riders"
+    obligation_id: ob-none-editors-of-the-code-s-operator-only
+- id: join_public_route(route_id)
+  component: database
+  parameters:
+  - name: route_id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - rate
+    caller_must_enforce: none — active public routes only; 50 per device, 30 per hour
+    provenance:
+      kind: documented
+      source: README "Joining without a code"
+    obligation_id: ob-none-active-public-routes-only-50-per-device-30
+- id: resolve_public_code(code), resolve_public_link(…)
+  component: database
+  parameters:
+  - name: code, slugs
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; no row unless public, the same answer for every caller
+    provenance:
+      kind: documented
+      source: README "Short codes", "Resolving"; "Public links by slug", "Resolving"
+- id: follow_stop(…), direct writes to subscription, subscription_route
+  component: database
+  parameters:
+  - name: stop, scope, routes, trip, schedule, trigger
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — a device follows only stops and routes it can see; trigger_value and the number of follows
+      are not capped (D-INPUT-SIZE)
+    provenance:
+      kind: documented
+      source: README "Follows", "Access (RLS
+    obligation_id: ob-none-a-device-follows-only-stops-and-routes-it-c
+- id: my_routes(), delete_my_device()
+  component: database
+  parameters:
+  - name: none (the caller)
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — own rows only; delete_my_device deletes only an anonymous caller
+    provenance:
+      kind: documented
+      source: README "Rider app RPCs"
+    obligation_id: ob-none-own-rows-only-delete-my-device-deletes-only
+- id: service_days(from, to, operator_id)
+  component: database
+  parameters:
+  - name: date range, operator
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - size
+    caller_must_enforce: none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars
+      by RLS
+    provenance:
+      kind: documented
+      source: 'README "National holidays": "service_days(from, to, operator_id'
+    obligation_id: ob-none-at-most-400-days-supabase-migrations-202611
+- id: tracking_shift_open(device_id)
+  component: database
+  parameters:
+  - name: a phone ID
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — answers only true or false for an open shift with that phone (D-SHIFT-OPEN-ORACLE)
+    provenance:
+      kind: documented
+      source: 'supabase/migrations/20261205100000_system_check.sql header: "Reveals nothing else: no shift, vehicle or operator."'
+    obligation_id: ob-none-answers-only-true-or-false-for-an-open-shif
+- id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
+  component: database
+  parameters:
+  - name: vehicle, phone ID, shift, takeover
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its
+      first shift and never moves
+    provenance:
+      kind: documented
+      source: 'engine/README.md "Shifts"; supabase/migrations/20261130100000_shifts.sql header: "positions of one operator''s
+        phone must never reach another''s vehicle"'
+    obligation_id: ob-none-staff-of-the-vehicle-s-operator-who-may-dri
+- id: submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check
+  component: database
+  parameters:
+  - name: answers, readings, record id
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — staff of the operator; answers checked per item; nobody confirms their own failed blocking
+      check
+    provenance:
+      kind: documented
+      source: supabase/migrations/20261130100000_shifts.sql header
+    obligation_id: ob-none-staff-of-the-operator-answers-checked-per-i
+- id: issue_vehicle_phone_id(vehicle, replace)
+  component: database
+  parameters:
+  - name: vehicle id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — owners and editors of the vehicle's operator
+    provenance:
+      kind: documented
+      source: README "Bus phones"
+    obligation_id: ob-none-owners-and-editors-of-the-vehicle-s-operato
+- id: save_live_trip(…)
+  component: database
+  parameters:
+  - name: trip, vehicle, route, stops, audiences
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    - size
+    caller_must_enforce: none — owners, editors, drivers of the vehicle; stops and audiences of the same operator
+    provenance:
+      kind: documented
+      source: README "Live trips"
+    obligation_id: ob-none-owners-editors-drivers-of-the-vehicle-stops
+- id: save_pattern_stops(…), trip_pattern.archived_at
+  component: database
+  parameters:
+  - name: pattern, route, stop list
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    - size
+    caller_must_enforce: none — owners and editors (caller's rights, RLS)
+    provenance:
+      kind: documented
+      source: README "Editing a pattern's stops", "Archiving a pattern"
+    obligation_id: ob-none-owners-and-editors-caller-s-rights-rls
+- id: revoke_public_code(code)
+  component: database
+  parameters:
+  - name: code
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — editors of the code's operator; one "not found" for every failure
+    provenance:
+      kind: documented
+      source: README "Short codes", "Staff"
+    obligation_id: ob-none-editors-of-the-code-s-operator-one-not-foun
+- id: list_staff, set_staff_display_name, mark_operator_seen
+  component: database
+  parameters:
+  - name: operator, user, name
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — what each role sees is fixed; names 1–60 characters
+    provenance:
+      kind: documented
+      source: README "Staff names"
+    obligation_id: ob-none-what-each-role-sees-is-fixed-names-1-60-cha
+- id: add_staff_by_email(…)
+  component: database
+  parameters:
+  - name: all
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: 'README "Staff": "which only the service role may run"'
+    obligation_id: ob-trusted
+- id: custom_access_token_hook(event)
+  component: database
+  parameters:
+  - name: the sign-in method and user
+    attacker_controllable: false
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: README "Sign-in for app review"
+    obligation_id: ob-trusted
+- id: pg_notify channels buspilot_live, buspilot_shift
+  component: database
+  parameters:
+  - name: table name payload
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: README "The engine"
+    obligation_id: ob-trusted
+- id: FCM answers
+  component: engine-alerts
+  parameters:
+  - name: status, error codes
+    attacker_controllable: false
+    control_kinds:
+    - collaborator-implementation
+    caller_must_enforce: trusted for shape
+    provenance:
+      kind: documented
+      source: engine/README.md "Sending" table
+    obligation_id: ob-trusted-for-shape
+- id: JWKS document
+  component: engine-live
+  parameters:
+  - name: keys
+    attacker_controllable: false
+    control_kinds:
+    - collaborator-implementation
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: 'engine/README.md "Members": "verifies it with the project''s signing keys"'
+    obligation_id: ob-trusted
+- id: Engine .env, FCM key, tunnel credentials
+  component: engine-alerts
+  parameters:
+  - name: all settings
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Settings"
+    obligation_id: ob-trusted
+- id: .github/workflows/engine-image.yml
+  component: release-path
+  parameters:
+  - name: 'the trigger: a push to main that changes engine/, or a manual run (publishes only from main)'
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Automatic updates", "The image"
+    obligation_id: ob-trusted
+  - name: the Supabase check run on the head of main
+    attacker_controllable: false
+    control_kinds:
+    - collaborator-implementation
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Migrations first"
+    obligation_id: ob-trusted
+- id: deploy/engine-update.sh
+  component: release-path
+  parameters:
+  - name: the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)
+    attacker_controllable: false
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Automatic updates"
+    obligation_id: ob-trusted
+contract_dimensions:
+- component: database
+  dimension: numeric-domain
+  status: claimed
+  conditions: constraints on times (< 48 h), offsets, weekdays 1–127, trigger_value > 0, alcohol hours 1–48, retention 30–1830
+    days; anything else is refused
+  property_id: P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: supabase/migrations/20261123111627_schema.sql check constraints; README "Follows"
+- component: database
+  dimension: failure-atomicity
+  status: claimed
+  conditions: every RPC is one transaction; save_pattern_stops rolls back as a whole; timetable effects on follows are checked
+    at commit
+  property_id: P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: 'README "Editing a pattern''s stops": "Any error rolls the whole save back"'
+- component: database
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: relational rows with foreign keys; jsonb inputs are read flat by the RPCs
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: database
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code; triggers and policies are the project's own
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: database
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: jsonb inputs are shape-checked (branding keys whitelisted, i18n objects, shift_check result ≤ 2048 bytes against
+    a schema)
+  property_id: P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: README "Branding"; supabase/migrations/20261205100000_system_check.sql header
+- component: database
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a deleted route, stop or trip ends the follows on it with a follow_notice; short codes leave a tombstone and
+    are never reused
+  property_id: P-PUBLIC-ONLY-BY-VISIBILITY
+  provenance:
+    kind: documented
+    source: README "Follows", "When a follow can no longer apply"; "Short codes"
+- component: database
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: optimistic lock on pattern saves (40001); the running-trip check is best effort
+  property_id: P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: 'README "Editing a pattern''s stops": "The check is best effort"'
+- component: database
+  dimension: resource-complexity
+  status: disclaimed
+  conditions: no limit on most text sizes, follows per device or array lengths in RPCs
+  property_id: D-INPUT-SIZE
+  provenance:
+    kind: documented
+    source: supabase/migrations/20261123111627_schema.sql column definitions
+- component: database
+  dimension: x-tenant-isolation
+  status: claimed
+  conditions: RLS on every public table; composite foreign keys; RPCs check the operator
+  property_id: P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: README "RLS"; supabase/migrations/20261123111629_row_level_security.sql header
+- component: database
+  dimension: x-location-privacy
+  status: claimed
+  conditions: staff never read follows; stop locations only at map level or for two followed stops; coordinates only on and
+    after a trip
+  property_id: P-STAFF-NO-FOLLOWS
+  provenance:
+    kind: documented
+    source: README "Access (RLS
+- component: edge-invite-staff
+  dimension: numeric-domain
+  status: claimed
+  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:100), display name ≤ 60, role from a closed set
+  property_id: P-INVITE-STAFF-OWNER-ONLY
+  provenance:
+    kind: documented
+    source: 'README "Staff": { operator_id, email, role, display_name? }'
+- component: edge-invite-staff
+  dimension: failure-atomicity
+  status: claimed
+  conditions: the role is added only after the invitation succeeds; the answer is the same for new and existing accounts
+  property_id: P-INVITE-STAFF-OWNER-ONLY
+  provenance:
+    kind: documented
+    source: README "Staff"
+- component: edge-invite-staff
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: edge-invite-staff
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: edge-invite-staff
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and checked field by field
+  property_id: P-INVITE-STAFF-OWNER-ONLY
+  provenance:
+    kind: documented
+    source: 'README "Staff": { operator_id, email, role, display_name? }'
+- component: edge-invite-staff
+  dimension: reference-lifecycle
+  status: not-applicable
+  conditions: stateless per request
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: edge-invite-staff
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: quotas are counted in the database
+  property_id: P-INVITE-STAFF-OWNER-ONLY
+  provenance:
+    kind: documented
+    source: 'README "Staff": "At most 10 people added per operator and 15 in the whole project per hour"'
+- component: edge-invite-staff
+  dimension: resource-complexity
+  status: claimed
+  conditions: quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, D-SHARED-CAPACITY);
+    answer times rounded to 3 s
+  property_id: P-INVITE-STAFF-OWNER-ONLY
+  provenance:
+    kind: documented
+    source: README "Staff"
+- component: engine-positions
+  dimension: numeric-domain
+  status: claimed
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:169);
+    anything else dropped with 200; speed and accuracy have no upper bound
+  property_id: P-POSITION-SENDER-BOUND
+  provenance:
+    kind: documented
+    source: engine/README.md "How a position is processed", step 2
+- component: engine-positions
+  dimension: failure-atomicity
+  status: claimed
+  conditions: one transaction per position; memory updated only after the write; a failed write answers 503 and the phone
+    resends
+  property_id: P-NO-COORDS-OUTSIDE-WINDOW
+  provenance:
+    kind: documented
+    source: engine/README.md "How a position is processed", step 8
+- component: engine-positions
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat form fields
+  provenance:
+    kind: documented
+    source: engine/README.md "Request"
+- component: engine-positions
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: engine-positions
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: form or query fields parsed as numbers and strings only
+  property_id: P-POSITION-SENDER-BOUND
+  provenance:
+    kind: documented
+    source: engine/README.md "Request"
+- component: engine-positions
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a vehicle's last fix is forgotten once it is off its trip; coordinates cleared when windows close
+  property_id: P-NO-COORDS-OUTSIDE-WINDOW
+  provenance:
+    kind: documented
+    source: engine/README.md "Privacy windows"
+- component: engine-positions
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: positions of one vehicle in order, one at a time; writes idempotent and forward-only
+  property_id: P-NO-COORDS-OUTSIDE-WINDOW
+  provenance:
+    kind: documented
+    source: engine/README.md "How a position is processed", steps 1 and 8
+- component: engine-positions
+  dimension: resource-complexity
+  status: claimed
+  conditions: per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:80)
+  property_id: P-POSITION-SENDER-BOUND
+  provenance:
+    kind: documented
+    source: engine/README.md "Positions (OsmAnd
+- component: engine-positions
+  dimension: x-location-privacy
+  status: claimed
+  conditions: coordinates stored only on and after a trip, 48 hours as points, then one line per trip
+  property_id: P-NO-COORDS-OUTSIDE-WINDOW
+  provenance:
+    kind: documented
+    source: engine/README.md "Privacy windows", "Recent positions"
+- component: engine-live
+  dimension: numeric-domain
+  status: claimed
+  conditions: IDs must be UUIDs, codes 7 characters, slugs ≤ 63; else 404
+  property_id: P-LIVE-MIRRORS-RLS
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Who sees what": "a malformed ID all answer 404"'
+- component: engine-live
+  dimension: failure-atomicity
+  status: claimed
+  conditions: member endpoints answer 503 when access data is older than LIVE_MAX_AGE_SECONDS; streams end with unavailable
+  property_id: P-LIVE-MIRRORS-RLS
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running": "fail closed"'
+- component: engine-live
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: no nested input
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: engine-live
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: engine-live
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: access tokens verified before any claim is read; only asymmetric algorithms
+  property_id: P-JWT-VERIFIED
+  provenance:
+    kind: documented
+    source: engine/README.md "Members"
+- component: engine-live
+  dimension: reference-lifecycle
+  status: disclaimed
+  conditions: an access token stays valid until it expires, also after sign-out; membership changes apply within seconds
+  property_id: D-TOKEN-UNTIL-EXPIRY
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Members": "an expired one answers 401"'
+- component: engine-live
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: access snapshots reload one part at a time; a stream whose viewer loses access ends with not_found
+  property_id: P-LIVE-MIRRORS-RLS
+  provenance:
+    kind: documented
+    source: engine/README.md "Who sees what"
+- component: engine-live
+  dimension: resource-complexity
+  status: disclaimed
+  conditions: stream limits hold; polling and public GETs have no Engine limit
+  property_id: D-RATE-LIMITS
+  provenance:
+    kind: documented
+    source: engine/README.md "Polling, caching and streams"
+- component: engine-live
+  dimension: x-tenant-isolation
+  status: claimed
+  conditions: access decided as RLS decides it, checked by a parity test
+  property_id: P-LIVE-MIRRORS-RLS
+  provenance:
+    kind: documented
+    source: engine/README.md "Who sees what"
+- component: engine-live
+  dimension: x-location-privacy
+  status: claimed
+  conditions: position only at map level, active, on route, fresh; never history
+  property_id: P-POSITION-ONLY-ACTIVE-TRIP
+  provenance:
+    kind: documented
+    source: engine/README.md "Who sees what"
+- component: engine-alerts
+  dimension: numeric-domain
+  status: disclaimed
+  conditions: trigger_value (minutes or stops before) is written by riders, checked only to be above 0
+  property_id: D-INPUT-SIZE
+  provenance:
+    kind: documented
+    source: 'README "Follows": "The trigger is unchanged (trigger minutes / stops, trigger_value"'
+- component: engine-alerts
+  dimension: failure-atomicity
+  status: claimed
+  conditions: 'at most once: a claim before the send; an alert lost on a crash is not resent'
+  property_id: P-ALERT-AT-MOST-ONCE
+  provenance:
+    kind: documented
+    source: engine/README.md "Exactly once"
+- component: engine-alerts
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: no nested input
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: engine-alerts
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: engine-alerts
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: FCM answers read for status and error code only
+  property_id: P-ALERT-AT-MOST-ONCE
+  provenance:
+    kind: documented
+    source: engine/README.md "Sending" table
+- component: engine-alerts
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: before each send the follow, its access and mute are checked again; an invalid push target is cleared
+  property_id: P-ALERT-AT-MOST-ONCE
+  provenance:
+    kind: documented
+    source: engine/README.md "Sending"
+- component: engine-alerts
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: unique key in alert_delivery across processes
+  property_id: P-ALERT-AT-MOST-ONCE
+  provenance:
+    kind: documented
+    source: engine/README.md "Exactly once"
+- component: engine-alerts
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most 8 FCM requests at a time; retries 3 times, at most 60 s apart
+  property_id: P-ALERT-AT-MOST-ONCE
+  provenance:
+    kind: documented
+    source: engine/README.md "Sending"
+- component: engine-alerts
+  dimension: x-location-privacy
+  status: claimed
+  conditions: no positions in pushes; only devices that may still see the route get alerts
+  property_id: P-PUSH-NO-POSITIONS
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Push message format": "No positions"'
+- component: deploy-host
+  dimension: numeric-domain
+  status: not-applicable
+  conditions: configuration, no request input
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: deploy-host
+  dimension: failure-atomicity
+  status: claimed
+  conditions: an update that does not become healthy within 180 s is rolled back to the previous image, which then stays until
+    a newer image is published
+  property_id: P-ENGINE-AFTER-MIGRATIONS
+  provenance:
+    kind: documented
+    source: deploy/README.md "On the host", step 5
+- component: deploy-host
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: configuration files
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: deploy-host
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client code
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: deploy-host
+  dimension: serialization-reconstruction
+  status: not-applicable
+  conditions: no client data
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: deploy-host
+  dimension: reference-lifecycle
+  status: disclaimed
+  conditions: secrets live in host files the operator keeps; rotation is manual
+  property_id: D-HOST-HOLDS-EVERYTHING
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Settings"; engine/README.md "Firebase service account": "Rotate by creating a new key"'
+- component: deploy-host
+  dimension: concurrency-reentrancy
+  status: not-applicable
+  conditions: one Engine container
+  provenance:
+    kind: documented
+    source: 'deploy/README.md, first paragraph: "a single host"'
+- component: deploy-host
+  dimension: resource-complexity
+  status: claimed
+  conditions: memory limits 384 MB and 128 MB; logs at most 50 MB per container
+  property_id: P-LOGS-NO-POSITIONS
+  provenance:
+    kind: documented
+    source: deploy/README.md "What the containers get"
+- component: release-path
+  dimension: numeric-domain
+  status: not-applicable
+  conditions: no request input
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: release-path
+  dimension: failure-atomicity
+  status: disclaimed
+  conditions: a merge applies migrations at once; an Engine rollback (engine-update.sh rollback or pin) does not roll back
+    migrations; no check runs before a merge
+  property_id: D-MERGE-IS-DEPLOY
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Everyday commands": "A rollback of the engine does not roll back database migrations"'
+- component: release-path
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: not applicable
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: release-path
+  dimension: callback-execution
+  status: disclaimed
+  conditions: whatever is merged to main runs in the hosted database and Auth
+  property_id: D-MERGE-IS-DEPLOY
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- component: release-path
+  dimension: serialization-reconstruction
+  status: disclaimed
+  conditions: the host runs the image the main tag names; it checks no signature or digest
+  property_id: D-IMAGE-NOT-VERIFIED
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: release-path
+  dimension: reference-lifecycle
+  status: not-applicable
+  conditions: not applicable
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- component: release-path
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: the image workflow runs one at a time on main and moves the main tag only after the Supabase check succeeded
+    on the head of main, so the published Engine never runs before its migrations; the host's updater runs one at a time (a
+    lock)
+  property_id: P-ENGINE-AFTER-MIGRATIONS
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Migrations first"; "On the host": "A run takes a lock"'
+- component: release-path
+  dimension: resource-complexity
+  status: not-applicable
+  conditions: not applicable
+  provenance:
+    kind: maintainer
+    date: 2026-12
+outputs:
+- component: engine-live
+  channel: 'live route, trip and stop views (v: 1 JSON)'
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'engine/README.md "Response (format v: 1'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-live-route-trip-and-stop-views-v-1-json
+    statement: that names or titles are safe for HTML (they are staff text); that a missing position means the bus is not
+      running
+    provenance:
+      kind: documented
+      source: 'engine/README.md "Response (format v: 1'
+- component: engine-live
+  channel: 404 bodies of public routes
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Not shown any more"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-404-bodies-of-public-routes
+    statement: that a 404 without an operator means the code never existed
+    provenance:
+      kind: documented
+      source: engine/README.md "Not shown any more"
+- component: engine-live
+  channel: /healthz
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "API" table
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-healthz
+    statement: that it is private (D-HEALTHZ-PUBLIC)
+    provenance:
+      kind: documented
+      source: engine/README.md "API" table
+- component: engine-live
+  channel: staff check and status
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "System check"
+  invariants: []
+  downstream_must_not_assume: []
+- component: engine-alerts
+  channel: push messages (FCM HTTP v1)
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Push message format"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-push-messages-fcm-http-v1
+    statement: that Google and Apple do not see the text (D-PUSH-VIA-PLATFORMS); that every alert arrives (P-ALERT-AT-MOST-ONCE)
+    provenance:
+      kind: documented
+      source: engine/README.md "Push message format"
+- component: engine-alerts
+  channel: follow-notice pushes
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Follow notices"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-follow-notice-pushes
+    statement: as above
+    provenance:
+      kind: documented
+      source: engine/README.md "Follow notices"
+- component: database
+  channel: Data API rows and RPC results
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Database"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-data-api-rows-and-rpc-results
+    statement: that staff text is escaped for any grammar
+    provenance:
+      kind: documented
+      source: README "Database"
+- component: database
+  channel: create_invite_code, reissue_invite_code result
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'README "Riders": "only the hash is stored"'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-create-invite-code-reissue-invite-code-r
+    statement: that it can be shown again
+    provenance:
+      kind: documented
+      source: 'README "Riders": "only the hash is stored"'
+- component: database
+  channel: issue_vehicle_phone_id result
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Bus phones"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-issue-vehicle-phone-id-result
+    statement: that it is not a secret (R-DEVICE-ID-SECRET)
+    provenance:
+      kind: documented
+      source: README "Bus phones"
+- component: database
+  channel: list_staff result
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Staff names"
+  invariants: []
+  downstream_must_not_assume: []
+- component: edge-invite-staff
+  channel: invite-staff answers
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'README "Staff": "One hint remains"'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-invite-staff-answers
+    statement: that it never reveals whether an address has an account
+    provenance:
+      kind: documented
+      source: 'README "Staff": "One hint remains"'
+- component: edge-invite-staff
+  channel: invitation and sign-in emails
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Staff sign-in email"
+  invariants: []
+  downstream_must_not_assume: []
+- component: engine-positions
+  channel: writes to the database by the Engine
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "How a position is processed", step 8
+  invariants: []
+  downstream_must_not_assume: []
+- component: deploy-host
+  channel: platform logs (Supabase, Cloudflare, GitHub)
+  taint: constrained
+  taint_provenance:
+    kind: maintainer
+    date: 2026-12
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-platform-logs-supabase-cloudflare-github
+    statement: that the code's logging rules (§1.5) bind the platforms
+    provenance:
+      kind: maintainer
+      date: 2026-12
+- component: deploy-host
+  channel: Engine and cloudflared logs
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: deploy/README.md "What reaches the logs", "Logs and status"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-engine-and-cloudflared-logs
+    statement: that cloudflared's logs hold no device ID for senders that use the query string
+    provenance:
+      kind: documented
+      source: deploy/README.md "What reaches the logs", "Logs and status"
+adversaries:
+- name: anonymous-rider-account
+  scope: in
+  capabilities:
+  - the anon key
+  - call every RPC and table granted to authenticated
+  - redeem codes
+  - join public routes
+  - follow stops
+  - poll and stream the live API
+  excluded_capabilities:
+  - no staff role (a trigger refuses it)
+  - no service-role key
+  - cannot read other devices' rows
+  goals:
+  - read private routes, school stops or bus positions
+  - guess invite codes
+  - learn who follows a stop
+  - exhaust limits
+  provenance:
+    kind: documented
+    source: 'README "Identities"; supabase/migrations/20261123111627_schema.sql header: "Anonymous (rider'
+- name: member-of-an-audience
+  scope: in
+  capabilities:
+  - everything above, plus what the audience's routes allow (arrival times or map)
+  excluded_capabilities:
+  - other audiences, other operators' private routes, other devices' follows
+  goals:
+  - see more than their level (the map at invited_eta, positions outside an active trip, history)
+  provenance:
+    kind: documented
+    source: README "Route visibility"
+- name: staff-of-another-operator
+  scope: in
+  capabilities:
+  - a valid staff account with any role at their own operator
+  - every RPC and table a staff member may use
+  - the Engine's staff endpoints
+  excluded_capabilities:
+  - no role at the target operator
+  goals:
+  - read or change another operator's routes, staff, shifts, tracks or codes
+  - bind a phone to another operator's vehicle
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- name: staff-within-their-own-operator
+  scope: in
+  capabilities:
+  - what their role allows at their operator
+  excluded_capabilities:
+  - reading who follows which stop
+  - reading rider devices or push tokens
+  - drivers beyond their vehicles
+  goals:
+  - learn where riders live from follows
+  - read positions outside trips
+  provenance:
+    kind: documented
+    source: README "Access (RLS
+- name: holder-of-a-device-id
+  scope: in
+  capabilities:
+  - send positions for that vehicle while its shift is open (crew phone) or while it may send (fixed ID)
+  excluded_capabilities:
+  - IDs of other vehicles
+  - positions for a vehicle outside its shift or without the ID
+  goals:
+  - fake a bus's position, trigger false alerts, hide the real bus
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Security": "A shift phone''s random ID (128 bits'
+- name: unauthenticated-internet-client
+  scope: in
+  capabilities:
+  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff
+  excluded_capabilities:
+  - a valid account
+  - a device ID
+  goals:
+  - find private routes, operators or shifts
+  - overload the Engine
+  - inflate scan counts
+  provenance:
+    kind: documented
+    source: engine/README.md "Live API", "Endpoints"
+- name: public-visitor-with-a-printed-code
+  scope: in
+  capabilities:
+  - read a public route or stop
+  - report scans
+  excluded_capabilities:
+  - private routes
+  goals:
+  - learn more than the public route shows
+  provenance:
+    kind: documented
+    source: engine/README.md "Short codes (public addresses
+- name: email-account-holder-without-a-role
+  scope: in
+  capabilities:
+  - the same as an anonymous rider, with an email account
+  excluded_capabilities:
+  - password sign-in (refused by the hook unless a review account)
+  goals:
+  - as an anonymous rider
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- name: person-who-reads-the-review-account-s-mailbox
+  scope: in
+  capabilities:
+  - receive its email codes
+  excluded_capabilities:
+  - signing in with them (the hook refuses the review account's codes)
+  goals:
+  - sign in as the review driver
+  provenance:
+    kind: documented
+    source: README "Sign-in for app review"
+- name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
+  scope: out
+  capabilities:
+  - everything
+  excluded_capabilities: []
+  goals: []
+  provenance:
+    kind: documented
+    source: deploy/README.md "Settings"; README "Deploys"
+- name: contributor-without-merge-rights
+  scope: out
+  capabilities:
+  - open a pull request
+  excluded_capabilities:
+  - merging
+  - running workflows
+  - any secret
+  goals: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- name: holder-of-write-access-to-the-ghcr-package-buspilot-engine
+  scope: out
+  capabilities:
+  - replace the image the host runs within about 5 minutes
+  excluded_capabilities: []
+  goals: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- name: supabase-cloudflare-google-apple-co-tenants-on-those-platfor
+  scope: out
+  capabilities: []
+  excluded_capabilities: []
+  goals: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+dependency_policy:
+  zero_runtime_dependencies: false
+  provenance:
+    kind: documented
+    source: engine/package.json dependencies; engine/README.md, first section
+dependencies:
+- name: supabase-auth
+  relied_on_for: access tokens, anonymous flags, email codes, the hook, per-IP limits
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: README "Identities"
+- name: postgrest-and-postgres-rls
+  relied_on_for: enforcing policies and grants as written
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: README "RLS"
+- name: supabase-github-integration
+  relied_on_for: applying exactly what is on main
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: README "Deploys"
+- name: supavisor-session-pooler
+  relied_on_for: LISTEN and the session time zone
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: deploy/README.md "Settings"
+- name: cloudflare-edge-and-tunnel
+  relied_on_for: CF-Connecting-IP, TLS, routing only engine.buspilot.org
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: deploy/README.md "Tunnel and DNS"
+- name: fcm-and-apns
+  relied_on_for: delivering pushes to the target
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md "Sending"
+- name: hono
+  relied_on_for: routing, bodyLimit, CORS
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md, first section
+- name: postgres-js
+  relied_on_for: parameterised tagged-template queries
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md, first section
+- name: node-crypto
+  relied_on_for: signature checks and RS256 signing
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md "Members"
+build_policy:
+  security_relevant_flags_present: true
+  provenance:
+    kind: documented
+    source: engine/README.md "Running"; supabase/config.toml
+build_flags:
+- name: DATABASE_URL role
+  default: none (required)
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-LIVE-MIRRORS-RLS
+    effect: preserves
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running": "A role that bypasses RLS"'
+- name: SUPABASE_URL unset
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-JWT-VERIFIED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", SUPABASE_URL
+- name: LIVE_CLIENT_IP_HEADER
+  default: unset; CF-Connecting-IP in deploy/.env.example
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-POSITION-SENDER-BOUND
+    effect: narrows
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running": "Only set it if every request comes through that proxy"'
+- name: FCM_SERVICE_ACCOUNT_FILE / _JSON
+  default: unset
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Running"
+- name: LOG_LEVEL=debug
+  default: info
+  security_relevant: true
+  maintainer_stance: dev-only
+  affects_properties:
+  - property_id: P-LOGS-NO-POSITIONS
+    effect: narrows
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Phones": "with LOG_LEVEL=debug, which logs each known device''s ID"'
+- name: TRIP_WINDOW_BEFORE_MINUTES, TRIP_WINDOW_AFTER_MINUTES
+  default: 15, 30
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-NO-COORDS-OUTSIDE-WINDOW
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Privacy windows"
+- name: LIVE_MAX_AGE_SECONDS
+  default: '300'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-LIVE-MIRRORS-RLS
+    effect: narrows
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running": "fail closed"'
+- name: POSITIONS_*, LIVE_STREAMS_* limits
+  default: see engine/README.md
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Running"
+- name: custom access token hook
+  default: on (local and [remotes])
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-PASSWORD-SIGNIN-REVIEW-ONLY
+    effect: voids
+  provenance:
+    kind: documented
+    source: 'README "Sign-in for app review": "without the hook, Supabase Auth allows it"'
+- name: app review account and review data
+  default: none
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-PASSWORD-SIGNIN-REVIEW-ONLY
+    effect: narrows
+  provenance:
+    kind: documented
+    source: README "Sign-in for app review"
+- name: anonymous sign-ins, sign-ups, email confirmation
+  default: on, on, off
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- name: CAPTCHA on anonymous sign-in
+  default: off (commented out)
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: supabase/config.toml [auth.rate_limit] anonymous_users
+- name: settings set by hand in the dashboard
+  default: SMTP through Cloudflare, email limit 30 per hour, "enable RLS on new tables automatically"
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-TENANT-RLS
+    effect: preserves
+  - property_id: P-MIGRATIONS-FROM-MAIN
+    effect: narrows
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- name: '[remotes.demo] overrides'
+  default: site URL https://office.buspilot.org, no redirect URLs, TOTP on, seed off
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- name: seed.sql
+  default: on locally, off on hosted
+  security_relevant: false
+  maintainer_stance: dev-only
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: 'README "Database": "seed.sql adds a fictional demo school"; supabase/config.toml [remotes.demo]'
+- name: ENGINE_IMAGE=buspilot-engine:deployed and the update timer
+  default: 'unset (manual: Compose builds from the clone)'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-ENGINE-AFTER-MIGRATIONS
+    effect: preserves
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Updating": "There are two ways; use one at a time."'
+- name: engine-update.sh pin, rollback
+  default: follows main
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-ENGINE-AFTER-MIGRATIONS
+    effect: voids
+  provenance:
+    kind: documented
+    source: deploy/README.md "Everyday commands"
+- name: Engine port published on the host
+  default: none published
+  security_relevant: true
+  maintainer_stance: unsupported
+  affects_properties:
+  - property_id: P-POSITION-SENDER-BOUND
+    effect: narrows
+  provenance:
+    kind: documented
+    source: 'deploy/compose.yaml engine comment: "No published port"'
+properties_claimed:
+- id: P-TENANT-RLS
+  kind: confidentiality
+  components:
+  - database
+  tier: security-critical
+  conditions: every public table has RLS; operator_id with composite keys; RPCs check the caller's role
+  violation_symptoms:
+  - info-leak
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: 'README "RLS": "every migration enables it explicitly"; supabase/migrations/20261123111629_row_level_security.sql
+      header; supabase/migrations/20261123111627_schema.sql header on composite keys'
+- id: P-ANON-READ-ONLY
+  kind: integrity
+  components:
+  - database
+  tier: security-critical
+  conditions: anon holds no write grant and executes only four functions
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20261123111629_row_level_security.sql comment: "anon never writes"'
+- id: P-STAFF-NO-FOLLOWS
+  kind: confidentiality
+  components:
+  - database
+  - engine-live
+  tier: security-critical
+  conditions: staff read no subscription, subscription_route, follow_notice or device row; staff endpoints give counts; alert_delivery
+    see D-ALERT-DELIVERY-TO-EDITORS
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: README "Access (RLS
+- id: P-PUBLIC-ONLY-BY-VISIBILITY
+  kind: confidentiality
+  components:
+  - database
+  - engine-live
+  tier: security-critical
+  conditions: non-members see a route only while it is active and its visibility resolves to public
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'README "Resolving": "No row when the route is not public, inactive or deleted"; "Route visibility"'
+- id: P-POSITION-ONLY-ACTIVE-TRIP
+  kind: confidentiality
+  components:
+  - database
+  - engine-live
+  tier: security-critical
+  conditions: 'positions only at map level, active trip, on route (fresh in the Engine); never history; since #90 riders cannot
+    read trip_instance.progress_m, trip_instance.vehicle_id or trip.vehicle_id (staff through staff_trip_instance and staff_trip)'
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql header: "Riders never read a trip''s vehicle
+      or progress"; supabase/migrations/20261214100000_staff_trip_views.sql header'
+- id: P-NO-COORDS-OUTSIDE-WINDOW
+  kind: confidentiality
+  components:
+  - database
+  - engine-positions
+  tier: security-critical
+  conditions: coordinates stored only on and after a trip; 48 h raw; one line per trip after
+  violation_symptoms:
+  - x-location-retained
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Privacy windows": "A vehicle''s position is stored and shown only inside a trip window"; "Recent
+      positions and the trip track archive"'
+- id: P-LIVE-MIRRORS-RLS
+  kind: confidentiality
+  components:
+  - engine-live
+  tier: security-critical
+  conditions: live API grants what RLS grants; 404 for forbidden; 503 when access data is stale
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Who sees what": "decided exactly as the database''s row-level security decides it"; "Running",
+      LIVE_MAX_AGE_SECONDS'
+- id: P-JWT-VERIFIED
+  kind: authentication
+  components:
+  - engine-live
+  tier: security-critical
+  conditions: asymmetric keys only; issuer, audience, role, subject and expiry checked
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Members": "not the legacy HS256 secret", "needs role = authenticated"; "System check": "anonymous
+      rider accounts get 404"'
+- id: P-POSITION-SENDER-BOUND
+  kind: integrity
+  components:
+  - engine-positions
+  tier: security-critical
+  conditions: a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, no database
+    row or log line
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "Positions (OsmAnd
+- id: P-INVITE-CODE-HASHED
+  kind: confidentiality
+  components:
+  - database
+  tier: security-critical
+  conditions: 50-bit codes, hash only, failures not told apart, 10 failures per hour per account
+  violation_symptoms:
+  - info-leak
+  - x-unauthorized-membership
+  provenance:
+    kind: documented
+    source: 'README "Riders": "only the hash is stored"; supabase/migrations/20261123111632_invite_codes.sql header: "not
+      told apart, so the result does not reveal"'
+- id: P-ANON-NOT-STAFF
+  kind: authentication
+  components:
+  - database
+  tier: security-critical
+  conditions: a trigger refuses a staff role for an anonymous account
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20261123111627_schema.sql comment on staff_role_reject_anonymous: "Anonymous (rider'
+- id: P-PASSWORD-SIGNIN-REVIEW-ONLY
+  kind: authentication
+  components:
+  - database
+  tier: security-critical
+  conditions: with the hook configured, password tokens only for review accounts
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: 'README "Sign-in for app review": "Nobody else can sign in with a password"'
+- id: P-INVITE-STAFF-OWNER-ONLY
+  kind: integrity
+  components:
+  - edge-invite-staff
+  tier: security-critical
+  conditions: only owners add staff; quotas; same answer for new and existing addresses
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: README "Staff"
+- id: P-PUSH-NO-POSITIONS
+  kind: confidentiality
+  components:
+  - engine-alerts
+  tier: security-critical
+  conditions: pushes carry no position; only devices that may still see the trip
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Push message format": "No positions: only IDs, times and names the rider already follows.";
+      "Sending"'
+- id: P-LOGS-NO-POSITIONS
+  kind: confidentiality
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  - deploy-host
+  tier: security-critical
+  conditions: no coordinates or request paths in logs, no push targets or tokens in alert logs; device IDs only at debug
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Logs and status": "The engine never logs coordinates or request paths"; engine/README.md "Arrival
+      alerts": "never push targets, access tokens or positions"'
+- id: P-RETENTION
+  kind: confidentiality
+  components:
+  - database
+  tier: security-critical
+  conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance,
+    stop_event and scan counts are not purged by time
+  violation_symptoms:
+  - x-data-retained
+  provenance:
+    kind: documented
+    source: README "Follows", "Live trips"; deploy/README.md "Positions in the database"; supabase/migrations/20261123111634_retention.sql
+      header table
+- id: P-ALERT-AT-MOST-ONCE
+  kind: correctness
+  components:
+  - engine-alerts
+  tier: correctness-only
+  conditions: each alert at most once across restarts and processes
+  violation_symptoms:
+  - wrong-output
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Exactly once": "that alert is lost rather than sent twice"'
+- id: P-MIGRATIONS-FROM-MAIN
+  kind: integrity
+  components:
+  - release-path
+  tier: correctness-only
+  conditions: the hosted schema, functions and Auth settings are what main holds; seed never runs there
+  violation_symptoms:
+  - wrong-output
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- id: P-ENGINE-AFTER-MIGRATIONS
+  kind: correctness
+  components:
+  - release-path
+  - deploy-host
+  tier: correctness-only
+  conditions: with automatic updates the host runs a published image only after its migrations are live; unhealthy images
+    are rolled back
+  violation_symptoms:
+  - wrong-output
+  provenance:
+    kind: documented
+    source: '.github/workflows/engine-image.yml header: "so the engine never starts before its schema"; deploy/README.md "Migrations
+      first", "On the host", step 5'
+properties_disclaimed:
+- id: D-POSITION-ID-IS-CREDENTIAL
+  components:
+  - engine-positions
+  statement: 'authentication of position senders beyond the device ID: whoever holds a valid ID can send positions for that
+    vehicle while it may send, and fake its trip progress, ETAs and alerts'
+  conditions: 'engine-positions; a crew phone''s ID works only while its shift is open, a fixed ID while the vehicle has sign-in
+    off; IDs under 16 characters never work. Basis: stated ("a per-device token is possible later; not done yet")'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: engine/README.md "Positions (OsmAnd
+- id: D-ENGINE-FULL-DB
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  - deploy-host
+  statement: 'any protection of operator data against the Engine or its host: the Engine reads and writes every operator''s
+    rows with a role that bypasses RLS, so a compromise of the Engine, its .env or the host exposes all of it'
+  conditions: 'engine-*, deploy-host; the live API''s own checks (P-LIVE-MIRRORS-RLS) are what stand between the database
+    and viewers. Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running", DATABASE_URL: "A role that bypasses RLS (as the service role does'
+- id: D-SCHOOL-PUBLIC-BY-CHOICE
+  components:
+  - database
+  - engine-live
+  statement: 'a rule that keeps school (or any) routes private: the server knows no kind of route; a route is public when
+    staff set public on it or as the operator''s default'
+  conditions: 'database, engine-live; the default is invited_eta. Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: README "Route visibility"
+- id: D-ALERT-DELIVERY-TO-EDITORS
+  components:
+  - database
+  statement: 'hiding follow activity from editors in alert_delivery: the policy "editors read alert deliveries" shows per
+    follow the subscription id, trip, stop pass, kind and time, without the device'
+  conditions: 'database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns
+    follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-PUBLIC-OPERATOR-DETAILS
+  components:
+  - database
+  statement: 'hiding an operator''s settings from the public: anon reads every column of operator (plan, retention and shift
+    settings) for an operator with an active public route'
+  conditions: 'database, table operator. Basis: a maintainer ruling: accepted'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-ANON-ACCOUNTS-FREE
+  components:
+  - database
+  - engine-live
+  statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per
+    hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
+    Engine''s per-IP limits bound it; there is no CAPTCHA'
+  conditions: 'database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Running", LIVE_STREAMS_PER_IP: "Anonymous accounts cost nothing"; supabase/migrations/20261123111632_invite_codes.sql
+      comment on the sign-in CAPTCHA; maintainer, 2026-12'
+- id: D-TOKEN-UNTIL-EXPIRY
+  components:
+  - engine-live
+  statement: 'revocation of an access token before it expires: the Engine checks the signature and expiry, not whether the
+    session was ended; a stream ends at the token''s expiry'
+  conditions: 'engine-live; access changes (memberships, roles) still apply within seconds. Basis: absence of a statement'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Members": "an expired one answers 401"'
+- id: D-RATE-LIMITS
+  components:
+  - engine-positions
+  - engine-live
+  statement: limits on member polling and public GETs in the Engine, limits that survive a restart or span several processes,
+    per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map
+    keeps at most 100,000 keys and drops the oldest)
+  conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
+    in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: engine/README.md "Positions (OsmAnd
+- id: D-INPUT-SIZE
+  components:
+  - database
+  - engine-alerts
+  statement: size limits on most text and jsonb columns, the number of follows per device, trigger_value, the stop and audience
+    lists of RPCs, and device.push_token
+  conditions: 'database, engine-alerts (trigger_value); the Data API, Supabase''s request limits and the free plan''s database
+    size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer
+    ruling: disclaimed for now, caps are tracked in buspilot-org/server#98'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12
+- id: D-HEALTHZ-PUBLIC
+  components:
+  - engine-live
+  statement: 'a private health endpoint: /healthz is public through the tunnel and shows database reachability, counters and
+    the number of open streams'
+  conditions: 'engine-live. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: engine/README.md "API" table
+- id: D-SCAN-COUNTS
+  components:
+  - engine-live
+  statement: 'trustworthy scan counts: sheet IDs are printed in public, so anyone can add scans up to the limits'
+  conditions: 'engine-live, POST /v1/public/scans. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Printed sheets": "counts are only trustworthy with LIVE_CLIENT_IP_HEADER set"'
+- id: D-SHIFT-OPEN-ORACLE
+  components:
+  - database
+  statement: 'hiding whether a phone ID has an open shift: tracking_shift_open answers true or false to anyone'
+  conditions: 'database; phone IDs are 16–64 characters, 128 random bits in the crew app. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20261205100000_system_check.sql header: "Reveals nothing else: no shift, vehicle or operator."'
+- id: D-PUSH-VIA-PLATFORMS
+  components:
+  - engine-alerts
+  statement: 'keeping push text from Google and Apple: the route and stop names, times and IDs pass through FCM and APNs'
+  conditions: 'engine-alerts. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: engine/README.md "Push message format"
+- id: D-HOST-HOLDS-EVERYTHING
+  components:
+  - deploy-host
+  statement: 'protection against the host: .env (database credentials), the FCM key and the tunnel credentials are files on
+    the host; rotation is manual'
+  conditions: 'deploy-host. Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: deploy/README.md "Settings"; engine/README.md "Firebase service account"
+- id: D-MERGE-IS-DEPLOY
+  components:
+  - release-path
+  statement: 'a gate between a merge and production: merging to main applies migrations, Edge Functions and Auth settings
+    to the hosted project at once, and with automatic updates the Engine follows within minutes; the image workflow''s checks
+    run after the merge, not before; no check runs for the database'
+  conditions: 'release-path. Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'README "Deploys": "Don''t run config push or db push by hand; merging deploys"; deploy/README.md "The image",
+      "Migrations first"'
+- id: D-IMAGE-NOT-VERIFIED
+  components:
+  - release-path
+  - deploy-host
+  statement: 'verification of the Engine image on the host: the updater pulls ghcr.io/buspilot-org/buspilot-engine:main without
+    credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the
+    Engine'
+  conditions: 'release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations
+    are tracked in buspilot-org/server#97'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-DEMO-REVIEW-CODE
+  components:
+  - database
+  statement: 'a private demo operator: the rider app''s review code is the seed''s invite code, published in this repository,
+    and exists on the demo project with no expiry or use limit, so anyone can join the demo operator''s audience'
+  conditions: 'database, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (R-DEMO-OPERATOR-FICTIONAL)'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-SHARED-CAPACITY
+  components:
+  - database
+  - edge-invite-staff
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  statement: 'capacity reserved per operator: one operator''s riders or staff can use up what all share (2000 Engine streams,
+    Supabase''s hourly email limit, 15 staff invitations per project and hour, the free plan''s quotas)'
+  conditions: 'every family. Basis: a maintainer ruling'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-DB-TLS-UNVERIFIED
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  - deploy-host
+  statement: 'a claim that the Engine''s connection to the session pooler is encrypted: it depends on the host''s DATABASE_URL,
+    which the maintainer has not checked yet'
+  conditions: 'engine-*, deploy-host. Basis: a maintainer ruling'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-ALERT-DELIVERY-GUARANTEE
+  components:
+  - engine-alerts
+  statement: 'that every alert arrives: at most once, not at least once'
+  conditions: 'engine-alerts. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: engine/README.md "Sending", "Known limits"
+downstream_responsibilities:
+- id: R-MAIN-IS-PRODUCTION
+  component: release-path
+  statement: 'treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check
+    config diff for a change to config.toml, never run config push or db push by hand *", "Deploys")*. Who may merge to main
+    and run workflows, and the branch rules, are operator configuration .'
+  enforces: []
+  provenance:
+    kind: documented
+    source: README "Hosted project (demo
+- id: R-PLATFORM-SETTINGS
+  component: database
+  statement: 'keep the settings that live outside the repository: "enable RLS on new tables automatically", the email rate
+    limit, custom SMTP, anonymous sign-ins, pg_cron running .'
+  enforces: []
+  provenance:
+    kind: documented
+    source: README "Set by hand in the dashboard"; "RLS"
+- id: R-HOOK-ON
+  component: database
+  statement: run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED
+    and its URI .
+  enforces: []
+  provenance:
+    kind: documented
+    source: README "Sign-in for app review"
+- id: R-ENGINE-SETTINGS
+  component: deploy-host
+  statement: DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env
+    is chmod 600; no port is published .
+  enforces: []
+  provenance:
+    kind: documented
+    source: deploy/README.md "Settings"; compose.yaml comment
+- id: R-CLIENT-IP-HEADER
+  component: deploy-host
+  statement: set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare .
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Running"
+- id: R-DEVICE-ID-SECRET
+  component: engine-positions
+  statement: 'treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office,
+    keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query
+    string .'
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Security"; deploy/README.md "What reaches the logs"
+- id: R-EDGE-CACHE
+  component: engine-live
+  statement: keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers
+    ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs .
+  enforces: []
+  provenance:
+    kind: documented
+    source: "engine/README.md \"Polling, caching and streams\":\n  \"Responses are Cache-Control: public, max-age=5, s-maxage=5\
+      \ for\n  Cloudflare\"; maintainer, 2026-12"
+- id: R-PLATFORM-LOGS
+  component: deploy-host
+  statement: a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not
+    to the code; keep Cloudflare features that store full request URLs off .
+  enforces: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: R-FCM-KEY
+  component: deploy-host
+  statement: a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated
+    by hand .
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Firebase service account"
+- id: R-TUNNEL-CERT
+  component: deploy-host
+  statement: delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and
+    DNS record of the zone .
+  enforces: []
+  provenance:
+    kind: documented
+    source: deploy/README.md "Tunnel and DNS"
+- id: R-DEPLOY-ORDER
+  component: release-path
+  statement: 'apply a migration and update the Engine in the order the change says (for example, privacy windows: stop the
+    Engine, merge, start the new Engine) .'
+  enforces: []
+  provenance:
+    kind: documented
+    source: "engine/README.md \"Deploying\n  the migration\"; deploy/README.md \"Updating\""
+- id: R-ENGINE-UPDATES
+  component: release-path
+  statement: use one update mode at a time; in automatic mode do not build on the host; pin or roll back with engine-update.sh,
+    remembering that migrations do not roll back .
+  enforces: []
+  provenance:
+    kind: documented
+    source: "deploy/README.md\n  \"Updating\", \"Automatic updates\", \"Everyday commands\""
+- id: R-DEMO-OPERATOR-FICTIONAL
+  component: database
+  statement: keep only fictional riders, staff and routes in the demo operator, whose review code is public .
+  enforces: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: R-REVIEW-ACCOUNT
+  component: database
+  statement: keep the review account's password only in the password manager and Play Console; rotate it by deleting the user
+    .
+  enforces: []
+  provenance:
+    kind: documented
+    source: README "Sign-in for app review"
+- id: R-CLIENT-TOKENS
+  component: engine-live
+  statement: clients send the access token in the Authorization header, never in the URL, and refresh it .
+  enforces: []
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Members": "Never put the token in the URL"'
+- id: R-VISIBILITY-CHOICE
+  component: database
+  statement: operators (through Office) set public only on routes whose stops may be public; Office should say so where it
+    is set .
+  enforces: []
+  provenance:
+    kind: documented
+    source: README "Route visibility"
+- id: R-ESCAPE-STAFF-TEXT
+  component: engine-live
+  statement: clients escape staff-written names, titles and posts before rendering them .
+  enforces: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
+known_misuses:
+- id: mu-school-route-public
+  components:
+  - database
+  - engine-live
+  pattern: making a school route or the operator default public
+  safer_alternative: use invited_eta or invited_map
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-share-device-id
+  components:
+  - engine-positions
+  pattern: sharing the setup QR code or a bus phone's ID
+  safer_alternative: replace the ID in Office if it leaked
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-debug-logs
+  components:
+  - engine-positions
+  pattern: running the Engine with LOG_LEVEL=debug in normal production
+  safer_alternative: keep LOG_LEVEL=info
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-published-port
+  components:
+  - deploy-host
+  pattern: publishing the Engine port or trusting the IP header without Cloudflare
+  safer_alternative: reach the Engine only through the tunnel
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-manual-push
+  components:
+  - release-path
+  pattern: running config push, db push or seed.sql against the hosted project
+  safer_alternative: merge to main and let the integration deploy
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-migration-without-rls
+  components:
+  - database
+  pattern: a migration that adds a table or function without RLS and explicit grants
+  safer_alternative: enable RLS and revoke execute from public and anon
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-build-in-automatic-mode
+  components:
+  - release-path
+  pattern: running docker compose up --build on the host in automatic mode
+  safer_alternative: update through engine-update.sh only
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-anon-as-identity
+  components:
+  - database
+  pattern: using the anon key or an anonymous account as a person's identity
+  safer_alternative: treat it as an install, nothing more
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+known_non_findings:
+- id: KNF-POSITIONS-200-FOR-UNKNOWN
+  components:
+  - engine-positions
+  symptom: x-authentication-bypass
+  tool_pattern: /v1/positions accepts requests without authentication and answers 200
+  conditions: the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change
+    to any trip
+  discharged_by:
+  - P-POSITION-SENDER-BOUND
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Who may send": "Any other ID gets the same 200"'
+- id: KNF-ANON-KEY-PUBLIC
+  components:
+  - database
+  symptom: info-leak
+  tool_pattern: the anon key that public pages send to Supabase is public
+  conditions: the report shows only that the key is public, not a read or write beyond what RLS allows for anon
+  discharged_by:
+  - P-ANON-READ-ONLY
+  - P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Polling, caching and streams": "timetable, stops and shapes come from Supabase (anon key, RLS'
+- id: KNF-ANON-SELECT-GRANT
+  components:
+  - database
+  symptom: info-leak
+  tool_pattern: anon and authenticated hold SELECT (and authenticated writes) on every public table
+  conditions: the report rests on the grant alone, without a row that RLS returns to the wrong caller
+  discharged_by:
+  - P-TENANT-RLS
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20261123111629_row_level_security.sql comment: "Supabase grants everything on public tables
+      to anon and authenticated by default"'
+- id: KNF-CORS-ANY-ORIGIN
+  components:
+  - engine-live
+  symptom: x-csrf
+  tool_pattern: 'the Engine answers Access-Control-Allow-Origin: *'
+  conditions: the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential
+  discharged_by:
+  - P-JWT-VERIFIED
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Polling, caching and streams": "CORS is open (*, no cookies'
+- id: KNF-404-FOR-FORBIDDEN
+  components:
+  - engine-live
+  symptom: x-wrong-status
+  tool_pattern: the live API answers 404 instead of 403 for a route the viewer may not see
+  conditions: the route exists and the viewer lacks access
+  discharged_by:
+  - P-LIVE-MIRRORS-RLS
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Who sees what": "never 403"'
+dispositions:
+- VALID
+- VALID-HARDENING
+- 'OUT-OF-MODEL: trusted-input'
+- 'OUT-OF-MODEL: adversary-not-in-scope'
+- 'OUT-OF-MODEL: unsupported-component'
+- 'OUT-OF-MODEL: non-default-build'
+- 'OUT-OF-MODEL: dependency-contract'
+- 'BY-DESIGN: property-disclaimed'
+- KNOWN-NON-FINDING
+- MODEL-GAP
+disposition_precedence:
+- KNOWN-NON-FINDING
+- 'OUT-OF-MODEL: unsupported-component'
+- 'OUT-OF-MODEL: non-default-build'
+- 'OUT-OF-MODEL: dependency-contract'
+- 'OUT-OF-MODEL: trusted-input'
+- 'OUT-OF-MODEL: adversary-not-in-scope'
+- 'BY-DESIGN: property-disclaimed'
+- VALID
+- VALID-HARDENING
+- MODEL-GAP

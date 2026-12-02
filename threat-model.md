@@ -1,0 +1,974 @@
+# Threat model — Buspilot server
+
+## 1.1 Header
+
+- **Project**: Buspilot server (buspilot-org/server): the Supabase project
+  (schema, row-level security, RPCs, retention jobs, the `invite-staff` Edge
+  Function) and the Engine (position intake, trip matching, arrival alerts,
+  live API) with its Docker Compose deployment behind a Cloudflare tunnel.
+- **Version binding**: commit `2294c13d344ed6cf0f50cf21799430d547ee8212` on
+  `main` (2026-12-02, buspilot-org/server#90, the last step of the fix for
+  #87). The first draft was bound to `01c7b64`; the re-bindings cover
+  buspilot-org/server#82 (the app-review script), #84 (the Engine image
+  workflow and the update timer on the host), #88 (deployment docs) and
+  #89 and #90 (trip vehicle and progress hidden from riders, the fix for
+  #87).
+  The repository has no release tags, so the model is bound to the commit. A
+  report against a later commit is triaged against the model as it stood at
+  that commit.
+- **Date / author**: 2026-12-02, drafted for the maintainer, who answered
+  both waves of questions on 2026-12-02. Tracking: buspilot-org/server#80, part of
+  buspilot-org/internal#29.
+- **Generation metadata**: produced with AI assistance. Model/agent: Claude
+  Opus 5.5 (`claude-opus-5-5`) in Claude Code; effort: default. Skills used:
+  the Alpha-Omega `threat-model` plugin, version 1.2.1 at commit
+  `192fd60cd0afe8851128ce4c68ed68c174c11948` (orchestrator plus
+  `threat-model-recon`, `threat-model-surface`, `threat-model-interview` in
+  draft-first mode, `threat-model-authoring`, `threat-model-backtest`,
+  `threat-model-sidecar`), and the Geolonia question bank
+  (`geolonia-skills:threat-model-geolonia`), sections A (hosted service),
+  C (multi-tenant service), E (GitHub Actions: the Engine image workflow),
+  F (infrastructure, used for the Compose deployment, the update timer and
+  the Supabase GitHub integration) and G (meta). Two
+  read-only survey subagents read the migrations and the Engine. No MCP
+  servers were used.
+- **Reporting cross-reference**: a finding that violates a §1.11 property
+  is reported privately, as `SECURITY.md` says: through GitHub's private
+  vulnerability reporting for this repository, which the maintainer turns
+  on *(maintainer, 2026-12)*, not in a public issue. A finding that lands in §1.3 or §1.12 is closed
+  citing this document.
+- **Status**: accepted, 2026-12-02. The maintainer answered both waves of
+  questions (Q1–Q7 and Q8–Q12) on 2026-12-02; the claims they ratified carry
+  *(maintainer, 2026-12)* and no **inferred** or **assumption** tag remains.
+  Closure constraint: an **inferred** claim may escalate a report but never
+  close it, and an **assumption** closes only what the triage policy below
+  permits.
+- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). Should an
+  **assumption** be added in a later revision, it escalates and never closes.
+  See §1.17.
+- **Provenance legend**: *(documented, source)* = stated in the named source
+  of this repository (README, `engine/README.md`, `deploy/README.md`, a
+  migration's or source file's header comment); *(maintainer, YYYY-MM)* =
+  confirmed by the maintainer in answer to this process; *(assumption, QN)*
+  = a conservative default the author applies now, to be ratified by
+  question `QN` in §1.18; *(inferred, QN)* = reasoned from code without a
+  committed default, open as question `QN` in §1.18. The design notes in the
+  private repository buspilot-org/internal (`concept/*.md`) are not cited as
+  sources: a reader of this public repository cannot check them
+  *(maintainer, 2026-12)*.
+- **Glossary**: a short plain-language glossary is at the end of this
+  document (Appendix A).
+- **Draft confidence**: 232 documented / 52 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+  validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
+  its first kind; the tags in this header and its legend are not counted.
+- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
+- **Sibling models**: none yet. The Buspilot apps that use this server get
+  models of their own under buspilot-org/internal#29: Office
+  (buspilot-org/office#60), the rider app (buspilot-org/rider-app#65), the
+  crew app (buspilot-org/vehicle-app#76) and the website
+  (buspilot-org/website#36). This model covers what those clients can reach
+  on the server; how a client stores tokens or shows data is theirs.
+
+Buspilot tracks privately operated buses (schools, kindergartens, driving
+schools, hotel shuttles, sports clubs) and tells riders and parents when the
+bus arrives. The crew app on the bus sends positions to the Engine; the
+Engine matches them to the running trip, writes trip state to Supabase,
+sends arrival alerts by push, and serves live positions and arrival times to
+the rider app and to public web pages. Supabase holds schedules, access,
+follows and content, each operator's data behind row-level security. Riders
+are anonymous devices; staff sign in with an email code.
+
+> **Triager quick-start.** Given an inbound finding:
+> 0. Read the triage policy above (`strict`). It decides what an
+>    **assumption** may do in step 8.
+> 1. Locate the sink → look up its row in the §1.7 input-trust table (or the
+>    §1.8 output statement, for "downstream may assume X" findings).
+> 2. Locate the contract dimension → for numeric domain and representational
+>    limits, failure/exception atomicity, recursive or cyclic topology,
+>    callback/collaborator execution, serialization/reconstruction,
+>    reference/object lifecycle, concurrency/reentrancy, resource
+>    complexity, or the project-specific `x-tenant-isolation` and
+>    `x-location-privacy` dimensions, follow the component's row in the §1.7
+>    matrix to its owning claim.
+> 3. Check the required attacker capability and control kind against
+>    §1.7/§1.10; distinguish data from size, rate, resource name, serialized
+>    state and collaborator behaviour.
+> 4. Check the affected component against §1.2/§1.3, and any required
+>    configuration against §1.6.
+> 5. If the root cause is in a dependency or a platform (Supabase,
+>    PostgREST, Cloudflare, FCM), apply §1.9.
+> 6. Apply §1.17's precedence order, beginning with an exact §1.15 match.
+> 7. Assign exactly one §1.17 disposition, citing the licensing section and
+>    its provenance. If none fits, assign `MODEL-GAP` and trigger §1.16; do
+>    not improvise.
+> 8. **Before closing, check the provenance of the claim that licenses the
+>    close.** This gate applies to every `OUT-OF-MODEL: *`, `BY-DESIGN: *`
+>    and `KNOWN-NON-FINDING` route; `VALID` and `MODEL-GAP` are unaffected.
+>    - **documented** or **maintainer** → close.
+>    - **inferred** → **escalate, never close**, under either policy.
+>    - **assumption** → escalate under `strict` (this model). Under `relaxed`
+>      it licenses only a **provisional** close for `trusted-input`,
+>      `adversary-not-in-scope`, `unsupported-component`,
+>      `non-default-build` or a non-security-critical `property-disclaimed`.
+>    - An **assumption** never closes `KNOWN-NON-FINDING`, a
+>      security-critical `property-disclaimed` or `dependency-contract`.
+>    - A disclaimer that rests on the **absence** of a statement never closes
+>      a security-critical report, whatever its tag. §1.12 marks the basis of
+>      each disclaimer.
+>    Record the outcome as `closed`, `provisional` or `escalated` (§1.17).
+>    An escalated finding keeps its disposition; it is not a `MODEL-GAP`.
+
+## 1.2 Scope and intended use
+
+The server is the back end of one hosted Buspilot service: positions from
+the buses come in, trip state, arrival times and push alerts go out, and
+each operator (a school, a driving school, a hotel) keeps its schedules,
+staff, audiences and invite codes in the same Supabase project *(documented,
+README "Database"; engine/README.md, first paragraph)*. Every table except
+the shared reference data carries `operator_id`, and row-level security
+keeps operators apart (§1.11 `P-TENANT-RLS`).
+
+Deployment shape *(documented, README "Hosted project (demo)";
+deploy/README.md, first paragraph)*:
+
+- one Supabase project (`buspilot-demo`, free plan, Tokyo), deployed from
+  `main` by the Supabase GitHub integration: merging a pull request applies
+  its migrations, Edge Functions and `config.toml` settings;
+- one Engine process on one host, built from this repository with Docker
+  Compose and reached only through a Cloudflare named tunnel at
+  `engine.buspilot.org`.
+
+The code is AGPL and can be self-hosted (Supabase plus the Engine); a
+self-hosted deployment is supported on the same terms as the hosted one when
+it meets the obligations in §1.13 *(maintainer, 2026-12)*. The hosted project is
+called a demo, but it serves real operators and riders, and this model
+treats it as production *(maintainer, 2026-12)*.
+
+Roles, as this model uses them *(maintainer, 2026-12)*:
+
+- **Rider device**: an anonymous Supabase Auth user, one per app install. No
+  name, email or phone; it joins audiences with invite codes or adds public
+  routes, follows stops and receives pushes *(documented, README "Database",
+  "Identities")*. Anyone can create one, so it is **untrusted**, and its
+  rights are limited to what its memberships and follows allow.
+- **Staff**: a Supabase Auth user with a role per operator in `staff_role`
+  (`owner`, `editor`, `driver`) who signs in with an email code *(documented,
+  README "Identities")*. Trusted for their own operator within their role;
+  **untrusted towards every other operator** (the co-tenant, §1.10).
+- **Position sender**: a phone (crew app) or tracker that posts positions
+  with a device ID. It holds no account on this route; the device ID is its
+  only credential (§1.11 `P-POSITION-SENDER-BOUND`).
+- **Public visitor**: anyone on the internet who reads a public route or
+  stop by its short code, or reports a scan of a printed sheet.
+- **Operator of the deployment** (the Buspilot team): holds the Supabase
+  project, the host, the Cloudflare account, the Firebase key and merge
+  rights on `main`. Trusted; has already won.
+- **Platforms**: Supabase (Auth, PostgREST, Postgres, Edge runtime),
+  Cloudflare (edge, tunnel), Google (FCM), Apple (APNs, later). Trusted
+  collaborators (§1.9).
+
+### Component families
+
+| Family | Representative entry point | Touches outside the process | In model |
+| --- | --- | --- | --- |
+| `database` | the Data API (PostgREST) on `public` tables and views, RPCs such as `redeem_invite_code`, `follow_stop`, `resolve_public_code`, `save_pattern_stops`; triggers; pg_cron jobs; the custom access token hook | Postgres only; `pg_notify` to the Engine | yes |
+| `edge-invite-staff` | `POST /functions/v1/invite-staff` | Supabase Auth admin API (invite email), Postgres | yes |
+| `engine-positions` | `GET`/`POST /v1/positions` (OsmAnd), the trip assigner, matcher, privacy windows, the tick and scheduler | Postgres | yes |
+| `engine-live` | `GET /v1/live/…`, `GET /v1/public/…`, `POST /v1/public/scans`, `GET /v1/staff/…`, `GET /healthz` | Postgres; JWKS at `SUPABASE_URL` | yes |
+| `engine-alerts` | the follows loader, due logic and FCM dispatcher | Google OAuth token endpoint, FCM HTTP v1, Postgres | yes |
+| `deploy-host` | `deploy/compose.yaml`, the cloudflared ingress, the host files `.env`, `fcm.json`, tunnel credentials | the host, Cloudflare | yes |
+| `release-path` | merging to `main` (Supabase GitHub integration → hosted project); the workflow `.github/workflows/engine-image.yml` (check, build, push to GHCR, move the `main` tag after the migrations are live); `deploy/engine-update.sh` with its systemd timer on the host, or `git pull` and `docker compose up --build` | GitHub, GitHub Actions, GHCR, Supabase, the host | yes |
+| `seed-and-scripts` | `supabase/seed.sql`, `supabase/scripts/*` | local database; the demo project when an operator runs a script by hand | no (§1.3) |
+| tests and tooling | `supabase/tests/`, `engine/test/`, `.serena/`, lint config | none | no (§1.3) |
+
+## 1.3 Out of scope (explicit non-goals)
+
+- **The client apps.** Office, the rider app, the crew app and the website
+  have models of their own (§1.1). How they store an access token, the
+  anon key or a device ID, and what they render, is theirs. This model
+  covers what any client can do with the server's APIs, whether or not the
+  official apps would ever send it.
+- **`supabase/seed.sql`**: a fictional demo operator with a short device ID
+  and a fixed invite code, for the local stack; it never runs on the hosted
+  project *(documented, README "Hosted project (demo)": "`seed.sql` never
+  runs on the hosted project")*. Its invite code is also the rider app's
+  review code, which `play-review-account.sql` creates on the demo project
+  (§1.6, `D-DEMO-REVIEW-CODE`).
+- **`supabase/scripts/`**: operator tools run by hand with the operator's
+  own rights (`national-holidays.mjs` writes a migration file for review;
+  `play-review-account.sql` sets up the app-review account on the demo
+  project) *(documented, README "National holidays", "Sign-in for app
+  review")*. They read trusted input; a report that needs control of their
+  input is `OUT-OF-MODEL: trusted-input`. The account they create is in
+  scope (`database`, §1.11 `P-PASSWORD-SIGNIN-REVIEW-ONLY`).
+- **Tests and tooling** (`supabase/tests/`, `engine/test/`, `.serena/`,
+  `engine/eslint.config.js`): not shipped; a finding there is
+  `OUT-OF-MODEL: unsupported-component`. The tests are evidence for claims,
+  not part of the service.
+- **The Supabase platform itself** (Auth, PostgREST, Supavisor, Storage,
+  the Edge runtime, the dashboard) and **Cloudflare's** edge and tunnel:
+  trusted platforms (§1.9). Their defects route to
+  `OUT-OF-MODEL: dependency-contract`; this project's settings for them are
+  in scope (§1.6, §1.13).
+- **Hardware trackers and Traccar**: not in the path any more; the Engine's
+  Traccar route was removed *(documented, deploy/README.md, first section:
+  "the engine's former Traccar route is gone")*.
+- **Things not built** *(documented, engine/README.md "Not yet")*: the
+  vehicle events endpoint, Realtime broadcast, staff alerts. GTFS import and
+  export are open issues (buspilot-org/server#44, #46). A report about them is a §1.16 trigger once they exist, not a
+  finding now.
+- **Theft or loss of a phone, and a person who reads a rider's screen**:
+  out of layer.
+- **Physical safety outside the data**: the model protects where a bus is
+  and who follows which stop; it does not claim that hiding that data makes
+  a route safe.
+
+## 1.4 Trust boundaries and data flow
+
+```mermaid
+flowchart LR
+  subgraph Untrusted
+    PH[Position sender\ncrew app / tracker]
+    RD[Rider device\nanonymous user]
+    PV[Public visitor]
+    ST[Staff of another operator]
+  end
+  subgraph Cloudflare
+    CF[Edge + tunnel]
+  end
+  subgraph Host["Host (Docker Compose)"]
+    CFD[cloudflared] --> EN[Engine]
+  end
+  subgraph Supabase["Supabase project"]
+    AU[Auth] --> HK[access token hook]
+    PR[PostgREST Data API] --> DB[(Postgres + RLS)]
+    EF[invite-staff] --> DB
+  end
+  PH -- device ID + fix --> CF --> CFD
+  RD -- access token --> CF
+  PV --> CF
+  RD -- anon key + access token --> PR
+  ST -- access token --> PR
+  ST -- access token --> EF
+  EN -- RLS-bypassing role --> DB
+  DB -- pg_notify --> EN
+  EN -- JWKS --> AU
+  EN -- push --> FCM[FCM / APNs]
+  GH[main on GitHub] -- merge applies migrations --> Supabase
+```
+
+Boundaries, each a trust transition *(documented, README "Database"; engine/README.md "API", "Live API"; deploy/README.md, first section)*:
+
+1. **Client → PostgREST/Postgres.** Every request carries the anon key and,
+   once signed in, an access token. Postgres decides with row-level
+   security and grants; the client chooses every column, filter and RPC
+   argument. This is the main multi-tenant boundary.
+2. **Client → Engine** (through Cloudflare and the tunnel). The Engine
+   verifies access tokens itself and then reads the whole database with a
+   role that bypasses RLS *(documented, engine/README.md "Running",
+   `DATABASE_URL`: "A role that bypasses RLS")*, so every Engine read for a
+   viewer passes the Engine's own copy of the RLS rules (§1.11
+   `P-LIVE-MIRRORS-RLS`).
+3. **Position sender → Engine.** No account: the device ID decides which
+   vehicle a position belongs to.
+4. **Engine → Supabase.** The Engine is trusted with every operator's data.
+5. **Engine → FCM/APNs.** Push messages leave Buspilot with stop and route
+   names and times.
+6. **GitHub `main` → hosted project and host.** A merge is a deployment of
+   the schema, the RLS policies and the Auth settings (§1.11
+   `P-MIGRATIONS-FROM-MAIN`, §1.13). With automatic updates, a merge that
+   changes `engine/` is also a deployment of the Engine: the workflow
+   publishes an image to GHCR and moves its `main` tag once the migrations
+   are live, and the host pulls that tag within about 5 minutes (§1.11
+   `P-ENGINE-AFTER-MIGRATIONS`) *(documented, deploy/README.md "Automatic
+   updates")*.
+
+Reachability preconditions:
+
+- `database`: in model when reachable through the Data API or an RPC by a
+  rider device, staff or the anon key, or from a trigger such a request
+  fires. Functions granted only to `service_role` are reachable only by the
+  Edge Function and the operator.
+- `edge-invite-staff`: reachable with any access token; acts only for an
+  owner of the named operator.
+- `engine-positions`: reachable from the body or query string of
+  `/v1/positions` by anyone; it changes trip state only for a device ID that
+  belongs to an open tracking shift or a vehicle without sign-in.
+- `engine-live`: reachable by anyone for `/v1/public/…`, `/v1/public/scans`
+  and `/healthz`; by a holder of a valid access token for `/v1/live/…` and
+  `/v1/staff/…`.
+- `engine-alerts`: reachable only through state the other families write
+  (follows, trip state, push tokens).
+- `deploy-host`, `release-path`: reachable only by the operator, by whoever
+  can merge to `main` or run the image workflow on `main`, and by whoever
+  can write the GHCR package `buspilot-engine`.
+
+## 1.5 Assumptions about the environment
+
+- **Runtime, Engine**: Node.js 26 with type stripping, one process, in a
+  container that runs as the `node` user on a read-only file system with no
+  Linux capabilities, `no-new-privileges` and a 384 MB memory limit
+  *(documented, deploy/README.md "What the containers get")*. All Engine
+  state (trips, caches, rate-limit buckets, open streams, claimed alerts) is
+  in that one process; the deployment runs one process; alert claims are made in
+  the database and stay correct even with several processes *(documented,
+  engine/README.md "Arrival alerts", "Exactly once": "several engine
+  processes")*. Rate limits and stream limits are per process.
+- **Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and
+  pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the
+  Tokyo region *(documented, README "Hosted project (demo)" table)*.
+  PostgREST exposes the `public` and `graphql_public` schemas only
+  *(documented, supabase/config.toml `[api]` `schemas`)*; the `private`
+  schema holds helpers and private tables and is not exposed.
+- **Network position**: the Engine publishes no port; it is reached only
+  through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org`
+  to the Engine and everything else to a 404 *(documented, deploy/README.md,
+  first paragraph: "No port is published on the host";
+  deploy/data/cloudflared/config.example.yml `ingress`)*. Every request
+  therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP
+  limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).
+- **Engine → database**: through the Supabase session pooler with a role
+  that bypasses RLS (in the hosted setup the project's `postgres` role)
+  *(documented, deploy/README.md "Settings", `DATABASE_URL`;
+  engine/README.md "Running")*. Whether that connection is encrypted depends
+  on the connection string on the host, which the repository does not set
+  and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`)
+  *(maintainer, 2026-12)*.
+- **Clock**: the Engine sets its database session to UTC, which the live
+  API's access rules rely on (`current_date`) *(documented,
+  engine/README.md "Running", `DATABASE_URL`)*. Fix times come from the
+  phone; fixes more than 48 hours old or far in the future are dropped
+  *(documented, engine/README.md "How a position is processed", step 2)*;
+  "far" is 5 minutes in the code (`engine/src/config.ts:169`).
+- **Change notification**: the database tells the Engine about changes on
+  the channels `buspilot_live` and `buspilot_shift`; timers reload
+  everything as a safety net *(documented, README "Database", "The engine";
+  engine/README.md "Shifts", "Reloads")*.
+- **Concurrency**: positions of one vehicle are processed one at a time, in
+  order *(documented, engine/README.md "How a position is processed", step
+  1)*; races between writers are settled in the database (an optimistic
+  lock on `save_pattern_stops`, unique keys on alert claims) *(documented,
+  README "Editing a pattern's stops"; engine/README.md "Exactly once")*.
+
+### No-surprise side-effects inventory
+
+Negative claims are tagged by how good the scan was. Commands run in the
+modeled tree.
+
+- **Outbound network, Engine**: only the database at `DATABASE_URL`, the
+  JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`
+  (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the
+  service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`)
+  *(maintainer, 2026-12)*. Search: `grep -rn "fetch(\|node:net\|node:http\b\|WebSocket" engine/src` —
+  two `fetch` calls (`auth.ts`, `fcm.ts`); the HTTP server comes from
+  `@hono/node-server`.
+- **Outbound network, database**: none. No `pg_net` or `http` extension is
+  created; the extensions are PostGIS, pgcrypto and pg_cron *(maintainer, 2026-12)*. Search: `grep -rn "create extension" supabase/migrations` — 3 hits,
+  all in `20261123111624_extensions.sql`.
+- **Outbound network, `invite-staff`**: Supabase Auth's admin API (which
+  sends the invitation email) and the database, with the service-role key
+  *(maintainer, 2026-12)*.
+- **Child processes**: none in the Engine (no `child_process`); the
+  container healthcheck runs `wget` against `127.0.0.1:8080/healthz`
+  *(maintainer, 2026-12)*. Search: `grep -rn "child_process\|spawn\|exec(" engine/src` — 0 hits.
+- **Files**: the Engine reads the FCM key file once at start
+  (`engine/src/alerts/fcm.ts:78`) and writes no file *(maintainer, 2026-12)*.
+- **Environment**: read only in `engine/src/config.ts` *(maintainer, 2026-12)*.
+- **Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never
+  coordinates, request paths, tokens, push targets or client IPs; device IDs
+  of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices
+  *(documented, deploy/README.md "Logs and status": "The engine never logs
+  coordinates or request paths"; engine/README.md "Positions (OsmAnd)",
+  "Logs"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a
+  failed request *(documented, deploy/README.md "What reaches the logs")*.
+- **Database writes by the Engine**: trip state, stop events, ETAs,
+  `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`,
+  `device.push_token` (cleared on an invalid target), automatic shift ends,
+  `print_sheet_scan` *(documented, README "The engine"; engine/README.md
+  "How a position is processed", "Arrival alerts", "Printed sheets")*.
+- **Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily),
+  `buspilot-purge-positions` (hourly), `buspilot-keep-alive` (every 6 hours)
+  *(documented, README "Keep-alive"; deploy/README.md "Positions in the
+  database"; `supabase/migrations/20261123111634_retention.sql` header)*.
+- **Global state**: the Engine holds a snapshot of every operator's access
+  tables (memberships, staff roles, audiences, follows) and the latest fix
+  per vehicle in memory *(documented, engine/README.md "Live API", "Who sees
+  what")*.
+
+## 1.6 Build-time and configuration variants
+
+Support posture, not defaultness, controls routing. A defect in a supported
+configuration is in-model even when the configuration is not the default.
+
+| Knob | Where | Default | Effect on the model | Posture | Provenance |
+| --- | --- | --- | --- | --- | --- |
+| `DATABASE_URL` role | Engine `.env` | none (required) | the Engine's role bypasses RLS; the live API's own checks then decide what viewers see | required as documented; a role under RLS is unsupported (the Engine would see nothing) | *(documented, engine/README.md "Running": "A role that bypasses RLS")* |
+| `SUPABASE_URL` unset | Engine `.env` | unset | `/v1/live/…` and `/v1/staff/…` answer 503; public endpoints work | supported (members off) | *(documented, engine/README.md "Running", `SUPABASE_URL`)* |
+| `LIVE_CLIENT_IP_HEADER` | Engine `.env` | unset; `CF-Connecting-IP` in `deploy/.env.example` | set: per-IP limits for positions, streams and scans; unset: none of them, and scan counts can be inflated by one client | set behind Cloudflare is the production posture; unset only for local development; set while the Engine is reachable directly is unsupported (the header can be forged) | *(documented, engine/README.md "Running": "Only set it if every request comes through that proxy")*; posture *(maintainer, 2026-12)* |
+| `FCM_SERVICE_ACCOUNT_FILE` / `_JSON` | Engine `.env` | unset | unset: no arrival alerts, no follow-notice pushes | both supported | *(documented, engine/README.md "Running")* |
+| `LOG_LEVEL=debug` | Engine `.env` | `info` | logs each known device ID per position | debugging only; not for normal production *(maintainer, 2026-12)* | *(documented, deploy/README.md "Phones": "with `LOG_LEVEL=debug`, which logs each known device's ID")* |
+| `TRIP_WINDOW_BEFORE_MINUTES`, `TRIP_WINDOW_AFTER_MINUTES` | Engine `.env` | `15`, `30` | they are the privacy windows: larger values store and show coordinates longer | defaults supported; other values supported as an operator choice that widens §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` *(maintainer, 2026-12)* | *(documented, engine/README.md "Privacy windows")* |
+| `LIVE_MAX_AGE_SECONDS` | Engine `.env` | `300` | how long revoked access can keep working when the Engine cannot reload | supported | *(documented, engine/README.md "Running": "fail closed")* |
+| `POSITIONS_*`, `LIVE_STREAMS_*` limits | Engine `.env` | see engine/README.md | rate and stream limits | supported | *(documented, engine/README.md "Running")* |
+| custom access token hook | `config.toml` `[auth.hook.custom_access_token]`; on self-hosted Auth `GOTRUE_HOOK_*` | on (local and `[remotes]`) | on: password sign-in only for review accounts; off: Supabase Auth allows password sign-in for any account with a password | on is required; a deployment without the hook is unsupported for production | *(documented, README "Sign-in for app review": "without the hook, Supabase Auth allows it")*; posture *(maintainer, 2026-12)* |
+| app review account and review data | `private.review_account`, `supabase/scripts/play-review-account.sql` | none | one password account, a driver of the demo operator only; an always-due review trip on its "Bus 2"; the rider review code (the seed's published invite code) with no expiry or use limit | supported on the demo project only | *(documented, README "Sign-in for app review")* |
+| anonymous sign-ins, sign-ups, email confirmation | `config.toml` `[auth]`, set by hand first | on, on, off | anyone can create an anonymous or email account without a role | supported | *(documented, README "Hosted project (demo)": "Anonymous sign-ins on, email confirmation off, sign-ups allowed")* |
+| CAPTCHA on anonymous sign-in | `config.toml` `[auth.captcha]` | off (commented out) | without it, anonymous accounts are limited only by Supabase's per-IP rate (`anonymous_users`, 30 per hour per IP locally) | supported now; buspilot-org/server#10 plans Turnstile *(maintainer, 2026-12)* | *(documented, supabase/config.toml `[auth.rate_limit]` `anonymous_users`)* |
+| settings set by hand in the dashboard | hosted project | SMTP through Cloudflare, email limit 30 per hour, "enable RLS on new tables automatically" | outside `config.toml`, so the integration leaves them alone | supported; not visible in this repository | *(documented, README "Hosted project (demo)", "Set by hand in the dashboard"; README "RLS")* |
+| `[remotes.demo]` overrides | `config.toml` | site URL `https://office.buspilot.org`, no redirect URLs, TOTP on, seed off | the hosted Auth settings | supported | *(documented, README "Hosted project (demo)", "Deploys")* |
+| `seed.sql` | local stack | on locally, off on hosted | a fixed demo invite code and a short device ID | dev-only | *(documented, README "Database": "`seed.sql` adds a fictional demo school"; supabase/config.toml `[remotes.demo]`)* |
+| `ENGINE_IMAGE=buspilot-engine:deployed` and the update timer | host `.env`, `deploy/systemd/` | unset (manual: Compose builds from the clone) | automatic: the host runs the image GHCR's `main` tag names, pulled every 5 minutes without credentials; manual: the host builds from its clone | both supported, one at a time | *(documented, deploy/README.md "Updating": "There are two ways; use one at a time.")* |
+| `engine-update.sh pin`, `rollback` | host | follows `main` | the host stays on a chosen published build or the previous local image | supported | *(documented, deploy/README.md "Everyday commands")* |
+| Engine port published on the host | `compose.yaml` | none published | a published port lets clients bypass Cloudflare and forge the client IP header | unsupported | *(documented, deploy/compose.yaml `engine` comment: "No published port")*; posture *(maintainer, 2026-12)* |
+
+## 1.7 Assumptions about inputs
+
+### Per-input-operand trust table
+
+Coverage: 47 rows. They cover every Engine route in `engine/src/http/`
+(positions, health, 5 member routes, 4 public routes, scans, 2 staff
+routes), the `invite-staff` Edge Function, the Data API as one surface
+(table writes are decided by RLS and column grants, not row by row here),
+the 29 RPCs that a rider or staff member can call, the image workflow and the host's updater (grouped where they share
+a guard), the access token hook and the database's own indirect inputs
+(the access token, change notifications). The other functions in `public`
+are trigger functions or are granted to `service_role` only.
+
+| Entry point | Input operand | Attacker-controllable? | Control kind | Caller must enforce | Provenance |
+| --- | --- | --- | --- | --- | --- |
+| `GET`/`POST /v1/positions` | `id` / `deviceid` | yes: any sender | resource-name | none — `P-POSITION-SENDER-BOUND`; the operator of the deployment and the bus operator's staff keep device IDs secret (`R-DEVICE-ID-SECRET`) | *(documented, engine/README.md "Positions (OsmAnd)", "Who may send", "Security")* |
+| `GET`/`POST /v1/positions` | `lat`, `lon`, `timestamp`, `speed`, `bearing`, `accuracy`, `valid` | yes: a holder of a valid device ID | data | none — ranges checked, invalid or too old fixes dropped with `200` | *(documented, engine/README.md "Positions (OsmAnd)", "Request", "How the SDK sends")* |
+| `GET`/`POST /v1/positions` | body size; fields in the query string | yes | size | none — 8 KiB body limit (`413`) at `engine/src/http/positions.ts:80`; query-string senders put the ID in proxy logs (`R-DEVICE-ID-SECRET`) | *(documented, deploy/README.md "What reaches the logs")* |
+| `GET`/`POST /v1/positions` | request rate | yes | rate | none — 5/s per device ID, 50/s per client IP (`429`) | *(documented, engine/README.md "Positions (OsmAnd)", "Security", rate limits)* |
+| `GET`/`POST /v1/positions` | client IP header | yes, unless every request comes through Cloudflare | data | set `LIVE_CLIENT_IP_HEADER` only behind the proxy (`R-CLIENT-IP-HEADER`) | *(documented, engine/README.md "Running", `LIVE_CLIENT_IP_HEADER`)* |
+| `GET /healthz` | none | — | — | none — public counters only (`D-HEALTHZ-PUBLIC`) | *(documented, engine/README.md "API" table)* |
+| `GET /v1/live/…` (routes, trips, stops, streams) | `Authorization: Bearer <access token>` | yes: any anonymous or staff account, or a forged token | serialized-state | none — `P-JWT-VERIFIED` | *(documented, engine/README.md "Live API", "Members")* |
+| `GET /v1/live/…` | `:routeId`, `:tripInstanceId`, `:stopId` | yes | resource-name | none — `P-LIVE-MIRRORS-RLS`: unknown, malformed and forbidden IDs all answer `404` | *(documented, engine/README.md "Who sees what")* |
+| `GET /v1/live/…` | `If-None-Match` | yes | data | none — compared with the ETag only | *(documented, engine/README.md "Polling, caching and streams")* |
+| `GET /v1/live/…/stream` | number of open streams | yes | rate | none — 4 per user, 20 per client IP, 2000 in all (`429`) | *(documented, engine/README.md "Polling, caching and streams")* |
+| `GET /v1/live/…` (polling) | request rate | yes | rate | none claimed — `D-RATE-LIMITS` | *(documented, engine/README.md "Polling, caching and streams": "Every 10–30 s while visible is plenty")* |
+| `GET /v1/public/routes/c/:code`, `/stops/c/:code` | `:code` | yes: anyone | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; 7 characters, matched in lower case | *(documented, engine/README.md "Short codes (public addresses)")* |
+| `GET /v1/public/routes/:operatorSlug/:routeSlug`, `/stops/…` (deprecated) | slugs | yes | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; an earlier slug redirects only while the route is public | *(documented, engine/README.md "Stable links (slug history, deprecated)")* |
+| `GET /v1/public/…` | request rate | yes | rate | none in the Engine; responses are cacheable for 5 s at the edge (`D-RATE-LIMITS`) | *(documented, engine/README.md "Polling, caching and streams", public pages)* |
+| `POST /v1/public/scans` | body `{"src"}` | yes: anyone; sheet IDs are printed in public | data, size, rate | none — always `204`; unknown sheets and bodies over 1 KiB ignored; per-sheet and per-IP limits (`D-SCAN-COUNTS`) | *(documented, engine/README.md "Printed sheets (scan counts)")* |
+| `GET /v1/staff/vehicles/:id/check`, `/operators/:id/status` | access token | yes | serialized-state | none — `P-JWT-VERIFIED`; anonymous accounts answer `404` | *(documented, engine/README.md "System check", "Endpoints")* |
+| `GET /v1/staff/…` | `:vehicleId`, `:operatorId` | yes: any staff member of any operator | resource-name | none — `P-TENANT-RLS` (read from the database per request); unknown and forbidden IDs both `404` | *(documented, engine/README.md "System check": "Unknown IDs and IDs the caller may not check both answer `404`")* |
+| `POST /functions/v1/invite-staff` | access token | yes | serialized-state | none — `P-INVITE-STAFF-OWNER-ONLY` (`verify_jwt` and a second check) | *(documented, supabase/config.toml `[functions.invite-staff]` `verify_jwt`; README "Staff")* |
+| `POST /functions/v1/invite-staff` | `operator_id`, `email`, `role`, `display_name` | yes: any signed-in user | data, resource-name | none — only owners of `operator_id` add staff; at most 10 per operator and 15 per project per hour | *(documented, README "Staff")* |
+| Data API (`/rest/v1/<table>`) | any table, column, filter, `select` embedding | yes: anon key holders and every account | resource-name, data | none — `P-TENANT-RLS`, `P-ANON-READ-ONLY`; `max_rows` 1000 per response | *(documented, README "RLS"; `supabase/migrations/20261123111629_row_level_security.sql` header)* |
+| Data API | row writes (insert, update, delete) | yes: staff and rider accounts | data | none — RLS `with check` and column grants; composite foreign keys keep a row inside its operator | *(documented, `supabase/migrations/20261123111627_schema.sql` header comment on composite keys)* |
+| Data API | sizes of text, jsonb and arrays in writes (`invite_code.label`, live trip titles, `device.push_token`, pattern names, checklist answers) | yes: staff for operator data; any rider for `device` and follows | size | none claimed — `D-INPUT-SIZE` | *(documented, `supabase/migrations/20261123111627_schema.sql` column definitions)* |
+| Storage bucket `operator-branding` | uploads under `<operator_id>/` | yes: owners | data, size | none — owners of that operator only; PNG, JPEG or WebP, at most 2 MiB; public read by URL | *(documented, README "Branding")* |
+| `redeem_invite_code(code)` | `code` | yes: any anonymous account | data, rate | none — `P-INVITE-CODE-HASHED`; at most 10 failures per hour per account (`D-ANON-ACCOUNTS-FREE`) | *(documented, README "Riders"; `supabase/migrations/20261123111632_invite_codes.sql` header)* |
+| `create_invite_code`, `revoke_invite_code`, `reissue_invite_code` | `audience_id`, code `id`, `label`, `expires_at`, `max_uses` | yes: staff of any operator | resource-name, data | none — editors of the code's operator only | *(documented, README "Riders")* |
+| `join_public_route(route_id)` | `route_id` | yes: any account | resource-name, rate | none — active public routes only; 50 per device, 30 per hour | *(documented, README "Joining without a code")* |
+| `resolve_public_code(code)`, `resolve_public_link(…)` | code, slugs | yes: anyone (anon) | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; no row unless public, the same answer for every caller | *(documented, README "Short codes", "Resolving"; "Public links by slug", "Resolving")* |
+| `follow_stop(…)`, direct writes to `subscription`, `subscription_route` | stop, scope, routes, trip, schedule, trigger | yes: any rider device | resource-name, data | none — a device follows only stops and routes it can see; `trigger_value` and the number of follows are not capped (`D-INPUT-SIZE`) | *(documented, README "Follows", "Access (RLS)")* |
+| `my_routes()`, `delete_my_device()` | none (the caller) | yes | — | none — own rows only; `delete_my_device` deletes only an anonymous caller | *(documented, README "Rider app RPCs")* |
+| `service_days(from, to, operator_id)` | date range, operator | yes: anyone | data, size | none — at most 400 days (`supabase/migrations/20261126100000_national_holidays.sql:153`); calendars by RLS | *(documented, README "National holidays": "`service_days(from, to, operator_id)` returns the dates each visible calendar runs")* |
+| `tracking_shift_open(device_id)` | a phone ID | yes: anyone (anon) | resource-name | none — answers only true or false for an open shift with that phone (`D-SHIFT-OPEN-ORACLE`) | *(documented, `supabase/migrations/20261205100000_system_check.sql` header: "Reveals nothing else: no shift, vehicle or operator.")* |
+| `start_shift`, `join_shift`, `end_shift`, `change_shift_vehicle`, `vehicle_trips_today` | vehicle, phone ID, shift, takeover | yes: staff of any operator | resource-name | none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves | *(documented, engine/README.md "Shifts"; `supabase/migrations/20261130100000_shifts.sql` header: "positions of one operator's phone must never reach another's vehicle")* |
+| `submit_checklist`, `confirm_checklist_record`, `create_alcohol_check_template`, `checklist_prefill`, `record_shift_check` | answers, readings, record id | yes: staff | data | none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check | *(documented, `supabase/migrations/20261130100000_shifts.sql` header)* |
+| `issue_vehicle_phone_id(vehicle, replace)` | vehicle id | yes: staff | resource-name | none — owners and editors of the vehicle's operator | *(documented, README "Bus phones")* |
+| `save_live_trip(…)` | trip, vehicle, route, stops, audiences | yes: staff | resource-name, data, size | none — owners, editors, drivers of the vehicle; stops and audiences of the same operator | *(documented, README "Live trips")* |
+| `save_pattern_stops(…)`, `trip_pattern.archived_at` | pattern, route, stop list | yes: staff | resource-name, data, size | none — owners and editors (caller's rights, RLS) | *(documented, README "Editing a pattern's stops", "Archiving a pattern")* |
+| `revoke_public_code(code)` | code | yes: staff | resource-name | none — editors of the code's operator; one "not found" for every failure | *(documented, README "Short codes", "Staff")* |
+| `list_staff`, `set_staff_display_name`, `mark_operator_seen` | operator, user, name | yes: staff | resource-name, data | none — what each role sees is fixed; names 1–60 characters | *(documented, README "Staff names")* |
+| `add_staff_by_email(…)` | all | no: `service_role` only (the Edge Function) | data | trusted | *(documented, README "Staff": "which only the service role may run")* |
+| `custom_access_token_hook(event)` | the sign-in method and user | no: Supabase Auth only (`supabase_auth_admin`) | serialized-state | trusted | *(documented, README "Sign-in for app review")* |
+| `pg_notify` channels `buspilot_live`, `buspilot_shift` | table name payload | no: written by triggers | data | trusted | *(documented, README "The engine")* |
+| FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
+| JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
+| Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
+| `.github/workflows/engine-image.yml` | the trigger: a push to `main` that changes `engine/`, or a manual run (publishes only from `main`) | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, deploy/README.md "Automatic updates", "The image")* |
+| `.github/workflows/engine-image.yml` | the Supabase check run on the head of `main` | no: the Supabase GitHub app, a trusted collaborator | collaborator-implementation | trusted | *(documented, deploy/README.md "Migrations first")* |
+| `deploy/engine-update.sh` | the image behind `ghcr.io/buspilot-org/buspilot-engine:main` (or a pinned tag) | no: whoever can write the package, trusted (`D-IMAGE-NOT-VERIFIED`) | serialized-state | trusted | *(documented, deploy/README.md "Automatic updates")* |
+
+### Size, shape and rate
+
+- Positions: IDs under 16 characters treated as unknown; fixes older than
+  48 hours dropped; 5 requests/s per device (burst 300), 50/s per IP (burst
+  1000) *(documented, engine/README.md "Positions (OsmAnd)"; "Running")*.
+  In the code, not in the docs: body ≤ 8 KiB (`engine/src/http/positions.ts:80`),
+  device ID 1–128 characters (`engine/src/osmand.ts:40`), fixes more than 5
+  minutes ahead dropped (`engine/src/config.ts:169`).
+- Live API: streams 4 per user, 20 per IP, 2000 in all; a client that does
+  not read for 30 s is dropped; no Engine limit on polling *(documented,
+  engine/README.md "Polling, caching and streams")*.
+- Staff endpoints: 2 requests/s per user, burst 30 *(documented,
+  engine/README.md "System check", "Endpoints")*.
+- Scans: body ≤ 1 KiB; 60 at once and one every 2 s per sheet; 10 at once
+  and one every 10 s per IP *(documented, engine/README.md "Printed
+  sheets")*.
+- Access tokens: at most 8 KiB, ES256/RS256/EdDSA only *(documented,
+  engine/README.md "Members": "not the legacy HS256 secret")*.
+- Database: invite failures 10 per hour per account; public routes joined 50
+  per device and 30 per hour; staff invitations 10 per operator and 15 per
+  project per hour; display names 1–60; branding files ≤ 2 MiB; Data API
+  responses ≤ 1000 rows *(documented, README "Riders", "Joining without a
+  code", "Staff", "Staff names", "Branding"; supabase/config.toml
+  `max_rows`)*. In the code only: `service_days` ≤ 400 days
+  (`supabase/migrations/20261126100000_national_holidays.sql:153`),
+  print-sheet labels ≤ 200
+  (`supabase/migrations/20261209100000_public_links.sql:639`).
+- Not bounded: the number of follows per device, `trigger_value`, the
+  length of most text and jsonb columns that staff write, `device.push_token`
+  (`D-INPUT-SIZE`).
+
+### Contract-dimension matrix
+
+One row per required dimension for every in-scope family, plus two
+project-specific dimensions: `x-tenant-isolation` (one operator's data
+reaching another operator's staff or members) and `x-location-privacy`
+(where a bus is, and which stop a rider follows). A `disclaimed` row routes
+to a §1.12 ID; a `claimed` row to a §1.11 ID.
+
+| Component | Dimension | Status | Conditions / boundary | Routes to | Provenance |
+| --- | --- | --- | --- | --- | --- |
+| database | numeric domain | claimed | constraints on times (`< 48 h`), offsets, weekdays 1–127, `trigger_value > 0`, alcohol hours 1–48, retention 30–1830 days; anything else is refused | §1.11 `P-TENANT-RLS` (constraints are part of the write check) | *(documented, `supabase/migrations/20261123111627_schema.sql` check constraints; README "Follows")* |
+| database | failure atomicity | claimed | every RPC is one transaction; `save_pattern_stops` rolls back as a whole; timetable effects on follows are checked at commit | §1.11 `P-TENANT-RLS` | *(documented, README "Editing a pattern's stops": "Any error rolls the whole save back")* |
+| database | recursive/cyclic topology | N/A — relational rows with foreign keys; jsonb inputs are read flat by the RPCs | — | — | *(maintainer, 2026-12)* |
+| database | callback execution | N/A — no client-supplied code; triggers and policies are the project's own | — | — | *(maintainer, 2026-12)* |
+| database | serialization/reconstruction | claimed | jsonb inputs are shape-checked (`branding` keys whitelisted, i18n objects, `shift_check` result ≤ 2048 bytes against a schema) | §1.11 `P-TENANT-RLS` | *(documented, README "Branding"; `supabase/migrations/20261205100000_system_check.sql` header)* |
+| database | reference lifecycle | claimed | a deleted route, stop or trip ends the follows on it with a `follow_notice`; short codes leave a tombstone and are never reused | §1.11 `P-PUBLIC-ONLY-BY-VISIBILITY` | *(documented, README "Follows", "When a follow can no longer apply"; "Short codes")* |
+| database | concurrency/reentrancy | claimed | optimistic lock on pattern saves (`40001`); the running-trip check is best effort | §1.11 `P-TENANT-RLS` | *(documented, README "Editing a pattern's stops": "The check is best effort")* |
+| database | resource complexity | disclaimed | no limit on most text sizes, follows per device or array lengths in RPCs | §1.12 `D-INPUT-SIZE` | *(documented, `supabase/migrations/20261123111627_schema.sql` column definitions)* |
+| database | x-tenant-isolation | claimed | RLS on every `public` table; composite foreign keys; RPCs check the operator | §1.11 `P-TENANT-RLS`, `P-ANON-READ-ONLY` | *(documented, README "RLS"; `supabase/migrations/20261123111629_row_level_security.sql` header)* |
+| database | x-location-privacy | claimed | staff never read follows; stop locations only at map level or for two followed stops; coordinates only on and after a trip | §1.11 `P-STAFF-NO-FOLLOWS`, `P-POSITION-ONLY-ACTIVE-TRIP`, `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, README "Access (RLS)", "Route visibility")* |
+| edge-invite-staff | numeric domain | claimed | email ≤ 254 (`supabase/functions/invite-staff/handler.ts:100`), display name ≤ 60, role from a closed set | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
+| edge-invite-staff | failure atomicity | claimed | the role is added only after the invitation succeeds; the answer is the same for new and existing accounts | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
+| edge-invite-staff | recursive/cyclic topology | N/A — flat JSON body | — | — | *(maintainer, 2026-12)* |
+| edge-invite-staff | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
+| edge-invite-staff | serialization/reconstruction | claimed | the body is parsed as JSON and checked field by field | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
+| edge-invite-staff | reference lifecycle | N/A — stateless per request | — | — | *(maintainer, 2026-12)* |
+| edge-invite-staff | concurrency/reentrancy | claimed | quotas are counted in the database | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": "At most 10 people added per operator and 15 in the whole project per hour")* |
+| edge-invite-staff | resource complexity | claimed | quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, `D-SHARED-CAPACITY`); answer times rounded to 3 s | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
+| engine-positions | numeric domain | claimed | coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in `engine/src/config.ts:169`); anything else dropped with `200`; `speed` and `accuracy` have no upper bound | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "How a position is processed", step 2)* |
+| engine-positions | failure atomicity | claimed | one transaction per position; memory updated only after the write; a failed write answers `503` and the phone resends | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "How a position is processed", step 8)* |
+| engine-positions | recursive/cyclic topology | N/A — flat form fields | — | — | *(documented, engine/README.md "Request")* |
+| engine-positions | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
+| engine-positions | serialization/reconstruction | claimed | form or query fields parsed as numbers and strings only | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "Request")* |
+| engine-positions | reference lifecycle | claimed | a vehicle's last fix is forgotten once it is off its trip; coordinates cleared when windows close | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "Privacy windows")* |
+| engine-positions | concurrency/reentrancy | claimed | positions of one vehicle in order, one at a time; writes idempotent and forward-only | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "How a position is processed", steps 1 and 8)* |
+| engine-positions | resource complexity | claimed | per-device and per-IP rate limits; body 8 KiB in the code (`engine/src/http/positions.ts:80`) | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "Positions (OsmAnd)", "Security")* |
+| engine-positions | x-location-privacy | claimed | coordinates stored only on and after a trip, 48 hours as points, then one line per trip | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "Privacy windows", "Recent positions")* |
+| engine-live | numeric domain | claimed | IDs must be UUIDs, codes 7 characters, slugs ≤ 63; else `404` | §1.11 `P-LIVE-MIRRORS-RLS` | *(documented, engine/README.md "Who sees what": "a malformed ID all answer `404`")* |
+| engine-live | failure atomicity | claimed | member endpoints answer `503` when access data is older than `LIVE_MAX_AGE_SECONDS`; streams end with `unavailable` | §1.11 `P-LIVE-MIRRORS-RLS` | *(documented, engine/README.md "Running": "fail closed")* |
+| engine-live | recursive/cyclic topology | N/A — no nested input | — | — | *(maintainer, 2026-12)* |
+| engine-live | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
+| engine-live | serialization/reconstruction | claimed | access tokens verified before any claim is read; only asymmetric algorithms | §1.11 `P-JWT-VERIFIED` | *(documented, engine/README.md "Members")* |
+| engine-live | reference lifecycle | disclaimed | an access token stays valid until it expires, also after sign-out; membership changes apply within seconds | §1.12 `D-TOKEN-UNTIL-EXPIRY` | *(documented, engine/README.md "Members": "an expired one answers `401`")* |
+| engine-live | concurrency/reentrancy | claimed | access snapshots reload one part at a time; a stream whose viewer loses access ends with `not_found` | §1.11 `P-LIVE-MIRRORS-RLS` | *(documented, engine/README.md "Who sees what")* |
+| engine-live | resource complexity | disclaimed | stream limits hold; polling and public GETs have no Engine limit | §1.12 `D-RATE-LIMITS` | *(documented, engine/README.md "Polling, caching and streams")* |
+| engine-live | x-tenant-isolation | claimed | access decided as RLS decides it, checked by a parity test | §1.11 `P-LIVE-MIRRORS-RLS` | *(documented, engine/README.md "Who sees what")* |
+| engine-live | x-location-privacy | claimed | position only at map level, active, on route, fresh; never history | §1.11 `P-POSITION-ONLY-ACTIVE-TRIP` | *(documented, engine/README.md "Who sees what")* |
+| engine-alerts | numeric domain | disclaimed | `trigger_value` (minutes or stops before) is written by riders, checked only to be above 0 | §1.12 `D-INPUT-SIZE` | *(documented, README "Follows": "The trigger is unchanged (`trigger` `minutes` / `stops`, `trigger_value`")* |
+| engine-alerts | failure atomicity | claimed | at most once: a claim before the send; an alert lost on a crash is not resent | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Exactly once")* |
+| engine-alerts | recursive/cyclic topology | N/A — no nested input | — | — | *(maintainer, 2026-12)* |
+| engine-alerts | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
+| engine-alerts | serialization/reconstruction | claimed | FCM answers read for status and error code only | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Sending" table)* |
+| engine-alerts | reference lifecycle | claimed | before each send the follow, its access and mute are checked again; an invalid push target is cleared | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Sending")* |
+| engine-alerts | concurrency/reentrancy | claimed | unique key in `alert_delivery` across processes | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Exactly once")* |
+| engine-alerts | resource complexity | claimed | at most 8 FCM requests at a time; retries 3 times, at most 60 s apart | §1.11 `P-ALERT-AT-MOST-ONCE` | *(documented, engine/README.md "Sending")* |
+| engine-alerts | x-location-privacy | claimed | no positions in pushes; only devices that may still see the route get alerts | §1.11 `P-PUSH-NO-POSITIONS` | *(documented, engine/README.md "Push message format": "No positions")* |
+| deploy-host | numeric domain | N/A — configuration, no request input | — | — | *(maintainer, 2026-12)* |
+| deploy-host | failure atomicity | claimed | an update that does not become healthy within 180 s is rolled back to the previous image, which then stays until a newer image is published | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "On the host", step 5)* |
+| deploy-host | recursive/cyclic topology | N/A — configuration files | — | — | *(maintainer, 2026-12)* |
+| deploy-host | callback execution | N/A — no client code | — | — | *(maintainer, 2026-12)* |
+| deploy-host | serialization/reconstruction | N/A — no client data | — | — | *(maintainer, 2026-12)* |
+| deploy-host | reference lifecycle | disclaimed | secrets live in host files the operator keeps; rotation is manual | §1.12 `D-HOST-HOLDS-EVERYTHING` | *(documented, deploy/README.md "Settings"; engine/README.md "Firebase service account": "Rotate by creating a new key")* |
+| deploy-host | concurrency/reentrancy | N/A — one Engine container | — | — | *(documented, deploy/README.md, first paragraph: "a single host")* |
+| deploy-host | resource complexity | claimed | memory limits 384 MB and 128 MB; logs at most 50 MB per container | §1.11 `P-LOGS-NO-POSITIONS` | *(documented, deploy/README.md "What the containers get")* |
+| release-path | numeric domain | N/A — no request input | — | — | *(maintainer, 2026-12)* |
+| release-path | failure atomicity | disclaimed | a merge applies migrations at once; an Engine rollback (`engine-update.sh rollback` or `pin`) does not roll back migrations; no check runs before a merge | §1.12 `D-MERGE-IS-DEPLOY` | *(documented, deploy/README.md "Everyday commands": "A rollback of the engine does not roll back database migrations")* |
+| release-path | recursive/cyclic topology | N/A | — | — | *(maintainer, 2026-12)* |
+| release-path | callback execution | disclaimed | whatever is merged to `main` runs in the hosted database and Auth | §1.12 `D-MERGE-IS-DEPLOY` | *(documented, README "Hosted project (demo)", "Deploys")* |
+| release-path | serialization/reconstruction | disclaimed | the host runs the image the `main` tag names; it checks no signature or digest | §1.12 `D-IMAGE-NOT-VERIFIED` | *(maintainer, 2026-12)* |
+| release-path | reference lifecycle | N/A | — | — | *(maintainer, 2026-12)* |
+| release-path | concurrency/reentrancy | claimed | the image workflow runs one at a time on `main` and moves the `main` tag only after the Supabase check succeeded on the head of `main`, so the published Engine never runs before its migrations; the host's updater runs one at a time (a lock) | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Migrations first"; "On the host": "A run takes a lock")* |
+| release-path | resource complexity | N/A | — | — | *(maintainer, 2026-12)* |
+
+## 1.8 Assumptions and guarantees about outputs
+
+| Output channel | Component | Taint | Downstream must not assume | Provenance |
+| --- | --- | --- | --- | --- |
+| live route, trip and stop views (`v: 1` JSON) | engine-live | constrained: what the viewer may see under RLS; the bus position only at map level, active, on route and fresh; names and slugs as staff wrote them | that names or titles are safe for HTML (they are staff text); that a missing position means the bus is not running | *(documented, engine/README.md "Response (format `v: 1`)", "Who sees what")* |
+| `404` bodies of public routes | engine-live | constrained: `{"error": "not found"}`, plus the operator's id, slug and name only when the operator has an active public route | that a `404` without an operator means the code never existed | *(documented, engine/README.md "Not shown any more")* |
+| `/healthz` | engine-live | counters about Buspilot vehicles, alerts, the live API and open streams; nothing about unknown devices | that it is private (`D-HEALTHZ-PUBLIC`) | *(documented, engine/README.md "API" table)* |
+| staff check and status | engine-live | constrained: phase, trip match, counts of members and followers, no identities | — | *(documented, engine/README.md "System check")* |
+| push messages (FCM HTTP v1) | engine-alerts | constrained: IDs, kind, times, ETA and a localised text with route and stop names; no positions | that Google and Apple do not see the text (`D-PUSH-VIA-PLATFORMS`); that every alert arrives (`P-ALERT-AT-MOST-ONCE`) | *(documented, engine/README.md "Push message format")* |
+| follow-notice pushes | engine-alerts | constrained: notice id, reason, stop and route ids and a localised text | as above | *(documented, engine/README.md "Follow notices")* |
+| Data API rows and RPC results | database | constrained by RLS; text columns are exactly as their writer (staff, or the rider for own rows) wrote them | that staff text is escaped for any grammar | *(documented, README "Database")* |
+| `create_invite_code`, `reissue_invite_code` result | database | the plain code, once; only its hash is stored | that it can be shown again | *(documented, README "Riders": "only the hash is stored")* |
+| `issue_vehicle_phone_id` result | database | the vehicle's device ID, which is its credential on `/v1/positions` | that it is not a secret (`R-DEVICE-ID-SECRET`) | *(documented, README "Bus phones")* |
+| `list_staff` result | database | emails to owners only; editors see names; drivers only themselves | — | *(documented, README "Staff names")* |
+| `invite-staff` answers | edge-invite-staff | `added` or `already_staff` for both new and existing addresses, rounded to 3-second steps; one remaining hint when the Auth email limit is used up | that it never reveals whether an address has an account | *(documented, README "Staff": "One hint remains")* |
+| invitation and sign-in emails | edge-invite-staff, Supabase Auth | the operator name the owner chose (≤ 60 characters) and the code; no links but the site URL | — | *(documented, README "Staff sign-in email")* |
+| writes to the database by the Engine | engine-* | trip state, stop events, `vehicle_state` (coordinates only on and after a trip), `recent_position` | — | *(documented, engine/README.md "How a position is processed", step 8)* |
+| platform logs (Supabase, Cloudflare, GitHub) | deploy-host | request metadata kept by each platform for its own retention | that the code's logging rules (§1.5) bind the platforms | *(maintainer, 2026-12)* |
+| Engine and cloudflared logs | deploy-host | Engine: IDs and outcomes, no coordinates or tokens; cloudflared: the URL of failed requests | that cloudflared's logs hold no device ID for senders that use the query string | *(documented, deploy/README.md "What reaches the logs", "Logs and status")* |
+
+## 1.9 Assumptions about dependencies
+
+Runtime dependencies of the Engine (`engine/package.json` `dependencies`):
+`hono`, `@hono/node-server`, `postgres` (postgres.js) *(documented,
+engine/README.md, first section: "Hono for HTTP, postgres.js for a direct
+database connection")*. The Engine verifies access tokens and signs its
+FCM token requests with Node's own crypto, without a JWT or Google library
+*(documented, engine/README.md "Firebase service account": "no Google SDK is
+needed")*. The Edge Function uses `@supabase/supabase-js` pinned in
+`supabase/functions/invite-staff/deno.lock`.
+
+| Dependency | Relied on for | Violation routes to | Provenance |
+| --- | --- | --- | --- |
+| Supabase Auth | issuing access tokens to the right user, anonymous flags, email codes, the custom access token hook, the per-IP rate limits | `OUT-OF-MODEL: dependency-contract`; this project's Auth settings are in model (§1.6) | *(documented, README "Database", "Identities")* |
+| PostgREST and Postgres RLS | enforcing the policies and grants exactly as written | `OUT-OF-MODEL: dependency-contract`; a wrong policy is in model | *(documented, README "RLS")* |
+| Supabase GitHub integration | applying exactly what is on `main` | `OUT-OF-MODEL: dependency-contract` | *(documented, README "Deploys")* |
+| Supavisor (session pooler) | delivering `LISTEN` and the session time zone | `OUT-OF-MODEL: dependency-contract` | *(documented, deploy/README.md "Settings", `DATABASE_URL`)* |
+| Cloudflare edge and tunnel | setting `CF-Connecting-IP`, TLS, routing only `engine.buspilot.org` to the Engine | `OUT-OF-MODEL: dependency-contract` | *(documented, deploy/README.md "Tunnel and DNS")* |
+| FCM and APNs | delivering pushes to the device the target names | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md "Sending")* |
+| `hono` (routing, `bodyLimit`, CORS) | its documented routing and body limits | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
+| `postgres` (postgres.js) | parameterised tagged-template queries | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
+| GitHub Actions, GHCR | running the pinned workflow with the permissions it declares; serving the image that was pushed | `OUT-OF-MODEL: dependency-contract` | *(documented, deploy/README.md "Automatic updates", "The image")* |
+| Node.js crypto | signature checks (ES256, RS256, EdDSA) and RS256 signing | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md "Members")* |
+
+Routing rule: a dependency that fails its own documented contract, while
+this project uses it as documented, is `OUT-OF-MODEL: dependency-contract`
+and goes upstream. This project misusing a dependency (a policy that grants
+too much, a query that interpolates text) is in model. Base images are
+pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.11.2`), not
+by digest *(documented, deploy/README.md "Updating", "Base images")*. The
+workflow's actions are pinned to commits and kept current by Dependabot
+(`.github/dependabot.yml`, weekly, 7 days' cooldown) *(documented,
+`.github/dependabot.yml` comment: "Keeps the SHA-pinned actions … current")*.
+
+## 1.10 Adversary model
+
+The deployment context is the one hosted Buspilot service: one Supabase
+project shared by every operator, one Engine on one host behind Cloudflare
+*(documented, README "Hosted project (demo)"; deploy/README.md, first
+paragraph)*. A self-hosted deployment has the same actors.
+
+| Actor | In scope? | Capabilities held | Capabilities excluded | Goals | Provenance |
+| --- | --- | --- | --- | --- | --- |
+| **Anonymous rider account** (anyone who signs in anonymously, as many accounts as Supabase's per-IP limit allows) | yes | the anon key; call every RPC and table granted to `authenticated`; redeem codes; join public routes; follow stops; poll and stream the live API | no staff role (a trigger refuses it); no service-role key; cannot read other devices' rows | read private routes, school stops or bus positions; guess invite codes; learn who follows a stop; exhaust limits | *(documented, README "Identities"; `supabase/migrations/20261123111627_schema.sql` header: "Anonymous (rider) sessions must never hold a staff role.")* |
+| **Member of an audience** (a rider with a valid invite) | yes | everything above, plus what the audience's routes allow (arrival times or map) | other audiences, other operators' private routes, other devices' follows | see more than their level (the map at `invited_eta`, positions outside an active trip, history) | *(documented, README "Route visibility")* |
+| **Staff of another operator** (the co-tenant) | yes | a valid staff account with any role at their own operator; every RPC and table a staff member may use; the Engine's staff endpoints | no role at the target operator | read or change another operator's routes, staff, shifts, tracks or codes; bind a phone to another operator's vehicle | *(maintainer, 2026-12)* |
+| **Staff within their own operator** (owner, editor, driver) | yes, as a limited actor | what their role allows at their operator | reading who follows which stop; reading rider devices or push tokens; drivers beyond their vehicles | learn where riders live from follows; read positions outside trips | *(documented, README "Access (RLS)": "Staff cannot read follows or notices")* |
+| **Holder of a device ID** (a stolen phone, a leaked QR code or log) | yes | send positions for that vehicle while its shift is open (crew phone) or while it may send (fixed ID) | IDs of other vehicles; positions for a vehicle outside its shift or without the ID | fake a bus's position, trigger false alerts, hide the real bus | *(documented, engine/README.md "Security": "A shift phone's random ID (128 bits) is in effect its credential")* |
+| **Unauthenticated internet client** | yes | send any request to the Engine through Cloudflare, to the Data API with the public anon key, to `invite-staff` | a valid account; a device ID | find private routes, operators or shifts; overload the Engine; inflate scan counts | *(documented, engine/README.md "Live API", "Endpoints")* |
+| **Public visitor with a printed code** | yes | read a public route or stop; report scans | private routes | learn more than the public route shows | *(documented, engine/README.md "Short codes (public addresses)")* |
+| **Email account holder without a role** (sign-ups are on) | yes | the same as an anonymous rider, with an email account | password sign-in (refused by the hook unless a review account) | as an anonymous rider | *(documented, README "Hosted project (demo)": "sign-ups allowed")* |
+| **Person who reads the review account's mailbox** | yes, as a limited actor | receive its email codes | signing in with them (the hook refuses the review account's codes) | sign in as the review driver | *(documented, README "Sign-in for app review")* |
+| **Operator of the deployment, holder of the host, the Supabase project, the Cloudflare zone, the Firebase key, merge rights on `main`** | no — has already won | everything | — | — | *(documented, deploy/README.md "Settings"; README "Deploys")* |
+| **Contributor without merge rights** (a pull request) | no — no workflow runs on a pull request, and nothing deploys before a merge | open a pull request | merging; running workflows; any secret | — | *(maintainer, 2026-12)* |
+| **Holder of write access to the GHCR package `buspilot-engine`** (the workflow's token on `main`, organization owners) | no — trusted like the operator | replace the image the host runs within about 5 minutes | — | — | *(maintainer, 2026-12)* |
+| **Supabase, Cloudflare, Google, Apple; co-tenants on those platforms; network observers between Cloudflare and the host** | no — trusted platforms | — | — | — | *(maintainer, 2026-12)* |
+
+## 1.11 Security properties the project provides
+
+Each property states its conditions, violation symptom, tier, provenance and
+what voids it. The tier says whether a violation is a vulnerability
+(security-critical) or a bug (correctness-only). Symptoms outside the
+plugin's closed set use an `x-` value.
+
+- **`P-TENANT-RLS`** — one operator's data never reaches staff or members of another operator through the Data API or an RPC: every table in `public` has row-level security on, every tenant row carries `operator_id`, child rows point at their parent through composite foreign keys `(operator_id, id)`, and RPCs check the caller's role at the operator they act on. Symptom: `info-leak`, `integrity-bypass`. Tier: security-critical. *(documented, README "RLS": "every migration enables it explicitly"; `supabase/migrations/20261123111629_row_level_security.sql` header; `supabase/migrations/20261123111627_schema.sql` header on composite keys)*. Voided by: the roles that bypass RLS, which are the Engine's `DATABASE_URL` role and `service_role` (`D-ENGINE-FULL-DB`); nothing a client can switch. Search: `grep -n "enable row level security\|disable row level security\|force row level security" supabase/migrations/*.sql` — RLS is enabled for every `public` table by the loop at `supabase/migrations/20261123111629_row_level_security.sql:335` and per table in later migrations, never disabled; `supabase/tests/12_hosted_parity_test.sql` fails on any `public` table without RLS.
+- **`P-ANON-READ-ONLY`** — a request with only the anon key (not signed in) writes nothing: `anon` holds no insert, update or delete grant on any `public` table, also for tables added later; of the functions the Data API exposes it can execute only `service_days`, `resolve_public_link`, `resolve_public_code` and `tracking_shift_open` (it also executes the `private` helpers that policies call, which the Data API does not expose). Symptom: `integrity-bypass`. Tier: security-critical. *(documented, `supabase/migrations/20261123111629_row_level_security.sql` comment: "anon never writes")*. Voided by: a new function in `public` whose migration does not revoke `execute` from `public` and `anon` (default privileges are narrowed for tables, not for functions, and no test covers every `public` function); nothing a client can switch. Search: `grep -n "to anon" supabase/migrations/*.sql` — the grants to `anon` are `select` and `execute` on the four functions named and the `private` helpers; the table revoke is at `supabase/migrations/20261123111629_row_level_security.sql:274`.
+- **`P-STAFF-NO-FOLLOWS`** — staff of any role cannot read which device follows which stop or trip: `subscription`, `subscription_route` and `follow_notice` have only own-device policies, `device` (with the push target) only "own device", and the Engine's staff endpoints return counts, not identities. Conditions: as far as `alert_delivery` is concerned, see `D-ALERT-DELIVERY-TO-EDITORS`. Symptom: `info-leak`. Tier: security-critical. *(documented, README "Access (RLS)": "Staff cannot read follows or notices (device + stop would hint at where a family lives)"; engine/README.md "System check")*. Voided by: nothing a client can switch. Search: `grep -n "create policy" supabase/migrations/20261211100000_stop_follows.sql` — every policy on `subscription`, `subscription_route` and `follow_notice` (lines 309, 317, 322, 326, 331) is limited to the caller's own device; `supabase/tests/25_stop_follows_test.sql` checks that staff read nothing.
+- **`P-PUBLIC-ONLY-BY-VISIBILITY`** — a route, its stops, trips and positions are shown to non-members (anon, public pages, `resolve_public_code`, `/v1/public/…`) only while the route is active and its visibility, or the operator's default when it has none, is `public`; the default is `invited_eta`. A short code or slug of a route that is not public resolves to no route or stop, for every caller (the Engine's `404` may still name the operator when it has another active public route). Symptom: `info-leak`. Tier: security-critical. *(documented, README "Resolving": "No row when the route is not public, inactive or deleted"; "Route visibility")*. Voided by: staff who set `public` on a route or as the operator default (an intended choice, `D-SCHOOL-PUBLIC-BY-CHOICE`). Search: `grep -n "default_visibility) = 'public'" supabase/migrations/*.sql` — the one rule is `private.route_is_public` at `supabase/migrations/20261209100000_public_links.sql:347`; the Engine applies the same rule (§1.11 `P-LIVE-MIRRORS-RLS`).
+- **`P-POSITION-ONLY-ACTIVE-TRIP`** — riders and visitors get a bus position only at map level (public route, `invited_map` with `can_see_map`, or a live trip's audience with map), only while the trip is active and the bus is on route, and only the latest position, never history. The Engine's live API also requires the fix to be less than 2 minutes old; the database policy on `vehicle_state` does not check age. Before departure riders learn at most that the bus is at the first stop, without coordinates. Since buspilot-org/server#90 riders and visitors cannot read the trip columns that tell which vehicle runs a trip or how far along the route it is, so an arrival-time-only rider learns neither (a map-level rider still sees the vehicle in `vehicle_state` while the trip is active): `anon` and `authenticated` hold no select privilege on `trip_instance.progress_m`, `trip_instance.vehicle_id` and `trip.vehicle_id`, and staff read those columns only through the views `staff_trip_instance` and `staff_trip`, which return the rows of staff access (level 3) and none to riders *(documented, `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql` header: "Riders never read a trip's vehicle or progress"; `supabase/migrations/20261214100000_staff_trip_views.sql` header)*. Riders still read `off_route_since`, `progress_at` and `last_confirmed_stop_sequence` (the off-route status, a time without a place, stop states) on purpose *(maintainer, 2026-12)*. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Who sees what"; README "Route visibility"; `supabase/migrations/20261123111629_row_level_security.sql` comment: "The position is shown only at map level")*. Voided by: an Engine that stops while a trip is active, which leaves the last `vehicle_state` row readable through the Data API at map level until the Engine runs again and its tick clears it; a later migration that grants select on the hidden columns, or adds a staff view without the level-3 condition. Search: `grep -n "showVehicle" engine/src/live/views.ts` — the condition at `engine/src/live/views.ts:345`; the database policy "vehicle state" at `supabase/migrations/20261126100300_trip_access.sql:412`; the column revoke at `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql:23`; `supabase/tests/28_staff_trip_views_test.sql` checks the column lists, and `engine/test/db/live-parity.test.ts` checks per viewer that the database refuses the columns.
+- **`P-NO-COORDS-OUTSIDE-WINDOW`** — the Engine stores a vehicle's coordinates only inside a privacy window: while it runs a trip and after it until the window closes (a scheduled trip: up to 30 minutes after it ended and never after its scheduled end + 30 minutes; a live trip: its own window, at most to the end of its service day or `visible_until`). The database refuses coordinates in `vehicle_state` in any other phase, whatever writes the row. Raw positions are kept 48 hours (`recent_position`, at most 49 h); after that only one simplified line per trip remains (`trip_track`, kept for the operator's shift-log retention, 30–1830 days). Positions outside every window are used in memory for trip start detection and are neither stored nor logged. Symptom: `x-location-retained`. Tier: security-critical. *(documented, engine/README.md "Privacy windows": "A vehicle's position is stored and shown only inside a trip window"; "Recent positions and the trip track archive")*. Voided by: larger `TRIP_WINDOW_*_MINUTES` values, which widen the window (§1.6); an Engine that is stopped, which leaves the last coordinates in `vehicle_state` until its next tick. Search: `grep -n "location_in_window_check" supabase/migrations/*.sql` — the check at `supabase/migrations/20261129200000_privacy_windows.sql:52`.
+- **`P-LIVE-MIRRORS-RLS`** — the Engine's live API grants each viewer exactly what row-level security grants the same user (routes, trips, stops, stop locations, positions), although the Engine reads with a role that bypasses RLS; a route, trip or stop the viewer may not see answers `404`, the same as an unknown or malformed ID; when the access data is older than `LIVE_MAX_AGE_SECONDS` (300 s), member endpoints answer `503` rather than serve stale access. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Who sees what": "decided exactly as the database's row-level security decides it"; "Running", `LIVE_MAX_AGE_SECONDS`)*. Voided by: nothing a client can switch; a larger `LIVE_MAX_AGE_SECONDS` lets revoked access live longer during a database outage. Search: the parity test `engine/test/db/live-parity.test.ts` compares every viewer's levels with RLS.
+- **`P-JWT-VERIFIED`** — `/v1/live/…` and `/v1/staff/…` accept only access tokens signed with the project's current asymmetric keys (ES256, RS256, EdDSA; never HS256 or `none`), with the expected issuer, audience `authenticated`, `role = authenticated`, a UUID subject and an expiry (with 30 seconds of leeway); `/v1/staff/…` also refuses anonymous accounts. Symptom: `x-authentication-bypass`. Tier: security-critical. *(documented, engine/README.md "Members": "not the legacy HS256 secret", "needs `role = authenticated`"; "System check": "anonymous rider accounts get `404`")*. Voided by: an `http://` `SUPABASE_URL`, which lets a network attacker between the Engine and Supabase serve keys (§1.13 `R-ENGINE-SETTINGS`). Search: `grep -n "ALGORITHMS\|role !== 'authenticated'" engine/src/live/auth.ts` — the algorithm table at `engine/src/live/auth.ts:27` and the role check at `engine/src/live/auth.ts:203`.
+- **`P-POSITION-SENDER-BOUND`** — a position changes trip state only for the vehicle its device ID belongs to: the tracking phone of an open shift (bound to the operator of its first shift, never another), or a vehicle's own ID with sign-in off. IDs under 16 characters and unknown IDs get the same `200`, and nothing about them is written to the database or logged, so IDs cannot be probed; the ID is held in memory only as a rate-limit key, for minutes. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, engine/README.md "Positions (OsmAnd)", "Who may send"; "Shifts": "can never be used by another operator")*. Voided by: a device ID that leaks (it is the credential, `D-POSITION-ID-IS-CREDENTIAL`), and a fixed ID set to a guessable value of 16 or more characters by the service role. Search: `grep -n "MIN_DEVICE_ID_LENGTH" engine/src/http/positions.ts` — the check at `engine/src/http/positions.ts:98`; the operator binding of a phone at `supabase/migrations/20261207100000_wrong_bus.sql:285`.
+- **`P-INVITE-CODE-HASHED`** — an invite code is 10 random characters (about 50 bits), shown once and stored only as a hash; a failed redemption does not tell an invalid, expired, revoked or used-up code apart; an account gets at most 10 failures per hour; a revoked member cannot rejoin with the same code. Symptom: `info-leak`, `x-unauthorized-membership`. Tier: security-critical. *(documented, README "Riders": "only the hash is stored"; `supabase/migrations/20261123111632_invite_codes.sql` header: "not told apart, so the result does not reveal")*. Voided by: nothing a client can switch; see `D-ANON-ACCOUNTS-FREE` for the limit per account. Search: `grep -n "rate_limited" supabase/migrations/20261123111632_invite_codes.sql`.
+- **`P-ANON-NOT-STAFF`** — an anonymous account can never hold a staff role; a trigger refuses it on every insert and update of `staff_role`. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, `supabase/migrations/20261123111627_schema.sql` comment on `staff_role_reject_anonymous`: "Anonymous (rider) sessions must never hold a staff role.")*. Voided by: nothing a client can switch. Search: `grep -n "is_anonymous" supabase/migrations/20261123111627_schema.sql` — the check at `supabase/migrations/20261123111627_schema.sql:133`.
+- **`P-PASSWORD-SIGNIN-REVIEW-ONLY`** — with the custom access token hook configured, no account gets an access token from a password sign-in unless it is listed in `private.review_account` (a driver of one operator), and a review account gets no token from an email code. Symptom: `x-authentication-bypass`. Tier: security-critical. *(documented, README "Sign-in for app review": "Nobody else can sign in with a password")*. Voided by: a deployment without the hook (§1.6), where Supabase Auth allows password sign-in for any account that has set a password. Search: `grep -n "review_account_roles_ok" supabase/migrations/20261208100000_app_review_sign_in.sql` — the refusal at `supabase/migrations/20261208100000_app_review_sign_in.sql:147`.
+- **`P-INVITE-STAFF-OWNER-ONLY`** — only an owner of the named operator adds staff (in `invite-staff`, through `add_staff_by_email`, which only the service role may run); at most 10 per operator and 15 per project per hour; the answer is the same for new and existing addresses, rounded to 3-second steps, except when the Auth email limit is used up. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, README "Staff")*. Voided by: nothing a client can switch. Search: `grep -n "sr.role = 'owner'" supabase/migrations/20261203100000_staff.sql` — the check at `supabase/migrations/20261203100000_staff.sql:467`.
+- **`P-PUSH-NO-POSITIONS`** — push messages carry IDs, kind, times, an ETA and a text with route and stop names the rider already follows, never a position; an alert goes only to a device that may still see the route or trip, checked again before each send. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Push message format": "No positions: only IDs, times and names the rider already follows."; "Sending")*. Voided by: nothing.
+- **`P-LOGS-NO-POSITIONS`** — the Engine's logs never hold coordinates or request paths, and its alert logs never hold push targets or access tokens; device IDs appear only at `LOG_LEVEL=debug` and only for known devices. Symptom: `info-leak`. Tier: security-critical. *(documented, deploy/README.md "Logs and status": "The engine never logs coordinates or request paths"; engine/README.md "Arrival alerts": "never push targets, access tokens or positions")*. Voided by: `LOG_LEVEL=debug` for device IDs (§1.6); error messages of the database driver and other dependencies are logged as they come (`engine/src/log.ts` `errorMessage`), and the project does not promise what they contain. Search: `grep -rn "log\.\(debug\|info\|warn\|error\)(" engine/src` and check the fields of each call.
+- **`P-RETENTION`** — the database deletes these on a schedule: raw positions after 48 hours (hourly), alert deliveries, follow notices, vehicle and boarding events after 30 days, rider devices and their anonymous accounts after 90 days without activity, one-time follows two days after their date, live-trip follows after the trip, the shift log and trip tracks after the operator's retention (30–1830 days, default 365), alcohol-check records after one year. Coordinates in `vehicle_state` are cleared by the Engine's tick, not by the database. Not deleted by time: `trip_instance`, `stop_event`, `route_recording.track` until it is turned into a pattern, scan counts. Symptom: `x-data-retained`. Tier: security-critical. *(documented, README "Follows", "Live trips"; deploy/README.md "Positions in the database"; `supabase/migrations/20261123111634_retention.sql` header table)*. Voided by: a pg_cron job that is not running on the hosted project (§1.13 `R-PLATFORM-SETTINGS`).
+- **`P-ALERT-AT-MOST-ONCE`** — each alert (follow, trip, stop pass, kind) is sent at most once, across resent positions, restarts and several Engine processes; an alert lost between its claim and its send is not sent again. Symptom: `wrong-output`. Tier: correctness-only. *(documented, engine/README.md "Exactly once": "that alert is lost rather than sent twice")*. Voided by: nothing.
+- **`P-MIGRATIONS-FROM-MAIN`** — the hosted project's schema, policies, Edge Functions and Auth settings in `config.toml` are what `main` holds, applied by the Supabase GitHub integration on merge; `seed.sql` never runs there. Symptom: `wrong-output`. Tier: correctness-only. *(documented, README "Hosted project (demo)", "Deploys")*. Voided by: settings changed by hand in the dashboard (§1.6), and `config push` or `db push` run by hand, which the README forbids.
+- **`P-ENGINE-AFTER-MIGRATIONS`** — with automatic updates, the host runs a published Engine image only after the migrations of its commit are live on the hosted project: the workflow moves the `main` tag only once the Supabase check run succeeded on the head of `main`, and the host's updater rolls back an image that does not become healthy within 180 s. Symptom: `wrong-output`. Tier: correctness-only. *(documented, `.github/workflows/engine-image.yml` header: "so the engine never starts before its schema"; deploy/README.md "Migrations first", "On the host", step 5)*. Voided by: `engine-update.sh pin` of an older or newer build, manual updates (`docker compose up --build`), and a manual run of the workflow on `main`, which publishes the same commit again.
+
+### Worked routing examples
+
+Exported from the synthesized backtest and de-identified. Every closing row
+carries its status; `VALID` takes none.
+
+| Reported | Sink | Attacker needs | Symptom | Routes to | Licensed by |
+| --- | --- | --- | --- | --- | --- |
+| A rider at arrival-times level gets the bus position from the live API | `GET /v1/live/routes/:id` | a member account at `invited_eta` | `info-leak` | `VALID` | `P-POSITION-ONLY-ACTIVE-TRIP`, `P-LIVE-MIRRORS-RLS` |
+| Anyone who knows a bus phone's ID can post fake positions for it | `POST /v1/positions` `id` | the device ID | `integrity-bypass` | `BY-DESIGN: property-disclaimed` **(closed)** | `D-POSITION-ID-IS-CREDENTIAL`, a stated limit (engine/README.md "Security") |
+| `/v1/positions` answers `200` without any authentication | `POST /v1/positions` | nothing | `x-authentication-bypass` | `KNOWN-NON-FINDING` **(closed)** | `KNF-POSITIONS-200-FOR-UNKNOWN` |
+| An editor can count how many devices follow each stop through `alert_delivery` | Data API `alert_delivery` | an editor account | `info-leak` | `BY-DESIGN: property-disclaimed` **(closed)** | `D-ALERT-DELIVERY-TO-EDITORS`, a maintainer ruling (2026-12) |
+
+## 1.12 Security properties the project does *not* provide
+
+Each disclaimer names its boundary, its tier (the worst impact of a report it
+would close) and the basis it rests on: a stated limit, or the absence of a
+statement. A disclaimer on absence never closes a security-critical report.
+
+| ID | The project does not provide | Conditions / boundary | Tier | False friend? | Provenance |
+| --- | --- | --- | --- | --- | --- |
+| `D-POSITION-ID-IS-CREDENTIAL` | authentication of position senders beyond the device ID: whoever holds a valid ID can send positions for that vehicle while it may send, and fake its trip progress, ETAs and alerts | `engine-positions`; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated ("a per-device token is possible later; not done yet") | security-critical | yes: the ID looks like a name and is a credential | *(documented, engine/README.md "Positions (OsmAnd)", "Security")* |
+| `D-ENGINE-FULL-DB` | any protection of operator data against the Engine or its host: the Engine reads and writes every operator's rows with a role that bypasses RLS, so a compromise of the Engine, its `.env` or the host exposes all of it | `engine-*`, `deploy-host`; the live API's own checks (`P-LIVE-MIRRORS-RLS`) are what stand between the database and viewers. Basis: stated | security-critical | no | *(documented, engine/README.md "Running", `DATABASE_URL`: "A role that bypasses RLS (as the service role does)")* |
+| `D-SCHOOL-PUBLIC-BY-CHOICE` | a rule that keeps school (or any) routes private: the server knows no kind of route; a route is public when staff set `public` on it or as the operator's default | `database`, `engine-live`; the default is `invited_eta`. Basis: stated | security-critical | yes: "school routes are never public" is a product promise kept by staff choices, not by the server | *(documented, README "Route visibility")* |
+| `D-ALERT-DELIVERY-TO-EDITORS` | hiding follow activity from editors in `alert_delivery`: the policy "editors read alert deliveries" shows per follow the subscription id, trip, stop pass, kind and time, without the device | `database`, table `alert_delivery`; `subscription` and `device` stay hidden (`P-STAFF-NO-FOLLOWS`), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
+| `D-PUBLIC-OPERATOR-DETAILS` | hiding an operator's settings from the public: `anon` reads every column of `operator` (plan, retention and shift settings) for an operator with an active public route | `database`, table `operator`. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
+| `D-ANON-ACCOUNTS-FREE` | limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase's per-IP sign-in limit and the Engine's per-IP limits bound it; there is no CAPTCHA | `database`, `engine-live`. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10) | security-critical | no | *(documented, engine/README.md "Running", `LIVE_STREAMS_PER_IP`: "Anonymous accounts cost nothing"; `supabase/migrations/20261123111632_invite_codes.sql` comment on the sign-in CAPTCHA; maintainer, 2026-12)* |
+| `D-TOKEN-UNTIL-EXPIRY` | revocation of an access token before it expires: the Engine checks the signature and expiry, not whether the session was ended; a stream ends at the token's expiry | `engine-live`; access changes (memberships, roles) still apply within seconds. Basis: absence of a statement | correctness-only | no | *(documented, engine/README.md "Members": "an expired one answers `401`")* |
+| `D-RATE-LIMITS` | limits on member polling and public `GET`s in the Engine, limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest) | `engine-positions`, `engine-live`; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory), kept by maintainer ruling; the edge cache is an operator obligation (`R-EDGE-CACHE`) | correctness-only | no | *(documented, engine/README.md "Positions (OsmAnd)", "Rate limits (token buckets in memory)"; "Polling, caching and streams"; maintainer, 2026-12)*; in the code: the key cap at `engine/src/http/rate-limit.ts:27`, the /64 grouping for streams only at `engine/src/live/streams.ts:122` |
+| `D-INPUT-SIZE` | size limits on most text and jsonb columns, the number of follows per device, `trigger_value`, the stop and audience lists of RPCs, and `device.push_token` | `database`, `engine-alerts` (`trigger_value`); the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays `VALID` under `P-TENANT-RLS`. Basis: a maintainer ruling: disclaimed for now, caps are tracked in buspilot-org/server#98 | security-critical | no | *(documented, `supabase/migrations/20261123111627_schema.sql` column definitions; maintainer, 2026-12)* |
+| `D-HEALTHZ-PUBLIC` | a private health endpoint: `/healthz` is public through the tunnel and shows database reachability, counters and the number of open streams | `engine-live`. Basis: stated | correctness-only | no | *(documented, engine/README.md "API" table)* |
+| `D-SCAN-COUNTS` | trustworthy scan counts: sheet IDs are printed in public, so anyone can add scans up to the limits | `engine-live`, `POST /v1/public/scans`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Printed sheets": "counts are only trustworthy with `LIVE_CLIENT_IP_HEADER` set")* |
+| `D-SHIFT-OPEN-ORACLE` | hiding whether a phone ID has an open shift: `tracking_shift_open` answers true or false to anyone | `database`; phone IDs are 16–64 characters, 128 random bits in the crew app. Basis: stated | correctness-only | no | *(documented, `supabase/migrations/20261205100000_system_check.sql` header: "Reveals nothing else: no shift, vehicle or operator.")* |
+| `D-PUSH-VIA-PLATFORMS` | keeping push text from Google and Apple: the route and stop names, times and IDs pass through FCM and APNs | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Push message format")* |
+| `D-HOST-HOLDS-EVERYTHING` | protection against the host: `.env` (database credentials), the FCM key and the tunnel credentials are files on the host; rotation is manual | `deploy-host`. Basis: stated | security-critical | no | *(documented, deploy/README.md "Settings"; engine/README.md "Firebase service account")* |
+| `D-MERGE-IS-DEPLOY` | a gate between a merge and production: merging to `main` applies migrations, Edge Functions and Auth settings to the hosted project at once, and with automatic updates the Engine follows within minutes; the image workflow's checks run after the merge, not before; no check runs for the database | `release-path`. Basis: stated | security-critical | no | *(documented, README "Deploys": "Don't run `config push` or `db push` by hand; merging deploys"; deploy/README.md "The image", "Migrations first")* |
+| `D-IMAGE-NOT-VERIFIED` | verification of the Engine image on the host: the updater pulls `ghcr.io/buspilot-org/buspilot-engine:main` without credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the Engine | `release-path`, `deploy-host`. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations are tracked in buspilot-org/server#97 | security-critical | no | *(maintainer, 2026-12)* |
+| `D-DEMO-REVIEW-CODE` | a private demo operator: the rider app's review code is the seed's invite code, published in this repository, and exists on the demo project with no expiry or use limit, so anyone can join the demo operator's audience | `database`, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (`R-DEMO-OPERATOR-FICTIONAL`) | correctness-only | no | *(maintainer, 2026-12)* |
+| `D-SHARED-CAPACITY` | capacity reserved per operator: one operator's riders or staff can use up what all share (2000 Engine streams, Supabase's hourly email limit, 15 staff invitations per project and hour, the free plan's quotas) | every family. Basis: a maintainer ruling | correctness-only | no | *(maintainer, 2026-12)* |
+| `D-DB-TLS-UNVERIFIED` | a claim that the Engine's connection to the session pooler is encrypted: it depends on the host's `DATABASE_URL`, which the maintainer has not checked yet | `engine-*`, `deploy-host`. Basis: a maintainer ruling | security-critical | no | *(maintainer, 2026-12)* |
+| `D-ALERT-DELIVERY-GUARANTEE` | that every alert arrives: at most once, not at least once | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Sending", "Known limits")* |
+
+Well-known attack classes the project leaves to others: denial of service
+beyond the limits above (Cloudflare and Supabase's own limits), credential
+stuffing against Supabase Auth (the platform's limits), and HTML injection
+through staff text in a client that renders it unescaped (the client's job).
+
+## 1.13 Downstream responsibilities
+
+What the operator of a deployment (today the Buspilot team; a self-hoster
+alike) and the client apps must do for §1.5–§1.11 to hold.
+
+- **`R-MAIN-IS-PRODUCTION`** — treat a merge to `main` as a deployment:
+  run `npx supabase db reset` and `npx supabase test db` before merging,
+  check `config diff` for a change to `config.toml`, never run `config push`
+  or `db push` by hand *(documented, README "Hosted project (demo)",
+  "Deploys")*. Who may merge to `main` and run workflows, and the branch
+  rules, are operator configuration *(maintainer, 2026-12)*.
+- **`R-PLATFORM-SETTINGS`** — keep the settings that live outside the
+  repository: "enable RLS on new tables automatically", the email rate
+  limit, custom SMTP, anonymous sign-ins, pg_cron running *(documented,
+  README "Set by hand in the dashboard"; "RLS")*.
+- **`R-HOOK-ON`** — run Supabase Auth with the custom access token hook; on
+  a self-hosted Auth server set `GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED` and
+  its URI *(documented, README "Sign-in for app review")*.
+- **`R-ENGINE-SETTINGS`** — `DATABASE_URL` is the session pooler with a
+  role that bypasses RLS; `SUPABASE_URL` is the project's `https` URL;
+  `.env` is `chmod 600`; no port is published *(documented,
+  deploy/README.md "Settings"; compose.yaml comment)*.
+- **`R-CLIENT-IP-HEADER`** — set `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP`
+  only when every request comes through Cloudflare *(documented,
+  engine/README.md "Running")*.
+- **`R-DEVICE-ID-SECRET`** — treat a device ID and the setup QR code as
+  credentials: give dedicated phones the `bpv-` + 32 hex ID from Office, keep
+  `LOG_LEVEL` at `info`, and do not turn on Cloudflare features that store
+  full request URLs for senders that use the query string *(documented,
+  engine/README.md "Security"; deploy/README.md "What reaches the logs")*.
+- **`R-EDGE-CACHE`** — keep a Cloudflare cache rule that caches the Engine's
+  public JSON (`/v1/public/…`) as its `Cache-Control` headers ask (5 s for
+  answers, 30 s for `404`), since the Engine itself does not limit public
+  `GET`s *(documented, engine/README.md "Polling, caching and streams":
+  "Responses are `Cache-Control: public, max-age=5, s-maxage=5` for
+  Cloudflare"; maintainer, 2026-12)*.
+- **`R-PLATFORM-LOGS`** — a privacy report about what Supabase, Cloudflare
+  or GitHub log goes to the operator's platform settings, not to the code;
+  keep Cloudflare features that store full request URLs off
+  *(maintainer, 2026-12)*.
+- **`R-FCM-KEY`** — a dedicated service account with only the FCM role, the
+  key readable only by the Engine, never committed, rotated by hand
+  *(documented, engine/README.md "Firebase service account")*.
+- **`R-TUNNEL-CERT`** — delete the `cert.pem` that `cloudflared tunnel login` created once the
+  tunnel works; it can manage every tunnel and DNS record of the zone
+  *(documented, deploy/README.md "Tunnel and DNS")*.
+- **`R-DEPLOY-ORDER`** — apply a migration and update the Engine in the
+  order the change says (for example, privacy windows: stop the Engine,
+  merge, start the new Engine) *(documented, engine/README.md "Deploying
+  the migration"; deploy/README.md "Updating")*.
+- **`R-ENGINE-UPDATES`** — use one update mode at a time; in automatic mode
+  do not build on the host; pin or roll back with `engine-update.sh`, remembering
+  that migrations do not roll back *(documented, deploy/README.md
+  "Updating", "Automatic updates", "Everyday commands")*.
+- **`R-DEMO-OPERATOR-FICTIONAL`** — keep only fictional riders, staff and
+  routes in the demo operator, whose review code is public *(maintainer, 2026-12)*.
+- **`R-REVIEW-ACCOUNT`** — keep the review account's password only in the
+  password manager and Play Console; rotate it by deleting the user
+  *(documented, README "Sign-in for app review")*.
+- **`R-CLIENT-TOKENS`** — clients send the access token in the
+  `Authorization` header, never in the URL, and refresh it *(documented,
+  engine/README.md "Members": "Never put the token in the URL")*.
+- **`R-VISIBILITY-CHOICE`** — operators (through Office) set `public` only
+  on routes whose stops may be public; Office should say so where it is set
+  *(documented, README "Route visibility")*.
+- **`R-ESCAPE-STAFF-TEXT`** — clients escape staff-written names, titles
+  and posts before rendering them *(maintainer, 2026-12)*.
+
+## 1.14 Known misuse patterns
+
+- **Making a school route `public`** (or the operator default): its stops,
+  timetable and live positions become readable by anyone. Use `invited_eta`
+  or `invited_map` (`D-SCHOOL-PUBLIC-BY-CHOICE`).
+- **Sharing the setup QR code or a bus phone's ID** in a chat or a photo:
+  it lets the holder post positions for that bus. Replace the ID in Office
+  if it leaked (`D-POSITION-ID-IS-CREDENTIAL`).
+- **Running the Engine with `LOG_LEVEL=debug`** in normal production: logs
+  then hold device IDs (`P-LOGS-NO-POSITIONS`).
+- **Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while
+  the Engine is reachable without Cloudflare: clients then forge their IP
+  (`R-CLIENT-IP-HEADER`).
+- **Running `supabase config push`, `db push` or `seed.sql` against the
+  hosted project**: the demo invite code and a short device ID would
+  appear there (`P-MIGRATIONS-FROM-MAIN`).
+- **A migration that adds a table or function without RLS and explicit
+  grants**: the hosted project's auto-RLS and the parity test catch tables,
+  not functions; revoke `execute` from `public` and `anon` on new functions
+  (`P-ANON-READ-ONLY`).
+- **Running `docker compose up -d --build` in automatic mode**: it replaces
+  the published image with a build from the clone until the next update
+  (`R-ENGINE-UPDATES`).
+- **Using the anon key or an anonymous account as an identity of a person**:
+  it identifies an install, nothing more.
+
+## 1.15 Known non-findings (recurring false positives)
+
+Every entry is discharged by a claim in this document, matched on the
+behaviour of the code, scoped to named components, and carries its own
+provenance.
+
+| ID | Components | Symptom / attack class | What gets reported | Conditions for an exact match | Discharged by | Provenance |
+| --- | --- | --- | --- | --- | --- | --- |
+| `KNF-POSITIONS-200-FOR-UNKNOWN` | engine-positions | `x-authentication-bypass` | `/v1/positions` accepts requests without authentication and answers `200` | the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip | `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "Who may send": "Any other ID gets the same `200`")* |
+| `KNF-ANON-KEY-PUBLIC` | database | `info-leak` | the anon key that public pages send to Supabase is public | the report shows only that the key is public, not a read or write beyond what RLS allows for `anon` | `P-ANON-READ-ONLY`, `P-TENANT-RLS` | *(documented, engine/README.md "Polling, caching and streams": "timetable, stops and shapes come from Supabase (anon key, RLS)")* |
+| `KNF-ANON-SELECT-GRANT` | database | `info-leak` | `anon` and `authenticated` hold `SELECT` (and `authenticated` writes) on every `public` table | the report rests on the grant alone, without a row that RLS returns to the wrong caller | `P-TENANT-RLS` | *(documented, `supabase/migrations/20261123111629_row_level_security.sql` comment: "Supabase grants everything on public tables to anon and authenticated by default")* |
+| `KNF-CORS-ANY-ORIGIN` | engine-live | `x-csrf` | the Engine answers `Access-Control-Allow-Origin: *` | the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential | `P-JWT-VERIFIED` | *(documented, engine/README.md "Polling, caching and streams": "CORS is open (`*`, no cookies)")* |
+| `KNF-404-FOR-FORBIDDEN` | engine-live | `x-wrong-status` | the live API answers `404` instead of `403` for a route the viewer may not see | the route exists and the viewer lacks access | `P-LIVE-MIRRORS-RLS` | *(documented, engine/README.md "Who sees what": "never `403`")* |
+
+## 1.16 Conditions that would change this model
+
+Revise the model when any of these happens:
+
+- A new entry point: an Engine route, an RPC granted to `anon` or
+  `authenticated`, a new Edge Function, the vehicle events endpoint,
+  Realtime broadcast for positions, GTFS or GTFS-RT feeds
+  (buspilot-org/server#44, #45, #46, #47).
+- A per-device token for position senders, hardware trackers or an adapter
+  in front of `/v1/positions`.
+- A change to who may see what: a new visibility level, a new role, a policy
+  on `subscription`, `follow_notice`, `alert_delivery`, `device` or
+  `vehicle_state`, or a change to `private.route_access`.
+- A change to the privacy windows, the retention jobs or what the Engine
+  logs.
+- A dedicated database role for the Engine, or an Engine that runs as more
+  than one process.
+- A change to the Auth setup: CAPTCHA (buspilot-org/server#10), passkeys,
+  password sign-in, the access token hook, a Send Email hook
+  (buspilot-org/server#13).
+- A change to the release path: CI, branch protection, Engine images from a
+  registry (buspilot-org/server#22), a second hosted project.
+- A new deployment context: a paid production project next to the demo,
+  another region, an operator that self-hosts.
+- A change to the image workflow, its triggers or permissions, the GHCR
+  package's visibility or access, or the host's updater; signed images.
+- The first release tag (bind the model to it).
+- A report that cannot be routed to exactly one §1.17 disposition.
+
+## 1.17 Triage dispositions
+
+| Disposition | Meaning | Licensed by |
+| --- | --- | --- |
+| `VALID` | Violates a claimed property, via an in-scope adversary and input. | §1.11, §1.7, §1.10 |
+| `VALID-HARDENING` | No §1.11 property violated, but the API makes a §1.14 misuse easy enough to harden. Private; maintainer discretion; usually no CVE. | §1.14 |
+| `OUT-OF-MODEL: trusted-input` | Requires attacker control of an input marked trusted. | §1.7 |
+| `OUT-OF-MODEL: adversary-not-in-scope` | Requires an excluded attacker capability. | §1.10 |
+| `OUT-OF-MODEL: unsupported-component` | Lands in out-of-scope code. | §1.3 |
+| `OUT-OF-MODEL: non-default-build` | Requires a §1.6 configuration marked dev-only or unsupported. Non-default alone is not enough. | §1.6 |
+| `OUT-OF-MODEL: dependency-contract` | Root cause is a dependency failing its own contract; Buspilot's use is conformant. Forward upstream. | §1.9 |
+| `BY-DESIGN: property-disclaimed` | Concerns a property explicitly not provided. | §1.12 |
+| `KNOWN-NON-FINDING` | Matches a documented recurring false positive. | §1.15 |
+| `MODEL-GAP` | Fits none of the above. | triggers §1.16 |
+
+Precedence (first matching rule wins):
+
+1. An exact §1.15 pattern → `KNOWN-NON-FINDING`.
+2. Unsupported component → `OUT-OF-MODEL: unsupported-component`.
+3. Unsupported configuration → `OUT-OF-MODEL: non-default-build`.
+4. Conformant use of a dependency that violated its own contract →
+   `OUT-OF-MODEL: dependency-contract`.
+5. Required control of a trusted input → `OUT-OF-MODEL: trusted-input`.
+6. Required excluded attacker capability →
+   `OUT-OF-MODEL: adversary-not-in-scope`.
+7. Explicitly disclaimed property → `BY-DESIGN: property-disclaimed`.
+8. Violated claimed property → `VALID`; otherwise an easy-to-prevent §1.14
+   misuse may be `VALID-HARDENING`.
+9. No unique supported conclusion → `MODEL-GAP`.
+
+Closure constraint, all statuses: a disposition that closes a report against
+the reporter (`OUT-OF-MODEL: *`, `BY-DESIGN: *`, `KNOWN-NON-FINDING`) must be
+licensed by a **documented** or **maintainer** claim. An **inferred** claim
+only escalates, under every policy. Under `strict` (this model) an
+**assumption** also only escalates. Under `relaxed` an **assumption** may
+license a provisional close for `trusted-input`, `adversary-not-in-scope`,
+`unsupported-component`, `non-default-build` or a non-security-critical
+`property-disclaimed`, never `KNOWN-NON-FINDING`, a security-critical
+`property-disclaimed` or `dependency-contract`. A disclaimer that rests on the
+absence of a statement never closes a security-critical report. `VALID` and
+`MODEL-GAP` fail safe under every policy. An accepted model has zero
+**inferred** and zero **assumption** claims.
+
+Every closing disposition carries a status: `closed` (licensed by a
+**documented** or **maintainer** claim), `provisional` (a `relaxed`-policy
+**assumption** close; cite the `QN`, keep the §1.18 item open, re-open on
+challenge) or `escalated` (the route is right but its claim cannot close yet;
+hand to the maintainer with the intended disposition and the blocking `QN`).
+Report both, as `DISPOSITION (status)`. An escalated finding is not a
+`MODEL-GAP`.
+
+## 1.18 Open questions for the maintainers
+
+Not applicable — the maintainer answered both waves (Q1–Q7 and Q8–Q12) on 2026-12-02, accepting the proposed answers (with the changes recorded in `docs/threat-model-pilot-notes.md`); the claims they ratified carry *(maintainer, 2026-12)*, and the questions were retired as the procedure requires.
+
+## 1.19 Machine-readable companions
+
+`threat-model.yaml` (schema `threat-model-sidecar/v2`) and
+`threat-model.json` (the plugin's `schema.json`, `spec_version` 1) sit
+beside this file at the repository root. Authority order: prose > yaml >
+json. The YAML records the SHA-256 of the exact prose bytes it was derived
+from; the JSON is a lossy export bound only by commit and date and is never
+a triage input. Regenerate both whenever this file changes. The JSON is
+completed by hand after export: the plugin's exporter takes the first
+paragraph of §1.2 as `description`, cannot read §1.4's tags for
+`trust_boundaries`, folds **maintainer** into **documented**, has no
+`dependency-contract` disposition, and folds **assumption** claims into
+**inferred**; the prose and the YAML carry all ten dispositions and every
+tag kind.
+
+## Appendix: prior security-policy back-map
+
+Not applicable — the repository had no `SECURITY.md` and no document titled threat model at the bound commit; the change that adds this model adds a `SECURITY.md` derived from it; the statements mined for this draft come from the README, `engine/README.md`, `deploy/README.md`, `supabase/config.toml` comments, migration header comments and source-file header comments, each cited inline.
+
+## Appendix A: glossary
+
+| Term | Plain meaning |
+| --- | --- |
+| Threat model | The written security contract between a project and the people who run or use it. Not a bug list; it describes the project as it is. |
+| Operator | A customer of Buspilot: a school, a driving school, a hotel. Its data is one tenant in the shared database. |
+| Operator of the deployment | Whoever runs the Supabase project, the host and the Cloudflare zone (today the Buspilot team). |
+| Triager | Whoever decides whether an incoming report is a real problem, citing the section that justifies the call. |
+| Disposition | The single bucket a report lands in after triage (§1.17). The set is closed. |
+| Provenance tag | Who said so: **documented** (a source in this repository), **maintainer** (confirmed in a question wave), **assumption** (a cautious default to be ratified), **inferred** (an open question). Only the first two can close a report. |
+| Close / escalate | Closing tells the reporter "not a problem for us" and needs a documented or maintainer claim. Otherwise the report goes to the maintainer with the intended disposition. |
+| Sink | The specific place data flows into: a request field, an RPC argument, a table column. |
+| Control kind | What an attacker controls: the data, its size or rate, a resource name (an ID, a code), serialized state (a token), or a collaborator's behaviour. |
+| RLS | Row-level security: Postgres policies that decide, per row and per user, what a query returns or may change. |
+| Anon key | The public key every client sends to Supabase; it identifies the project, not a person. |
+| Access token | The signed token Supabase Auth issues to a signed-in user (anonymous rider or staff); the Engine checks it itself. |
+| Device ID | The ID a phone sends with each position; on `/v1/positions` it is the only credential. |
+| Privacy window | The time around a trip in which a vehicle's coordinates may be stored and shown. |
+| Visibility | Per route: `public`, `invited_map` or `invited_eta` (arrival times only). |
+| Follow | A rider device's subscription to a stop (with a scope and a schedule) for arrival alerts. |
+| Security-critical / correctness-only | The tier of a property or disclaimer: whether a violation is a vulnerability or a bug. |
+| False friend | Something that looks like a security guarantee but is not (a device ID looks like a name and is a credential). |
+| Silence basis | A disclaimer written because nothing promises the property, rather than because the project stated a limit. It never closes a security-critical report. |

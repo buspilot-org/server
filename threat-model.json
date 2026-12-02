@@ -1,0 +1,1212 @@
+{
+  "spec_version": 1,
+  "repository": "https://github.com/buspilot-org/server",
+  "commit": "2294c13d344ed6cf0f50cf21799430d547ee8212",
+  "date": "2026-12-02",
+  "scope_subpath": null,
+  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
+  "confidence": {
+    "documented": 284,
+    "inferred": 0
+  },
+  "components": [
+    {
+      "name": "database",
+      "entry_points": [
+        "Data API",
+        "Storage bucket operator-branding",
+        "redeem_invite_code(code)",
+        "create_invite_code, revoke_invite_code, reissue_invite_code",
+        "join_public_route(route_id)",
+        "resolve_public_code(code), resolve_public_link(…)",
+        "follow_stop(…), direct writes to subscription, subscription_route",
+        "my_routes(), delete_my_device()",
+        "service_days(from, to, operator_id)",
+        "tracking_shift_open(device_id)",
+        "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+        "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
+        "issue_vehicle_phone_id(vehicle, replace)",
+        "save_live_trip(…)",
+        "save_pattern_stops(…), trip_pattern.archived_at",
+        "revoke_public_code(code)",
+        "list_staff, set_staff_display_name, mark_operator_seen",
+        "add_staff_by_email(…)",
+        "custom_access_token_hook(event)",
+        "pg_notify channels buspilot_live, buspilot_shift"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Database\""
+    },
+    {
+      "name": "edge-invite-staff",
+      "entry_points": [],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Staff\""
+    },
+    {
+      "name": "engine-positions",
+      "entry_points": [
+        "GET/POST /v1/positions"
+      ],
+      "touches": [
+        "global_state"
+      ],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd)\""
+    },
+    {
+      "name": "engine-live",
+      "entry_points": [
+        "GET /healthz",
+        "GET /v1/live/… (routes, trips, stops, streams)",
+        "GET /v1/live/…",
+        "GET /v1/live/…/stream",
+        "GET /v1/live/… (polling)",
+        "GET /v1/public/routes/c/:code, /stops/c/:code",
+        "GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)",
+        "GET /v1/public/…",
+        "POST /v1/public/scans",
+        "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
+        "GET /v1/staff/…",
+        "POST /functions/v1/invite-staff",
+        "Data API (/rest/v1/<table>)",
+        "JWKS document"
+      ],
+      "touches": [
+        "global_state"
+      ],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "engine/README.md \"Live API\""
+    },
+    {
+      "name": "engine-alerts",
+      "entry_points": [
+        "FCM answers",
+        "Engine .env, FCM key, tunnel credentials"
+      ],
+      "touches": [
+        "filesystem"
+      ],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "engine/README.md \"Arrival alerts\""
+    },
+    {
+      "name": "deploy-host",
+      "entry_points": [],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "deploy/README.md"
+    },
+    {
+      "name": "release-path",
+      "entry_points": [
+        ".github/workflows/engine-image.yml",
+        "deploy/engine-update.sh"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo)\", \"Deploys\""
+    }
+  ],
+  "out_of_scope": [
+    {
+      "item": "seed-and-scripts",
+      "reason": "local demo data and operator tools run by hand, per §1.3",
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo)\": seed.sql never runs on the hosted project"
+    },
+    {
+      "item": "tests-and-tooling",
+      "reason": "not shipped, per §1.3",
+      "provenance": "documented",
+      "source": "README \"Local development\""
+    }
+  ],
+  "trust_boundaries": [
+    {
+      "component": "database",
+      "boundary": "Client to PostgREST and Postgres: the anon key and an access token; row-level security and grants decide every row, and the client chooses every column, filter and RPC argument. The main multi-tenant boundary.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable through the Data API or an RPC by a rider device, staff or the anon key, or from a trigger such a request fires"
+    },
+    {
+      "component": "edge-invite-staff",
+      "boundary": "Client to the invite-staff Edge Function: any access token; the function acts with the service role only for an owner of the named operator.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable with any access token; acts only for an owner of the named operator"
+    },
+    {
+      "component": "engine-positions",
+      "boundary": "Position sender to the Engine through Cloudflare: no account; the device ID decides which vehicle a position belongs to.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable from the body or query string of /v1/positions by anyone; changes trip state only for a device ID of an open tracking shift or a vehicle without sign-in"
+    },
+    {
+      "component": "engine-live",
+      "boundary": "Client to the Engine through Cloudflare: the Engine verifies access tokens itself and reads the database with a role that bypasses RLS, so its own copy of the RLS rules decides what a viewer sees.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by anyone for /v1/public, /v1/public/scans and /healthz; with a valid access token for /v1/live and /v1/staff"
+    },
+    {
+      "component": "engine-alerts",
+      "boundary": "Engine to FCM and APNs: push messages leave Buspilot with stop and route names and times, no positions.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable only through state the other families write: follows, trip state, push tokens"
+    },
+    {
+      "component": "deploy-host",
+      "boundary": "Operator to the host: the .env, the FCM key and the tunnel credentials are files on the host; the Engine publishes no port.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable only by the operator of the deployment"
+    },
+    {
+      "component": "release-path",
+      "boundary": "GitHub main to the hosted project: a merge applies migrations, Edge Functions and Auth settings through the Supabase GitHub integration.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable only by whoever can merge to main, run the image workflow on main, write the GHCR package, or update the host"
+    }
+  ],
+  "entry_points": [
+    {
+      "entry_point": "GET/POST /v1/positions",
+      "parameter": "id / deviceid",
+      "attacker_controllable": "yes",
+      "component": "engine-positions",
+      "caller_must_enforce": "none — P-POSITION-SENDER-BOUND; the operator of the deployment and the bus operator's staff keep device IDs secret (R-DEVICE-ID-SECRET)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "entry_point": "GET/POST /v1/positions",
+      "parameter": "lat, lon, timestamp, speed, bearing, accuracy, valid",
+      "attacker_controllable": "yes",
+      "component": "engine-positions",
+      "caller_must_enforce": "none — ranges checked, invalid or too old fixes dropped with 200",
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "entry_point": "GET/POST /v1/positions",
+      "parameter": "body size; fields in the query string",
+      "attacker_controllable": "yes",
+      "component": "engine-positions",
+      "caller_must_enforce": "none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)",
+      "provenance": "documented",
+      "source": "deploy/README.md \"What reaches the logs\""
+    },
+    {
+      "entry_point": "GET/POST /v1/positions",
+      "parameter": "request rate",
+      "attacker_controllable": "yes",
+      "component": "engine-positions",
+      "caller_must_enforce": "none — 5/s per device ID, 50/s per client IP (429)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "entry_point": "GET/POST /v1/positions",
+      "parameter": "client IP header",
+      "attacker_controllable": "yes",
+      "component": "engine-positions",
+      "caller_must_enforce": "set LIVE_CLIENT_IP_HEADER only behind the proxy (R-CLIENT-IP-HEADER)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", LIVE_CLIENT_IP_HEADER"
+    },
+    {
+      "entry_point": "GET /healthz",
+      "parameter": "none",
+      "attacker_controllable": "no",
+      "component": "engine-live",
+      "caller_must_enforce": "none — public counters only (D-HEALTHZ-PUBLIC)",
+      "provenance": "documented",
+      "source": "engine/README.md \"API\" table"
+    },
+    {
+      "entry_point": "GET /v1/live/… (routes, trips, stops, streams)",
+      "parameter": "Authorization: Bearer <access token>",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-JWT-VERIFIED",
+      "provenance": "documented",
+      "source": "engine/README.md \"Live API\", \"Members\""
+    },
+    {
+      "entry_point": "GET /v1/live/…",
+      "parameter": ":routeId, :tripInstanceId, :stopId",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-LIVE-MIRRORS-RLS: unknown, malformed and forbidden IDs all answer 404",
+      "provenance": "documented",
+      "source": "engine/README.md \"Who sees what\""
+    },
+    {
+      "entry_point": "GET /v1/live/…",
+      "parameter": "If-None-Match",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — compared with the ETag only",
+      "provenance": "documented",
+      "source": "engine/README.md \"Polling, caching and streams\""
+    },
+    {
+      "entry_point": "GET /v1/live/…/stream",
+      "parameter": "number of open streams",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — 4 per user, 20 per client IP, 2000 in all (429)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Polling, caching and streams\""
+    },
+    {
+      "entry_point": "GET /v1/live/… (polling)",
+      "parameter": "request rate",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none claimed — D-RATE-LIMITS",
+      "provenance": "documented",
+      "source": "engine/README.md \"Polling, caching and streams\": \"Every 10–30 s while visible is plenty\""
+    },
+    {
+      "entry_point": "GET /v1/public/routes/c/:code, /stops/c/:code",
+      "parameter": ":code",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; 7 characters, matched in lower case",
+      "provenance": "documented",
+      "source": "engine/README.md \"Short codes (public addresses"
+    },
+    {
+      "entry_point": "GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)",
+      "parameter": "slugs",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; an earlier slug redirects only while the route is public",
+      "provenance": "documented",
+      "source": "engine/README.md \"Stable links (slug history, deprecated"
+    },
+    {
+      "entry_point": "GET /v1/public/…",
+      "parameter": "request rate",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none in the Engine; responses are cacheable for 5 s at the edge (D-RATE-LIMITS)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Polling, caching and streams\", public pages"
+    },
+    {
+      "entry_point": "POST /v1/public/scans",
+      "parameter": "body {\"src\"}",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — always 204; unknown sheets and bodies over 1 KiB ignored; per-sheet and per-IP limits (D-SCAN-COUNTS)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Printed sheets (scan counts"
+    },
+    {
+      "entry_point": "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
+      "parameter": "access token",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-JWT-VERIFIED; anonymous accounts answer 404",
+      "provenance": "documented",
+      "source": "engine/README.md \"System check\", \"Endpoints\""
+    },
+    {
+      "entry_point": "GET /v1/staff/…",
+      "parameter": ":vehicleId, :operatorId",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-TENANT-RLS (read from the database per request); unknown and forbidden IDs both 404",
+      "provenance": "documented",
+      "source": "engine/README.md \"System check\": \"Unknown IDs and IDs the caller may not check both answer 404\""
+    },
+    {
+      "entry_point": "POST /functions/v1/invite-staff",
+      "parameter": "access token",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-INVITE-STAFF-OWNER-ONLY (verify_jwt and a second check)",
+      "provenance": "documented",
+      "source": "supabase/config.toml [functions.invite-staff] verify_jwt; README \"Staff\""
+    },
+    {
+      "entry_point": "POST /functions/v1/invite-staff",
+      "parameter": "operator_id, email, role, display_name",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — only owners of operator_id add staff; at most 10 per operator and 15 per project per hour",
+      "provenance": "documented",
+      "source": "README \"Staff\""
+    },
+    {
+      "entry_point": "Data API (/rest/v1/<table>)",
+      "parameter": "any table, column, filter, select embedding",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-TENANT-RLS, P-ANON-READ-ONLY; max_rows 1000 per response",
+      "provenance": "documented",
+      "source": "README \"RLS\"; supabase/migrations/20261123111629_row_level_security.sql header"
+    },
+    {
+      "entry_point": "Data API",
+      "parameter": "row writes (insert, update, delete)",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — RLS with check and column grants; composite foreign keys keep a row inside its operator",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261123111627_schema.sql header comment on composite keys"
+    },
+    {
+      "entry_point": "Data API",
+      "parameter": "sizes of text, jsonb and arrays in writes (invite_code.label, live trip titles, device.push_token, pattern names, checklist answers)",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none claimed — D-INPUT-SIZE",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261123111627_schema.sql column definitions"
+    },
+    {
+      "entry_point": "Storage bucket operator-branding",
+      "parameter": "uploads under <operator_id>/",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners of that operator only; PNG, JPEG or WebP, at most 2 MiB; public read by URL",
+      "provenance": "documented",
+      "source": "README \"Branding\""
+    },
+    {
+      "entry_point": "redeem_invite_code(code)",
+      "parameter": "code",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE)",
+      "provenance": "documented",
+      "source": "README \"Riders\"; supabase/migrations/20261123111632_invite_codes.sql header"
+    },
+    {
+      "entry_point": "create_invite_code, revoke_invite_code, reissue_invite_code",
+      "parameter": "audience_id, code id, label, expires_at, max_uses",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — editors of the code's operator only",
+      "provenance": "documented",
+      "source": "README \"Riders\""
+    },
+    {
+      "entry_point": "join_public_route(route_id)",
+      "parameter": "route_id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — active public routes only; 50 per device, 30 per hour",
+      "provenance": "documented",
+      "source": "README \"Joining without a code\""
+    },
+    {
+      "entry_point": "resolve_public_code(code), resolve_public_link(…)",
+      "parameter": "code, slugs",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; no row unless public, the same answer for every caller",
+      "provenance": "documented",
+      "source": "README \"Short codes\", \"Resolving\"; \"Public links by slug\", \"Resolving\""
+    },
+    {
+      "entry_point": "follow_stop(…), direct writes to subscription, subscription_route",
+      "parameter": "stop, scope, routes, trip, schedule, trigger",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — a device follows only stops and routes it can see; trigger_value and the number of follows are not capped (D-INPUT-SIZE)",
+      "provenance": "documented",
+      "source": "README \"Follows\", \"Access (RLS"
+    },
+    {
+      "entry_point": "my_routes(), delete_my_device()",
+      "parameter": "none (the caller)",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — own rows only; delete_my_device deletes only an anonymous caller",
+      "provenance": "documented",
+      "source": "README \"Rider app RPCs\""
+    },
+    {
+      "entry_point": "service_days(from, to, operator_id)",
+      "parameter": "date range, operator",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars by RLS",
+      "provenance": "documented",
+      "source": "README \"National holidays\": \"service_days(from, to, operator_id"
+    },
+    {
+      "entry_point": "tracking_shift_open(device_id)",
+      "parameter": "a phone ID",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — answers only true or false for an open shift with that phone (D-SHIFT-OPEN-ORACLE)",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261205100000_system_check.sql header: \"Reveals nothing else: no shift, vehicle or operator.\""
+    },
+    {
+      "entry_point": "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+      "parameter": "vehicle, phone ID, shift, takeover",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves",
+      "provenance": "documented",
+      "source": "engine/README.md \"Shifts\"; supabase/migrations/20261130100000_shifts.sql header: \"positions of one operator's phone must never reach another's vehicle\""
+    },
+    {
+      "entry_point": "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
+      "parameter": "answers, readings, record id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261130100000_shifts.sql header"
+    },
+    {
+      "entry_point": "issue_vehicle_phone_id(vehicle, replace)",
+      "parameter": "vehicle id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners and editors of the vehicle's operator",
+      "provenance": "documented",
+      "source": "README \"Bus phones\""
+    },
+    {
+      "entry_point": "save_live_trip(…)",
+      "parameter": "trip, vehicle, route, stops, audiences",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners, editors, drivers of the vehicle; stops and audiences of the same operator",
+      "provenance": "documented",
+      "source": "README \"Live trips\""
+    },
+    {
+      "entry_point": "save_pattern_stops(…), trip_pattern.archived_at",
+      "parameter": "pattern, route, stop list",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners and editors (caller's rights, RLS)",
+      "provenance": "documented",
+      "source": "README \"Editing a pattern's stops\", \"Archiving a pattern\""
+    },
+    {
+      "entry_point": "revoke_public_code(code)",
+      "parameter": "code",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — editors of the code's operator; one \"not found\" for every failure",
+      "provenance": "documented",
+      "source": "README \"Short codes\", \"Staff\""
+    },
+    {
+      "entry_point": "list_staff, set_staff_display_name, mark_operator_seen",
+      "parameter": "operator, user, name",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — what each role sees is fixed; names 1–60 characters",
+      "provenance": "documented",
+      "source": "README \"Staff names\""
+    },
+    {
+      "entry_point": "add_staff_by_email(…)",
+      "parameter": "all",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "README \"Staff\": \"which only the service role may run\""
+    },
+    {
+      "entry_point": "custom_access_token_hook(event)",
+      "parameter": "the sign-in method and user",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "README \"Sign-in for app review\""
+    },
+    {
+      "entry_point": "pg_notify channels buspilot_live, buspilot_shift",
+      "parameter": "table name payload",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "README \"The engine\""
+    },
+    {
+      "entry_point": "FCM answers",
+      "parameter": "status, error codes",
+      "attacker_controllable": "no",
+      "component": "engine-alerts",
+      "caller_must_enforce": "trusted for shape",
+      "provenance": "documented",
+      "source": "engine/README.md \"Sending\" table"
+    },
+    {
+      "entry_point": "JWKS document",
+      "parameter": "keys",
+      "attacker_controllable": "no",
+      "component": "engine-live",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "engine/README.md \"Members\": \"verifies it with the project's signing keys\""
+    },
+    {
+      "entry_point": "Engine .env, FCM key, tunnel credentials",
+      "parameter": "all settings",
+      "attacker_controllable": "no",
+      "component": "engine-alerts",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Settings\""
+    },
+    {
+      "entry_point": ".github/workflows/engine-image.yml",
+      "parameter": "the trigger: a push to main that changes engine/, or a manual run (publishes only from main)",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Automatic updates\", \"The image\""
+    },
+    {
+      "entry_point": ".github/workflows/engine-image.yml",
+      "parameter": "the Supabase check run on the head of main",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Migrations first\""
+    },
+    {
+      "entry_point": "deploy/engine-update.sh",
+      "parameter": "the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Automatic updates\""
+    }
+  ],
+  "environment": {
+    "assumes": [
+      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:169`).",
+      "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live` and `buspilot_shift`; timers reload everything as a safety net.",
+      "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — two `fetch` calls (`auth.ts`, `fcm.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key.",
+      "**Environment**: read only in `engine/src/config.ts`.",
+      "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), automatic shift ends, `print_sheet_scan`.",
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-keep-alive` (every 6 hours).",
+      "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
+    ],
+    "does_not": [
+      "**Runtime, Engine**: Node.js 26 with type stripping, one process, in a container that runs as the `node` user on a read-only file system with no Linux capabilities, `no-new-privileges` and a 384 MB memory limit. All Engine state (trips, caches, rate-limit buckets, open streams, claimed alerts) is in that one process; the deployment runs one process; alert claims are made in the database and stay correct even with several processes. Rate limits and stream limits are per process.",
+      "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
+      "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
+      "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
+      "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
+      "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
+      "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes no file.",
+      "**Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never coordinates, request paths, tokens, push targets or client IPs; device IDs of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices \", \"Logs\"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a failed request."
+    ],
+    "provenance": "inferred"
+  },
+  "build_variants": [
+    {
+      "name": "DATABASE_URL role",
+      "default": "none (required)",
+      "effect": "preserves P-LIVE-MIRRORS-RLS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\": \"A role that bypasses RLS\""
+    },
+    {
+      "name": "SUPABASE_URL unset",
+      "default": "unset",
+      "effect": "preserves P-JWT-VERIFIED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", SUPABASE_URL"
+    },
+    {
+      "name": "LIVE_CLIENT_IP_HEADER",
+      "default": "unset; CF-Connecting-IP in deploy/.env.example",
+      "effect": "narrows P-POSITION-SENDER-BOUND",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\": \"Only set it if every request comes through that proxy\""
+    },
+    {
+      "name": "FCM_SERVICE_ACCOUNT_FILE / _JSON",
+      "default": "unset",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\""
+    },
+    {
+      "name": "LOG_LEVEL=debug",
+      "default": "info",
+      "effect": "narrows P-LOGS-NO-POSITIONS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Phones\": \"with LOG_LEVEL=debug, which logs each known device's ID\""
+    },
+    {
+      "name": "TRIP_WINDOW_BEFORE_MINUTES, TRIP_WINDOW_AFTER_MINUTES",
+      "default": "15, 30",
+      "effect": "narrows P-NO-COORDS-OUTSIDE-WINDOW",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Privacy windows\""
+    },
+    {
+      "name": "LIVE_MAX_AGE_SECONDS",
+      "default": "300",
+      "effect": "narrows P-LIVE-MIRRORS-RLS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\": \"fail closed\""
+    },
+    {
+      "name": "POSITIONS_*, LIVE_STREAMS_* limits",
+      "default": "see engine/README.md",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\""
+    },
+    {
+      "name": "custom access token hook",
+      "default": "on (local and [remotes])",
+      "effect": "voids P-PASSWORD-SIGNIN-REVIEW-ONLY",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Sign-in for app review\": \"without the hook, Supabase Auth allows it\""
+    },
+    {
+      "name": "app review account and review data",
+      "default": "none",
+      "effect": "narrows P-PASSWORD-SIGNIN-REVIEW-ONLY",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Sign-in for app review\""
+    },
+    {
+      "name": "anonymous sign-ins, sign-ups, email confirmation",
+      "default": "on, on, off",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo"
+    },
+    {
+      "name": "CAPTCHA on anonymous sign-in",
+      "default": "off (commented out)",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "supabase/config.toml [auth.rate_limit] anonymous_users"
+    },
+    {
+      "name": "settings set by hand in the dashboard",
+      "default": "SMTP through Cloudflare, email limit 30 per hour, \"enable RLS on new tables automatically\"",
+      "effect": "preserves P-TENANT-RLS; narrows P-MIGRATIONS-FROM-MAIN",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo"
+    },
+    {
+      "name": "[remotes.demo] overrides",
+      "default": "site URL https://office.buspilot.org, no redirect URLs, TOTP on, seed off",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo"
+    },
+    {
+      "name": "seed.sql",
+      "default": "on locally, off on hosted",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Database\": \"seed.sql adds a fictional demo school\"; supabase/config.toml [remotes.demo]"
+    },
+    {
+      "name": "ENGINE_IMAGE=buspilot-engine:deployed and the update timer",
+      "default": "unset (manual: Compose builds from the clone)",
+      "effect": "preserves P-ENGINE-AFTER-MIGRATIONS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Updating\": \"There are two ways; use one at a time.\""
+    },
+    {
+      "name": "engine-update.sh pin, rollback",
+      "default": "follows main",
+      "effect": "voids P-ENGINE-AFTER-MIGRATIONS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Everyday commands\""
+    },
+    {
+      "name": "Engine port published on the host",
+      "default": "none published",
+      "effect": "narrows P-POSITION-SENDER-BOUND",
+      "discouraged": true,
+      "provenance": "documented",
+      "source": "deploy/compose.yaml engine comment: \"No published port\""
+    }
+  ],
+  "adversaries": {
+    "in_scope": [
+      "anonymous-rider-account",
+      "member-of-an-audience",
+      "staff-of-another-operator",
+      "staff-within-their-own-operator",
+      "holder-of-a-device-id",
+      "unauthenticated-internet-client",
+      "public-visitor-with-a-printed-code",
+      "email-account-holder-without-a-role",
+      "person-who-reads-the-review-account-s-mailbox"
+    ],
+    "out_of_scope": [
+      "operator-of-the-deployment-holder-of-the-host-the-supabase-p",
+      "contributor-without-merge-rights",
+      "holder-of-write-access-to-the-ghcr-package-buspilot-engine",
+      "supabase-cloudflare-google-apple-co-tenants-on-those-platfor"
+    ],
+    "provenance": "documented"
+  },
+  "properties_provided": [
+    {
+      "property": "P-TENANT-RLS",
+      "violation_symptom": "info-leak, integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "every public table has RLS; operator_id with composite keys; RPCs check the caller's role",
+      "provenance": "documented",
+      "source": "README \"RLS\": \"every migration enables it explicitly\"; supabase/migrations/20261123111629_row_level_security.sql header; supabase/migrations/20261123111627_schema.sql header on composite keys"
+    },
+    {
+      "property": "P-ANON-READ-ONLY",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "anon holds no write grant and executes only four functions",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261123111629_row_level_security.sql comment: \"anon never writes\""
+    },
+    {
+      "property": "P-STAFF-NO-FOLLOWS",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "staff read no subscription, subscription_route, follow_notice or device row; staff endpoints give counts; alert_delivery see D-ALERT-DELIVERY-TO-EDITORS",
+      "provenance": "documented",
+      "source": "README \"Access (RLS"
+    },
+    {
+      "property": "P-PUBLIC-ONLY-BY-VISIBILITY",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "non-members see a route only while it is active and its visibility resolves to public",
+      "provenance": "documented",
+      "source": "README \"Resolving\": \"No row when the route is not public, inactive or deleted\"; \"Route visibility\""
+    },
+    {
+      "property": "P-POSITION-ONLY-ACTIVE-TRIP",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "positions only at map level, active trip, on route (fresh in the Engine); never history; since #90 riders cannot read trip_instance.progress_m, trip_instance.vehicle_id or trip.vehicle_id (staff through staff_trip_instance and staff_trip)",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql header: \"Riders never read a trip's vehicle or progress\"; supabase/migrations/20261214100000_staff_trip_views.sql header"
+    },
+    {
+      "property": "P-NO-COORDS-OUTSIDE-WINDOW",
+      "violation_symptom": "x-location-retained",
+      "severity_tier": "security",
+      "conditions": "coordinates stored only on and after a trip; 48 h raw; one line per trip after",
+      "provenance": "documented",
+      "source": "engine/README.md \"Privacy windows\": \"A vehicle's position is stored and shown only inside a trip window\"; \"Recent positions and the trip track archive\""
+    },
+    {
+      "property": "P-LIVE-MIRRORS-RLS",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "live API grants what RLS grants; 404 for forbidden; 503 when access data is stale",
+      "provenance": "documented",
+      "source": "engine/README.md \"Who sees what\": \"decided exactly as the database's row-level security decides it\"; \"Running\", LIVE_MAX_AGE_SECONDS"
+    },
+    {
+      "property": "P-JWT-VERIFIED",
+      "violation_symptom": "x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "asymmetric keys only; issuer, audience, role, subject and expiry checked",
+      "provenance": "documented",
+      "source": "engine/README.md \"Members\": \"not the legacy HS256 secret\", \"needs role = authenticated\"; \"System check\": \"anonymous rider accounts get 404\""
+    },
+    {
+      "property": "P-POSITION-SENDER-BOUND",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, no database row or log line",
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "property": "P-INVITE-CODE-HASHED",
+      "violation_symptom": "info-leak, x-unauthorized-membership",
+      "severity_tier": "security",
+      "conditions": "50-bit codes, hash only, failures not told apart, 10 failures per hour per account",
+      "provenance": "documented",
+      "source": "README \"Riders\": \"only the hash is stored\"; supabase/migrations/20261123111632_invite_codes.sql header: \"not told apart, so the result does not reveal\""
+    },
+    {
+      "property": "P-ANON-NOT-STAFF",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "a trigger refuses a staff role for an anonymous account",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261123111627_schema.sql comment on staff_role_reject_anonymous: \"Anonymous (rider"
+    },
+    {
+      "property": "P-PASSWORD-SIGNIN-REVIEW-ONLY",
+      "violation_symptom": "x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "with the hook configured, password tokens only for review accounts",
+      "provenance": "documented",
+      "source": "README \"Sign-in for app review\": \"Nobody else can sign in with a password\""
+    },
+    {
+      "property": "P-INVITE-STAFF-OWNER-ONLY",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "only owners add staff; quotas; same answer for new and existing addresses",
+      "provenance": "documented",
+      "source": "README \"Staff\""
+    },
+    {
+      "property": "P-PUSH-NO-POSITIONS",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "pushes carry no position; only devices that may still see the trip",
+      "provenance": "documented",
+      "source": "engine/README.md \"Push message format\": \"No positions: only IDs, times and names the rider already follows.\"; \"Sending\""
+    },
+    {
+      "property": "P-LOGS-NO-POSITIONS",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "no coordinates or request paths in logs, no push targets or tokens in alert logs; device IDs only at debug",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Logs and status\": \"The engine never logs coordinates or request paths\"; engine/README.md \"Arrival alerts\": \"never push targets, access tokens or positions\""
+    },
+    {
+      "property": "P-RETENTION",
+      "violation_symptom": "x-data-retained",
+      "severity_tier": "security",
+      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance, stop_event and scan counts are not purged by time",
+      "provenance": "documented",
+      "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header table"
+    },
+    {
+      "property": "P-ALERT-AT-MOST-ONCE",
+      "violation_symptom": "wrong-output",
+      "severity_tier": "correctness",
+      "conditions": "each alert at most once across restarts and processes",
+      "provenance": "documented",
+      "source": "engine/README.md \"Exactly once\": \"that alert is lost rather than sent twice\""
+    },
+    {
+      "property": "P-MIGRATIONS-FROM-MAIN",
+      "violation_symptom": "wrong-output",
+      "severity_tier": "correctness",
+      "conditions": "the hosted schema, functions and Auth settings are what main holds; seed never runs there",
+      "provenance": "documented",
+      "source": "README \"Hosted project (demo"
+    },
+    {
+      "property": "P-ENGINE-AFTER-MIGRATIONS",
+      "violation_symptom": "wrong-output",
+      "severity_tier": "correctness",
+      "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
+      "provenance": "documented",
+      "source": ".github/workflows/engine-image.yml header: \"so the engine never starts before its schema\"; deploy/README.md \"Migrations first\", \"On the host\", step 5"
+    }
+  ],
+  "properties_not_provided": [
+    {
+      "property": "D-POSITION-ID-IS-CREDENTIAL",
+      "reason": "engine-positions; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated (\"a per-device token is possible later; not done yet\")",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "property": "D-ENGINE-FULL-DB",
+      "reason": "engine-*, deploy-host; the live API's own checks (P-LIVE-MIRRORS-RLS) are what stand between the database and viewers. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", DATABASE_URL: \"A role that bypasses RLS (as the service role does"
+    },
+    {
+      "property": "D-SCHOOL-PUBLIC-BY-CHOICE",
+      "reason": "database, engine-live; the default is invited_eta. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Route visibility\""
+    },
+    {
+      "property": "D-ALERT-DELIVERY-TO-EDITORS",
+      "reason": "database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-PUBLIC-OPERATOR-DETAILS",
+      "reason": "database, table operator. Basis: a maintainer ruling: accepted",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-ANON-ACCOUNTS-FREE",
+      "reason": "database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", LIVE_STREAMS_PER_IP: \"Anonymous accounts cost nothing\"; supabase/migrations/20261123111632_invite_codes.sql comment on the sign-in CAPTCHA; maintainer, 2026-12"
+    },
+    {
+      "property": "D-TOKEN-UNTIL-EXPIRY",
+      "reason": "engine-live; access changes (memberships, roles) still apply within seconds. Basis: absence of a statement",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Members\": \"an expired one answers 401\""
+    },
+    {
+      "property": "D-RATE-LIMITS",
+      "reason": "engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Positions (OsmAnd"
+    },
+    {
+      "property": "D-INPUT-SIZE",
+      "reason": "database, engine-alerts (trigger_value); the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling: disclaimed for now, caps are tracked in buspilot-org/server#98",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12"
+    },
+    {
+      "property": "D-HEALTHZ-PUBLIC",
+      "reason": "engine-live. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"API\" table"
+    },
+    {
+      "property": "D-SCAN-COUNTS",
+      "reason": "engine-live, POST /v1/public/scans. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Printed sheets\": \"counts are only trustworthy with LIVE_CLIENT_IP_HEADER set\""
+    },
+    {
+      "property": "D-SHIFT-OPEN-ORACLE",
+      "reason": "database; phone IDs are 16–64 characters, 128 random bits in the crew app. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "supabase/migrations/20261205100000_system_check.sql header: \"Reveals nothing else: no shift, vehicle or operator.\""
+    },
+    {
+      "property": "D-PUSH-VIA-PLATFORMS",
+      "reason": "engine-alerts. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Push message format\""
+    },
+    {
+      "property": "D-HOST-HOLDS-EVERYTHING",
+      "reason": "deploy-host. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Settings\"; engine/README.md \"Firebase service account\""
+    },
+    {
+      "property": "D-MERGE-IS-DEPLOY",
+      "reason": "release-path. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Deploys\": \"Don't run config push or db push by hand; merging deploys\"; deploy/README.md \"The image\", \"Migrations first\""
+    },
+    {
+      "property": "D-IMAGE-NOT-VERIFIED",
+      "reason": "release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations are tracked in buspilot-org/server#97",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-DEMO-REVIEW-CODE",
+      "reason": "database, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (R-DEMO-OPERATOR-FICTIONAL)",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-SHARED-CAPACITY",
+      "reason": "every family. Basis: a maintainer ruling",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-DB-TLS-UNVERIFIED",
+      "reason": "engine-*, deploy-host. Basis: a maintainer ruling",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-ALERT-DELIVERY-GUARANTEE",
+      "reason": "engine-alerts. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Sending\", \"Known limits\""
+    }
+  ],
+  "attack_classes": [
+    "read private routes, school stops or bus positions",
+    "guess invite codes",
+    "learn who follows a stop",
+    "exhaust limits",
+    "see more than their level (the map at invited_eta, positions outside an active trip, history)",
+    "read or change another operator's routes, staff, shifts, tracks or codes",
+    "bind a phone to another operator's vehicle",
+    "learn where riders live from follows",
+    "read positions outside trips",
+    "fake a bus's position, trigger false alerts, hide the real bus",
+    "find private routes, operators or shifts",
+    "overload the Engine",
+    "inflate scan counts",
+    "learn more than the public route shows",
+    "as an anonymous rider",
+    "sign in as the review driver"
+  ],
+  "downstream_responsibilities": [
+    "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Who may merge to main and run workflows, and the branch rules, are operator configuration .",
+    "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, anonymous sign-ins, pg_cron running .",
+    "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI .",
+    "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",
+    "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare .",
+    "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string .",
+    "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs .",
+    "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off .",
+    "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand .",
+    "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone .",
+    "apply a migration and update the Engine in the order the change says (for example, privacy windows: stop the Engine, merge, start the new Engine) .",
+    "use one update mode at a time; in automatic mode do not build on the host; pin or roll back with engine-update.sh, remembering that migrations do not roll back .",
+    "keep only fictional riders, staff and routes in the demo operator, whose review code is public .",
+    "keep the review account's password only in the password manager and Play Console; rotate it by deleting the user .",
+    "clients send the access token in the Authorization header, never in the URL, and refresh it .",
+    "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
+    "clients escape staff-written names, titles and posts before rendering them ."
+  ],
+  "known_misuse": [
+    {
+      "pattern": "making a school route or the operator default public",
+      "why_unsafe": "**Making a school route `public`** (or the operator default): its stops, timetable and live positions become readable by anyone. Use `invited_eta` or `invited_map` (`D-SCHOOL-PUBLIC-BY-CHOICE`).",
+      "instead": "use invited_eta or invited_map"
+    },
+    {
+      "pattern": "sharing the setup QR code or a bus phone's ID",
+      "why_unsafe": "**Sharing the setup QR code or a bus phone's ID** in a chat or a photo: it lets the holder post positions for that bus. Replace the ID in Office if it leaked (`D-POSITION-ID-IS-CREDENTIAL`).",
+      "instead": "replace the ID in Office if it leaked"
+    },
+    {
+      "pattern": "running the Engine with LOG_LEVEL=debug in normal production",
+      "why_unsafe": "**Running the Engine with `LOG_LEVEL=debug`** in normal production: logs then hold device IDs (`P-LOGS-NO-POSITIONS`).",
+      "instead": "keep LOG_LEVEL=info"
+    },
+    {
+      "pattern": "publishing the Engine port or trusting the IP header without Cloudflare",
+      "why_unsafe": "**Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while the Engine is reachable without Cloudflare: clients then forge their IP (`R-CLIENT-IP-HEADER`).",
+      "instead": "reach the Engine only through the tunnel"
+    },
+    {
+      "pattern": "running config push, db push or seed.sql against the hosted project",
+      "why_unsafe": "**Running `supabase config push`, `db push` or `seed.sql` against the hosted project**: the demo invite code and a short device ID would appear there (`P-MIGRATIONS-FROM-MAIN`).",
+      "instead": "merge to main and let the integration deploy"
+    },
+    {
+      "pattern": "a migration that adds a table or function without RLS and explicit grants",
+      "why_unsafe": "**A migration that adds a table or function without RLS and explicit grants**: the hosted project's auto-RLS and the parity test catch tables, not functions; revoke `execute` from `public` and `anon` on new functions (`P-ANON-READ-ONLY`).",
+      "instead": "enable RLS and revoke execute from public and anon"
+    },
+    {
+      "pattern": "running docker compose up --build on the host in automatic mode",
+      "why_unsafe": "**Running `docker compose up -d --build` in automatic mode**: it replaces the published image with a build from the clone until the next update (`R-ENGINE-UPDATES`).",
+      "instead": "update through engine-update.sh only"
+    },
+    {
+      "pattern": "using the anon key or an anonymous account as a person's identity",
+      "why_unsafe": "**Using the anon key or an anonymous account as an identity of a person**: it identifies an install, nothing more.",
+      "instead": "treat it as an install, nothing more"
+    }
+  ],
+  "known_non_findings": [
+    {
+      "reported_as": "/v1/positions accepts requests without authentication and answers 200",
+      "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
+      "cites": "properties_provided[8]",
+      "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
+    },
+    {
+      "reported_as": "the anon key that public pages send to Supabase is public",
+      "why_safe": "Covers database; symptom 'info-leak'. Exact-match conditions (§1.15): the report shows only that the key is public, not a read or write beyond what RLS allows for `anon`.",
+      "cites": "properties_provided[1]",
+      "suppression": "the report shows only that the key is public, not a read or write beyond what RLS allows for anon"
+    },
+    {
+      "reported_as": "anon and authenticated hold SELECT (and authenticated writes) on every public table",
+      "why_safe": "Covers database; symptom 'info-leak'. Exact-match conditions (§1.15): the report rests on the grant alone, without a row that RLS returns to the wrong caller.",
+      "cites": "properties_provided[0]",
+      "suppression": "the report rests on the grant alone, without a row that RLS returns to the wrong caller"
+    },
+    {
+      "reported_as": "the Engine answers Access-Control-Allow-Origin: *",
+      "why_safe": "Covers engine-live; symptom 'x-csrf'. Exact-match conditions (§1.15): the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential.",
+      "cites": "properties_provided[7]",
+      "suppression": "the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential"
+    },
+    {
+      "reported_as": "the live API answers 404 instead of 403 for a route the viewer may not see",
+      "why_safe": "Covers engine-live; symptom 'x-wrong-status'. Exact-match conditions (§1.15): the route exists and the viewer lacks access.",
+      "cites": "properties_provided[6]",
+      "suppression": "the route exists and the viewer lacks access"
+    }
+  ],
+  "dispositions": [
+    "valid",
+    "valid_hardening",
+    "out_of_model_trusted_input",
+    "out_of_model_adversary",
+    "out_of_model_unsupported_component",
+    "out_of_model_non_default_build",
+    "by_design_disclaimed",
+    "known_non_finding",
+    "model_gap"
+  ],
+  "open_questions": []
+}
