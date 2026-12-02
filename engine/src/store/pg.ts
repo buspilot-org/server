@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
@@ -28,7 +28,7 @@ type Sql = postgres.Sql;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -597,6 +597,35 @@ export class PgStore implements Store, AlertStore, LiveStore, StaffStore, ScanSt
 
   async clearPushToken(deviceId: string, token: string): Promise<void> {
     await this.sql`update public.device set push_token = null where id = ${deviceId} and push_token = ${token}`;
+  }
+
+  /** Delivered alerts count as activity (server#99); at most once a day per device, in the database. */
+  async touchDevices(deviceIds: readonly string[]): Promise<number> {
+    if (deviceIds.length === 0) return 0;
+    const rows = await this.sql<{ n: number }[]>`select private.touch_devices_on_alert(${[...deviceIds]}::uuid[]) as n`;
+    return rows[0]?.n ?? 0;
+  }
+
+  async loadRetentionWarnings(limit: number, now?: Date): Promise<RetentionWarning[]> {
+    const rows = await this.sql<{
+      device_id: string; push_token: string; language: string | null; last_seen_key: string; removal_at: Date; timezone: string;
+    }[]>`
+      select device_id, push_token, language, last_seen_at::text as last_seen_key, removal_at, timezone
+        from private.retention_warnings_due(${limit}, coalesce(${now ?? null}::timestamptz, now()))`;
+    return rows.map((r) => ({
+      deviceId: r.device_id, pushToken: r.push_token, language: r.language, lastSeenKey: r.last_seen_key,
+      removalAt: r.removal_at, timezone: r.timezone,
+    }));
+  }
+
+  async claimRetentionWarning(deviceId: string, lastSeenKey: string): Promise<string | null> {
+    const rows = await this.sql<{ mark: string | null }[]>`
+      select private.claim_retention_warning(${deviceId}, ${lastSeenKey}::timestamptz)::text as mark`;
+    return rows[0]?.mark ?? null;
+  }
+
+  async releaseRetentionWarning(deviceId: string, mark: string): Promise<void> {
+    await this.sql`select private.release_retention_warning(${deviceId}, ${mark}::timestamptz)`;
   }
 
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */

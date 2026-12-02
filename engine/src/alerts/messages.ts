@@ -9,7 +9,7 @@
  *   app is in the background without any app code.
  */
 import type { TripKind } from '../core/types.ts';
-import type { AlertVariant, FollowNotice, I18nText, PushPayload, RouteInfo, Subscription } from './types.ts';
+import type { AlertVariant, FollowNotice, I18nText, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
 
 export type Lang = 'ja' | 'en';
 
@@ -225,6 +225,52 @@ export function buildNoticePayload(n: FollowNotice): PushPayload {
       headers: {
         'apns-priority': '5',
         'apns-expiration': String(Math.floor(n.createdAt.getTime() / 1000) + ttlS),
+        'apns-collapse-id': tag,
+      },
+      payload: { aps: { 'thread-id': tag, sound: 'default' } },
+    },
+  };
+}
+
+/**
+ * The warning before the 90-day purge (server#99): calm, plain words, ja or
+ * en. The date is the day of removal (the purge runs at night); the rider
+ * should open the app by the day before.
+ */
+export function retentionWarningText(w: RetentionWarning): { title: string; body: string } {
+  const lang = languageOf(w.language);
+  const removal = dayMonth(w.removalAt, w.timezone);
+  const by = dayMonth(new Date(w.removalAt.getTime() - 24 * 3600_000), w.timezone);
+  const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const date = (d: { day: number; month: number }): string => (lang === 'ja' ? `${d.month}月${d.day}日` : `${d.day} ${monthsEn[d.month - 1] ?? ''}`);
+  return {
+    ja: {
+      title: 'フォローしている停留所を残すには',
+      body: `しばらくBuspilotが開かれていません。フォローしている停留所などの設定は${date(removal)}に削除されます。残すには、${date(by)}までにBuspilotを開いてください。`,
+    },
+    en: {
+      title: 'Keep your followed stops',
+      body: `You have not opened Buspilot for a while. Your followed stops and other settings will be removed on ${date(removal)}. To keep them, open Buspilot by ${date(by)}.`,
+    },
+  }[lang];
+}
+
+/** `data.type` is `retention_warning`; `removal_at` is ISO 8601. Opening the app is enough to keep everything. */
+export function buildRetentionWarningPayload(w: RetentionWarning, now: Date): PushPayload {
+  const ttlS = 24 * 3600;
+  const tag = 'retention';
+  return {
+    data: { v: '1', type: 'retention_warning', removal_at: w.removalAt.toISOString() },
+    notification: retentionWarningText(w),
+    android: {
+      priority: 'NORMAL',
+      ttl: `${ttlS}s`,
+      notification: { channel_id: 'trip_changes', tag, sound: 'default' },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '5',
+        'apns-expiration': String(Math.floor(now.getTime() / 1000) + ttlS),
         'apns-collapse-id': tag,
       },
       payload: { aps: { 'thread-id': tag, sound: 'default' } },

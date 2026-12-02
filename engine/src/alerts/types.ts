@@ -140,6 +140,33 @@ export interface DeliveryClaim {
 }
 
 /** Persistence for alerts. Implemented by PgStore; tests use an in-memory store. */
+/** A rider device due for the warning before the 90-day purge (server#99). */
+export interface RetentionWarning {
+  deviceId: string;
+  /** Never logged. */
+  pushToken: string;
+  language: string | null;
+  /** `device.last_seen_at` exactly as stored (text), to claim the warning for this period only. */
+  lastSeenKey: string;
+  /** When the daily purge removes the device. */
+  removalAt: Date;
+  /** Time zone for the date in the message. */
+  timezone: string;
+}
+
+/** Rider retention: delivered alerts count as activity; warning before the purge. */
+export interface RetentionStore {
+  /** Refreshes `device.last_seen_at` of these devices if not seen in the last day. Returns how many were refreshed. */
+  touchDevices(deviceIds: readonly string[]): Promise<number>;
+  /** Devices due for the warning now (private.retention_warnings_due); `now` only in tests. */
+  loadRetentionWarnings(limit: number, now?: Date): Promise<RetentionWarning[]>;
+  /** Sets `device.retention_warned_at`; returns the mark (text), or null if not claimed. Only a caller that got a mark may push. */
+  claimRetentionWarning(deviceId: string, lastSeenKey: string): Promise<string | null>;
+  /** Clears the mark again (a send that may work later). */
+  releaseRetentionWarning(deviceId: string, mark: string): Promise<void>;
+  clearPushToken(deviceId: string, token: string): Promise<void>;
+}
+
 export interface AlertStore {
   loadSubscriptions(): Promise<FollowSet>;
   /** Notices not pushed yet, recent ones of devices with a push target. */
