@@ -27,8 +27,8 @@ import { emptyLiveSchedule, listenLiveChanges, loadImportedSchedules, loadLiveSn
 import type { OperatorScope } from './imported.ts';
 import { ImportedRows, groupInto, inScope } from './imported.ts';
 import type {
-  InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
-  VehicleDeviceRow,
+  CalendarRow, ImportedTimetable, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
+  TimetableTripRow, VehicleDeviceRow,
 } from './store.ts';
 
 type Sql = postgres.Sql;
@@ -38,7 +38,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
   /** Imported operators' timetables for the core cache and the live directory, loaded when their version changes (server#104). */
-  readonly coreImports = new ImportedRows<CoreTimetable>(loadCoreTimetables, emptyCoreTimetable);
+  readonly coreImports = new ImportedRows<CoreTimetable>(loadImportedCoreTimetables, emptyCoreTimetable);
   readonly liveImports = new ImportedRows<LiveSchedule>(loadImportedSchedules, emptyLiveSchedule);
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -250,7 +250,10 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
     }
 
     const timetable = mergeTimetables(office, imported);
+    const importedTimetables = new Map<string, ImportedTimetable>();
+    for (const [id, t] of imported) if (!office.has(id) && t.timetable) importedTimetables.set(id, t.timetable);
     return {
+      importedTimetables,
       operators: timetable.operators,
       vehicles: vehicles.map((v) => ({
         id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
@@ -574,10 +577,15 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
 
   async claimDelivery(c: DeliveryClaim): Promise<string | null> {
     try {
+      // Keyed by trip instance, and by trip and service date (the database
+      // sets them for a trip instance that runs a timetable trip): a pass
+      // alerted from the timetable is not alerted again by live alerts, or
+      // the other way round (server#94). Either key conflicting: not claimed.
       const rows = await this.sql<{ id: string }[]>`
-        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, stop_sequence, kind, result)
-        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.stopSequence}, ${c.kind}::public.alert_kind, 'pending')
-        on conflict (subscription_id, trip_instance_id, stop_sequence, kind) do nothing
+        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, trip_id, service_date, stop_sequence, kind, result)
+        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.timetable?.tripId ?? null},
+                ${c.timetable?.serviceDate ?? null}::date, ${c.stopSequence}, ${c.kind}::public.alert_kind, 'pending')
+        on conflict do nothing
         returning id`;
       return rows[0]?.id ?? null;
     } catch (err) {
@@ -728,6 +736,8 @@ export interface CoreTimetable {
   shapes: ShapeRow[];
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
+  /** Imported operators only: what timetable-based alerts need (server#94). The same object while the version is unchanged. */
+  timetable?: ImportedTimetable;
 }
 
 const emptyCoreTimetable = (): CoreTimetable => ({ operators: [], shapes: [], patterns: [], patternStops: [] });
@@ -776,6 +786,61 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
     distAlongShape: s.dist_along_shape, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
   }));
   return by;
+}
+
+/** Imported operators' core timetables, with trips and service calendars for timetable-based alerts (ImportedRows loader). */
+async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operatorIds: string[]): Promise<Map<string, CoreTimetable>> {
+  const [core, trips, calendars, exceptions, holidays] = await Promise.all([
+    loadCoreTimetables(sql, operatorIds),
+    sql<{ id: string; operator_id: string; pattern_id: string; start_time: number; service_calendar_id: string }[]>`
+      select t.id, t.operator_id, t.pattern_id, t.start_time, t.service_calendar_id
+        from public.trip t
+       where t.operator_id = any(${operatorIds}::uuid[])`,
+    sql<{ id: string; operator_id: string; weekdays: number; start_date: string; end_date: string; skip_national_holidays: boolean }[]>`
+      select c.id, c.operator_id, c.weekdays, c.start_date::text as start_date, c.end_date::text as end_date, c.skip_national_holidays
+        from public.service_calendar c
+       where c.operator_id = any(${operatorIds}::uuid[])`,
+    sql<{ calendar_id: string; start_date: string; end_date: string; type: 'added' | 'removed' }[]>`
+      select e.calendar_id, e.start_date::text as start_date, e.end_date::text as end_date, e.type::text as type
+        from public.calendar_exception e
+       where e.operator_id = any(${operatorIds}::uuid[])`,
+    // Imports never skip national holidays (their files list them): usually no rows.
+    sql<{ date: string }[]>`
+      select h.date::text as date
+        from public.national_holiday h
+       where exists (select 1 from public.service_calendar c
+                      where c.operator_id = any(${operatorIds}::uuid[]) and c.skip_national_holidays
+                        and h.date between c.start_date and c.end_date)`,
+  ]);
+  const byCalendar = new Map<string, CalendarRow>();
+  const calendarsBy = new Map<string, CalendarRow[]>();
+  for (const c of calendars) {
+    const row: CalendarRow = {
+      id: c.id, weekdays: c.weekdays, startDate: c.start_date, endDate: c.end_date, skipNationalHolidays: c.skip_national_holidays, added: [], removed: [],
+    };
+    byCalendar.set(c.id, row);
+    const list = calendarsBy.get(c.operator_id);
+    if (list) list.push(row);
+    else calendarsBy.set(c.operator_id, [row]);
+  }
+  for (const e of exceptions) byCalendar.get(e.calendar_id)?.[e.type].push({ start: e.start_date, end: e.end_date });
+  const tripsBy = new Map<string, TimetableTripRow[]>();
+  for (const t of trips) {
+    const row: TimetableTripRow = { id: t.id, patternId: t.pattern_id, startTimeS: t.start_time, calendarId: t.service_calendar_id };
+    const list = tripsBy.get(t.operator_id);
+    if (list) list.push(row);
+    else tripsBy.set(t.operator_id, [row]);
+  }
+  const holidayDates = holidays.map((h) => h.date);
+  for (const [id, t] of core) {
+    const op = t.operators[0];
+    if (!op) continue;
+    t.timetable = {
+      operatorId: id, timezone: op.timezone, patterns: t.patterns, patternStops: t.patternStops,
+      trips: tripsBy.get(id) ?? [], calendars: calendarsBy.get(id) ?? [], holidays: holidayDates,
+    };
+  }
+  return core;
 }
 
 /**

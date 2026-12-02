@@ -1,0 +1,142 @@
+/**
+ * Timetable-based alerts (server#94) through the engine and the alert
+ * dispatcher: the engine hands the cached timetables to the dispatcher on
+ * each reload; `evaluateTimetables` (every 30 s in main.ts) sends each due
+ * pass once, labelled as from the timetable.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { OPERATOR, Scenario, hhmm, subscription } from './harness.ts';
+import { exampleRoute } from './routes.ts';
+import { timetable } from './timetables.ts';
+
+const at = (local: string): Date => new Date(`${local}+09:00`);
+const unavailable = { ok: false as const, code: 'UNAVAILABLE', retryable: true, invalidTarget: false };
+
+/** An imported operator only: no vehicles' trips, the timetable in the store. */
+async function imported(subs = [subscription('A', 2)]): Promise<Scenario> {
+  const s = await Scenario.create(exampleRoute([]), {}, { subscriptions: subs });
+  s.store.rows.importedTimetables = new Map([[OPERATOR, timetable()]]);
+  s.clock.set(at('2026-12-02T07:50:00'));
+  await s.engine.reload();
+  return s;
+}
+
+async function evaluate(s: Scenario, local: string): Promise<void> {
+  s.clock.set(at(local));
+  s.alerts.evaluateTimetables();
+  await s.alerts.idle();
+}
+
+describe('timetable alerts (server#94)', () => {
+  it('sends "approaching" once per pass, labelled as from the timetable, and nothing live', async () => {
+    const s = await imported();
+    assert.equal(s.alerts.metrics.timetableOperators, 1);
+    await evaluate(s, '2026-12-02T07:59:30');
+    assert.deepEqual(s.sender.kinds(), []);
+    await evaluate(s, '2026-12-02T08:00:10');
+    assert.deepEqual(s.sender.kinds(), ['approaching@2']);
+    const msg = s.sender.sent[0];
+    assert.ok(msg);
+    assert.equal(msg.target, 'fid-A');
+    assert.equal(msg.payload.data.source, 'timetable');
+    assert.equal(msg.payload.data.eta, '');
+    assert.equal(msg.payload.data.scheduled_arrival, at('2026-12-02T08:05:00').toISOString());
+    assert.equal(msg.payload.data.trip_id, 'T0800');
+    assert.equal(msg.payload.data.trip_instance_id, '');
+    assert.equal(msg.payload.data.service_date, '2026-12-02');
+    assert.equal(msg.payload.notification.title, 'Morning route A (timetable)');
+    assert.equal(msg.payload.notification.body, 'By the timetable, the bus is due at Stop 2 in 5 min (08:05).');
+    assert.deepEqual(s.store.deliveries.map((d) => [d.tripInstanceId, d.timetable?.tripId, d.timetable?.serviceDate, d.stopSequence, d.kind, d.result]),
+      [[null, 'T0800', '2026-12-02', 2, 'approaching', 'sent']]);
+    assert.equal(s.alerts.metrics.timetableAlertsClaimed, 1);
+
+    // Later evaluations, a cache reload and a restart do not send it again.
+    await evaluate(s, '2026-12-02T08:00:40');
+    await s.engine.reload();
+    await evaluate(s, '2026-12-02T08:02:00');
+    await s.restart();
+    await evaluate(s, '2026-12-02T08:03:00');
+    assert.deepEqual(s.sender.kinds(), ['approaching@2']);
+    assert.equal(s.store.deliveries.length, 1);
+
+    // The next trip, and nothing once the bus is due.
+    await evaluate(s, '2026-12-02T09:05:00');
+    await evaluate(s, '2026-12-02T09:01:00');
+    assert.equal(s.sender.sent.length, 2);
+    assert.equal(s.sender.sent[1]?.payload.data.trip_id, 'T0900');
+  });
+
+  it('an engine that was down at the trigger still sends while the bus is not due', async () => {
+    const s = await imported();
+    await evaluate(s, '2026-12-02T08:04:30');
+    assert.equal(s.sender.sent[0]?.payload.notification.body, 'By the timetable, the bus is due at Stop 2 in 1 min (08:05).');
+  });
+
+  it('two engines: one sends', async () => {
+    const s = await imported();
+    const first = s.alerts;
+    await s.restart();
+    s.clock.set(at('2026-12-02T08:01:00'));
+    first.evaluateTimetables();
+    s.alerts.evaluateTimetables();
+    await Promise.all([first.idle(), s.alerts.idle()]);
+    assert.deepEqual(s.sender.kinds(), ['approaching@2']);
+  });
+
+  it('a new timetable that moved the trip before the send: not sent', async () => {
+    const s = await imported();
+    const t = timetable();
+    s.clock.set(at('2026-12-02T08:01:00'));
+    s.alerts.evaluateTimetables();
+    // Applied while the alert is being claimed.
+    s.alerts.timetablesReloaded(new Map([[OPERATOR, { ...t, trips: t.trips.map((x) => (x.id === 'T0800' ? { ...x, startTimeS: hhmm('08:30') } : x)) }]]));
+    await s.alerts.idle();
+    assert.deepEqual(s.sender.kinds(), []);
+    assert.deepEqual(s.store.deliveries.map((d) => d.result), ['expired']);
+  });
+
+  it('a failed send is retried while the bus is not due', async () => {
+    const s = await imported();
+    s.sender.script = [unavailable];
+    await evaluate(s, '2026-12-02T08:01:00');
+    assert.deepEqual(s.sender.kinds(), ['approaching@2']);
+    assert.equal(s.sender.attempts.length, 2);
+  });
+
+  it('muted follows and follows of another operator get nothing', async () => {
+    const s = await imported([
+      subscription('M', 2, { mutedUntil: at('2026-12-02T12:00:00') }),
+      subscription('O', 2, { operatorId: 'op-office' }),
+    ]);
+    await evaluate(s, '2026-12-02T08:01:00');
+    assert.deepEqual(s.sender.kinds(), []);
+  });
+
+  it('an operator that is no longer imported: no more timetable alerts', async () => {
+    const s = await imported();
+    delete s.store.rows.importedTimetables;
+    await s.engine.reload();
+    await evaluate(s, '2026-12-02T08:01:00');
+    assert.deepEqual(s.sender.kinds(), []);
+    assert.equal(s.alerts.metrics.timetableOperators, 0);
+  });
+
+  it('a trip with a trip instance that day is left to live alerts', async () => {
+    // The office scenario's trip T1 (trip_id trip-T1, 07:30) has a trip
+    // instance on 2026-11-24, as a trip GTFS-RT matches would; trip X at the
+    // same time has none.
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }]), {}, { subscriptions: [subscription('A', 2)] });
+    const t = timetable();
+    s.store.rows.importedTimetables = new Map([[OPERATOR, {
+      ...t,
+      trips: [
+        { id: 'trip-T1', patternId: 'P1', startTimeS: hhmm('07:30'), calendarId: 'daily' },
+        { id: 'X', patternId: 'P1', startTimeS: hhmm('07:30'), calendarId: 'daily' },
+      ],
+    }]]);
+    await s.engine.reload();
+    await evaluate(s, '2026-11-24T07:31:00');
+    assert.deepEqual(s.sender.sent.map((m) => m.payload.data.trip_id), ['X']);
+  });
+});

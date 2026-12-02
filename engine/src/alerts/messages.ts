@@ -33,8 +33,16 @@ export interface MessageInput {
   route: RouteInfo | null;
   /** The trip's pattern, or null. */
   patternId: string | null;
-  tripInstanceId: string;
+  /** null for timetable alerts. */
+  tripInstanceId: string | null;
+  /** The timetable trip (scheduled trips), or null. */
+  tripId: string | null;
   serviceDate: string;
+  /**
+   * From the timetable, not from a bus (routes without realtime, server#94):
+   * `eta` is the scheduled arrival and the text says so. Never shown as live.
+   */
+  fromTimetable: boolean;
   tripKind: TripKind;
   /** Live trips: `trip_instance.title`, the notification title. */
   tripTitle: I18nText | null;
@@ -78,6 +86,19 @@ export function notificationText(m: MessageInput): { title: string; body: string
   const start = clock(m.tripStart, tz);
   const { day, month } = dayMonth(m.tripStart, tz);
 
+  if (m.fromTimetable) {
+    // Never sounds live or like a promise: the timetable says so (concept/find-my-bus.md, rule 5).
+    const due = m.eta ? clock(m.eta, tz) : '';
+    return {
+      title: { ja: `${title}（時刻表）`, en: `${title} (timetable)` }[lang],
+      body: min === null
+        ? { ja: `時刻表では、まもなく${stop}に着く予定です。`, en: `By the timetable, the bus is due at ${stop} soon.` }[lang]
+        : {
+          ja: `時刻表では${min}分後（${due}）に${stop}に着く予定です。`,
+          en: `By the timetable, the bus is due at ${stop} in ${min} min (${due}).`,
+        }[lang],
+    };
+  }
   let body: string;
   switch (m.variant) {
     case 'approaching':
@@ -119,7 +140,8 @@ export function buildPayload(m: MessageInput): PushPayload {
   const ttlS = Math.max(60, Math.round(m.ttlS));
   // One notification per trip and stop on the phone: "the bus is at your
   // stop" replaces "arrives in 5 min".
-  const tag = `${m.tripInstanceId}:${m.sequence}`;
+  const trip = m.tripInstanceId ?? `${m.tripId ?? ''}:${m.serviceDate}`;
+  const tag = `${trip}:${m.sequence}`;
   return {
     data: {
       v: '1',
@@ -133,11 +155,15 @@ export function buildPayload(m: MessageInput): PushPayload {
       stop_sequence: String(m.sequence),
       subscription_id: m.sub.id,
       scope: m.sub.scope,
-      trip_instance_id: m.tripInstanceId,
+      trip_instance_id: m.tripInstanceId ?? '',
+      trip_id: m.tripId ?? '',
       trip_kind: m.tripKind,
       service_date: m.serviceDate,
       trip_start: m.tripStart.toISOString(),
-      eta: m.eta?.toISOString() ?? '',
+      // Timetable alerts: no ETA; the scheduled arrival is in `scheduled_arrival`.
+      eta: m.fromTimetable ? '' : m.eta?.toISOString() ?? '',
+      source: m.fromTimetable ? 'timetable' : 'live',
+      scheduled_arrival: m.fromTimetable ? m.eta?.toISOString() ?? '' : '',
       delay_s: m.delayS === null ? '' : String(Math.round(m.delayS)),
     },
     notification: notificationText(m),
@@ -152,7 +178,7 @@ export function buildPayload(m: MessageInput): PushPayload {
         'apns-expiration': String(Math.floor(m.now.getTime() / 1000) + ttlS),
         'apns-collapse-id': tag,
       },
-      payload: { aps: { 'thread-id': m.tripInstanceId, sound: 'default' } },
+      payload: { aps: { 'thread-id': trip, sound: 'default' } },
     },
   };
 }

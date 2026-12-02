@@ -25,6 +25,11 @@
  *   or lost routes, `follow_notice`) once each (`pushed_at`).
  * - Live trips: nothing once `visible_until` has passed (riders no longer
  *   see the trip); `delayed` only against planned arrival times.
+ * - Routes without realtime (imported operators, server#94): every
+ *   TIMETABLE_EVAL_SECONDS, `evaluateTimetables` works out from the cached
+ *   timetable which followed passes are due (timetable.ts) and sends
+ *   "approaching" labelled as from the timetable, claimed by subscription,
+ *   trip, service date, stop_sequence and kind. No database reads.
  *
  * Never blocks or fails position processing: all database and FCM work runs
  * in the background, errors are logged. Logs contain IDs and results, never
@@ -37,11 +42,14 @@ import type { StopProgress, TripInstance, TripProgress, TripRuntime } from '../c
 import { isFinalStopState } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import type { ImportedTimetable } from '../store/store.ts';
 import type { DueConfig } from './due.ts';
 import { dueAlert, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPayload } from './messages.ts';
+import type { TimetableIndex, TimetablePass } from './timetable.ts';
+import { duePasses, indexTimetable, stillDue, tripDateKey } from './timetable.ts';
 import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
 import { kindOf } from './types.ts';
 
@@ -73,6 +81,10 @@ export interface AlertMetrics {
   noticesSent: number;
   noticesFailed: number;
   lastSubscriptionReloadAt: string | null;
+  /** Alerts claimed from the timetable (routes without realtime), also counted in alertsClaimed. */
+  timetableAlertsClaimed: number;
+  /** Imported operators whose timetables the engine has (server#94). */
+  timetableOperators: number;
 }
 
 interface Pending {
@@ -80,7 +92,10 @@ interface Pending {
   sub: Subscription;
   /** The pass (stop_sequence) of the trip at the followed stop. */
   sequence: number;
-  instance: TripInstance;
+  /** Live alerts: the trip instance; null for timetable alerts. */
+  instance: TripInstance | null;
+  /** Timetable alerts: the scheduled pass; null for live alerts. */
+  pass: TimetablePass | null;
   eta: Date | null;
   delayS: number | null;
   /** Not sent after this. */
@@ -126,6 +141,13 @@ export class AlertDispatcher implements TripObserver {
   readonly #noticesInflight = new Set<string>();
   /** Keys claimed (or being claimed) by this process, per trip instance: `subscription:stop_sequence:kind`. */
   readonly #claimed = new Map<string, Set<string>>();
+  /** Timetable alerts claimed (or being claimed) by this process: `subscription:trip:service_date:stop_sequence` → forget after. */
+  readonly #timetableClaimed = new Map<string, Date>();
+  /** Imported operators' timetables (server#94), by operator, and their indexes (built once per timetable version). */
+  #timetables: ReadonlyMap<string, ImportedTimetable> = new Map();
+  readonly #indexes = new WeakMap<ImportedTimetable, TimetableIndex>();
+  /** `trip_id:service_date` of the trip instances the engine has: those trips get live alerts, not timetable ones. */
+  #instanceTrips = new Set<string>();
   /** Latest state per trip instance, to drop retries of alerts that are no longer useful. */
   readonly #latest = new Map<string, { status: TripProgress['status']; stops: readonly StopProgress[] }>();
   /** Push targets FCM rejected, by device, until the next subscription reload. */
@@ -141,6 +163,8 @@ export class AlertDispatcher implements TripObserver {
     noticesSent: 0,
     noticesFailed: 0,
     lastSubscriptionReloadAt: null,
+    timetableAlertsClaimed: 0,
+    timetableOperators: 0,
   };
 
   constructor(opts: {
@@ -238,7 +262,7 @@ export class AlertDispatcher implements TripObserver {
           ? addSeconds(passedAt, this.#cfg.passedMaxAgeS)
           // Approaching, arrived, delayed: useful until the bus leaves the stop (checked before each attempt), at most 30 min.
           : addSeconds(now, 30 * 60);
-        this.#dispatch({ variant: due.variant, sub, sequence, instance: u.instance, eta: due.eta, delayS: due.delayS, expiresAt });
+        this.#dispatch({ variant: due.variant, sub, sequence, instance: u.instance, pass: null, eta: due.eta, delayS: due.delayS, expiresAt });
       }
     } catch (err) {
       this.#log.error('alert evaluation failed', { tripInstanceId: u.instance.id, error: errorMessage(err) });
@@ -249,17 +273,62 @@ export class AlertDispatcher implements TripObserver {
   tripsReloaded(trips: Iterable<TripRuntime>): void {
     try {
       const seen = new Set<string>();
+      const instanceTrips = new Set<string>();
       const now = this.#clock.now();
       for (const tr of trips) {
         seen.add(tr.instance.id);
+        if (tr.instance.tripId !== null) instanceTrips.add(tripDateKey(tr.instance.tripId, tr.instance.serviceDate));
         // Trips completed by the tick or taken over from the database: retries see it.
         if (this.#latest.has(tr.instance.id)) this.#latest.set(tr.instance.id, { status: tr.progress.status, stops: tr.progress.stops });
         if (tr.progress.status === 'cancelled') this.#cancelled(tr.instance, tr.progress, now);
       }
       for (const id of [...this.#claimed.keys()]) if (!seen.has(id)) this.#claimed.delete(id);
       for (const id of [...this.#latest.keys()]) if (!seen.has(id)) this.#latest.delete(id);
+      this.#instanceTrips = instanceTrips;
     } catch (err) {
       this.#log.error('alert evaluation failed', { error: errorMessage(err) });
+    }
+  }
+
+  timetablesReloaded(timetables: ReadonlyMap<string, ImportedTimetable>): void {
+    this.#timetables = timetables;
+    this.metrics.timetableOperators = timetables.size;
+  }
+
+  #timetableIndex(operatorId: string): TimetableIndex | undefined {
+    const t = this.#timetables.get(operatorId);
+    if (t === undefined) return undefined;
+    let idx = this.#indexes.get(t);
+    if (idx === undefined) {
+      idx = indexTimetable(t);
+      this.#indexes.set(t, idx);
+    }
+    return idx;
+  }
+
+  /**
+   * Timetable-based alerts (server#94): the follows of imported operators'
+   * stops whose next scheduled pass is due now. In memory only (no database
+   * reads); a due pass is claimed once by this process.
+   */
+  evaluateTimetables(): void {
+    try {
+      const now = this.#clock.now();
+      for (const [key, until] of this.#timetableClaimed) if (until < now) this.#timetableClaimed.delete(key);
+      if (this.#timetables.size === 0) return;
+      for (const sub of this.#byId.values()) {
+        if (sub.scope === 'live_trip' || !this.#timetables.has(sub.operatorId)) continue;
+        const idx = this.#timetableIndex(sub.operatorId);
+        if (idx === undefined) continue;
+        for (const pass of duePasses(sub, idx, now, this.#instanceTrips)) {
+          this.#dispatch({
+            variant: 'approaching', sub, sequence: pass.sequence, instance: null, pass,
+            eta: pass.arrival, delayS: null, expiresAt: pass.arrival,
+          });
+        }
+      }
+    } catch (err) {
+      this.#log.error('timetable alert evaluation failed', { error: errorMessage(err) });
     }
   }
 
@@ -284,7 +353,7 @@ export class AlertDispatcher implements TripObserver {
       if (!started && scheduled <= now) continue;
       let expiresAt = started && scheduled < addSeconds(now, 30 * 60) ? addSeconds(now, 30 * 60) : scheduled;
       if (instance.visibleUntil !== null && instance.visibleUntil < expiresAt) expiresAt = instance.visibleUntil;
-      this.#dispatch({ variant: 'cancelled', sub, sequence, instance, eta: null, delayS: null, expiresAt });
+      this.#dispatch({ variant: 'cancelled', sub, sequence, instance, pass: null, eta: null, delayS: null, expiresAt });
     }
   }
 
@@ -298,32 +367,59 @@ export class AlertDispatcher implements TripObserver {
 
   #dispatch(p: Pending): void {
     const kind = kindOf(p.variant);
-    const tripId = p.instance.id;
-    const key = this.#key(p.sub, p.sequence, kind);
-    let set = this.#claimed.get(tripId);
-    if (!set) {
-      set = new Set();
-      this.#claimed.set(tripId, set);
+    const { pass } = p;
+    let claimed: { add(): void; remove(): void; has(): boolean };
+    if (pass !== null) {
+      const key = `${p.sub.id}:${pass.tripId}:${pass.serviceDate}:${p.sequence}:${kind}`;
+      claimed = {
+        // Kept until the pass is over: the database refuses it again anyway.
+        add: () => { this.#timetableClaimed.set(key, p.expiresAt); },
+        remove: () => { this.#timetableClaimed.delete(key); },
+        has: () => this.#timetableClaimed.has(key),
+      };
+    } else if (p.instance !== null) {
+      const tripId = p.instance.id;
+      const key = this.#key(p.sub, p.sequence, kind);
+      let set = this.#claimed.get(tripId);
+      if (!set) {
+        set = new Set();
+        this.#claimed.set(tripId, set);
+      }
+      const s = set;
+      claimed = { add: () => { s.add(key); }, remove: () => { s.delete(key); }, has: () => s.has(key) };
+    } else {
+      return;
     }
-    if (set.has(key)) return;
-    set.add(key);
+    if (claimed.has()) return;
+    claimed.add();
+    const fields = this.#fields(p);
     const work = (async () => {
       let id: string | null;
       try {
         id = await this.#store.claimDelivery({
-          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: tripId, stopSequence: p.sequence, kind,
+          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: p.instance?.id ?? null,
+          ...(pass ? { timetable: { tripId: pass.tripId, serviceDate: pass.serviceDate } } : {}),
+          stopSequence: p.sequence, kind,
         });
       } catch (err) {
-        // Not claimed: the next position tries again.
-        set.delete(key);
-        this.#log.warn('alert claim failed', { tripInstanceId: tripId, subscriptionId: p.sub.id, kind, error: errorMessage(err) });
+        // Not claimed: the next position (or timetable evaluation) tries again.
+        claimed.remove();
+        this.#log.warn('alert claim failed', { ...fields, subscriptionId: p.sub.id, kind, error: errorMessage(err) });
         return;
       }
       if (id === null) return; // Sent before (another process, or before a restart).
       this.metrics.alertsClaimed++;
+      if (pass) this.metrics.timetableAlertsClaimed++;
       await this.#deliver(id, p);
     })();
     this.#track(work);
+  }
+
+  /** IDs for the log: the trip instance, or the timetable trip and service date. */
+  #fields(p: Pending): Record<string, string> {
+    return p.pass
+      ? { tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, source: 'timetable' }
+      : { tripInstanceId: p.instance?.id ?? '' };
   }
 
   #track(work: Promise<void>): void {
@@ -346,10 +442,15 @@ export class AlertDispatcher implements TripObserver {
   #check(p: Pending, now: Date): Pending | null {
     if (now > p.expiresAt) return null;
     const sub = this.#byId.get(p.sub.id);
-    if (sub === undefined || !stillApplies(sub, p.instance, p.sequence)) return null;
+    if (sub === undefined) return null;
+    if (p.pass !== null) {
+      // Timetable alerts: the pass is still in the timetable and still ahead (timetable.ts).
+      return stillDue(p.pass, sub, this.#timetableIndex(sub.operatorId), now) ? { ...p, sub } : null;
+    }
+    if (p.instance === null || !stillApplies(sub, p.instance, p.sequence)) return null;
     if (isMuted(sub, now) || (p.variant === 'passed' && !sub.notifyPassed)) return null;
     if (hidden(p.instance, now)) return null;
-    if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub };
+    if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub, instance: p.instance };
     const trip = this.#latest.get(p.instance.id);
     if (trip?.status !== 'active') return null;
     const state = trip.stops.find((s) => s.sequence === p.sequence)?.state;
@@ -362,7 +463,7 @@ export class AlertDispatcher implements TripObserver {
   async #deliver(id: string, first: Pending): Promise<void> {
     const delays = this.#cfg.retryDelaysS;
     let p = first;
-    const fields = { alertId: id, tripInstanceId: p.instance.id, kind: p.variant };
+    const fields = { alertId: id, ...this.#fields(p), kind: p.variant };
     for (let attempt = 0; ; attempt++) {
       const res = await this.#limiter.run(async (): Promise<SendResult | 'expired' | 'invalid_token'> => {
         const now = this.#clock.now();
@@ -370,13 +471,8 @@ export class AlertDispatcher implements TripObserver {
         if (current === null) return 'expired';
         p = current;
         if (this.#invalidTargets.get(p.sub.deviceId) === p.sub.pushToken) return 'invalid_token';
-        const route = p.instance.routeId === null ? null : this.#routes.get(p.instance.routeId) ?? null;
-        const payload = buildPayload({
-          variant: p.variant, sub: p.sub, sequence: p.sequence, route, patternId: p.instance.pattern?.id ?? null,
-          tripInstanceId: p.instance.id, serviceDate: p.instance.serviceDate,
-          tripKind: p.instance.kind, tripTitle: p.instance.title, tripStart: p.instance.startAt, eta: p.eta, delayS: p.delayS, deliveryId: id, now,
-          ttlS: (p.expiresAt.getTime() - now.getTime()) / 1000,
-        });
+        const payload = this.#payload(p, id, now);
+        if (payload === null) return 'expired';
         return this.#sender.send({ target: p.sub.pushToken, payload });
       });
       if (res === 'expired') {
@@ -421,6 +517,25 @@ export class AlertDispatcher implements TripObserver {
       }
       await this.#sleep(Math.max(wait, res.retryAfterS ?? 0) * 1000);
     }
+  }
+
+  #payload(p: Pending, deliveryId: string, now: Date): ReturnType<typeof buildPayload> | null {
+    const ttlS = (p.expiresAt.getTime() - now.getTime()) / 1000;
+    const common = { variant: p.variant, sub: p.sub, sequence: p.sequence, eta: p.eta, delayS: p.delayS, deliveryId, now, ttlS };
+    if (p.pass !== null) {
+      return buildPayload({
+        ...common, route: this.#routes.get(p.pass.routeId) ?? null, patternId: p.pass.patternId,
+        tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true,
+        tripKind: 'scheduled', tripTitle: null, tripStart: p.pass.tripStart,
+      });
+    }
+    const inst = p.instance;
+    if (inst === null) return null;
+    return buildPayload({
+      ...common, route: inst.routeId === null ? null : this.#routes.get(inst.routeId) ?? null, patternId: inst.pattern?.id ?? null,
+      tripInstanceId: inst.id, tripId: inst.tripId, serviceDate: inst.serviceDate, fromTimetable: false,
+      tripKind: inst.kind, tripTitle: inst.title, tripStart: inst.startAt,
+    });
   }
 
   async #finish(id: string, sentAt: Date | null, result: string): Promise<void> {

@@ -240,7 +240,10 @@ export class MemoryStore implements Store, AlertStore {
       this.failClaims--;
       return Promise.reject(new Error('simulated database failure'));
     }
-    const exists = this.deliveries.some((d) => d.subscriptionId === c.subscriptionId && d.tripInstanceId === c.tripInstanceId
+    const same = (d: DeliveryClaim): boolean => (c.tripInstanceId !== null
+      ? d.tripInstanceId === c.tripInstanceId
+      : d.timetable?.tripId === c.timetable?.tripId && d.timetable?.serviceDate === c.timetable?.serviceDate);
+    const exists = this.deliveries.some((d) => d.subscriptionId === c.subscriptionId && same(d)
       && d.stopSequence === c.stopSequence && d.kind === c.kind);
     if (exists) return Promise.resolve(null);
     const id = `delivery-${this.deliveries.length + 1}`;
