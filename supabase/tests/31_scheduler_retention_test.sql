@@ -4,7 +4,7 @@
 -- 2026-12-01 (Tue), 2026-12-02 (Wed) and 2026-12-03 (Thu) are school days.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(12);
+select plan(14);
 
 -- An imported operator with one route, pattern, trip and calendar.
 insert into public.operator (id, slug, name, source, default_visibility) values
@@ -35,7 +35,8 @@ select is((select count(*)::int from public.trip_instance where operator_id = 'a
 select is((select count(*)::int from public.stop_event where operator_id = 'a9000000-0000-4000-8000-000000000001'), 0,
   'and no stop events');
 
--- (b) Retention. On 2026-12-03 (JST): instances up to 2026-12-01 are over by a full day.
+-- (b) Retention. Only this operator's rows are counted (the purge is global).
+-- On 2026-12-04 (JST) instances up to 2026-12-01 can no longer run.
 update public.trip_instance set status = 'completed', started_at = '2026-11-30 07:31+09', ended_at = '2026-11-30 08:00+09'
  where trip_id = 'd0000000-0000-4000-8000-000000000801' and service_date = '2026-11-30';
 update public.trip_instance set status = 'cancelled'
@@ -54,23 +55,26 @@ insert into public.alert_delivery (operator_id, subscription_id, trip_instance_i
 select operator_id, 'a9000000-0000-4000-8000-0000000000e1', id, 1, 'approaching' from public.trip_instance
  where trip_id = 'd0000000-0000-4000-8000-000000000802' and service_date = '2026-12-01';
 
-select is(private.purge_unstarted_trip_instances('2026-12-03 03:27+09'), 0,
-  'nothing else is old enough: 11-30 ran or was cancelled, 12-01 is kept by a plan and an alert');
+create temp table ids_1202 as
+select id from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001' and service_date = '2026-12-02';
+select ok((select count(*) from public.stop_event where trip_instance_id in (select id from ids_1202)) > 0, 'stop events exist before');
 
--- 12-02 is yesterday on 12-03: kept. On 12-04 its planned instances go.
-select is(private.purge_unstarted_trip_instances('2026-12-04 03:27+09'), 2,
-  'on 12-04: the two planned instances of 12-02 are deleted');
+select lives_ok($$select private.purge_unstarted_trip_instances('2026-12-04 03:27+09')$$, 'purge on 12-04');
 select is((select count(*)::int from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001'
-             and service_date = '2026-12-02'), 0, 'gone');
-select is((select count(*)::int from public.stop_event se join public.trip_instance ti on ti.id = se.trip_instance_id
-             where ti.service_date = '2026-12-02'), 0, 'with their stop events');
+             and service_date = '2026-12-01'), 2, '12-01 is kept by a shift plan and an alert delivery');
+
+-- On 12-05, 12-02 is three days back: its planned instances go, 12-03 stays
+-- (a night trip of 12-03 may still start on 12-04/05).
+select lives_ok($$select private.purge_unstarted_trip_instances('2026-12-05 03:27+09')$$, 'purge on 12-05');
+select is((select count(*)::int from public.trip_instance where id in (select id from ids_1202)), 0, '12-02 gone');
+select is((select count(*)::int from public.stop_event where trip_instance_id in (select id from ids_1202)), 0, 'with their stop events');
 select is((select count(*)::int from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001'
-             and service_date = '2026-12-03'), 2, 'yesterday''s instances stay');
+             and service_date = '2026-12-03'), 2, '12-03 stays');
 select is((select array_agg(status::text order by status::text) from public.trip_instance
             where operator_id = 'd0000000-0000-4000-8000-000000000001' and service_date = '2026-11-30'),
   array['cancelled', 'completed'], 'completed and cancelled instances stay');
 select is((select count(*)::int from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001'
-             and service_date = '2026-12-01'), 2, 'a planned instance in a shift plan or with an alert stays');
+             and service_date = '2026-12-01'), 2, 'still kept on 12-05');
 
 select is((select count(*)::int from cron.job where jobname = 'buspilot-purge-unstarted-trips'), 1, 'runs daily');
 
