@@ -4,6 +4,7 @@
  */
 import postgres from 'postgres';
 import type { RepoFeed, RepoFile } from './gtfsdatajp.ts';
+import type { ModelFinding } from './model.ts';
 import type { Finding, ToolResult } from './validate.ts';
 
 export interface SourceRow {
@@ -30,7 +31,13 @@ export interface VersionWrite {
   endsOn: string | null;
   publishedAt: string | null;
   lastUpdatedAt: string | null;
-  validation: { guard: Finding[]; tools: ToolResult[]; notes: string[] };
+  validation: {
+    guard: Finding[];
+    tools: ToolResult[];
+    notes: string[];
+    /** The import policy's decision (policy.ts) and the mapping's findings. */
+    import?: { ok: boolean; blocking: ModelFinding[]; findings: ModelFinding[]; counts: Record<string, number> };
+  };
 }
 
 export interface SourceStore {
@@ -43,12 +50,14 @@ export interface SourceStore {
   versionsToRevalidate(sourceId: string): Promise<{ id: string; fileUid: string; storageKey: string }[]>;
   /** Replaces the tool results of a version. */
   updateTools(versionId: string, tools: ToolResult[]): Promise<void>;
+  /** Sources with a staged or received version (something may be due). */
+  pendingSources(provider: string): Promise<{ id: string; key: string }[]>;
   /** Sources of a prefecture that are listed (neither gone nor excluded). */
   countListed(provider: string, prefId: number): Promise<number>;
   /** Marks the outcome of today's check. */
   markChecked(sourceId: string, error: string | null): Promise<void>;
   /** Sources of these prefectures that the repository no longer lists → gone. */
-  markGone(provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<string[]>;
+  markGone(provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<{ id: string; key: string }[]>;
   close(): Promise<void>;
 }
 
@@ -116,6 +125,14 @@ export class PgSourceStore implements SourceStore {
       where id = ${versionId}`;
   }
 
+  async pendingSources(provider: string): Promise<{ id: string; key: string }[]> {
+    const rows = await this.sql<{ id: string; organization_id: string; feed_id: string }[]>`
+      select s.id, s.organization_id, s.feed_id from public.gtfs_source s
+      where s.provider = ${provider} and s.status not in ('excluded', 'gone', 'held')
+        and exists (select 1 from public.gtfs_source_version v where v.source_id = s.id and v.status in ('staged', 'received'))`;
+    return rows.map((r) => ({ id: r.id, key: `${r.organization_id}/${r.feed_id}` }));
+  }
+
   async countListed(provider: string, prefId: number): Promise<number> {
     const [r] = await this.sql<{ n: number }[]>`
       select count(*)::int as n from public.gtfs_source
@@ -150,15 +167,15 @@ export class PgSourceStore implements SourceStore {
     }
   }
 
-  async markGone(provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<string[]> {
+  async markGone(provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<{ id: string; key: string }[]> {
     const keys = listed.map((l) => `${l.organizationId}/${l.feedId}`);
-    const rows = await this.sql<{ organization_id: string; feed_id: string }[]>`
+    const rows = await this.sql<{ id: string; organization_id: string; feed_id: string }[]>`
       update public.gtfs_source set status = 'gone'
       where provider = ${provider} and pref_id = any(${prefIds}::smallint[])
         and status not in ('gone', 'excluded')
         and not (organization_id || '/' || feed_id = any(${keys}::text[]))
-      returning organization_id, feed_id`;
-    return rows.map((r) => `${r.organization_id}/${r.feed_id}`);
+      returning id, organization_id, feed_id`;
+    return rows.map((r) => ({ id: r.id, key: `${r.organization_id}/${r.feed_id}` }));
   }
 
   async close(): Promise<void> {

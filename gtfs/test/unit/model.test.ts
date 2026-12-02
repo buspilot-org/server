@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { openFeed } from '../../src/feed.ts';
+import { buildModel, parseTime, toRanges } from '../../src/model.ts';
+import { decide } from '../../src/policy.ts';
+import { planVersions, todayJst } from '../../src/versions.ts';
+import type { VersionRow } from '../../src/versions.ts';
+import { minimalFeed } from '../zipbuilder.ts';
+
+const model = (extra: Record<string, string> = {}) => buildModel(openFeed(minimalFeed(extra)));
+
+describe('mapping', () => {
+  it('maps a minimal feed', () => {
+    const m = model();
+    assert.deepEqual(m.fatal, []);
+    assert.equal(m.routes.length, 1);
+    assert.deepEqual(m.stops.map((s) => s.gtfsId), ['S1', 'S2']);
+    assert.deepEqual(m.calendars, [{ gtfsId: '平日', weekdays: 31, startDate: '2026-12-01', endDate: '2027-03-31' }]);
+    const [p, ...more] = m.patterns;
+    assert.ok(p && more.length === 0);
+    assert.deepEqual(p.stops, [
+      { stopSequence: 1, stopGtfsId: 'S1', arrival: 0, departure: 0 },
+      { stopSequence: 2, stopGtfsId: 'S2', arrival: 600, departure: 600 },
+    ]);
+    assert.equal(p.name, '駅前 → 市役所');
+    assert.deepEqual(m.trips, [{ gtfsId: 'T1', patternKey: p.key, calendarGtfsId: '平日', startTime: 28_800, headsign: null }]);
+    assert.deepEqual(m.agencyName, { ja: 'Test Bus' });
+    assert.ok(decide(m).ok);
+  });
+
+  it('shares one pattern between trips with the same stops and times, not between different times', () => {
+    const m = model({
+      'trips.txt': 'route_id,service_id,trip_id\nR1,平日,T1\nR1,平日,T2\nR1,平日,T3\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+        + 'T1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n'
+        + 'T2,09:00:00,09:00:00,S1,1\nT2,09:10:00,09:10:00,S2,2\n'
+        + 'T3,17:00:00,17:00:00,S1,1\nT3,17:15:00,17:15:00,S2,2\n',
+    });
+    assert.equal(m.trips.length, 3);
+    assert.equal(m.patterns.length, 2);
+    assert.equal(m.trips[0]?.patternKey, m.trips[1]?.patternKey);
+  });
+
+  it('reads names in Japanese, kana and English from both translation layouts', () => {
+    const v4 = model({
+      'translations.txt': 'table_name,field_name,language,translation,record_id,record_sub_id,field_value\n'
+        + 'stops,stop_name,ja-Hrkt,えきまえ,S1,,\nstops,stop_name,en,Station,,,駅前\nstops,stop_name,ja,駅前,S1,,\n',
+    });
+    assert.deepEqual(v4.stops[0]?.name, { ja: '駅前', 'ja-Hrkt': 'えきまえ', en: 'Station' });
+    const old = model({ 'translations.txt': 'trans_id,lang,translation\n市役所,en,City Hall\n市役所,ja-Hrkt,しやくしょ\n' });
+    assert.deepEqual(old.stops[1]?.name, { ja: '市役所', en: 'City Hall', 'ja-Hrkt': 'しやくしょ' });
+  });
+
+  it('ignores an unreadable translations file instead of failing', () => {
+    const m = model({ 'translations.txt': 'trans_id,lang,translation\n"a"b,en,x\n' });
+    assert.ok(decide(m).ok);
+    assert.ok(m.findings.some((f) => f.code === 'unreadable-file-ignored'));
+  });
+
+  it('drops a trip whose times go backwards, and a stop outside Japan with its trips', () => {
+    const m = model({
+      'stops.txt': 'stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS2,市役所,34.71000,135.21000\nS3,禅坊,134.98535,34.57927\n',
+      'trips.txt': 'route_id,service_id,trip_id\nR1,平日,T1\nR1,平日,T2\nR1,平日,T3\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+        + 'T1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n'
+        + 'T2,09:10:00,09:10:00,S1,1\nT2,09:05:00,09:05:00,S2,2\n'
+        + 'T3,10:00:00,10:00:00,S1,1\nT3,10:10:00,10:10:00,S3,2\n',
+    });
+    assert.deepEqual(m.trips.map((t) => t.gtfsId), ['T1']);
+    assert.deepEqual(m.findings.filter((f) => f.code.startsWith('trip-') || f.code.startsWith('stop-')).map((f) => [f.code, f.sample]), [
+      ['stop-outside-japan', ['S3']],
+      ['trip-times-backwards', ['T2']],
+      ['trip-unknown-or-dropped-stop', ['T3']],
+    ]);
+    assert.equal(decide(m).ok, false, 'two of three trips dropped is a broken feed');
+  });
+
+  it('keeps colours only as valid pairs, and the route type', () => {
+    const m = model({ 'routes.txt': 'route_id,agency_id,route_long_name,route_type,route_color,route_text_color\nR1,A,線,0,,FFFFFF\n' });
+    assert.deepEqual([m.routes[0]?.color, m.routes[0]?.textColor, m.routes[0]?.routeType], [null, null, 0]);
+  });
+
+  it('turns calendar dates into ranges; a service only in calendar_dates runs on its dates', () => {
+    const m = model({
+      'trips.txt': 'route_id,service_id,trip_id\nR1,臨時,T1\n',
+      'calendar_dates.txt': 'service_id,date,exception_type\n臨時,20261229,1\n臨時,20261230,1\n臨時,20261231,1\n臨時,20270105,1\n平日,20261231,2\n',
+    });
+    assert.deepEqual(m.calendars, [{ gtfsId: '臨時', weekdays: 0, startDate: '2026-12-29', endDate: '2027-01-05' }]);
+    assert.deepEqual(m.exceptions.map((e) => [e.startDate, e.endDate, e.type]), [
+      ['2026-12-29', '2026-12-31', 'added'],
+      ['2027-01-05', '2027-01-05', 'added'],
+    ]);
+  });
+
+  it('blocks a feed without calendars or trips', () => {
+    const m = buildModel(openFeed(minimalFeed({ 'calendar.txt': '' })));
+    assert.deepEqual(decide(m).blocking.map((b) => b.code).sort(), ['no-trips', 'too-many-trips-dropped']);
+    const noCal = model();
+    assert.ok(decide(noCal).ok);
+  });
+
+  it('fills times GTFS allows to leave out, and drops unreadable ones', () => {
+    const m = model({
+      'trips.txt': 'route_id,service_id,trip_id\nR1,平日,T1\nR1,平日,T2\nR1,平日,T3\n',
+      'stops.txt': 'stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS2,市役所,34.71000,135.21000\nS3,港,34.72000,135.22000\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+        + 'T1,,08:00:00,S1,1\nT1,,,S2,2\nT1,08:10:00,08:10:00,S3,3\n'
+        + 'T2,09:00:00,09:00:00,S1,1\nT2,9:0x:00,09:05:00,S2,2\nT2,09:10:00,09:10:00,S3,3\n'
+        + 'T3,10:00:00,10:00:00,S1,\nT3,10:10:00,10:10:00,S2,2\n',
+    });
+    assert.deepEqual(m.trips.map((t) => t.gtfsId), ['T1']);
+    assert.deepEqual(m.patterns[0]?.stops.map((s) => [s.arrival, s.departure]), [[0, 0], [300, 300], [600, 600]]);
+    assert.deepEqual(m.findings.filter((f) => f.code.startsWith('t')).map((f) => [f.code, f.sample]), [
+      ['times-interpolated', ['T1']],
+      ['trip-without-times', ['T2']],
+      ['trip-bad-stop-sequence', ['T3']],
+    ]);
+  });
+
+  it('parses GTFS times past midnight and merges dates', () => {
+    assert.equal(parseTime('25:10:00'), 90_600);
+    assert.equal(parseTime('8:05:00'), 29_100);
+    assert.equal(parseTime('8:5:00'), null);
+    assert.deepEqual(toRanges(['2026-12-31', '2027-01-01', '2026-12-30', '2027-01-03']), [
+      { start: '2026-12-30', end: '2027-01-01' },
+      { start: '2027-01-03', end: '2027-01-03' },
+    ]);
+  });
+});
+
+describe('versions', () => {
+  const v = (id: string, status: VersionRow['status'], startsOn: string | null, fetched: number, rid: VersionRow['rid'] = 'current'): VersionRow =>
+    ({ id, fileUid: id, rid, status, startsOn, fetchedAt: new Date(fetched) });
+
+  it('applies the first file at once', () => {
+    assert.deepEqual(planVersions([v('a', 'received', '2026-04-01', 1)], '2026-12-02', null), { apply: 'a', stage: null, withdraw: [] });
+  });
+
+  it('stages a next timetable and applies it on its start date', () => {
+    const rows = [v('a', 'active', '2026-04-01', 1), v('n', 'received', '2026-12-10', 2, 'next')];
+    assert.deepEqual(planVersions(rows, '2026-12-02', new Set(['a', 'n'])), { apply: null, stage: 'n', withdraw: [] });
+    const staged = [v('a', 'active', '2026-04-01', 1), v('n', 'staged', '2026-12-10', 2, 'next')];
+    assert.deepEqual(planVersions(staged, '2026-12-09', new Set(['a', 'n'])), { apply: null, stage: null, withdraw: [] });
+    assert.deepEqual(planVersions(staged, '2026-12-10', new Set(['a', 'n'])), { apply: 'n', stage: null, withdraw: [] });
+  });
+
+  it('applies a next timetable that has already started, even while the old file is still current', () => {
+    const rows = [v('a', 'active', '2026-10-13', 1), v('n', 'received', '2026-12-02', 2, 'next')];
+    assert.equal(planVersions(rows, '2026-12-02', new Set(['a', 'n'])).apply, 'n');
+  });
+
+  it('withdraws a staged file the repository no longer offers, and an older staged one', () => {
+    const rows = [v('a', 'active', '2026-04-01', 1), v('n', 'staged', '2026-12-10', 2, 'next')];
+    assert.deepEqual(planVersions(rows, '2026-12-05', new Set(['a'])), { apply: null, stage: null, withdraw: ['n'] });
+    const two = [v('n', 'staged', '2026-12-10', 2, 'next'), v('m', 'received', '2026-12-20', 3, 'next')];
+    assert.deepEqual(planVersions(two, '2026-12-05', new Set(['a', 'm'])), { apply: null, stage: 'm', withdraw: ['n'] });
+  });
+
+  it('applies the latest-starting of several due files', () => {
+    const rows = [v('a', 'received', '2026-04-01', 1), v('b', 'received', '2026-10-01', 2), v('c', 'staged', '2026-12-01', 3, 'next')];
+    assert.deepEqual(planVersions(rows, '2026-12-02', null), { apply: 'c', stage: null, withdraw: ['a', 'b'] });
+  });
+
+  it('never applies a file that starts before the active timetable', () => {
+    const rows = [v('n', 'active', '2026-12-10', 2, 'next'), v('old2', 'received', '2026-11-01', 3)];
+    assert.deepEqual(planVersions(rows, '2026-12-11', null), { apply: null, stage: null, withdraw: ['old2'] });
+    const newer = [v('n', 'active', '2026-12-10', 2, 'next'), v('fix', 'received', '2026-12-10', 3)];
+    assert.equal(planVersions(newer, '2026-12-11', null).apply, 'fix', 'a corrected file of the same period is applied');
+  });
+
+  it('knows the date in Japan', () => {
+    assert.equal(todayJst(new Date('2026-12-01T15:30:00Z')), '2026-12-02');
+    assert.equal(todayJst(new Date('2026-12-01T14:59:00Z')), '2026-12-01');
+  });
+});

@@ -1,0 +1,385 @@
+/**
+ * GTFS / GTFS-JP → Buspilot's schedule tables (internal concept/gtfs-design.md
+ * §2, in the other direction).
+ *
+ * | GTFS                         | Buspilot                                         |
+ * |------------------------------|--------------------------------------------------|
+ * | routes.txt                   | route (gtfs_id = route_id, route_type, colours)  |
+ * | stops.txt, location_type 0   | stop (gtfs_id = stop_id, name {ja, ja-Hrkt, en}) |
+ * | shapes.txt                   | shape (source import)                            |
+ * | calendar.txt                 | service_calendar (holidays come from the feed)   |
+ * | calendar_dates.txt           | calendar_exception, consecutive dates merged     |
+ * | trips.txt + stop_times.txt   | trip on a trip_pattern per distinct route,       |
+ * |                              | direction, shape, stops and times (import_key)   |
+ *
+ * Lenient where a single record is wrong (decided 2026-12-02): it is repaired
+ * (a bad colour is dropped) or dropped (a trip whose times go backwards, a
+ * stop outside Japan and its trips), each with a finding. Whether the whole
+ * feed may be imported is decided by policy.ts from the counts here.
+ *
+ * Not imported: fares, office_jp, transfers, pattern_jp, frequencies (none of
+ * the measured feeds uses them).
+ */
+import { createHash } from 'node:crypto';
+import type { CsvTable } from './csv.ts';
+import { CsvError, parseCsv } from './csv.ts';
+import type { FeedFiles } from './feed.ts';
+import { gtfsDate } from './period.ts';
+import type { Texts } from './translations.ts';
+import { Translations } from './translations.ts';
+
+export interface ModelFinding {
+  code: string;
+  count: number;
+  /** A few affected ids. */
+  sample: string[];
+}
+
+export interface RouteRow { gtfsId: string; name: Texts; shortName: string | null; color: string | null; textColor: string | null; routeType: number }
+export interface StopRow { gtfsId: string; name: Texts; lat: number; lon: number; platformCode: string | null }
+export interface ShapeRow { gtfsId: string; points: [number, number][] }
+export interface CalendarRow { gtfsId: string; weekdays: number; startDate: string; endDate: string }
+export interface ExceptionRow { calendarGtfsId: string; startDate: string; endDate: string; type: 'added' | 'removed' }
+export interface PatternStopRow { stopSequence: number; stopGtfsId: string; arrival: number; departure: number }
+export interface PatternRow { key: string; routeGtfsId: string; shapeGtfsId: string | null; direction: 0 | 1 | null; name: string; stops: PatternStopRow[] }
+export interface TripRow { gtfsId: string; patternKey: string; calendarGtfsId: string; startTime: number; headsign: Texts | null }
+
+export interface ImportModel {
+  agencyName: Texts | null;
+  routes: RouteRow[];
+  stops: StopRow[];
+  shapes: ShapeRow[];
+  calendars: CalendarRow[];
+  exceptions: ExceptionRow[];
+  patterns: PatternRow[];
+  trips: TripRow[];
+  /** What was dropped or repaired, and why. */
+  findings: ModelFinding[];
+  /** Problems that make the feed unusable as a whole (policy.ts). */
+  fatal: ModelFinding[];
+  counts: { tripsInFeed: number; stopsInFeed: number };
+}
+
+/** Japan with its remote islands, generously. */
+const JAPAN = { minLat: 20, maxLat: 46, minLon: 122, maxLon: 154 };
+const COLOR = /^[0-9A-Fa-f]{6}$/;
+const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
+
+class Findings {
+  readonly map = new Map<string, ModelFinding>();
+  add(code: string, id = ''): void {
+    const f = this.map.get(code) ?? { code, count: 0, sample: [] };
+    f.count++;
+    if (id !== '' && f.sample.length < 5) f.sample.push(id.slice(0, 100));
+    this.map.set(code, f);
+  }
+  list(): ModelFinding[] { return [...this.map.values()]; }
+}
+
+/** "8:05:00" or "25:10:00" → seconds; null if not a time. */
+export function parseTime(s: string): number | null {
+  const m = /^(\d{1,2}):([0-5]\d):([0-5]\d)$/.exec(s);
+  if (!m) return null;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+/** Dates (YYYY-MM-DD) → ranges of consecutive days. */
+export function toRanges(dates: string[]): { start: string; end: string }[] {
+  const sorted = [...new Set(dates)].sort();
+  const out: { start: string; end: string }[] = [];
+  for (const d of sorted) {
+    const last = out[out.length - 1];
+    if (last && Date.parse(`${d}T00:00:00Z`) - Date.parse(`${last.end}T00:00:00Z`) === 86_400_000) last.end = d;
+    else out.push({ start: d, end: d });
+  }
+  return out;
+}
+
+/**
+ * Arrival and departure per stop with the gaps GTFS allows filled in: a
+ * missing one of the two is copied from the other, and stops without any
+ * time (not timepoints) get times interpolated by position between the
+ * timed stops around them. The first and last stop need a time. Null when
+ * a time can't be read or the ends are missing.
+ */
+export function fillTimes(raw: [number | null, number | null][]): { list: [number, number][]; interpolated: boolean } | null {
+  if (raw.some(([a, d]) => Number.isNaN(a) || Number.isNaN(d))) return null;
+  const known: ([number, number] | null)[] = raw.map(([a, d]) => (a === null && d === null ? null : [a ?? d ?? 0, d ?? a ?? 0]));
+  if (known.length < 2 || !known[0] || !known[known.length - 1]) return null;
+  let interpolated = false;
+  const list: [number, number][] = [];
+  for (let i = 0; i < known.length; i++) {
+    const k = known[i];
+    if (k) { list.push(k); continue; }
+    interpolated = true;
+    let j = i + 1;
+    while (j < known.length && !known[j]) j++;
+    const prev = list[i - 1];
+    const next = known[j];
+    if (!prev || !next) return null;
+    const t = Math.round(prev[1] + ((next[0] - prev[1]) * 1) / (j - i + 1));
+    list.push([t, t]);
+  }
+  return { list, interpolated };
+}
+
+export function patternKey(p: Omit<PatternRow, 'key' | 'name'>): string {
+  const json = JSON.stringify([p.routeGtfsId, p.direction, p.shapeGtfsId, p.stops.map((s) => [s.stopSequence, s.stopGtfsId, s.arrival, s.departure])]);
+  return createHash('sha256').update(json).digest('hex').slice(0, 32);
+}
+
+function nonEmpty(s: string | undefined): string | null {
+  return s !== undefined && s !== '' ? s : null;
+}
+
+export function buildModel(feed: FeedFiles): ImportModel {
+  const findings = new Findings();
+  const fatal = new Findings();
+
+  const table = (name: string, required: boolean): CsvTable | null => {
+    const text = feed.text.get(name);
+    if (text === undefined) {
+      if (required) fatal.add('missing-file', name);
+      return null;
+    }
+    try {
+      const t = parseCsv(text);
+      if (t.notes.length) for (const n of t.notes) findings.add(`csv-${n}`, name);
+      return t;
+    } catch (err) {
+      if (!(err instanceof CsvError)) throw err;
+      if (required) fatal.add('unreadable-file', `${name}: ${err.message}`);
+      else findings.add('unreadable-file-ignored', `${name}: ${err.message}`);
+      return null;
+    }
+  };
+
+  const tr = new Translations(table('translations.txt', false));
+  const agency = table('agency.txt', true);
+  const stopsT = table('stops.txt', true);
+  const routesT = table('routes.txt', true);
+  const tripsT = table('trips.txt', true);
+  const stopTimesT = table('stop_times.txt', true);
+  const calendarT = table('calendar.txt', false);
+  const datesT = table('calendar_dates.txt', false);
+  const shapesT = table('shapes.txt', false);
+  if (!calendarT && !datesT) fatal.add('no-calendar');
+
+  // Agency name (the operator's name when the feed has one agency).
+  const agencies = agency?.rows ?? [];
+  const firstAgency = agencies[0];
+  const agencyName = agencies.length === 1 && firstAgency?.agency_name
+    ? tr.i18n('agency', 'agency_name', firstAgency.agency_id ?? '', firstAgency.agency_name)
+    : null;
+
+  // Stops.
+  const stops = new Map<string, StopRow>();
+  let stopsInFeed = 0;
+  for (const r of stopsT?.rows ?? []) {
+    const lt = r.location_type ?? '';
+    if (lt !== '' && lt !== '0') continue; // stations, entrances, nodes: not used by trips
+    stopsInFeed++;
+    const id = r.stop_id ?? '';
+    const name = r.stop_name ?? '';
+    if (id === '' || name === '') { findings.add('stop-without-id-or-name', id); continue; }
+    if (stops.has(id)) { findings.add('duplicate-stop-id', id); continue; }
+    const lat = Number(r.stop_lat);
+    const lon = Number(r.stop_lon);
+    if (!(lat >= JAPAN.minLat && lat <= JAPAN.maxLat && lon >= JAPAN.minLon && lon <= JAPAN.maxLon)) {
+      // Swapped coordinates included: no silent repair, the stop and its trips are dropped.
+      findings.add('stop-outside-japan', id);
+      continue;
+    }
+    stops.set(id, {
+      gtfsId: id,
+      name: tr.i18n('stops', 'stop_name', id, name),
+      lat,
+      lon,
+      platformCode: nonEmpty(r.platform_code)?.slice(0, 50) ?? null,
+    });
+  }
+
+  // Routes.
+  const routes = new Map<string, RouteRow>();
+  for (const r of routesT?.rows ?? []) {
+    const id = r.route_id ?? '';
+    const long = nonEmpty(r.route_long_name);
+    const short = nonEmpty(r.route_short_name);
+    if (id === '' || (!long && !short)) { findings.add('route-without-id-or-name', id); continue; }
+    if (routes.has(id)) { findings.add('duplicate-route-id', id); continue; }
+    let color = nonEmpty(r.route_color);
+    let textColor = nonEmpty(r.route_text_color);
+    if (color !== null && !COLOR.test(color)) { findings.add('bad-route-color-dropped', id); color = null; }
+    if (textColor !== null && !COLOR.test(textColor)) { findings.add('bad-route-color-dropped', id); textColor = null; }
+    if (textColor !== null && color === null) { findings.add('text-color-without-color-dropped', id); textColor = null; }
+    const routeType = Number(r.route_type);
+    const nameField = long ? 'route_long_name' : 'route_short_name';
+    routes.set(id, {
+      gtfsId: id,
+      name: tr.i18n('routes', nameField, id, long ?? short ?? id),
+      shortName: short,
+      color: color?.toUpperCase() ?? null,
+      textColor: textColor?.toUpperCase() ?? null,
+      routeType: Number.isInteger(routeType) && routeType >= 0 && routeType <= 1702 ? routeType : 3,
+    });
+  }
+
+  // Shapes.
+  const points = new Map<string, { seq: number; lat: number; lon: number }[]>();
+  for (const r of shapesT?.rows ?? []) {
+    const id = r.shape_id ?? '';
+    const lat = Number(r.shape_pt_lat);
+    const lon = Number(r.shape_pt_lon);
+    const seq = Number(r.shape_pt_sequence);
+    if (id === '' || !Number.isFinite(seq) || !(lat >= JAPAN.minLat && lat <= JAPAN.maxLat && lon >= JAPAN.minLon && lon <= JAPAN.maxLon)) {
+      findings.add('bad-shape-point', id);
+      continue;
+    }
+    const list = points.get(id) ?? [];
+    list.push({ seq, lat, lon });
+    points.set(id, list);
+  }
+  const shapes = new Map<string, ShapeRow>();
+  for (const [id, list] of points) {
+    list.sort((a, b) => a.seq - b.seq);
+    const pts: [number, number][] = [];
+    for (const p of list) {
+      const last = pts[pts.length - 1];
+      if (!last || last[0] !== p.lon || last[1] !== p.lat) pts.push([p.lon, p.lat]);
+    }
+    if (pts.length < 2) { findings.add('shape-too-short-dropped', id); continue; }
+    shapes.set(id, { gtfsId: id, points: pts });
+  }
+
+  // Calendars.
+  const calendars = new Map<string, CalendarRow>();
+  for (const r of calendarT?.rows ?? []) {
+    const id = r.service_id ?? '';
+    const start = gtfsDate(r.start_date);
+    const end = gtfsDate(r.end_date);
+    if (id === '' || !start || !end || end < start) { findings.add('bad-calendar', id); continue; }
+    if (calendars.has(id)) { findings.add('duplicate-calendar', id); continue; }
+    let weekdays = 0;
+    WEEKDAYS.forEach((d, i) => { if (r[d] === '1') weekdays |= 1 << i; });
+    calendars.set(id, { gtfsId: id, weekdays, startDate: start, endDate: end });
+  }
+  const dates = new Map<string, { added: string[]; removed: string[] }>();
+  for (const r of datesT?.rows ?? []) {
+    const id = r.service_id ?? '';
+    const d = gtfsDate(r.date);
+    const type = r.exception_type === '1' ? 'added' : r.exception_type === '2' ? 'removed' : null;
+    if (id === '' || !d || !type) { findings.add('bad-calendar-date', id); continue; }
+    const e = dates.get(id) ?? { added: [], removed: [] };
+    e[type].push(d);
+    dates.set(id, e);
+  }
+  const exceptions: ExceptionRow[] = [];
+  for (const [id, e] of dates) {
+    if (!calendars.has(id)) {
+      // A service only in calendar_dates: no weekdays, runs on its added dates.
+      const all = [...e.added].sort();
+      const first = all[0];
+      const last = all[all.length - 1];
+      if (!first || !last) continue;
+      calendars.set(id, { gtfsId: id, weekdays: 0, startDate: first, endDate: last });
+    }
+    // A date both added and removed: added wins, as in private.calendar_runs_on.
+    for (const r of toRanges(e.added)) exceptions.push({ calendarGtfsId: id, startDate: r.start, endDate: r.end, type: 'added' });
+    const added = new Set(e.added);
+    for (const r of toRanges(e.removed.filter((d) => !added.has(d)))) exceptions.push({ calendarGtfsId: id, startDate: r.start, endDate: r.end, type: 'removed' });
+  }
+
+  // Trips and patterns.
+  const byTrip = new Map<string, { seq: number; stop: string; arr: string; dep: string }[]>();
+  for (const r of stopTimesT?.rows ?? []) {
+    const id = r.trip_id ?? '';
+    const list = byTrip.get(id) ?? [];
+    list.push({ seq: r.stop_sequence === undefined || r.stop_sequence === '' ? Number.NaN : Number(r.stop_sequence), stop: r.stop_id ?? '', arr: r.arrival_time ?? '', dep: r.departure_time ?? '' });
+    byTrip.set(id, list);
+  }
+  const patterns = new Map<string, PatternRow>();
+  const trips: TripRow[] = [];
+  const seenTrips = new Set<string>();
+  const usedStops = new Set<string>();
+  const usedRoutes = new Set<string>();
+  const usedShapes = new Set<string>();
+  const usedCalendars = new Set<string>();
+  let tripsInFeed = 0;
+  for (const t of tripsT?.rows ?? []) {
+    tripsInFeed++;
+    const id = t.trip_id ?? '';
+    if (id === '' || seenTrips.has(id)) { findings.add('duplicate-or-empty-trip-id', id); continue; }
+    seenTrips.add(id);
+    const routeId = t.route_id ?? '';
+    const serviceId = t.service_id ?? '';
+    if (!routes.has(routeId)) { findings.add('trip-unknown-route', id); continue; }
+    if (!calendars.has(serviceId)) { findings.add('trip-unknown-service', id); continue; }
+    const st = (byTrip.get(id) ?? []).sort((a, b) => a.seq - b.seq);
+    if (st.length < 2) { findings.add('trip-without-stop-times', id); continue; }
+    if (st.some((s) => !Number.isInteger(s.seq) || s.seq < 0) || new Set(st.map((s) => s.seq)).size !== st.length) {
+      findings.add('trip-bad-stop-sequence', id);
+      continue;
+    }
+    if (st.some((s) => !stops.has(s.stop))) { findings.add('trip-unknown-or-dropped-stop', id); continue; }
+    // Empty: allowed (filled in). Present but unreadable: NaN, so the trip is dropped.
+    const time = (v: string): number | null => (v === '' ? null : (parseTime(v) ?? Number.NaN));
+    const times = fillTimes(st.map((s) => [time(s.arr), time(s.dep)]));
+    if (!times) { findings.add('trip-without-times', id); continue; }
+    if (times.interpolated) findings.add('times-interpolated', id);
+    // The trip starts at its first arrival, so no offset is negative when a
+    // bus waits at its first stop.
+    const start = times.list[0]?.[0] ?? 0;
+    if (start >= 172_800) { findings.add('trip-starts-after-48h', id); continue; }
+    let prev = start;
+    let backwards = false;
+    const ps: PatternStopRow[] = [];
+    for (let i = 0; i < st.length; i++) {
+      const s = st[i];
+      const time = times.list[i];
+      if (!s || !time) continue;
+      const [a, d] = time;
+      if (a < prev || d < a) backwards = true;
+      prev = d;
+      ps.push({ stopSequence: s.seq, stopGtfsId: s.stop, arrival: a - start, departure: d - start });
+    }
+    if (backwards) { findings.add('trip-times-backwards', id); continue; }
+    let shapeId = nonEmpty(t.shape_id);
+    if (shapeId !== null && !shapes.has(shapeId)) { findings.add('trip-unknown-shape-ignored', id); shapeId = null; }
+    const dir = t.direction_id === '0' ? 0 : t.direction_id === '1' ? 1 : null;
+    const base = { routeGtfsId: routeId, shapeGtfsId: shapeId, direction: dir, stops: ps } as const;
+    const key = patternKey(base);
+    if (!patterns.has(key)) {
+      const first = stops.get(st[0]?.stop ?? '')?.name.ja ?? '';
+      const last = stops.get(st[st.length - 1]?.stop ?? '')?.name.ja ?? '';
+      patterns.set(key, { ...base, key, name: `${first} → ${last}`.slice(0, 200) });
+    }
+    const headsign = nonEmpty(t.trip_headsign);
+    trips.push({
+      gtfsId: id,
+      patternKey: key,
+      calendarGtfsId: serviceId,
+      startTime: start,
+      headsign: headsign ? tr.i18n('trips', 'trip_headsign', id, headsign) : null,
+    });
+    for (const s of st) usedStops.add(s.stop);
+    usedRoutes.add(routeId);
+    usedCalendars.add(serviceId);
+    if (shapeId) usedShapes.add(shapeId);
+  }
+  if (trips.length === 0) fatal.add('no-trips');
+
+  return {
+    agencyName,
+    // Only what the imported trips use (a stop or route without trips would be a dead end for riders).
+    routes: [...routes.values()].filter((r) => usedRoutes.has(r.gtfsId)),
+    stops: [...stops.values()].filter((s) => usedStops.has(s.gtfsId)),
+    shapes: [...shapes.values()].filter((s) => usedShapes.has(s.gtfsId)),
+    calendars: [...calendars.values()].filter((c) => usedCalendars.has(c.gtfsId)),
+    exceptions: exceptions.filter((e) => usedCalendars.has(e.calendarGtfsId)),
+    patterns: [...patterns.values()],
+    trips,
+    findings: findings.list(),
+    fatal: fatal.list(),
+    counts: { tripsInFeed, stopsInFeed },
+  };
+}

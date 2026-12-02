@@ -43,6 +43,12 @@ class MemoryStore implements SourceStore {
     return Promise.resolve();
   }
 
+  pendingSources(): Promise<{ id: string; key: string }[]> {
+    return Promise.resolve([...this.sources.values()]
+      .filter((s) => this.versions.some((v) => v.sourceId === s.id && (v.status === 'received' || v.status === 'staged')))
+      .map((s) => ({ id: s.id, key: `${s.organizationId}/${s.feedId}` })));
+  }
+
   countListed(_provider: string, prefId: number): Promise<number> {
     return Promise.resolve([...this.sources.values()].filter((s) => s.prefId === prefId && s.status !== 'gone' && s.status !== 'excluded').length);
   }
@@ -57,13 +63,13 @@ class MemoryStore implements SourceStore {
     return Promise.resolve();
   }
 
-  markGone(_provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<string[]> {
+  markGone(_provider: string, prefIds: number[], listed: { organizationId: string; feedId: string }[]): Promise<{ id: string; key: string }[]> {
     const keys = new Set(listed.map((l) => `${l.organizationId}/${l.feedId}`));
-    const gone: string[] = [];
+    const gone: { id: string; key: string }[] = [];
     for (const [k, s] of this.sources) {
       if (prefIds.includes(s.prefId) && !keys.has(k) && s.status !== 'gone' && s.status !== 'excluded') {
         s.status = 'gone';
-        gone.push(k);
+        gone.push({ id: s.id, key: k });
       }
     }
     return Promise.resolve(gone);
@@ -222,7 +228,7 @@ describe('daily check', () => {
     assert.equal(store.versions[0]?.validation.tools[0]?.status, 'ok');
   });
 
-  it('records a file whose calendar cannot be parsed, without a period', async () => {
+  it('rejects a file whose calendar cannot be parsed, without failing the check', async () => {
     setup();
     const f = file('a', 'b', 'uid-1');
     repo.files = [f];
@@ -234,9 +240,10 @@ describe('daily check', () => {
     assert.equal(s.failed, 0);
     const v = store.versions[0];
     assert.ok(v);
-    assert.equal(v.status, 'received');
+    assert.equal(v.status, 'rejected', 'no calendar, so no trip can run');
     assert.equal(v.startsOn, null);
     assert.ok(v.validation.notes.includes('period-unreadable'));
+    assert.deepEqual(v.validation.import?.blocking.map((b) => b.code), ['no-calendar', 'no-trips', 'too-many-trips-dropped']);
   });
 
   it('marks nothing gone when a listing comes back empty or much shorter', async () => {
@@ -294,6 +301,38 @@ describe('daily check', () => {
     repo.zips.set(file('c', 'three', 'u4').fileUrl, minimalFeed());
     const s2 = await runCheck(deps, sources);
     assert.deepEqual(s2.gone, ['b/two']);
+  });
+});
+
+describe('settling feeds', () => {
+  it('settles every feed with a pending version, also when the repository is down', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfs-settle-'));
+    try {
+      const store = new MemoryStore();
+      const repo = new FakeRepo();
+      const settledIds: [string, string | null][] = [];
+      const importer = {
+        settle: (id: string, offered: Set<string> | null) => { settledIds.push([id, offered ? [...offered].join(',') : null]); return Promise.resolve(); },
+        deactivate: () => Promise.resolve(),
+      };
+      const deps: CheckDeps = {
+        repo, store, storage: new FsStorage(dir), log: silentLogger, importer,
+        tools: { gtfsJpKit: null, mobilityDataJar: null, java: 'java', timeoutMs: 1000, memoryMb: 256 },
+        validate: () => Promise.resolve([]),
+      };
+      const f = file('tateyamatown', 'tateyama', 'uid-c');
+      repo.files = [f];
+      repo.zips.set(f.fileUrl, minimalFeed());
+      await runCheck(deps, sources);
+      assert.deepEqual(settledIds, [['tateyamatown/tateyama', 'uid-c']]);
+      settledIds.length = 0;
+      repo.listFiles = () => Promise.reject(new Error('503'));
+      const s = await runCheck(deps, sources);
+      assert.equal(s.failed, 1);
+      assert.deepEqual(settledIds, [['tateyamatown/tateyama', null]], 'settled from our copy');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
