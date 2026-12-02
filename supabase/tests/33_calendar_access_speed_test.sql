@@ -19,13 +19,18 @@
 --   calendar 514: trips on archived 315 only  (staff only)
 --   calendar 515: no trips                    (staff only)
 --   stops 211 (313), 212 (312, 313), 213 (315 archived), 214 (314)
+--   audience 602: route 102 without map (arrival times only)
+--   live trip on route 103 for audience 601, stopping at 211, running
 -- Operator B, public: route 151, pattern 351, calendar 551, stop 251.
+-- Operator C, imported (source 'import'): route 161, pattern 361, calendar
+-- 561, stop 261.
 -- Every calendar has one exception.
--- Users: anonymous (role anon), a rider in audience 601, a rider without
--- membership, editor and driver of A, owner of B.
+-- Users: anonymous (role anon), a rider in audience 601, a rider in 602, a
+-- rider whose membership in 601 was revoked, a rider without membership,
+-- editor and driver of A, owner of B.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(52);
+select plan(70);
 
 -- -----------------------------------------------------------------------------
 -- Previous definitions (20261123111629_row_level_security.sql,
@@ -89,50 +94,65 @@ insert into auth.users (id) values
   ('e9000000-0000-4000-8000-000000000003');
 insert into auth.users (id, is_anonymous) values
   ('f9000000-0000-4000-8000-00000000000a', true),
-  ('f9000000-0000-4000-8000-00000000000b', true);
+  ('f9000000-0000-4000-8000-00000000000b', true),
+  ('f9000000-0000-4000-8000-00000000000c', true),
+  ('f9000000-0000-4000-8000-00000000000d', true);
 insert into public.device (id) values
   ('f9000000-0000-4000-8000-00000000000a'),
-  ('f9000000-0000-4000-8000-00000000000b');
+  ('f9000000-0000-4000-8000-00000000000b'),
+  ('f9000000-0000-4000-8000-00000000000c'),
+  ('f9000000-0000-4000-8000-00000000000d');
 
 insert into public.operator (id, slug, name, timezone, languages, default_visibility) values
   ('d9000000-0000-4000-8000-000000000002', 'test-public-b', '{"en": "Public B", "ja": "公開B"}', 'Asia/Tokyo', '{ja,en}', 'public');
+insert into public.operator (id, slug, name, timezone, languages, default_visibility, source) values
+  ('d9000000-0000-4000-8000-000000000003', 'test-import-c', '{"en": "Imported C", "ja": "取込C"}', 'Asia/Tokyo', '{ja,en}', 'public', 'import');
+insert into public.audience (id, operator_id, name) values
+  ('d9000000-0000-4000-8000-000000000602', 'd0000000-0000-4000-8000-000000000001', '{"en": "Times only", "ja": "時刻のみ"}');
 
 insert into public.staff_role (operator_id, user_id, role) values
   ('d0000000-0000-4000-8000-000000000001', 'e9000000-0000-4000-8000-000000000001', 'editor'),
   ('d0000000-0000-4000-8000-000000000001', 'e9000000-0000-4000-8000-000000000002', 'driver'),
   ('d9000000-0000-4000-8000-000000000002', 'e9000000-0000-4000-8000-000000000003', 'owner');
-insert into public.membership (operator_id, device_id, audience_id) values
-  ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000601');
+insert into public.membership (operator_id, device_id, audience_id, revoked_at) values
+  ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000601', null),
+  ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000c', 'd0000000-0000-4000-8000-000000000601', now()),
+  ('d0000000-0000-4000-8000-000000000001', 'f9000000-0000-4000-8000-00000000000d', 'd9000000-0000-4000-8000-000000000602', null);
 
 insert into public.route (id, operator_id, name, short_name, visibility, active) values
   ('d9000000-0000-4000-8000-000000000102', 'd0000000-0000-4000-8000-000000000001', '{"en": "Map line", "ja": "地図線"}', 'M', 'invited_map', true),
   ('d9000000-0000-4000-8000-000000000103', 'd0000000-0000-4000-8000-000000000001', '{"en": "Staff line", "ja": "職員線"}', 'S', null, true),
   ('d9000000-0000-4000-8000-000000000104', 'd0000000-0000-4000-8000-000000000001', '{"en": "Old line", "ja": "旧線"}', 'O', null, false),
-  ('d9000000-0000-4000-8000-000000000151', 'd9000000-0000-4000-8000-000000000002', '{"en": "Public line", "ja": "公開線"}', 'P', null, true);
+  ('d9000000-0000-4000-8000-000000000151', 'd9000000-0000-4000-8000-000000000002', '{"en": "Public line", "ja": "公開線"}', 'P', null, true),
+  ('d9000000-0000-4000-8000-000000000161', 'd9000000-0000-4000-8000-000000000003', '{"en": "Imported line", "ja": "取込線"}', 'I', null, true);
 insert into public.audience_route (operator_id, audience_id, route_id, can_see_map) values
   ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601', 'd9000000-0000-4000-8000-000000000102', true),
-  ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601', 'd9000000-0000-4000-8000-000000000104', true);
+  ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601', 'd9000000-0000-4000-8000-000000000104', true),
+  ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000602', 'd9000000-0000-4000-8000-000000000102', false);
 
 insert into public.trip_pattern (id, operator_id, route_id, name) values
   ('d9000000-0000-4000-8000-000000000312', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000102', 'Map'),
   ('d9000000-0000-4000-8000-000000000313', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000103', 'Staff'),
   ('d9000000-0000-4000-8000-000000000314', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000104', 'Old'),
   ('d9000000-0000-4000-8000-000000000315', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000101', 'Archived A'),
-  ('d9000000-0000-4000-8000-000000000351', 'd9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000151', 'Public');
+  ('d9000000-0000-4000-8000-000000000351', 'd9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000151', 'Public'),
+  ('d9000000-0000-4000-8000-000000000361', 'd9000000-0000-4000-8000-000000000003', 'd9000000-0000-4000-8000-000000000161', 'Imported');
 
 insert into public.stop (id, operator_id, name, location) values
   ('d9000000-0000-4000-8000-000000000211', 'd0000000-0000-4000-8000-000000000001', '{"en": "S1", "ja": "S1"}', 'SRID=4326;POINT(135.19 34.70)'),
   ('d9000000-0000-4000-8000-000000000212', 'd0000000-0000-4000-8000-000000000001', '{"en": "S2", "ja": "S2"}', 'SRID=4326;POINT(135.19 34.70)'),
   ('d9000000-0000-4000-8000-000000000213', 'd0000000-0000-4000-8000-000000000001', '{"en": "S3", "ja": "S3"}', 'SRID=4326;POINT(135.19 34.70)'),
   ('d9000000-0000-4000-8000-000000000214', 'd0000000-0000-4000-8000-000000000001', '{"en": "S4", "ja": "S4"}', 'SRID=4326;POINT(135.19 34.70)'),
-  ('d9000000-0000-4000-8000-000000000251', 'd9000000-0000-4000-8000-000000000002', '{"en": "P1", "ja": "P1"}', 'SRID=4326;POINT(135.19 34.70)');
+  ('d9000000-0000-4000-8000-000000000251', 'd9000000-0000-4000-8000-000000000002', '{"en": "P1", "ja": "P1"}', 'SRID=4326;POINT(135.19 34.70)'),
+  ('d9000000-0000-4000-8000-000000000261', 'd9000000-0000-4000-8000-000000000003', '{"en": "I1", "ja": "I1"}', 'SRID=4326;POINT(135.19 34.70)');
 insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
   ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000313', 1, 'd9000000-0000-4000-8000-000000000211', 0, 0),
   ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000313', 2, 'd9000000-0000-4000-8000-000000000212', 60, 60),
   ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000312', 1, 'd9000000-0000-4000-8000-000000000212', 0, 0),
   ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000315', 1, 'd9000000-0000-4000-8000-000000000213', 0, 0),
   ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000314', 1, 'd9000000-0000-4000-8000-000000000214', 0, 0),
-  ('d9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000351', 1, 'd9000000-0000-4000-8000-000000000251', 0, 0);
+  ('d9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000351', 1, 'd9000000-0000-4000-8000-000000000251', 0, 0),
+  ('d9000000-0000-4000-8000-000000000003', 'd9000000-0000-4000-8000-000000000361', 1, 'd9000000-0000-4000-8000-000000000261', 0, 0);
 
 insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
   ('d9000000-0000-4000-8000-000000000511', 'd0000000-0000-4000-8000-000000000001', 'Staff only', 31, '2026-04-01', '2027-03-31'),
@@ -140,7 +160,8 @@ insert into public.service_calendar (id, operator_id, name, weekdays, start_date
   ('d9000000-0000-4000-8000-000000000513', 'd0000000-0000-4000-8000-000000000001', 'Inactive', 31, '2026-04-01', '2027-03-31'),
   ('d9000000-0000-4000-8000-000000000514', 'd0000000-0000-4000-8000-000000000001', 'Archived', 31, '2026-04-01', '2027-03-31'),
   ('d9000000-0000-4000-8000-000000000515', 'd0000000-0000-4000-8000-000000000001', 'No trips', 31, '2026-04-01', '2027-03-31'),
-  ('d9000000-0000-4000-8000-000000000551', 'd9000000-0000-4000-8000-000000000002', 'Public', 127, '2026-04-01', '2027-03-31');
+  ('d9000000-0000-4000-8000-000000000551', 'd9000000-0000-4000-8000-000000000002', 'Public', 127, '2026-04-01', '2027-03-31'),
+  ('d9000000-0000-4000-8000-000000000561', 'd9000000-0000-4000-8000-000000000003', 'Import', 127, '2026-04-01', '2027-03-31');
 insert into public.calendar_exception (operator_id, calendar_id, start_date, end_date, type, reason)
 select operator_id, id, '2026-12-31', '2027-01-03', 'removed', 'New year'
   from public.service_calendar
@@ -152,20 +173,34 @@ insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start
   ('d9000000-0000-4000-8000-000000000813', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000312', 'd9000000-0000-4000-8000-000000000512', 7200),
   ('d9000000-0000-4000-8000-000000000814', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000314', 'd9000000-0000-4000-8000-000000000513', 3600),
   ('d9000000-0000-4000-8000-000000000815', 'd0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000315', 'd9000000-0000-4000-8000-000000000514', 3600),
-  ('d9000000-0000-4000-8000-000000000851', 'd9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000351', 'd9000000-0000-4000-8000-000000000551', 3600);
+  ('d9000000-0000-4000-8000-000000000851', 'd9000000-0000-4000-8000-000000000002', 'd9000000-0000-4000-8000-000000000351', 'd9000000-0000-4000-8000-000000000551', 3600),
+  ('d9000000-0000-4000-8000-000000000861', 'd9000000-0000-4000-8000-000000000003', 'd9000000-0000-4000-8000-000000000361', 'd9000000-0000-4000-8000-000000000561', 3600);
+
+-- A running live trip (no pattern) on the hidden route 103 for audience 601, stopping at
+-- 211: its members see stop 211 through the live-trip part of stop_access.
+insert into public.trip_instance (id, operator_id, service_date, kind, route_id, status) values
+  ('d9000000-0000-4000-8000-000000000951', 'd0000000-0000-4000-8000-000000000001', current_date, 'live',
+   'd9000000-0000-4000-8000-000000000103', 'active');
+insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id, can_see_map) values
+  ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000951', 'd0000000-0000-4000-8000-000000000601', true);
+insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id) values
+  ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000951', 1, 'd9000000-0000-4000-8000-000000000211');
 
 update public.trip_pattern set archived_at = now() where id = 'd9000000-0000-4000-8000-000000000315';
 set constraints all immediate;
 set constraints all deferred;
 
--- All ids of operators A and B, read as postgres (no RLS). Other operators'
+-- All ids of operators A, B and C, read as postgres (no RLS). Other operators'
 -- rows (e.g. a local import) are left out of the comparison.
 create temp table all_calendar as select id from public.service_calendar
- where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002');
+ where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002',
+                     'd9000000-0000-4000-8000-000000000003');
 create temp table all_exception as select id, calendar_id from public.calendar_exception
- where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002');
+ where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002',
+                     'd9000000-0000-4000-8000-000000000003');
 create temp table all_stop as select id from public.stop
- where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002');
+ where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd9000000-0000-4000-8000-000000000002',
+                     'd9000000-0000-4000-8000-000000000003');
 grant select on all_calendar, all_exception, all_stop to anon, authenticated;
 grant execute on all functions in schema pg_temp to anon, authenticated;
 
@@ -230,7 +265,7 @@ create function pg_temp.visible_calendars() returns text[] language sql as $$
 $$;
 
 -- -----------------------------------------------------------------------------
--- Same answers as before, for each kind of user (7 checks × 6 users)
+-- Same answers as before, for each kind of user (7 checks × 8 users)
 -- -----------------------------------------------------------------------------
 create function pg_temp.same_as_before(p_label text) returns setof text language plpgsql as $$
 declare k text;
@@ -245,32 +280,48 @@ grant execute on all functions in schema pg_temp to anon, authenticated;
 
 select pg_temp.as_user('anon', null);
 select * from pg_temp.same_as_before('not signed in');
-select is(pg_temp.visible_calendars(), '{Public}', 'not signed in: only the public operator''s calendar');
+select is(pg_temp.visible_calendars(), '{Import,Public}', 'not signed in: only the public and imported operators'' calendars');
 reset role;
 
 select pg_temp.as_user('authenticated', 'f9000000-0000-4000-8000-00000000000a');
 select * from pg_temp.same_as_before('member rider');
-select is(pg_temp.visible_calendars(), '{Mixed,Public,"School days 2026/27"}',
+select is(pg_temp.visible_calendars(), '{Import,Mixed,Public,"School days 2026/27"}',
   'member rider: calendars of the audience''s active routes and the public one');
 select is((select array_agg(c.name order by c.name) from public.calendar_exception e join public.service_calendar c on c.id = e.calendar_id
             where e.id in (select id from pg_temp.all_exception)),
-  '{Mixed,Public,"School days 2026/27"}', 'member rider: exceptions of those calendars only');
+  '{Import,Mixed,Public,"School days 2026/27"}', 'member rider: exceptions of those calendars only');
 select is(private.calendar_access('d9000000-0000-4000-8000-000000000512'), 2::smallint, 'member rider: mixed calendar at map level');
 select ok(exists (select 1 from public.stop_location where id = 'd9000000-0000-4000-8000-000000000212'),
   'member rider: location of a stop on the map route');
-select ok(not exists (select 1 from public.stop where id in ('d9000000-0000-4000-8000-000000000211',
+select ok(not exists (select 1 from public.stop where id in (
   'd9000000-0000-4000-8000-000000000213', 'd9000000-0000-4000-8000-000000000214')),
-  'member rider: no stops of hidden, archived or inactive patterns');
+  'member rider: no stops of archived or inactive patterns');
+select is(private.stop_access('d9000000-0000-4000-8000-000000000211'), 1::smallint,
+  'member rider: stop of a hidden route seen through a running live trip (arrival times only)');
+reset role;
+
+select pg_temp.as_user('authenticated', 'f9000000-0000-4000-8000-00000000000d');
+select * from pg_temp.same_as_before('rider of audience without map');
+select is(private.calendar_access('d9000000-0000-4000-8000-000000000512'), 1::smallint,
+  'rider without map: mixed calendar at arrival-times level');
+select ok(exists (select 1 from public.stop where id = 'd9000000-0000-4000-8000-000000000212')
+          and not exists (select 1 from public.stop_location where id = 'd9000000-0000-4000-8000-000000000212'),
+  'rider without map: the stop, but not its location');
+reset role;
+
+select pg_temp.as_user('authenticated', 'f9000000-0000-4000-8000-00000000000c');
+select * from pg_temp.same_as_before('rider with revoked membership');
+select is(pg_temp.visible_calendars(), '{Import,Public}', 'rider with revoked membership: only public and imported calendars');
 reset role;
 
 select pg_temp.as_user('authenticated', 'f9000000-0000-4000-8000-00000000000b');
 select * from pg_temp.same_as_before('rider without membership');
-select is(pg_temp.visible_calendars(), '{Public}', 'rider without membership: only the public calendar');
+select is(pg_temp.visible_calendars(), '{Import,Public}', 'rider without membership: only public and imported calendars');
 reset role;
 
 select pg_temp.as_user('authenticated', 'e9000000-0000-4000-8000-000000000001');
 select * from pg_temp.same_as_before('editor');
-select is(pg_temp.visible_calendars(), '{Archived,Inactive,Mixed,"No trips",Public,"School days 2026/27","Staff only"}',
+select is(pg_temp.visible_calendars(), '{Archived,Import,Inactive,Mixed,"No trips",Public,"School days 2026/27","Staff only"}',
   'editor: every calendar of the operator and the public one');
 reset role;
 
@@ -281,7 +332,7 @@ reset role;
 
 select pg_temp.as_user('authenticated', 'e9000000-0000-4000-8000-000000000003');
 select * from pg_temp.same_as_before('staff of another operator');
-select is(pg_temp.visible_calendars(), '{Public}', 'staff of another operator: only their own (public) calendar');
+select is(pg_temp.visible_calendars(), '{Import,Public}', 'staff of another operator: their own (public) and the imported calendar');
 reset role;
 
 select * from finish();

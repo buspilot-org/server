@@ -27,7 +27,8 @@
 -- calendars for 62 days 2.8 s -> 0.7 s.
 --
 -- Who may see what does not change:
--- - Staff of the operator: 3, as before (checked first).
+-- - Staff of the operator: 3, as before (calendar_access and stop_access
+--   check it first; calendar_visible last, as route_access gives them 3).
 -- - Riders: the highest route level over the calendar's trips (or the stop's
 --   patterns). Archived patterns count for riders as 0, as in
 --   private.pattern_access (20261213100000_archive_pattern.sql): an archived
@@ -127,7 +128,8 @@ drop policy "exceptions of visible calendars" on public.calendar_exception;
 -- each call reads only that calendar's exceptions. A policy that collected
 -- all visible calendars in one subquery would make the catalogue query a
 -- little faster but redo that subquery in every such call (12.7 s instead
--- of 0.4 s for the largest imported operator over 62 days).
+-- of 0.15 s for the largest imported operator over 62 days, measured
+-- locally).
 create policy "exceptions of visible calendars" on public.calendar_exception
   for select to anon, authenticated
   using (private.calendar_visible(calendar_id));
