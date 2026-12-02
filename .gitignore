@@ -5,3 +5,6 @@ node_modules/
 # Firebase / Google service account keys: never commit
 *service-account*.json
 *firebase-adminsdk*.json
+
+# Threat-model producer-side scratch (backtest routing table)
+.threat-model/

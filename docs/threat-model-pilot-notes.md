@@ -1,0 +1,203 @@
+# Threat-model pilot: lessons from the first Buspilot run
+
+Date: 2026-12-02. The first draft of [`threat-model.md`](../threat-model.md)
+(with `threat-model.yaml` and `threat-model.json`) was produced with the
+Alpha-Omega `threat-model` plugin, version 1.2.1 at commit `192fd60`
+(https://github.com/alpha-omega-security/threat-model, MIT), in draft-first
+mode: the agent wrote version 1 from the repository and collected the first
+wave of questions for the maintainer in §1.18. This is the pilot for the
+Buspilot repositories (buspilot-org/internal#29; this repository's issue is
+buspilot-org/server#80). The model is a **draft** until wave 1 is answered;
+its triage policy is `strict`.
+
+## Time spent
+
+| Phase | Agent wall time | Notes |
+|---|---|---|
+| Read the issues, the Geolonia skill and question bank, the plugin's references and an earlier finished model | about 15 min | The `/plugin` commands were not used; the skills were copied into `.claude/skills/` from the pinned checkout and kept out of git (`.git/info/exclude`). |
+| Recon and surface pass | about 20 min | About 23,700 lines in scope (32 migrations, the Engine, the Edge Function, the deployment). Two read-only subagents read the migrations and the Engine in parallel and wrote notes with `file:line` citations; the READMEs, `config.toml`, the deployment files and the GitHub settings were read directly. |
+| Draft | about 30 min | Written section by section; most claims are **documented**, because the READMEs and migration headers already state the contract. |
+| Backtest, sidecar, JSON export, validator | about 15 min | Synthesized only: the repository has no advisories, security-labelled issues or "by design" rulings. The validator passed on the first run. |
+| **Total so far** | **about 80 min agent time** | The maintainer's answers to wave 1 and the later waves are still to come. |
+
+Counts at this draft: 218 documented / 0 maintainer / 4 inferred / 40
+assumption, counted as the validator counts.
+
+## Question-bank sections used
+
+From the Geolonia bank (`geolonia-skills:threat-model-geolonia`,
+`references/question-bank.md`):
+
+- **A. Hosted service**: Q40 and Q41 (roles; the person who holds no
+  credential, here the anonymous account and the holder of a device ID), Q52
+  (settings outside the repository), Q53 (platform logs).
+- **C. Multi-tenant service**: Q60 (the tenant boundary and its enforcement
+  points), Q61 (the co-tenant), Q62 (attribute limits), Q67 (shared
+  capacity), Q68 (retention), Q70 (one model for several entry points).
+- **E. CLI and GitHub Action**: only Q94's idea (a contributor's pull
+  request). The repository has no workflows, so the section mostly did not
+  apply; the merge path is covered by Q52 and Q74 instead.
+- **F. Infrastructure**: Q99, Q100 and Q103 applied to the Compose
+  deployment and the Supabase GitHub integration, not to CDK.
+- **G. Meta**: Q110 (binding), Q111 (policy), Q112 (reporting channel).
+
+Wave 1 in the model (Q1 to Q7) maps to: Q1 ← plugin Q1–Q3 and Geolonia Q40,
+Q41; Q2 ← Geolonia Q60, Q61, Q67, Q70; Q3 ← plugin Q29; Q4 ← plugin Q26; Q5 ←
+Geolonia Q52, Q74, Q100; Q6 ← Geolonia Q110, Q111, Q112 and plugin Q39; Q7 is
+project-specific (the four privacy promises against the code).
+
+## What the question bank was missing
+
+Written in the bank's style, as candidates for the Geolonia bank or a
+Buspilot extension:
+
+| Area | Buspilot question | Generic form |
+|---|---|---|
+| A service that reads the database with a role that bypasses RLS and re-implements the rules | Q2 (`P-LIVE-MIRRORS-RLS`, a parity test) | "We believe the service's own copy of the row-level rules is a second enforcement point, kept equal to the database's by `<test>`; a difference is `VALID` against the service. Confirm, and name the test." |
+| A product promise kept by data, not by code | Q7, `D-SCHOOL-PUBLIC-BY-CHOICE` | "We believe `<promise>` holds only as long as staff choose `<setting>`; the code knows no such category. Proposed: disclaim it as a false friend and make the choice an obligation." |
+| An identifier that is a credential | `D-POSITION-ID-IS-CREDENTIAL` | "We believe `<ID>` is the only credential on `<route>`; whoever learns it can act as the device. Proposed: a stated limit, with the places the ID can leak (logs, QR codes, URLs) as obligations." |
+| Free accounts that multiply per-account limits | `D-ANON-ACCOUNTS-FREE` | "We believe accounts cost nothing, so every per-account limit is a per-sign-in limit; only per-IP limits bound one client. Proposed: disclaim, and name the per-IP limits." |
+| Location privacy as a contract dimension | `x-location-privacy` | "We believe the service promises where and when a position is stored and shown. Proposed: an `x-location-privacy` dimension per family, with the windows and retention as properties." |
+| A demo that is production | Q1 | "We believe the deployment called a demo serves real users; the model treats it as production. Confirm." |
+
+## What did not fit
+
+- **Length.** The validator warns at about 15,700 words (it expects 800 to
+  7,000). Seven families, a 44-row input table and a 62-row matrix are what
+  a multi-tenant service needs; the earlier hosted-service pilot ended at a
+  similar length.
+- **Library dimensions.** Recursive topology and callback execution are
+  "not applicable" for every family; the two `x-` dimensions carry the
+  contract that matters here (tenant isolation, location privacy).
+- **The database as one family.** RLS policies, 25 client-callable RPCs,
+  triggers, retention jobs and the access token hook are one family,
+  `database`, because they share one release (`main`) and one boundary.
+  The input table therefore groups RPCs by the guard they share.
+- **Sources in a private repository.** The design notes in
+  buspilot-org/internal state many of the promises, but a reader of this
+  public repository cannot see them; the draft cites only this repository
+  and asks in Q6 whether that is right.
+- **The JSON export** needed the usual hand completion (`description`,
+  `trust_boundaries`); it folds the 40 assumption tags into `inferred`
+  (§1.19).
+
+## Wave 1 (asked)
+
+The questions are in §1.18 of the model. Summary:
+
+- Q1 Roles and deployment context (the demo is production; self-hosting on
+  the same terms). Proposed: yes.
+- Q2 The operator boundary: RLS and the Engine's mirror are the two
+  enforcement points; shared capacity disclaimed; one model. Proposed: yes.
+- Q3 Configuration support: `LIVE_CLIENT_IP_HEADER` behind Cloudflare, no
+  published port, `LOG_LEVEL=info`, the hook on; the rest unsupported.
+  Proposed: yes.
+- Q4 Side effects are promises. Proposed: yes.
+- Q5 Settings outside the repository (no branch protection, no CI, one
+  admin, no required 2FA, the Supabase app's permissions, TLS to the
+  pooler): operator configuration and §1.13 obligations. Proposed: yes; TLS
+  on.
+- Q6 Reporting and meta: turn on private vulnerability reporting, add
+  `SECURITY.md` after the wave, bind to `01c7b64`, `strict`, cite only this
+  repository. Proposed: yes.
+- Q7 The privacy promises against the code: `alert_delivery` readable by
+  editors, the full `operator` row for anon, `progress_m` at arrival-time
+  level. Proposed: deviations to fix (candidate issues), disclaimed until
+  then; the operator row correctness-only.
+
+## Later waves (drafted, not asked yet)
+
+Grouped by section as in the earlier pilots. Each gets a proposed answer
+when it is asked.
+
+- **Wave 2 — inputs and limits** (Geolonia Q43, Q44, Q62, Q67): the
+  unbounded inputs (`D-INPUT-SIZE`: claim limits or keep the disclaimer,
+  which escalates under the silence floor); the rate limits that live in
+  memory per process; anonymous accounts as a multiplier and CAPTCHA
+  (buspilot-org/server#10); tokens valid until expiry; unbounded `speed` and
+  `accuracy`; an upper bound for the trip windows.
+- **Wave 3 — collaborators and outputs** (Geolonia Q48, Q49, Q53, Q68):
+  what Supabase's and Cloudflare's own logs keep (request metadata, the
+  failed-request URLs); push text through Google and Apple; whether the
+  retention list in `P-RETENTION` is complete (`trip_instance`,
+  `stop_event`, `route_recording.track` and scan counts are not purged by
+  time); what `/healthz` may show.
+- **Wave 4 — supply chain and platform** (Geolonia Q52, Q96, Q102, Q110):
+  base images pinned by tag rather than digest; the Engine built from source
+  on the host; the Supabase GitHub app's permissions; the Cloudflare cache
+  rule the public endpoints rely on; re-binding at the first release tag.
+
+## Candidate issues (kept out of the model)
+
+The model describes the server as it is. These came up while reading and
+belong in issues, not in the model; none was filed by this run.
+
+1. `alert_delivery`: the policy "editors read alert deliveries" shows
+   follow activity per subscription to editors, against "staff never see
+   who follows which stop" (Q7). Narrow it to counts, or remove it; add a
+   pgTAP test.
+2. `trip_instance` at arrival-time level: riders read `progress_m`,
+   `vehicle_id` and `off_route_since` (Q7). Hide them below map level, as
+   the live API does.
+3. `operator` for `anon`: every column (plan, retention and shift
+   settings) is readable for an operator with a public route (Q7). Expose
+   only the public columns.
+4. A per-device token for `/v1/positions` (engine/README.md already says
+   "not done yet").
+5. A dedicated database role for the Engine with only the grants it needs,
+   instead of the RLS-bypassing `postgres` role.
+6. `sslmode=require` in `deploy/.env.example` and a startup check that the
+   database connection is encrypted (Q5).
+7. Per-IP limits for positions and scans: group IPv6 addresses by /64, as
+   the stream limits do.
+8. The rate-limit map evicts the oldest of 100,000 keys, so a flood of
+   random device IDs can reset a victim's bucket; consider eviction that
+   prefers full buckets.
+9. No Engine limit on member polling or public `GET`s; check that a
+   Cloudflare cache rule caches the public JSON (Cloudflare does not cache
+   JSON by default).
+10. Upper bounds for `speed` and `accuracy` (a huge value can fail the
+    `real` column, answer `503` and make the phone resend forever) and for
+    `TRIP_WINDOW_*_MINUTES`.
+11. `/healthz` is public through the tunnel; consider a smaller public
+    answer.
+12. Repository settings: branch protection on `main`, a CI workflow that
+    runs `supabase test db` and `npm run check`, private vulnerability
+    reporting, two-factor authentication for the organization (Q5, Q6).
+13. A pgTAP test that no function in `public` is executable by `PUBLIC` or
+    `anon` unless listed (today only `private` has such a test).
+14. Caps on follows per device, `trigger_value`, invite labels, live-trip
+    titles and stop lists, and `device.push_token`.
+15. Base images pinned by digest; images built in CI and pulled on the
+    host (buspilot-org/server#22).
+16. engine/README.md says that nothing about an unknown device is stored,
+    "not even the ID", but the ID lives as a rate-limit key in memory for
+    up to a few minutes; say so.
+17. Review the Supabase GitHub app's permissions (write access to Actions
+    and workflows).
+
+Already filed and referenced instead: CAPTCHA for anonymous sign-ins
+(buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).
+
+## Files
+
+- `threat-model.md` — the prose model (canonical).
+- `threat-model.yaml` — the sidecar (`threat-model-sidecar/v2`), bound to the
+  prose by SHA-256. Generated from the prose tables (§1.6, §1.7, §1.8,
+  §1.10, §1.12, §1.15) by a short script kept outside the repository; the
+  components, side effects, properties and misuses are listed in that
+  script and must be kept in step with the prose by hand.
+- `threat-model.json` — the flat export (`schema.json`, spec 1), completed
+  by hand after each export: `description` and the `trust_boundaries` texts
+  are set from fixed strings, and their provenance to `documented` (§1.4).
+- `.threat-model/backtest.md` — producer-side routing table of the 18
+  synthesized cases, ignored by git; only the figures in §1.1 are published.
+- The plugin's skills live in `.claude/skills/` in the working tree and are
+  not committed.
+
+To re-validate after a change (needs Python with the harness requirements
+and a checkout of the plugin at `192fd60`):
+
+```bash
+python tests/harness/validate_model.py threat-model.md threat-model.yaml --json-report threat-model.json --source-root .
+```
