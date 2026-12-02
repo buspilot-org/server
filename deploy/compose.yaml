@@ -1,11 +1,11 @@
-# Buspilot engine on a single host (srv01).
+# Buspilot engine on a single host.
 # Step by step: README.md in this folder.
 #
 #   cp .env.example .env                                         # fill in
 #   cp data/cloudflared/config.example.yml data/cloudflared/config.yml
 #   docker compose up -d --build
 #
-# Or let srv01 follow the published image: "Automatic updates" in README.md.
+# Or let the host follow the published image: "Automatic updates" in README.md.
 #
 # Host-specific additions (the FCM key) go in
 # compose.override.yaml, which Compose merges automatically and git ignores:

@@ -1,6 +1,6 @@
 # Deploying the engine
 
-The engine runs on a single host with Docker Compose and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The pattern is the same as `karida-org/meshtastic-hub` and `/srv/traccar` on srv01: the repository is cloned on the server and Compose builds the image from source.
+The engine runs on a single host with Docker Compose and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The repository is cloned on the host and Compose builds the image from source.
 
 ```text
 Crew app (OsmAnd) ───────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/positions ──▶ Supabase (session pooler)
@@ -32,7 +32,7 @@ Wait until [server#17](https://github.com/buspilot-org/server/issues/17) (privac
 ### 1. Clone
 
 ```bash
-sudo mkdir -p /srv/buspilot-engine
+sudo mkdir -p /srv/buspilot-engine  # an example; any directory works
 sudo chown "$USER": /srv/buspilot-engine
 git clone https://github.com/buspilot-org/server.git /srv/buspilot-engine
 cd /srv/buspilot-engine/deploy
@@ -44,7 +44,7 @@ All later commands run in `/srv/buspilot-engine/deploy`.
 
 `buspilot.org` is a zone in the Cloudflare account; `engine.buspilot.org` is a first-level subdomain, so Universal SSL covers it.
 
-Run `cloudflared` from its container with a login directory of its own. **Don't run `cloudflared tunnel login` on the host:** it would overwrite `~/.cloudflared/cert.pem`, which may belong to another zone (Traccar's tunnel for `karida.info`), and `tunnel route dns` always uses the zone of that certificate.
+Run `cloudflared` from its container with a login directory of its own. **Don't run `cloudflared tunnel login` on the host:** it would overwrite `~/.cloudflared/cert.pem`, which may belong to another tunnel and zone on the same host, and `tunnel route dns` always uses the zone of that certificate.
 
 ```bash
 mkdir -p ~/.cloudflared-buspilot && chmod 700 ~/.cloudflared-buspilot
@@ -130,8 +130,8 @@ Watch the first positions arrive: `metrics.positionsProcessed` in `/healthz` (an
 
 There are two ways; use one at a time.
 
-- **Manual** (the default): `git pull` and Compose builds the engine on srv01. About 30 s, one SSH session per change.
-- **Automatic**: GitHub Actions builds the engine image on every merge to `main` and publishes it to GHCR; a systemd timer on srv01 pulls it every 5 minutes and restarts the engine when it changed. See [Automatic updates](#automatic-updates).
+- **Manual** (the default): `git pull` and Compose builds the engine on the host. About 30 s, one SSH session per change.
+- **Automatic**: GitHub Actions builds the engine image on every merge to `main` and publishes it to GHCR; a systemd timer on the host pulls it every 5 minutes and restarts the engine when it changed. See [Automatic updates](#automatic-updates).
 
 Database migrations are not part of either: merging to `main` deploys them to the hosted project through the Supabase GitHub integration (see the [main README](../README.md#hosted-project-demo)). A manual update after the merge always comes after the migration; automatic updates wait for it (below).
 
@@ -164,15 +164,15 @@ merge to main ─▶ GitHub Actions: lint, typecheck, test ─▶ build ─▶ g
                                                                    │ waits for the "Supabase Preview" check (migrations live)
                                                                    ▼
                                                           ghcr.io/buspilot-org/buspilot-engine:main
-srv01, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─▶ restart engine only ─▶ healthy? ─▶ done
+host, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─▶ restart engine only ─▶ healthy? ─▶ done
                                                                                                 └─ no ─▶ previous image again
 ```
 
-**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is `linux/amd64`. The package is public, so srv01 pulls without credentials and stores none.
+**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is `linux/amd64`. The package is public, so the host pulls without credentials and stores none.
 
 **Migrations first.** The `main` tag moves only once the Supabase GitHub integration's check run "Supabase Preview" has succeeded on the head of `main`, i.e. once the migrations up to that commit are applied to the hosted project (usually within a minute of the merge). If the check fails or does not succeed within 15 minutes, `main` stays where it is and the run fails; the `sha-` image is published and can be pinned by hand once the migration is fixed. If a newer commit that changes the engine lands on `main` meanwhile, that commit's run moves the tag; a newer commit that doesn't (docs, `deploy/`, `supabase/` only) is waited for, and then this run moves it.
 
-**On srv01.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
+**On the host.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
 
 1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag); if it is the image that already runs, it ends without a word;
 2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
@@ -184,17 +184,17 @@ The engine is unreachable for a few seconds during the restart (cloudflared answ
 
 What stays manual: changes to `deploy/` itself (`compose.yaml`, this script, the unit files) and to `.env` still need `git pull` (and, for the unit files, the copy below). In automatic mode, don't run `docker compose up -d --build`: it would build from the clone and replace the published image until the next update.
 
-#### One-time setup on srv01
+#### One-time setup on the host
 
 Before the first time, the package must exist and be public:
 
 1. Merge a change under `engine/` (or run **Engine image** from the Actions tab on `main`) and wait for the run to finish.
 2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Under "Manage Actions access" the repository `server` is listed (a package first pushed by this repository's workflow gets that automatically).
-3. Check that pulling works without logging in: `docker pull ghcr.io/buspilot-org/buspilot-engine:main` on srv01 (or `docker logout ghcr.io` first if you are logged in).
+3. Check that pulling works without logging in: `docker pull ghcr.io/buspilot-org/buspilot-engine:main` on the host (or `docker logout ghcr.io` first if you are logged in).
 
 If the organization does not allow public packages (Organization settings → Packages → Package creation), allow *Public* there first.
 
-Then on srv01:
+Then on the host:
 
 ```bash
 cd /srv/buspilot-engine/deploy
