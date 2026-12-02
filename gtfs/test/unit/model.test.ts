@@ -99,6 +99,24 @@ describe('mapping', () => {
     assert.ok(decide(noCal).ok);
   });
 
+  it('fills times GTFS allows to leave out, and drops unreadable ones', () => {
+    const m = model({
+      'trips.txt': 'route_id,service_id,trip_id\nR1,平日,T1\nR1,平日,T2\nR1,平日,T3\n',
+      'stops.txt': 'stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS2,市役所,34.71000,135.21000\nS3,港,34.72000,135.22000\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+        + 'T1,,08:00:00,S1,1\nT1,,,S2,2\nT1,08:10:00,08:10:00,S3,3\n'
+        + 'T2,09:00:00,09:00:00,S1,1\nT2,9:0x:00,09:05:00,S2,2\nT2,09:10:00,09:10:00,S3,3\n'
+        + 'T3,10:00:00,10:00:00,S1,\nT3,10:10:00,10:10:00,S2,2\n',
+    });
+    assert.deepEqual(m.trips.map((t) => t.gtfsId), ['T1']);
+    assert.deepEqual(m.patterns[0]?.stops.map((s) => [s.arrival, s.departure]), [[0, 0], [300, 300], [600, 600]]);
+    assert.deepEqual(m.findings.filter((f) => f.code.startsWith('t')).map((f) => [f.code, f.sample]), [
+      ['times-interpolated', ['T1']],
+      ['trip-without-times', ['T2']],
+      ['trip-bad-stop-sequence', ['T3']],
+    ]);
+  });
+
   it('parses GTFS times past midnight and merges dates', () => {
     assert.equal(parseTime('25:10:00'), 90_600);
     assert.equal(parseTime('8:05:00'), 29_100);
@@ -141,6 +159,13 @@ describe('versions', () => {
   it('applies the latest-starting of several due files', () => {
     const rows = [v('a', 'received', '2026-04-01', 1), v('b', 'received', '2026-10-01', 2), v('c', 'staged', '2026-12-01', 3, 'next')];
     assert.deepEqual(planVersions(rows, '2026-12-02', null), { apply: 'c', stage: null, withdraw: ['a', 'b'] });
+  });
+
+  it('never applies a file that starts before the active timetable', () => {
+    const rows = [v('n', 'active', '2026-12-10', 2, 'next'), v('old2', 'received', '2026-11-01', 3)];
+    assert.deepEqual(planVersions(rows, '2026-12-11', null), { apply: null, stage: null, withdraw: ['old2'] });
+    const newer = [v('n', 'active', '2026-12-10', 2, 'next'), v('fix', 'received', '2026-12-10', 3)];
+    assert.equal(planVersions(newer, '2026-12-11', null).apply, 'fix', 'a corrected file of the same period is applied');
   });
 
   it('knows the date in Japan', () => {

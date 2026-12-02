@@ -50,6 +50,8 @@ export interface SourceStore {
   versionsToRevalidate(sourceId: string): Promise<{ id: string; fileUid: string; storageKey: string }[]>;
   /** Replaces the tool results of a version. */
   updateTools(versionId: string, tools: ToolResult[]): Promise<void>;
+  /** Sources with a staged or received version (something may be due). */
+  pendingSources(provider: string): Promise<{ id: string; key: string }[]>;
   /** Sources of a prefecture that are listed (neither gone nor excluded). */
   countListed(provider: string, prefId: number): Promise<number>;
   /** Marks the outcome of today's check. */
@@ -121,6 +123,14 @@ export class PgSourceStore implements SourceStore {
       update public.gtfs_source_version
       set validation = jsonb_set(validation, '{tools}', ${this.sql.json(JSON.parse(JSON.stringify(tools)) as postgres.JSONValue)})
       where id = ${versionId}`;
+  }
+
+  async pendingSources(provider: string): Promise<{ id: string; key: string }[]> {
+    const rows = await this.sql<{ id: string; organization_id: string; feed_id: string }[]>`
+      select s.id, s.organization_id, s.feed_id from public.gtfs_source s
+      where s.provider = ${provider} and s.status not in ('excluded', 'gone', 'held')
+        and exists (select 1 from public.gtfs_source_version v where v.source_id = s.id and v.status in ('staged', 'received'))`;
+    return rows.map((r) => ({ id: r.id, key: `${r.organization_id}/${r.feed_id}` }));
   }
 
   async countListed(provider: string, prefId: number): Promise<number> {

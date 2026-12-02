@@ -14,6 +14,9 @@
  *   staged one) and applied by the daily run on its start date (the run is
  *   at 04:00 Japan time, after the last trips of the day before);
  * - a staged file the repository no longer offers is withdrawn;
+ * - a due file that starts earlier than the active timetable is withdrawn,
+ *   never applied over it (e.g. a corrected copy of the old current file
+ *   uploaded after the switch, before the repository's swap);
  * - a file whose period has no start counts as started.
  */
 export interface VersionRow {
@@ -56,6 +59,13 @@ export function planVersions(versions: VersionRow[], today: string, offered: Set
     } else {
       if (stage) withdraw.add(stage.id);
       stage = v;
+    }
+  }
+  const activeStart = versions.find((x) => x.status === 'active')?.startsOn ?? null;
+  for (const v of [...due]) {
+    if (activeStart !== null && v.startsOn !== null && v.startsOn < activeStart) {
+      withdraw.add(v.id);
+      due.splice(due.indexOf(v), 1);
     }
   }
   due.sort((a, b) => (a.startsOn ?? '').localeCompare(b.startsOn ?? '') || byFetch(a, b));

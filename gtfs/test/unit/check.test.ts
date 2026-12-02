@@ -43,6 +43,12 @@ class MemoryStore implements SourceStore {
     return Promise.resolve();
   }
 
+  pendingSources(): Promise<{ id: string; key: string }[]> {
+    return Promise.resolve([...this.sources.values()]
+      .filter((s) => this.versions.some((v) => v.sourceId === s.id && (v.status === 'received' || v.status === 'staged')))
+      .map((s) => ({ id: s.id, key: `${s.organizationId}/${s.feedId}` })));
+  }
+
   countListed(_provider: string, prefId: number): Promise<number> {
     return Promise.resolve([...this.sources.values()].filter((s) => s.prefId === prefId && s.status !== 'gone' && s.status !== 'excluded').length);
   }
@@ -295,6 +301,38 @@ describe('daily check', () => {
     repo.zips.set(file('c', 'three', 'u4').fileUrl, minimalFeed());
     const s2 = await runCheck(deps, sources);
     assert.deepEqual(s2.gone, ['b/two']);
+  });
+});
+
+describe('settling feeds', () => {
+  it('settles every feed with a pending version, also when the repository is down', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfs-settle-'));
+    try {
+      const store = new MemoryStore();
+      const repo = new FakeRepo();
+      const settledIds: [string, string | null][] = [];
+      const importer = {
+        settle: (id: string, offered: Set<string> | null) => { settledIds.push([id, offered ? [...offered].join(',') : null]); return Promise.resolve(); },
+        deactivate: () => Promise.resolve(),
+      };
+      const deps: CheckDeps = {
+        repo, store, storage: new FsStorage(dir), log: silentLogger, importer,
+        tools: { gtfsJpKit: null, mobilityDataJar: null, java: 'java', timeoutMs: 1000, memoryMb: 256 },
+        validate: () => Promise.resolve([]),
+      };
+      const f = file('tateyamatown', 'tateyama', 'uid-c');
+      repo.files = [f];
+      repo.zips.set(f.fileUrl, minimalFeed());
+      await runCheck(deps, sources);
+      assert.deepEqual(settledIds, [['tateyamatown/tateyama', 'uid-c']]);
+      settledIds.length = 0;
+      repo.listFiles = () => Promise.reject(new Error('503'));
+      const s = await runCheck(deps, sources);
+      assert.equal(s.failed, 1);
+      assert.deepEqual(settledIds, [['tateyamatown/tateyama', null]], 'settled from our copy');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

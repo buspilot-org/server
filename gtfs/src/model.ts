@@ -95,6 +95,34 @@ export function toRanges(dates: string[]): { start: string; end: string }[] {
   return out;
 }
 
+/**
+ * Arrival and departure per stop with the gaps GTFS allows filled in: a
+ * missing one of the two is copied from the other, and stops without any
+ * time (not timepoints) get times interpolated by position between the
+ * timed stops around them. The first and last stop need a time. Null when
+ * a time can't be read or the ends are missing.
+ */
+export function fillTimes(raw: [number | null, number | null][]): { list: [number, number][]; interpolated: boolean } | null {
+  if (raw.some(([a, d]) => Number.isNaN(a) || Number.isNaN(d))) return null;
+  const known: ([number, number] | null)[] = raw.map(([a, d]) => (a === null && d === null ? null : [a ?? d ?? 0, d ?? a ?? 0]));
+  if (known.length < 2 || !known[0] || !known[known.length - 1]) return null;
+  let interpolated = false;
+  const list: [number, number][] = [];
+  for (let i = 0; i < known.length; i++) {
+    const k = known[i];
+    if (k) { list.push(k); continue; }
+    interpolated = true;
+    let j = i + 1;
+    while (j < known.length && !known[j]) j++;
+    const prev = list[i - 1];
+    const next = known[j];
+    if (!prev || !next) return null;
+    const t = Math.round(prev[1] + ((next[0] - prev[1]) * 1) / (j - i + 1));
+    list.push([t, t]);
+  }
+  return { list, interpolated };
+}
+
 export function patternKey(p: Omit<PatternRow, 'key' | 'name'>): string {
   const json = JSON.stringify([p.routeGtfsId, p.direction, p.shapeGtfsId, p.stops.map((s) => [s.stopSequence, s.stopGtfsId, s.arrival, s.departure])]);
   return createHash('sha256').update(json).digest('hex').slice(0, 32);
@@ -266,7 +294,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
   for (const r of stopTimesT?.rows ?? []) {
     const id = r.trip_id ?? '';
     const list = byTrip.get(id) ?? [];
-    list.push({ seq: Number(r.stop_sequence), stop: r.stop_id ?? '', arr: r.arrival_time ?? '', dep: r.departure_time ?? '' });
+    list.push({ seq: r.stop_sequence === undefined || r.stop_sequence === '' ? Number.NaN : Number(r.stop_sequence), stop: r.stop_id ?? '', arr: r.arrival_time ?? '', dep: r.departure_time ?? '' });
     byTrip.set(id, list);
   }
   const patterns = new Map<string, PatternRow>();
@@ -293,24 +321,21 @@ export function buildModel(feed: FeedFiles): ImportModel {
       continue;
     }
     if (st.some((s) => !stops.has(s.stop))) { findings.add('trip-unknown-or-dropped-stop', id); continue; }
-    const times: [number, number][] = [];
-    for (const s of st) {
-      const a = parseTime(s.arr);
-      const d = parseTime(s.dep);
-      if (a === null || d === null) break;
-      times.push([a, d]);
-    }
-    if (times.length !== st.length) { findings.add('trip-without-times', id); continue; }
+    // Empty: allowed (filled in). Present but unreadable: NaN, so the trip is dropped.
+    const time = (v: string): number | null => (v === '' ? null : (parseTime(v) ?? Number.NaN));
+    const times = fillTimes(st.map((s) => [time(s.arr), time(s.dep)]));
+    if (!times) { findings.add('trip-without-times', id); continue; }
+    if (times.interpolated) findings.add('times-interpolated', id);
     // The trip starts at its first arrival, so no offset is negative when a
     // bus waits at its first stop.
-    const start = times[0]?.[0] ?? 0;
+    const start = times.list[0]?.[0] ?? 0;
     if (start >= 172_800) { findings.add('trip-starts-after-48h', id); continue; }
     let prev = start;
     let backwards = false;
     const ps: PatternStopRow[] = [];
     for (let i = 0; i < st.length; i++) {
       const s = st[i];
-      const time = times[i];
+      const time = times.list[i];
       if (!s || !time) continue;
       const [a, d] = time;
       if (a < prev || d < a) backwards = true;

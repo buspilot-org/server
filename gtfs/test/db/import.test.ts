@@ -154,10 +154,21 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     await sql`insert into public.subscription (operator_id, device_id, scope, stop_id) values (${op}, ${device}, 'stop', ${s1.id})`;
     await sql`insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id) values (${op}, ${device}, 'trip', ${s1.id}, ${t12.id})`;
 
-    // New timetable: T12 gone, T1 later, S2 renamed.
-    const next = trips(11);
-    next.T1 = ['06:30', twelve];
-    const uid = await receive(feed({ stops: twelve, trips: next, stopNames: { S2: '新しい名前' } }), 'current', '2026-12-01');
+    // A trip runs right now: T3 today (the first import created today's planned instances).
+    const [running] = await sql<{ id: string; pattern_id: string }[]>`
+      update public.trip_instance ti set status = 'active', started_at = now()
+        from public.trip t
+       where t.id = ti.trip_id and t.operator_id = ${op} and t.gtfs_id = 'T3'
+         and ti.service_date = (now() at time zone 'Asia/Tokyo')::date
+      returning ti.id, ti.pattern_id`;
+    assert.ok(running, 'a planned instance of T3 for today exists');
+
+    // New timetable: S12 no longer served (every trip gets a new pattern),
+    // T12 gone, T1 earlier, S2 renamed.
+    const eleven = twelve.slice(0, 11);
+    const next = trips(11, eleven);
+    next.T1 = ['06:30', eleven];
+    const uid = await receive(feed({ stops: eleven, trips: next, stopNames: { S2: '新しい名前' } }), 'current', '2026-12-01');
     await importer.settle(sourceId, null, { now: new Date('2026-12-03T00:00:00Z') });
     assert.equal(await status(uid), 'active');
     assert.equal(await status('uid-1'), 'superseded');
@@ -170,11 +181,23 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     assert.deepEqual(follows.map((f) => f.scope), ['stop'], 'the stop follow stays');
     const notices = await sql<{ reason: string; kind: string }[]>`select reason, kind from public.follow_notice where device_id = ${device}`;
     assert.deepEqual(notices.map((x) => ({ ...x })), [{ reason: 'trip_removed', kind: 'ended' }]);
+
+    // The running trip is not cut: its instance, old pattern and stop S12 stay until the next run.
+    const [still] = await sql<{ status: string; pattern_id: string }[]>`select status, pattern_id from public.trip_instance where id = ${running.id}`;
+    assert.deepEqual({ ...still }, { status: 'active', pattern_id: running.pattern_id });
+    const [s12] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op} and gtfs_id = 'S12'`;
+    assert.equal(s12?.n, 1);
+    // Planned instances of moved trips follow the new pattern.
+    const [t1] = await sql<{ same: boolean }[]>`
+      select ti.pattern_id = t.pattern_id as same from public.trip_instance ti join public.trip t on t.id = ti.trip_id
+       where t.operator_id = ${op} and t.gtfs_id = 'T1' and ti.service_date = (now() at time zone 'Asia/Tokyo')::date`;
+    assert.equal(t1?.same, true);
     const [c] = await sql<{ trips: number; patterns: number; name: unknown }[]>`
       select (select count(*)::int from public.trip where operator_id = ${op}) as trips,
              (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
              (select name from public.stop where operator_id = ${op} and gtfs_id = 'S2') as name`;
-    assert.deepEqual({ ...c }, { trips: 11, patterns: 1, name: { ja: '新しい名前' } });
+    assert.deepEqual({ ...c }, { trips: 11, patterns: 2, name: { ja: '新しい名前' } }, 'the old pattern stays while T3 runs');
+    await sql`update public.trip_instance set status = 'completed', ended_at = now() where id = ${running.id}`;
   });
 
   it('holds a file that would delete most stops, and applies it only when forced', async () => {
@@ -210,7 +233,7 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
 
   it('rejects a file that the policy blocks, and keeps the last good one', async () => {
     const zip = buildZip([{ name: 'stops.txt', data: 'stop_id,stop_name,stop_lat,stop_lon\nS1,a,34.7,135.2\n' }]);
-    const uid = await receive(zip, 'current', '2026-12-01');
+    const uid = await receive(zip, 'current', '2026-12-11');
     await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
     assert.equal(await status(uid), 'rejected');
     const op = await operatorId();

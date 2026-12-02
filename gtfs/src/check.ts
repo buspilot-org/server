@@ -139,7 +139,18 @@ async function revalidate(deps: CheckDeps, source: SourceRow, name: string, skip
   }
 }
 
-async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, feed: RepoFeed | undefined, summary: CheckSummary): Promise<void> {
+/** Settles a feed; a failure there is logged, never stops the run. */
+async function settle(deps: CheckDeps, sourceId: string, name: string, offered: Set<string> | null, settled: Set<string>): Promise<void> {
+  if (!deps.importer || settled.has(sourceId)) return;
+  settled.add(sourceId);
+  try {
+    await deps.importer.settle(sourceId, offered);
+  } catch (err) {
+    deps.log.warn('import failed', { feed: name, error: errorMessage(err) });
+  }
+}
+
+async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, feed: RepoFeed | undefined, summary: CheckSummary, settled: Set<string>): Promise<void> {
   const { store, repo, log } = deps;
   const excluded = sources.exclude.find((e) => e.organization_id === file.organizationId && e.feed_id === file.feedId);
   const source = await store.upsertSource(sources.provider, file, feed, excluded?.reason ?? null);
@@ -202,21 +213,39 @@ async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, f
     await revalidate(deps, source, name, fetchedNow);
     await store.markChecked(source.id, null);
     // Offered today: the current file and, if readable, the next one.
-    await deps.importer?.settle(source.id, nextUid === null ? null : new Set([file.fileUid, nextUid]));
+    await settle(deps, source.id, name, nextUid === null ? null : new Set([file.fileUid, nextUid]), settled);
   } catch (err) {
     summary.failed++;
     log.warn('feed check failed', { feed: name, error: errorMessage(err) });
     await store.markChecked(source.id, errorMessage(err));
+    // A next timetable due today is switched in even when the repository can't be reached.
+    await settle(deps, source.id, name, null, settled);
   }
 }
 
 export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { prefId?: number; feed?: string }): Promise<CheckSummary> {
   const summary: CheckSummary = { feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] };
-  const feeds = await deps.repo.listFeeds();
+  const settled = new Set<string>();
+  let feeds: RepoFeed[] = [];
+  let feedsKnown = true;
+  try {
+    feeds = await deps.repo.listFeeds();
+  } catch (err) {
+    // Without /feeds, discontinued feeds and realtime addresses are unknown today.
+    feedsKnown = false;
+    deps.log.warn('feed list failed', { error: errorMessage(err) });
+  }
   const byKey = new Map(feeds.map((f) => [`${f.organizationId}/${f.feedId}`, f]));
   const prefs = only?.prefId !== undefined ? [only.prefId] : sources.prefectures;
   for (const pref of prefs) {
-    const files = await deps.repo.listFiles(pref);
+    let files: RepoFile[];
+    try {
+      files = await deps.repo.listFiles(pref);
+    } catch (err) {
+      summary.failed++;
+      deps.log.warn('prefecture listing failed', { pref, error: errorMessage(err) });
+      continue;
+    }
     const listed: { organizationId: string; feedId: string }[] = [];
     for (const file of files) {
       const key = `${file.organizationId}/${file.feedId}`;
@@ -225,9 +254,9 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
       listed.push({ organizationId: file.organizationId, feedId: file.feedId });
       if (only?.feed !== undefined && only.feed !== key) continue;
       summary.feeds++;
-      await checkFeed(deps, sources, file, feed, summary);
+      await checkFeed(deps, sources, file, feed, summary, settled);
     }
-    if (only?.feed !== undefined) continue;
+    if (only?.feed !== undefined || !feedsKnown) continue;
     // A feed is gone when the repository stops listing it. But an empty or
     // much shorter listing is more likely a problem of the (beta) API than
     // half the feeds of a prefecture vanishing in one day: then nothing is
@@ -243,6 +272,13 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
       await deps.importer?.deactivate(g.id);
     }
     summary.gone.push(...gone.map((g) => g.key));
+  }
+  // Feeds not reached today (a listing failed) still switch to a next
+  // timetable that is due: our copy is enough.
+  if (deps.importer && only?.feed === undefined) {
+    for (const p of await deps.store.pendingSources(sources.provider)) {
+      await settle(deps, p.id, p.key, null, settled);
+    }
   }
   return summary;
 }

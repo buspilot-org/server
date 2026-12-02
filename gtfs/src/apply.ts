@@ -10,8 +10,16 @@
  * triggers then end the affected follows and tell the riders.
  *
  * Brake: if the new file would delete more than 30 % of the operator's stops
- * or trips, nothing changes and the feed is held for a person to look at (a
+ * or routes, nothing changes and the feed is held for a person to look at (a
  * broken upload must not end hundreds of follows). `force` applies it anyway.
+ * Trips are not braked on: many GTFS-JP tools give every trip a new trip_id
+ * in each version, so an ordinary timetable change replaces most of them.
+ *
+ * Running trips are never cut: a trip, pattern, route, stop, calendar or
+ * shape that a running (active) trip instance still uses is kept until the
+ * next run. Planned instances of changed trips go with their old pattern and
+ * are created again from the new timetable (none for imported operators
+ * after server#93).
  */
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
@@ -55,21 +63,28 @@ function lineString(points: [number, number][]): string {
   return `SRID=4326;LINESTRING(${points.map(([lon, lat]) => `${String(lon)} ${String(lat)}`).join(',')})`;
 }
 
-const json = (sql: Pick<postgres.Sql, 'json'>, v: unknown) => sql.json(JSON.parse(JSON.stringify(v)) as postgres.JSONValue);
+// The rows are plain JSON already (strings, numbers, null, objects of strings).
+const json = (sql: Pick<postgres.Sql, 'json'>, v: unknown) => sql.json(v as postgres.JSONValue);
 
 export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: ImportModel, options: { force?: boolean } = {}): Promise<ApplyResult> {
   const counts = { stops: model.stops.length, routes: model.routes.length, trips: model.trips.length, patterns: model.patterns.length };
   try {
     return await sql.begin(async (tx) => {
-      await tx`select 1 from public.gtfs_source where id = ${feed.sourceId} for update`;
-      let op = feed.operatorId;
+      // Read the operator again under the lock: another run may have created it.
+      const [locked] = await tx<{ operator_id: string | null }[]>`
+        select operator_id from public.gtfs_source where id = ${feed.sourceId} for update`;
+      let op = locked?.operator_id ?? null;
       const name = model.agencyName ?? { ja: feed.feedName ?? `${feed.organizationId}/${feed.feedId}` };
       if (op === null) {
         let slug = operatorSlug(feed.organizationId, feed.feedId);
-        const [taken] = await tx<{ n: number }[]>`
-          select ((select count(*) from public.operator where slug = ${slug})
-                + (select count(*) from public.operator_slug_history where slug = ${slug}))::int as n`;
-        if ((taken?.n ?? 0) > 0) slug = operatorSlug(feed.organizationId, feed.feedId, '-1');
+        for (let salt = 1; ; salt++) {
+          const [taken] = await tx<{ n: number }[]>`
+            select ((select count(*) from public.operator where slug = ${slug})
+                  + (select count(*) from public.operator_slug_history where slug = ${slug}))::int as n`;
+          if ((taken?.n ?? 0) === 0) break;
+          if (salt > 20) throw new Error(`no free operator slug for ${feed.organizationId}/${feed.feedId}`);
+          slug = operatorSlug(feed.organizationId, feed.feedId, `-${String(salt)}`);
+        }
         const [row] = await tx<{ id: string }[]>`
           insert into public.operator (slug, name, timezone, languages, default_visibility, source, plan)
           values (${slug}, ${json(tx, name)}, 'Asia/Tokyo', '{ja,en}', 'public', 'import', 'import')
@@ -78,6 +93,9 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
         op = row.id;
         await tx`update public.gtfs_source set operator_id = ${op} where id = ${feed.sourceId}`;
       } else {
+        // Never write into an operator that is no longer an import (e.g. claimed by its real operator).
+        const [o] = await tx<{ source: string }[]>`select source from public.operator where id = ${op} for update`;
+        if (o?.source !== 'import') throw new Error(`operator of ${feed.organizationId}/${feed.feedId} is not an imported operator any more`);
         await tx`update public.operator set name = ${json(tx, name)} where id = ${op} and name is distinct from ${json(tx, name)}`;
       }
 
@@ -85,15 +103,15 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
       const tripIds = model.trips.map((t) => t.gtfsId);
       const routeIds = model.routes.map((r) => r.gtfsId);
       const keys = model.patterns.map((p) => p.key);
-      const [old] = await tx<{ stops: number; trips: number; del_stops: number; del_trips: number }[]>`
+      const [old] = await tx<{ stops: number; routes: number; del_stops: number; del_routes: number }[]>`
         select
           (select count(*)::int from public.stop where operator_id = ${op}) as stops,
-          (select count(*)::int from public.trip where operator_id = ${op}) as trips,
+          (select count(*)::int from public.route where operator_id = ${op}) as routes,
           (select count(*)::int from public.stop where operator_id = ${op} and not (gtfs_id = any(${stopIds}::text[]))) as del_stops,
-          (select count(*)::int from public.trip where operator_id = ${op} and not (gtfs_id = any(${tripIds}::text[]))) as del_trips`;
+          (select count(*)::int from public.route where operator_id = ${op} and not (gtfs_id = any(${routeIds}::text[]))) as del_routes`;
       if (!options.force && old) {
         if (old.stops >= brakeMinimum && old.del_stops / old.stops > brakeShare) throw new Held(`would delete ${String(old.del_stops)} of ${String(old.stops)} stops`);
-        if (old.trips >= brakeMinimum && old.del_trips / old.trips > brakeShare) throw new Held(`would delete ${String(old.del_trips)} of ${String(old.trips)} trips`);
+        if (old.routes >= brakeMinimum && old.del_routes / old.routes > brakeShare) throw new Held(`would delete ${String(old.del_routes)} of ${String(old.routes)} routes`);
       }
 
       await tx`
@@ -178,14 +196,42 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
             is distinct from (excluded.pattern_id, excluded.service_calendar_id, excluded.start_time, excluded.headsign)`;
 
       // What the new file no longer has. Trips first (they hold patterns and
-      // calendars), stops last (patterns hold them).
-      const delTrips = await tx`delete from public.trip where operator_id = ${op} and not (gtfs_id = any(${tripIds}::text[]))`;
-      const delPatterns = await tx`delete from public.trip_pattern where operator_id = ${op} and not (import_key = any(${keys}::text[]))`;
-      await tx`delete from public.service_calendar where operator_id = ${op} and not (gtfs_id = any(${model.calendars.map((c) => c.gtfsId)}::text[]))`;
-      await tx`delete from public.shape where operator_id = ${op} and not (gtfs_id = any(${model.shapes.map((s) => s.gtfsId)}::text[]))`;
-      const delRoutes = await tx`delete from public.route where operator_id = ${op} and not (gtfs_id = any(${routeIds}::text[]))`;
-      const delStops = await tx`delete from public.stop where operator_id = ${op} and not (gtfs_id = any(${stopIds}::text[]))`;
+      // calendars), stops last (patterns hold them). Whatever a running trip
+      // or a kept row still uses stays until the next run.
+      // Planned (never started) instances of trips that moved to another
+      // pattern are created again below, from the new one.
+      await tx`
+        delete from public.trip_instance ti using public.trip t
+         where t.id = ti.trip_id and ti.operator_id = ${op} and ti.status = 'planned' and ti.started_at is null
+           and ti.pattern_id is distinct from t.pattern_id`;
+      const running = tx`select 1 from public.trip_instance ti where ti.operator_id = ${op} and ti.status = 'active'`;
+      const delTrips = await tx`
+        delete from public.trip t where t.operator_id = ${op} and not (t.gtfs_id = any(${tripIds}::text[]))
+          and not exists (${running} and ti.trip_id = t.id)`;
+      const delPatterns = await tx`
+        delete from public.trip_pattern p where p.operator_id = ${op} and not (p.import_key = any(${keys}::text[]))
+          and not exists (select 1 from public.trip t where t.pattern_id = p.id)
+          and not exists (${running} and ti.pattern_id = p.id)`;
+      await tx`
+        delete from public.service_calendar c where c.operator_id = ${op} and not (c.gtfs_id = any(${model.calendars.map((c) => c.gtfsId)}::text[]))
+          and not exists (select 1 from public.trip t where t.service_calendar_id = c.id)`;
+      await tx`
+        delete from public.shape sh where sh.operator_id = ${op} and not (sh.gtfs_id = any(${model.shapes.map((x) => x.gtfsId)}::text[]))
+          and not exists (select 1 from public.trip_pattern p where p.shape_id = sh.id)`;
+      const delRoutes = await tx`
+        delete from public.route r where r.operator_id = ${op} and not (r.gtfs_id = any(${routeIds}::text[]))
+          and not exists (select 1 from public.trip_pattern p where p.route_id = r.id)
+          and not exists (${running} and ti.route_id = r.id)`;
+      const delStops = await tx`
+        delete from public.stop s where s.operator_id = ${op} and not (s.gtfs_id = any(${stopIds}::text[]))
+          and not exists (select 1 from public.pattern_stop ps where ps.stop_id = s.id)`;
       await tx`set constraints all immediate`;
+      // Planned instances of changed trips went with their old patterns:
+      // create today's and tomorrow's again (none for imported operators
+      // once server#93 is in).
+      await tx`
+        select private.create_trip_instances(
+          (now() at time zone 'Asia/Tokyo')::date, (now() at time zone 'Asia/Tokyo')::date + 1, ${op}::uuid)`;
 
       return {
         status: 'applied' as const,
