@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildPath, distAt, lateSeconds, parseLineString, pointAt, positionNow, type PlannedTrip } from '../../tools/demo-drive.ts';
 
-// A 1 km line east along the equator-ish (Kobe latitude), with a loop back.
+// About 915 m east at Kobe's latitude, and back (a loop).
 const path = buildPath(parseLineString('LINESTRING(135.2 34.7, 135.21 34.7, 135.2 34.7)'));
 const stops = [
   { arrival: 0, departure: 0, dist: 0 },

@@ -17,6 +17,8 @@
  *   demo-operators.sql (DEMO_OPERATORS: comma-separated slugs).
  * - Real clock, no speed-up: the engine checks fix times. Each trip runs a
  *   little late (0–3 minutes, the same for a trip every time), so ETAs move.
+ *   A trip already far under way when the drive starts is driven from where
+ *   the bus would be, but the engine only starts a trip near its beginning.
  * - Between trips a bus waits at the first stop of its next trip and sends
  *   a position every minute (the engine keeps no coordinates outside trip
  *   windows; Office shows it as online).
@@ -172,21 +174,35 @@ async function loadPlan(sql: postgres.Sql, operators: readonly string[]): Promis
   const trips: PlannedTrip[] = [];
   const devices = new Map<string, string>();
   for (const r of rows) {
-    if (r.stops.some((s) => s.dist === null)) continue;
+    // A pattern without stops or distances (edited in Office), or a shape
+    // that is no line: that trip is not driven, the others are.
+    const stops = r.stops as typeof r.stops | null;
+    if (stops === null || stops.length < 2 || stops.some((s) => s.dist === null)) continue;
+    let path: Path;
+    try {
+      path = buildPath(parseLineString(r.shape_wkt));
+    } catch {
+      continue;
+    }
     trips.push({
       instanceId: r.instance_id,
       deviceId: r.device_id,
       vehicleName: r.vehicle_name,
       start: Number(r.start_epoch) + lateSeconds(r.instance_id),
-      stops: r.stops.map((s) => ({ arrival: s.arrival, departure: s.departure, dist: s.dist ?? 0 })),
-      path: buildPath(parseLineString(r.shape_wkt)),
+      stops: stops.map((s) => ({ arrival: s.arrival, departure: s.departure, dist: s.dist ?? 0 })),
+      path,
     });
     devices.set(r.device_id, r.vehicle_name);
   }
+  trips.sort((a, b) => a.start - b.start);
   return { trips, devices };
 }
 
-/** What a bus does now: drive (or wait at the start of) a trip, or idle at the next trip's first stop. */
+/**
+ * What a bus does now: drive (or wait at the start of) a trip, or idle at
+ * the next trip's first stop. `trips` sorted by start: when two windows
+ * overlap, the earlier trip is finished first.
+ */
 export function positionNow(trips: readonly PlannedTrip[], now: number): { trip: PlannedTrip; dist: number; moving: boolean } | null {
   let next: PlannedTrip | null = null;
   for (const trip of trips) {
@@ -209,7 +225,7 @@ async function send(engineUrl: string, deviceId: string, p: { lon: number; lat: 
     bearing: p.bearing.toFixed(0),
     accuracy: '8',
   });
-  const res = await fetch(new URL('/v1/positions', engineUrl), { method: 'POST', body });
+  const res = await fetch(new URL('/v1/positions', engineUrl), { method: 'POST', body, signal: AbortSignal.timeout(5000) });
   return res.status;
 }
 

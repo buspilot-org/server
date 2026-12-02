@@ -528,7 +528,8 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 
 - **Read only** in the database; its only writes go through the engine. A read-only role is enough.
 - **Only demo buses:** operators with `plan = 'demo'` and the slugs in `DEMO_OPERATORS` (default `yamabuki-driving-school,hotel-asagi-kobe`), buses that need no sign-in and have a fixed device ID (the script gives each one a random ID).
-- **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already under way when the drive starts is skipped (the engine starts a trip when the bus leaves its first stop); the next departure is driven. Between trips a bus waits at its next first stop and reports once a minute.
+- **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
+- **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
 - Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
 
 ## Tests

@@ -12,7 +12,7 @@
 -- people with addresses on the reserved .invalid domain (no mail can reach
 -- them).
 --
--- Run it on the local stack or on the demo project (buspilot-demo) only; it
+-- Run it on the local stack or on the hosted demo project only; it
 -- refuses to run where the seed's demo operator (demo-kobe) is missing.
 --   local:  psql "postgresql://postgres:postgres@127.0.0.1:55322/postgres" \
 --             -v ON_ERROR_STOP=1 -f supabase/scripts/demo-operators.sql
@@ -28,13 +28,16 @@
 --    where o.slug in ('yamabuki-driving-school', 'hotel-asagi-kobe') and pc.revoked_at is null order by 1, 3, 2"
 -- Remove both operators again with demo-operators-remove.sql.
 --
--- Safe to run again. A second run changes nothing; on a database where a
--- demo changed the data, it puts back what this script defines (names,
--- stops, routes as public, shapes, stop times, calendars, trips, buses,
--- notices, staff roles) and leaves anything added in Office alone. It never
--- touches a pattern's stop list while a trip of that pattern runs (it says
--- so and skips that pattern). Calendars run to 2027-12-31; extend them here
--- before then.
+-- Safe to run again, also twice in one session. A second run changes
+-- nothing; on a database where a demo changed the data, it puts back the
+-- rows it defines (names, stops, routes as public, shapes, stop times,
+-- calendars, trips, buses, notices, staff roles) and leaves anything added
+-- in Office alone (extra trips, calendar exceptions, driver buses; an
+-- exception whose dates were changed in Office is added again, not moved
+-- back). If a pattern's stop list was changed, it is replaced, which ends
+-- rider alert subscriptions on that pattern; never while a trip of that
+-- pattern runs (it says so and skips that pattern). Calendars run to
+-- 2027-12-31; extend them here before then.
 --
 -- Fixed IDs, so a second run finds what the first one made:
 --   d1000000-0000-4000-8000-000000000xxx  Yamabuki,  d2000000-…  Hotel Asagi
@@ -89,7 +92,7 @@ begin
 -- on shape vertices, and a loop passes its first stop twice, so locating the
 -- point on the line would put both visits at the start.
   execute $fn$
-create function pg_temp.dist_to_vertex(p_shape uuid, p_vertex int)
+create or replace function pg_temp.dist_to_vertex(p_shape uuid, p_vertex int)
 returns double precision
 language sql
 stable
@@ -107,7 +110,7 @@ $$
 -- unchanged rows stay, changed times are updated, a changed stop list is
 -- replaced, unless a trip of the pattern runs right now.
   execute $fn$
-create function pg_temp.put_pattern_stops(p_operator uuid, p_pattern uuid, p_shape uuid, p_stops jsonb)
+create or replace function pg_temp.put_pattern_stops(p_operator uuid, p_pattern uuid, p_shape uuid, p_stops jsonb)
 returns void
 language plpgsql
 as $$
@@ -158,7 +161,7 @@ $$
 -- Trips of one pattern and calendar: one per start time ('HH:MM'), with a
 -- fixed ID from route number, calendar number and start time.
   execute $fn$
-create function pg_temp.put_trips(
+create or replace function pg_temp.put_trips(
   p_prefix text, p_operator uuid, p_route_no int, p_calendar_no int, p_gtfs_prefix text,
   p_pattern uuid, p_calendar uuid, p_vehicle uuid, p_headsign jsonb, p_times text[]
 )
@@ -184,7 +187,7 @@ $$
 
 -- 'HH:MM' times from p_from to p_to every p_every minutes.
   execute $fn$
-create function pg_temp.every(p_from text, p_to text, p_every int)
+create or replace function pg_temp.every(p_from text, p_to text, p_every int)
 returns text[]
 language sql
 immutable
@@ -199,7 +202,7 @@ $$
 -- address (confirmed, so it can sign in by mail on the local stack), a
 -- role, and the person's own display name.
   execute $fn$
-create function pg_temp.put_staff(
+create or replace function pg_temp.put_staff(
   p_operator uuid, p_user uuid, p_email text, p_role public.staff_role_kind, p_name text
 )
 returns void
@@ -454,7 +457,6 @@ begin
   perform pg_temp.put_staff(c_op, c_owner, 'nishimura@yamabuki-driving-school.invalid', 'owner', '西村');
   perform pg_temp.put_staff(c_op, c_desk, 'ueda@yamabuki-driving-school.invalid', 'editor', '上田');
   perform pg_temp.put_staff(c_op, c_driver, 'fujita@yamabuki-driving-school.invalid', 'driver', '藤田');
-  delete from public.driver_vehicle dv where dv.user_id = c_driver and dv.vehicle_id <> c_bus1;
   insert into public.driver_vehicle (operator_id, user_id, vehicle_id)
   values (c_op, c_driver, c_bus1)
   on conflict do nothing;
@@ -638,7 +640,6 @@ begin
   perform pg_temp.put_staff(c_op, c_owner, 'lee@hotel-asagi-kobe.invalid', 'owner', 'リー');
   perform pg_temp.put_staff(c_op, c_desk, 'sato@hotel-asagi-kobe.invalid', 'editor', '佐藤');
   perform pg_temp.put_staff(c_op, c_driver, 'okada@hotel-asagi-kobe.invalid', 'driver', '岡田');
-  delete from public.driver_vehicle dv where dv.user_id = c_driver and dv.vehicle_id not in (c_bus1, c_bus2);
   insert into public.driver_vehicle (operator_id, user_id, vehicle_id)
   values (c_op, c_driver, c_bus1), (c_op, c_driver, c_bus2)
   on conflict do nothing;
