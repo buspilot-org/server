@@ -154,14 +154,18 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     await sql`insert into public.subscription (operator_id, device_id, scope, stop_id) values (${op}, ${device}, 'stop', ${s1.id})`;
     await sql`insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id) values (${op}, ${device}, 'trip', ${s1.id}, ${t12.id})`;
 
-    // A trip runs right now: T3 today (the first import created today's planned instances).
+    // Today: T3 is running, T1 is planned (inserted here: after server#93 the
+    // scheduler makes no planned instances for imported operators).
+    const today = sql`(now() at time zone 'Asia/Tokyo')::date`;
+    await sql`delete from public.trip_instance where operator_id = ${op}`;
     const [running] = await sql<{ id: string; pattern_id: string }[]>`
-      update public.trip_instance ti set status = 'active', started_at = now()
-        from public.trip t
-       where t.id = ti.trip_id and t.operator_id = ${op} and t.gtfs_id = 'T3'
-         and ti.service_date = (now() at time zone 'Asia/Tokyo')::date
-      returning ti.id, ti.pattern_id`;
-    assert.ok(running, 'a planned instance of T3 for today exists');
+      insert into public.trip_instance (operator_id, service_date, kind, trip_id, status, started_at)
+      select ${op}, ${today}, 'scheduled', t.id, 'active', now() from public.trip t where t.operator_id = ${op} and t.gtfs_id = 'T3'
+      returning id, pattern_id`;
+    await sql`
+      insert into public.trip_instance (operator_id, service_date, kind, trip_id)
+      select ${op}, ${today}, 'scheduled', t.id from public.trip t where t.operator_id = ${op} and t.gtfs_id = 'T1'`;
+    assert.ok(running);
 
     // New timetable: S12 no longer served (every trip gets a new pattern),
     // T12 gone, T1 earlier, S2 renamed.
@@ -187,11 +191,12 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     assert.deepEqual({ ...still }, { status: 'active', pattern_id: running.pattern_id });
     const [s12] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op} and gtfs_id = 'S12'`;
     assert.equal(s12?.n, 1);
-    // Planned instances of moved trips follow the new pattern.
-    const [t1] = await sql<{ same: boolean }[]>`
-      select ti.pattern_id = t.pattern_id as same from public.trip_instance ti join public.trip t on t.id = ti.trip_id
-       where t.operator_id = ${op} and t.gtfs_id = 'T1' and ti.service_date = (now() at time zone 'Asia/Tokyo')::date`;
-    assert.equal(t1?.same, true);
+    // A planned instance of a moved trip never keeps the old pattern (it is
+    // created again from the new one where the scheduler makes instances).
+    const [t1] = await sql<{ stale: number }[]>`
+      select count(*)::int as stale from public.trip_instance ti join public.trip t on t.id = ti.trip_id
+       where t.operator_id = ${op} and t.gtfs_id = 'T1' and ti.pattern_id is distinct from t.pattern_id`;
+    assert.equal(t1?.stale, 0);
     const [c] = await sql<{ trips: number; patterns: number; name: unknown }[]>`
       select (select count(*)::int from public.trip where operator_id = ${op}) as trips,
              (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
