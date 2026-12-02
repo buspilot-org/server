@@ -7,9 +7,9 @@ Alpha-Omega `threat-model` plugin, version 1.2.1 at commit `192fd60`
 mode: the agent wrote version 1 from the repository and collected the first
 wave of questions for the maintainer in §1.18. This is the pilot for the
 Buspilot repositories (buspilot-org/internal#29; this repository's issue is
-buspilot-org/server#80). The maintainer answered wave 1 on 2026-12-02;
-the model is now *under maintainer review* with wave 2 open, and its triage
-policy stays `strict`.
+buspilot-org/server#80). The maintainer answered both waves (Q1–Q12) on
+2026-12-02; the model is *accepted*, with no **inferred** or **assumption**
+tag left, and its triage policy stays `strict`.
 
 ## Time spent
 
@@ -23,7 +23,7 @@ policy stays `strict`.
 | Apply wave 1, re-bind to `f3fbecd` (#82, #84: the Engine image workflow, the update timer, the review data), wave 2, `SECURITY.md` | about 30 min | Tags promoted by script; the new release path needed rows in §1.2, §1.4, §1.6, §1.7, §1.9, §1.10, §1.12 and §1.13, one property and two disclaimers. One validator round. |
 | **Total so far** | **about 130 min agent time** | Plus the maintainer's reading; wave 2 is still to come. |
 
-Counts (now 231 documented / 45 maintainer / 0 inferred / 6 assumption): first draft 219 documented / 0 maintainer / 4 inferred / 39
+Counts (accepted: 232 documented / 52 maintainer / 0 inferred / 0 assumption): first draft 219 documented / 0 maintainer / 4 inferred / 39
 assumption; after wave 1 and the re-binding 230 documented / 45 maintainer /
 0 inferred / 6 assumption (the six wait for wave 2), counted as the
 validator counts.
@@ -117,13 +117,18 @@ the maintainer wants a fix, not only a disclaimer
   row for anon (correctness-only), `progress_m` at arrival-time level (a
   deviation to fix, disclaimed until then).
 
-## Wave 2 (asked 2026-12-02)
+## Wave 2 (answered 2026-12-02)
 
-In §1.18 of the model: Q8 the Engine image (no signature check; the GHCR
+Answered by the maintainer on 2026-12-02, every proposed answer accepted,
+and applied; the questions are retired from the model. They were: Q8 the Engine image (no signature check; the GHCR
 package writer is trusted; Geolonia Q96, Q102), Q9 the demo's public review
 code (R-DEMO-OPERATOR-FICTIONAL), Q10 input sizes by ruling (Geolonia Q43,
 Q62), Q11 per-account and per-process limits and a Cloudflare cache rule
-(Geolonia Q44, Q67), Q12 platform logs (Geolonia Q53).
+(Geolonia Q44, Q67), Q12 platform logs (Geolonia Q53). What they changed:
+`D-IMAGE-NOT-VERIFIED` and `D-DEMO-REVIEW-CODE` rest on rulings;
+`D-INPUT-SIZE` is disclaimed by ruling, so it no longer escalates under the
+silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
+`R-PLATFORM-LOGS` (Q12).
 
 ## Re-binding to `f3fbecd` (2026-12-02)
 
@@ -171,24 +176,21 @@ Q62), Q11 per-account and per-process limits and a Cloudflare cache rule
   can land before the model is accepted; re-bind and remove the disclaimer
   in the same pull request rather than leaving it for an amendment.
 
-## Later waves (drafted, not asked yet)
+## Later waves: not needed
 
-Grouped by section as in the earlier pilots. Each gets a proposed answer
-when it is asked.
+The topics drafted for later waves are covered by the two answered waves or
+by documented claims, so no third wave was asked:
 
-- **Remaining from the old wave 2** (Geolonia Q44): tokens valid until
-  expiry; unbounded `speed` and `accuracy`; an upper bound for the trip
-  windows.
-- **Wave 3 — collaborators and outputs** (Geolonia Q48, Q49, Q53, Q68):
-  what Supabase's and Cloudflare's own logs keep (request metadata, the
-  failed-request URLs); push text through Google and Apple; whether the
-  retention list in `P-RETENTION` is complete (`trip_instance`,
-  `stop_event`, `route_recording.track` and scan counts are not purged by
-  time); what `/healthz` may show.
-- **Wave 4 — supply chain and platform** (Geolonia Q52, Q96, Q102, Q110):
-  base images pinned by tag rather than digest; the Engine built from source
-  on the host; the Supabase GitHub app's permissions; the Cloudflare cache
-  rule the public endpoints rely on; re-binding at the first release tag.
+- Tokens valid until expiry: `D-TOKEN-UNTIL-EXPIRY`, correctness-only,
+  documented. Unbounded `speed` and `accuracy`, an upper bound for the trip
+  windows: candidate issue 10.
+- Platform logs (Q12), push text through Google and Apple
+  (`D-PUSH-VIA-PLATFORMS`), what is not purged by time (stated in
+  `P-RETENTION`), `/healthz` (`D-HEALTHZ-PUBLIC`).
+- Base images pinned by tag (§1.9, candidate issue 15), the image path
+  (Q8), the Supabase GitHub app's permissions (operator configuration, Q5,
+  candidate issue 17), the Cloudflare cache rule (Q11, `R-EDGE-CACHE`),
+  re-binding at the first release tag (Q6, §1.16).
 
 ## Candidate issues (kept out of the model)
 
@@ -229,7 +231,8 @@ belong in issues, not in the model; none was filed by this run.
 13. A pgTAP test that no function in `public` is executable by `PUBLIC` or
     `anon` unless listed (today only `private` has such a test).
 14. Caps on follows per device, `trigger_value`, invite labels, live-trip
-    titles and stop lists, and `device.push_token`.
+    titles and stop lists, and `device.push_token` (Q10: the maintainer
+    disclaimed input sizes for now and named caps a candidate issue).
 15. Base images pinned by digest. (Images built in CI and pulled on the
     host: done in buspilot-org/server#84.)
 16. engine/README.md says that nothing about an unknown device is stored,
@@ -244,7 +247,8 @@ belong in issues, not in the model; none was filed by this run.
 19. Default privileges cannot keep `execute` on new `public` functions from
     `PUBLIC`; item 13's test is the guard.
 20. Signed Engine images or provenance attestations, checked by
-    `engine-update.sh` before it runs an image (Q8).
+    `engine-update.sh` before it runs an image (Q8: the maintainer named it
+    a candidate issue).
 
 Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 (buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).

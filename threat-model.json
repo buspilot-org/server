@@ -6,8 +6,8 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 276,
-    "inferred": 6
+    "documented": 284,
+    "inferred": 0
   },
   "components": [
     {
@@ -788,7 +788,7 @@
       "holder-of-write-access-to-the-ghcr-package-buspilot-engine",
       "supabase-cloudflare-google-apple-co-tenants-on-those-platfor"
     ],
-    "provenance": "inferred"
+    "provenance": "documented"
   },
   "properties_provided": [
     {
@@ -982,10 +982,10 @@
     },
     {
       "property": "D-ANON-ACCOUNTS-FREE",
-      "reason": "database, engine-live. Basis: stated",
+      "reason": "database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)",
       "false_friend": false,
       "provenance": "documented",
-      "source": "engine/README.md \"Running\", LIVE_STREAMS_PER_IP: \"Anonymous accounts cost nothing\"; supabase/migrations/20261123111632_invite_codes.sql comment on the sign-in CAPTCHA"
+      "source": "engine/README.md \"Running\", LIVE_STREAMS_PER_IP: \"Anonymous accounts cost nothing\"; supabase/migrations/20261123111632_invite_codes.sql comment on the sign-in CAPTCHA; maintainer, 2026-12"
     },
     {
       "property": "D-TOKEN-UNTIL-EXPIRY",
@@ -996,17 +996,17 @@
     },
     {
       "property": "D-RATE-LIMITS",
-      "reason": "engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory)",
+      "reason": "engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)",
       "false_friend": false,
       "provenance": "documented",
       "source": "engine/README.md \"Positions (OsmAnd"
     },
     {
       "property": "D-INPUT-SIZE",
-      "reason": "database, engine-alerts (trigger_value); the Data API, Supabase's request limits and the free plan's database size are the outer bounds. Basis: absence of a statement",
+      "reason": "database, engine-alerts (trigger_value); the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling: disclaimed for now, caps are a candidate issue",
       "false_friend": false,
       "provenance": "documented",
-      "source": "supabase/migrations/20261123111627_schema.sql column definitions"
+      "source": "supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12"
     },
     {
       "property": "D-HEALTHZ-PUBLIC",
@@ -1052,17 +1052,17 @@
     },
     {
       "property": "D-IMAGE-NOT-VERIFIED",
-      "reason": "release-path, deploy-host. Basis: open, Q8",
+      "reason": "release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations are a candidate issue",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q8"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-DEMO-REVIEW-CODE",
-      "reason": "database, the demo operator only. Basis: open, Q9",
+      "reason": "database, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (R-DEMO-OPERATOR-FICTIONAL)",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q9"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-SHARED-CAPACITY",
@@ -1111,6 +1111,8 @@
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare .",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string .",
+    "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs .",
+    "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off .",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand .",
     "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone .",
     "apply a migration and update the Engine in the order the change says (for example, privacy windows: stop the Engine, merge, start the new Engine) .",
@@ -1206,31 +1208,5 @@
     "known_non_finding",
     "model_gap"
   ],
-  "open_questions": [
-    {
-      "claim": "Q8: The Engine image: the host's updater runs whatever image the public GHCR tag `buspilot-engine:main` names, without a signature, attestation or digest check. We believe whoever can write that package (the workflow's token on `main`, organization owners) is trusted like the operator and has already won, and that the missing verification is a stated limit (`D-IMAGE-NOT-VERIFIED`, security-critical), with signed images or provenance attestations as a candidate issue. Confirm.",
-      "field": "adversaries",
-      "proposed": "yes; signing is a candidate issue."
-    },
-    {
-      "claim": "Q9: The demo's review data: `play-review-account.sql` makes the seed's published invite code a permanent rider review code on the demo project and gives \"Bus 2\" an always-due review trip. We believe the demo operator holds only fictional riders, staff and routes, so anyone joining it with the public code learns nothing real, and that keeping it so is an obligation (`R-DEMO-OPERATOR-FICTIONAL`). Confirm.",
-      "field": "properties_not_provided",
-      "proposed": "yes; the demo operator stays fictional."
-    },
-    {
-      "claim": "Q10: Input sizes: most text and jsonb columns, the number of follows per device, `trigger_value`, the stop and audience lists of RPCs and `device.push_token` have no limit of their own (`D-INPUT-SIZE`). Today that disclaimer rests on silence, so it escalates every report. We propose a ruling: disclaimed for now, with caps as a candidate issue, so that a report of a large but valid input closes and a report that crosses operators stays `VALID` under `P-TENANT-RLS`. Confirm, or name caps to claim.",
-      "field": "properties_not_provided",
-      "proposed": "disclaim by ruling; caps are a candidate issue."
-    },
-    {
-      "claim": "Q11: Limits per account and per process: anonymous accounts cost nothing, so per-account limits multiply (`D-ANON-ACCOUNTS-FREE`), and the Engine's limits live in memory per process, with no limit on member polling or public `GET`s (`D-RATE-LIMITS`). We propose to keep both as stated limits until CAPTCHA (buspilot-org/server#10), and to name a Cloudflare cache rule for the public JSON as an operator obligation. Confirm.",
-      "field": "properties_not_provided",
-      "proposed": "yes; the cache rule becomes an obligation in §1.13."
-    },
-    {
-      "claim": "Q12: Platform logs: Supabase, Cloudflare and GitHub keep request metadata (client addresses, URLs, timing) for their own retention, while the code logs only what §1.5 lists. We propose that a privacy report about those logs routes to the operator's platform settings, not to the code, and that Cloudflare features that store full request URLs stay off. Confirm.",
-      "field": "downstream_responsibilities",
-      "proposed": "yes."
-    }
-  ]
+  "open_questions": []
 }

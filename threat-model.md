@@ -17,7 +17,7 @@
   report against a later commit is triaged against the model as it stood at
   that commit.
 - **Date / author**: 2026-12-02, drafted for the maintainer, who answered
-  wave 1 of the questions on 2026-12-02 and ratifies the rest in §1.18. Tracking: buspilot-org/server#80, part of
+  both waves of questions on 2026-12-02. Tracking: buspilot-org/server#80, part of
   buspilot-org/internal#29.
 - **Generation metadata**: produced with AI assistance. Model/agent: Claude
   Opus 5.5 (`claude-opus-5-5`) in Claude Code; effort: default. Skills used:
@@ -37,12 +37,14 @@
   vulnerability reporting for this repository, which the maintainer turns
   on *(maintainer, 2026-12)*, not in a public issue. A finding that lands in §1.3 or §1.12 is closed
   citing this document.
-- **Status**: under maintainer review, 2026-12-02. Wave 1 (Q1–Q7) was
-  answered on 2026-12-02 and is applied; wave 2 (Q8–Q12, §1.18) is open.
+- **Status**: accepted, 2026-12-02. The maintainer answered both waves of
+  questions (Q1–Q7 and Q8–Q12) on 2026-12-02; the claims they ratified carry
+  *(maintainer, 2026-12)* and no **inferred** or **assumption** tag remains.
   Closure constraint: an **inferred** claim may escalate a report but never
   close it, and an **assumption** closes only what the triage policy below
   permits.
-- **Triage policy**: `strict`. An **assumption** escalates and never closes.
+- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). Should an
+  **assumption** be added in a later revision, it escalates and never closes.
   See §1.17.
 - **Provenance legend**: *(documented, source)* = stated in the named source
   of this repository (README, `engine/README.md`, `deploy/README.md`, a
@@ -56,10 +58,10 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 231 documented / 45 maintainer / 0 inferred / 6 assumption. Counted as the plugin's
+- **Draft confidence**: 232 documented / 52 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
-- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after wave 1 was applied, with four cases added for the re-binding (the image path, the review code, the Engine before its migrations, arrival-time progress, which routes `VALID` since buspilot-org/server#90). Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (6 closed, 2 escalated), 4 `OUT-OF-MODEL: adversary-not-in-scope` (3 closed, 1 escalated), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 13 of 22 close outright, each licensed by a **documented** or **maintainer** claim; 3 escalate, on wave-2 questions (Q8, Q9) or because a security-critical disclaimer rests on silence (`D-INPUT-SIZE`). No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
+- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
 - **Sibling models**: none yet. The Buspilot apps that use this server get
   models of their own under buspilot-org/internal#29: Office
   (buspilot-org/office#60), the rider app (buspilot-org/rider-app#65), the
@@ -540,7 +542,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | edge-invite-staff | serialization/reconstruction | claimed | the body is parsed as JSON and checked field by field | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
 | edge-invite-staff | reference lifecycle | N/A — stateless per request | — | — | *(maintainer, 2026-12)* |
 | edge-invite-staff | concurrency/reentrancy | claimed | quotas are counted in the database | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": "At most 10 people added per operator and 15 in the whole project per hour")* |
-| edge-invite-staff | resource complexity | claimed | quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, Q2); answer times rounded to 3 s | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
+| edge-invite-staff | resource complexity | claimed | quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, `D-SHARED-CAPACITY`); answer times rounded to 3 s | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
 | engine-positions | numeric domain | claimed | coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in `engine/src/config.ts:169`); anything else dropped with `200`; `speed` and `accuracy` have no upper bound | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "How a position is processed", step 2)* |
 | engine-positions | failure atomicity | claimed | one transaction per position; memory updated only after the write; a failed write answers `503` and the phone resends | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "How a position is processed", step 8)* |
 | engine-positions | recursive/cyclic topology | N/A — flat form fields | — | — | *(documented, engine/README.md "Request")* |
@@ -581,7 +583,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | release-path | failure atomicity | disclaimed | a merge applies migrations at once; an Engine rollback (`engine-update.sh rollback` or `pin`) does not roll back migrations; no check runs before a merge | §1.12 `D-MERGE-IS-DEPLOY` | *(documented, deploy/README.md "Everyday commands": "A rollback of the engine does not roll back database migrations")* |
 | release-path | recursive/cyclic topology | N/A | — | — | *(maintainer, 2026-12)* |
 | release-path | callback execution | disclaimed | whatever is merged to `main` runs in the hosted database and Auth | §1.12 `D-MERGE-IS-DEPLOY` | *(documented, README "Hosted project (demo)", "Deploys")* |
-| release-path | serialization/reconstruction | disclaimed | the host runs the image the `main` tag names; it checks no signature or digest | §1.12 `D-IMAGE-NOT-VERIFIED` | *(assumption, Q8)* |
+| release-path | serialization/reconstruction | disclaimed | the host runs the image the `main` tag names; it checks no signature or digest | §1.12 `D-IMAGE-NOT-VERIFIED` | *(maintainer, 2026-12)* |
 | release-path | reference lifecycle | N/A | — | — | *(maintainer, 2026-12)* |
 | release-path | concurrency/reentrancy | claimed | the image workflow runs one at a time on `main` and moves the `main` tag only after the Supabase check succeeded on the head of `main`, so the published Engine never runs before its migrations; the host's updater runs one at a time (a lock) | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Migrations first"; "On the host": "A run takes a lock")* |
 | release-path | resource complexity | N/A | — | — | *(maintainer, 2026-12)* |
@@ -603,7 +605,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | `invite-staff` answers | edge-invite-staff | `added` or `already_staff` for both new and existing addresses, rounded to 3-second steps; one remaining hint when the Auth email limit is used up | that it never reveals whether an address has an account | *(documented, README "Staff": "One hint remains")* |
 | invitation and sign-in emails | edge-invite-staff, Supabase Auth | the operator name the owner chose (≤ 60 characters) and the code; no links but the site URL | — | *(documented, README "Staff sign-in email")* |
 | writes to the database by the Engine | engine-* | trip state, stop events, `vehicle_state` (coordinates only on and after a trip), `recent_position` | — | *(documented, engine/README.md "How a position is processed", step 8)* |
-| platform logs (Supabase, Cloudflare, GitHub) | deploy-host | request metadata kept by each platform for its own retention | that the code's logging rules (§1.5) bind the platforms | *(assumption, Q12)* |
+| platform logs (Supabase, Cloudflare, GitHub) | deploy-host | request metadata kept by each platform for its own retention | that the code's logging rules (§1.5) bind the platforms | *(maintainer, 2026-12)* |
 | Engine and cloudflared logs | deploy-host | Engine: IDs and outcomes, no coordinates or tokens; cloudflared: the URL of failed requests | that cloudflared's logs hold no device ID for senders that use the query string | *(documented, deploy/README.md "What reaches the logs", "Logs and status")* |
 
 ## 1.9 Assumptions about dependencies
@@ -660,7 +662,7 @@ paragraph)*. A self-hosted deployment has the same actors.
 | **Person who reads the review account's mailbox** | yes, as a limited actor | receive its email codes | signing in with them (the hook refuses the review account's codes) | sign in as the review driver | *(documented, README "Sign-in for app review")* |
 | **Operator of the deployment, holder of the host, the Supabase project, the Cloudflare zone, the Firebase key, merge rights on `main`** | no — has already won | everything | — | — | *(documented, deploy/README.md "Settings"; README "Deploys")* |
 | **Contributor without merge rights** (a pull request) | no — no workflow runs on a pull request, and nothing deploys before a merge | open a pull request | merging; running workflows; any secret | — | *(maintainer, 2026-12)* |
-| **Holder of write access to the GHCR package `buspilot-engine`** (the workflow's token on `main`, organization owners) | no — trusted like the operator | replace the image the host runs within about 5 minutes | — | — | *(assumption, Q8)* |
+| **Holder of write access to the GHCR package `buspilot-engine`** (the workflow's token on `main`, organization owners) | no — trusted like the operator | replace the image the host runs within about 5 minutes | — | — | *(maintainer, 2026-12)* |
 | **Supabase, Cloudflare, Google, Apple; co-tenants on those platforms; network observers between Cloudflare and the host** | no — trusted platforms | — | — | — | *(maintainer, 2026-12)* |
 
 ## 1.11 Security properties the project provides
@@ -715,18 +717,18 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-SCHOOL-PUBLIC-BY-CHOICE` | a rule that keeps school (or any) routes private: the server knows no kind of route; a route is public when staff set `public` on it or as the operator's default | `database`, `engine-live`; the default is `invited_eta`. Basis: stated | security-critical | yes: "school routes are never public" is a product promise kept by staff choices, not by the server | *(documented, README "Route visibility")* |
 | `D-ALERT-DELIVERY-TO-EDITORS` | hiding follow activity from editors in `alert_delivery`: the policy "editors read alert deliveries" shows per follow the subscription id, trip, stop pass, kind and time, without the device | `database`, table `alert_delivery`; `subscription` and `device` stay hidden (`P-STAFF-NO-FOLLOWS`), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-PUBLIC-OPERATOR-DETAILS` | hiding an operator's settings from the public: `anon` reads every column of `operator` (plan, retention and shift settings) for an operator with an active public route | `database`, table `operator`. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
-| `D-ANON-ACCOUNTS-FREE` | limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase's per-IP sign-in limit and the Engine's per-IP limits bound it; there is no CAPTCHA | `database`, `engine-live`. Basis: stated | security-critical | no | *(documented, engine/README.md "Running", `LIVE_STREAMS_PER_IP`: "Anonymous accounts cost nothing"; `supabase/migrations/20261123111632_invite_codes.sql` comment on the sign-in CAPTCHA)* |
+| `D-ANON-ACCOUNTS-FREE` | limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase's per-IP sign-in limit and the Engine's per-IP limits bound it; there is no CAPTCHA | `database`, `engine-live`. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10) | security-critical | no | *(documented, engine/README.md "Running", `LIVE_STREAMS_PER_IP`: "Anonymous accounts cost nothing"; `supabase/migrations/20261123111632_invite_codes.sql` comment on the sign-in CAPTCHA; maintainer, 2026-12)* |
 | `D-TOKEN-UNTIL-EXPIRY` | revocation of an access token before it expires: the Engine checks the signature and expiry, not whether the session was ended; a stream ends at the token's expiry | `engine-live`; access changes (memberships, roles) still apply within seconds. Basis: absence of a statement | correctness-only | no | *(documented, engine/README.md "Members": "an expired one answers `401`")* |
-| `D-RATE-LIMITS` | limits on member polling and public `GET`s in the Engine, limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest) | `engine-positions`, `engine-live`; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory) | correctness-only | no | *(documented, engine/README.md "Positions (OsmAnd)", "Rate limits (token buckets in memory)"; "Polling, caching and streams")* |
-| `D-INPUT-SIZE` | size limits on most text and jsonb columns, the number of follows per device, `trigger_value`, the stop and audience lists of RPCs, and `device.push_token` | `database`, `engine-alerts` (`trigger_value`); the Data API, Supabase's request limits and the free plan's database size are the outer bounds. Basis: absence of a statement | security-critical | no | *(documented, `supabase/migrations/20261123111627_schema.sql` column definitions)* |
+| `D-RATE-LIMITS` | limits on member polling and public `GET`s in the Engine, limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest) | `engine-positions`, `engine-live`; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory), kept by maintainer ruling; the edge cache is an operator obligation (`R-EDGE-CACHE`) | correctness-only | no | *(documented, engine/README.md "Positions (OsmAnd)", "Rate limits (token buckets in memory)"; "Polling, caching and streams"; maintainer, 2026-12)* |
+| `D-INPUT-SIZE` | size limits on most text and jsonb columns, the number of follows per device, `trigger_value`, the stop and audience lists of RPCs, and `device.push_token` | `database`, `engine-alerts` (`trigger_value`); the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays `VALID` under `P-TENANT-RLS`. Basis: a maintainer ruling: disclaimed for now, caps are a candidate issue | security-critical | no | *(documented, `supabase/migrations/20261123111627_schema.sql` column definitions; maintainer, 2026-12)* |
 | `D-HEALTHZ-PUBLIC` | a private health endpoint: `/healthz` is public through the tunnel and shows database reachability, counters and the number of open streams | `engine-live`. Basis: stated | correctness-only | no | *(documented, engine/README.md "API" table)* |
 | `D-SCAN-COUNTS` | trustworthy scan counts: sheet IDs are printed in public, so anyone can add scans up to the limits | `engine-live`, `POST /v1/public/scans`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Printed sheets": "counts are only trustworthy with `LIVE_CLIENT_IP_HEADER` set")* |
 | `D-SHIFT-OPEN-ORACLE` | hiding whether a phone ID has an open shift: `tracking_shift_open` answers true or false to anyone | `database`; phone IDs are 16–64 characters, 128 random bits in the crew app. Basis: stated | correctness-only | no | *(documented, `supabase/migrations/20261205100000_system_check.sql` header: "Reveals nothing else: no shift, vehicle or operator.")* |
 | `D-PUSH-VIA-PLATFORMS` | keeping push text from Google and Apple: the route and stop names, times and IDs pass through FCM and APNs | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Push message format")* |
 | `D-HOST-HOLDS-EVERYTHING` | protection against the host: `.env` (database credentials), the FCM key and the tunnel credentials are files on the host; rotation is manual | `deploy-host`. Basis: stated | security-critical | no | *(documented, deploy/README.md "Settings"; engine/README.md "Firebase service account")* |
 | `D-MERGE-IS-DEPLOY` | a gate between a merge and production: merging to `main` applies migrations, Edge Functions and Auth settings to the hosted project at once, and with automatic updates the Engine follows within minutes; the image workflow's checks run after the merge, not before; no check runs for the database | `release-path`. Basis: stated | security-critical | no | *(documented, README "Deploys": "Don't run `config push` or `db push` by hand; merging deploys", "(there is no CI)")* |
-| `D-IMAGE-NOT-VERIFIED` | verification of the Engine image on the host: the updater pulls `ghcr.io/buspilot-org/buspilot-engine:main` without credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the Engine | `release-path`, `deploy-host`. Basis: open, Q8 | security-critical | no | *(assumption, Q8)* |
-| `D-DEMO-REVIEW-CODE` | a private demo operator: the rider app's review code is the seed's invite code, published in this repository, and exists on the demo project with no expiry or use limit, so anyone can join the demo operator's audience | `database`, the demo operator only. Basis: open, Q9 | correctness-only | no | *(assumption, Q9)* |
+| `D-IMAGE-NOT-VERIFIED` | verification of the Engine image on the host: the updater pulls `ghcr.io/buspilot-org/buspilot-engine:main` without credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the Engine | `release-path`, `deploy-host`. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations are a candidate issue | security-critical | no | *(maintainer, 2026-12)* |
+| `D-DEMO-REVIEW-CODE` | a private demo operator: the rider app's review code is the seed's invite code, published in this repository, and exists on the demo project with no expiry or use limit, so anyone can join the demo operator's audience | `database`, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (`R-DEMO-OPERATOR-FICTIONAL`) | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-SHARED-CAPACITY` | capacity reserved per operator: one operator's riders or staff can use up what all share (2000 Engine streams, Supabase's hourly email limit, 15 staff invitations per project and hour, the free plan's quotas) | every family. Basis: a maintainer ruling | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-DB-TLS-UNVERIFIED` | a claim that the Engine's connection to the session pooler is encrypted: it depends on the host's `DATABASE_URL`, which the maintainer has not checked yet | `engine-*`, `deploy-host`. Basis: a maintainer ruling | security-critical | no | *(maintainer, 2026-12)* |
 | `D-ALERT-DELIVERY-GUARANTEE` | that every alert arrives: at most once, not at least once | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Sending", "Known limits")* |
@@ -766,6 +768,16 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   `LOG_LEVEL` at `info`, and do not turn on Cloudflare features that store
   full request URLs for senders that use the query string *(documented,
   engine/README.md "Security"; deploy/README.md "What reaches the logs")*.
+- **`R-EDGE-CACHE`** — keep a Cloudflare cache rule that caches the Engine's
+  public JSON (`/v1/public/…`) as its `Cache-Control` headers ask (5 s for
+  answers, 30 s for `404`), since the Engine itself does not limit public
+  `GET`s *(documented, engine/README.md "Polling, caching and streams":
+  "Responses are `Cache-Control: public, max-age=5, s-maxage=5` for
+  Cloudflare"; maintainer, 2026-12)*.
+- **`R-PLATFORM-LOGS`** — a privacy report about what Supabase, Cloudflare
+  or GitHub log goes to the operator's platform settings, not to the code;
+  keep Cloudflare features that store full request URLs off
+  *(maintainer, 2026-12)*.
 - **`R-FCM-KEY`** — a dedicated service account with only the FCM role, the
   key readable only by the Engine, never committed, rotated by hand
   *(documented, engine/README.md "Firebase service account")*.
@@ -782,8 +794,7 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   that migrations do not roll back *(documented, deploy/README.md
   "Updating", "Automatic updates", "Everyday commands")*.
 - **`R-DEMO-OPERATOR-FICTIONAL`** — keep only fictional riders, staff and
-  routes in the demo operator, whose review code is public *(assumption,
-  Q9)*.
+  routes in the demo operator, whose review code is public *(maintainer, 2026-12)*.
 - **`R-REVIEW-ACCOUNT`** — keep the review account's password only in the
   password manager and Play Console; rotate it by deleting the user
   *(documented, README "Sign-in for app review")*.
@@ -918,61 +929,7 @@ Report both, as `DISPOSITION (status)`. An escalated finding is not a
 
 ## 1.18 Open questions for the maintainers
 
-Wave 1 (Q1–Q7) was answered by the maintainer on 2026-12-02 and is applied:
-the claims it ratified carry *(maintainer, 2026-12)*, and the questions are
-recorded in `docs/threat-model-pilot-notes.md`. Wave 2 covers the release
-path added since the first draft (the Engine image, the demo's review data)
-and the limits the first draft disclaimed on silence. Each question is a
-proposed answer to confirm, correct or strike.
-
-**Wave 2 — release path, demo data, limits, platform logs**
-
-- **Q8** — The Engine image: the host's updater runs whatever image the
-  public GHCR tag `buspilot-engine:main` names, without a signature,
-  attestation or digest check. We believe whoever can write that package
-  (the workflow's token on `main`, organization owners) is trusted like the
-  operator and has already won, and that the missing verification is a
-  stated limit (`D-IMAGE-NOT-VERIFIED`, security-critical), with signed
-  images or provenance attestations as a candidate issue. Confirm.
-  - Proposed answer: yes; signing is a candidate issue.
-  - Lands in: §1.10 (the package writer row), §1.12 `D-IMAGE-NOT-VERIFIED`,
-    §1.7 matrix (`release-path`, serialization).
-- **Q9** — The demo's review data: `play-review-account.sql` makes the
-  seed's published invite code a permanent rider review code on the demo
-  project and gives "Bus 2" an always-due review trip. We believe the demo
-  operator holds only fictional riders, staff and routes, so anyone joining
-  it with the public code learns nothing real, and that keeping it so is an
-  obligation (`R-DEMO-OPERATOR-FICTIONAL`). Confirm.
-  - Proposed answer: yes; the demo operator stays fictional.
-  - Lands in: §1.12 `D-DEMO-REVIEW-CODE`, §1.13
-    `R-DEMO-OPERATOR-FICTIONAL`.
-- **Q10** — Input sizes: most text and jsonb columns, the number of follows
-  per device, `trigger_value`, the stop and audience lists of RPCs and
-  `device.push_token` have no limit of their own (`D-INPUT-SIZE`). Today
-  that disclaimer rests on silence, so it escalates every report. We
-  propose a ruling: disclaimed for now, with caps as a candidate issue, so
-  that a report of a large but valid input closes and a report that crosses
-  operators stays `VALID` under `P-TENANT-RLS`. Confirm, or name caps to
-  claim.
-  - Proposed answer: disclaim by ruling; caps are a candidate issue.
-  - Lands in: §1.12 `D-INPUT-SIZE` (basis becomes a ruling), §1.7.
-- **Q11** — Limits per account and per process: anonymous accounts cost
-  nothing, so per-account limits multiply (`D-ANON-ACCOUNTS-FREE`), and the
-  Engine's limits live in memory per process, with no limit on member
-  polling or public `GET`s (`D-RATE-LIMITS`). We propose to keep both as
-  stated limits until CAPTCHA (buspilot-org/server#10), and to name a
-  Cloudflare cache rule for the public JSON as an operator obligation.
-  Confirm.
-  - Proposed answer: yes; the cache rule becomes an obligation in §1.13.
-  - Lands in: §1.12, §1.13.
-- **Q12** — Platform logs: Supabase, Cloudflare and GitHub keep request
-  metadata (client addresses, URLs, timing) for their own retention, while
-  the code logs only what §1.5 lists. We propose that a privacy report about
-  those logs routes to the operator's platform settings, not to the code,
-  and that Cloudflare features that store full request URLs stay off.
-  Confirm.
-  - Proposed answer: yes.
-  - Lands in: §1.8 (a row for platform logs), §1.13 `R-DEVICE-ID-SECRET`.
+Not applicable — the maintainer answered both waves (Q1–Q7 and Q8–Q12) on 2026-12-02, accepting the proposed answers (with the changes recorded in `docs/threat-model-pilot-notes.md`); the claims they ratified carry *(maintainer, 2026-12)*, and the questions were retired as the procedure requires.
 
 ## 1.19 Machine-readable companions
 

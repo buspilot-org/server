@@ -1,14 +1,14 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:63d107a57e54e51044f02977774e9ae75352a7e71efd314acbfcc96b59033ce9
-model_status: under-review
+prose_version: threat-model.md@sha256:b5fde66c6be8dceb295b50c0f5d2e5504b6e0b181b7ad953d267297870d927e1
+model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 231
-  maintainer: 45
+  documented: 232
+  maintainer: 52
   inferred: 0
-  assumption: 6
+  assumption: 0
 generation:
   model: Claude Opus 5.5 (claude-opus-5-5)
   effort: default
@@ -846,8 +846,8 @@ contract_dimensions:
 - component: edge-invite-staff
   dimension: resource-complexity
   status: claimed
-  conditions: quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, Q2); answer
-    times rounded to 3 s
+  conditions: quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, D-SHARED-CAPACITY);
+    answer times rounded to 3 s
   property_id: P-INVITE-STAFF-OWNER-ONLY
   provenance:
     kind: documented
@@ -1169,8 +1169,8 @@ contract_dimensions:
   conditions: the host runs the image the main tag names; it checks no signature or digest
   property_id: D-IMAGE-NOT-VERIFIED
   provenance:
-    kind: assumption
-    question_id: Q8
+    kind: maintainer
+    date: 2026-12
 - component: release-path
   dimension: reference-lifecycle
   status: not-applicable
@@ -1350,15 +1350,15 @@ outputs:
   channel: platform logs (Supabase, Cloudflare, GitHub)
   taint: constrained
   taint_provenance:
-    kind: assumption
-    question_id: Q12
+    kind: maintainer
+    date: 2026-12
   invariants: []
   downstream_must_not_assume:
   - id: nma-platform-logs-supabase-cloudflare-github
     statement: that the code's logging rules (§1.5) bind the platforms
     provenance:
-      kind: assumption
-      question_id: Q12
+      kind: maintainer
+      date: 2026-12
 - component: deploy-host
   channel: Engine and cloudflared logs
   taint: constrained
@@ -1521,8 +1521,8 @@ adversaries:
   excluded_capabilities: []
   goals: []
   provenance:
-    kind: assumption
-    question_id: Q8
+    kind: maintainer
+    date: 2026-12
 - name: supabase-cloudflare-google-apple-co-tenants-on-those-platfor
   scope: out
   capabilities: []
@@ -2116,13 +2116,13 @@ properties_disclaimed:
   statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per
     hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
     Engine''s per-IP limits bound it; there is no CAPTCHA'
-  conditions: 'database, engine-live. Basis: stated'
+  conditions: 'database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)'
   tier: security-critical
   false_friend: false
   provenance:
     kind: documented
     source: 'engine/README.md "Running", LIVE_STREAMS_PER_IP: "Anonymous accounts cost nothing"; supabase/migrations/20261123111632_invite_codes.sql
-      comment on the sign-in CAPTCHA'
+      comment on the sign-in CAPTCHA; maintainer, 2026-12'
 - id: D-TOKEN-UNTIL-EXPIRY
   components:
   - engine-live
@@ -2142,7 +2142,7 @@ properties_disclaimed:
     per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map
     keeps at most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
-    in memory)'
+    in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
   tier: correctness-only
   false_friend: false
   provenance:
@@ -2155,12 +2155,13 @@ properties_disclaimed:
   statement: size limits on most text and jsonb columns, the number of follows per device, trigger_value, the stop and audience
     lists of RPCs, and device.push_token
   conditions: 'database, engine-alerts (trigger_value); the Data API, Supabase''s request limits and the free plan''s database
-    size are the outer bounds. Basis: absence of a statement'
+    size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer
+    ruling: disclaimed for now, caps are a candidate issue'
   tier: security-critical
   false_friend: false
   provenance:
     kind: documented
-    source: supabase/migrations/20261123111627_schema.sql column definitions
+    source: supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12
 - id: D-HEALTHZ-PUBLIC
   components:
   - engine-live
@@ -2232,23 +2233,24 @@ properties_disclaimed:
   statement: 'verification of the Engine image on the host: the updater pulls ghcr.io/buspilot-org/buspilot-engine:main without
     credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the
     Engine'
-  conditions: 'release-path, deploy-host. Basis: open, Q8'
+  conditions: 'release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations
+    are a candidate issue'
   tier: security-critical
   false_friend: false
   provenance:
-    kind: assumption
-    question_id: Q8
+    kind: maintainer
+    date: 2026-12
 - id: D-DEMO-REVIEW-CODE
   components:
   - database
   statement: 'a private demo operator: the rider app''s review code is the seed''s invite code, published in this repository,
     and exists on the demo project with no expiry or use limit, so anyone can join the demo operator''s audience'
-  conditions: 'database, the demo operator only. Basis: open, Q9'
+  conditions: 'database, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (R-DEMO-OPERATOR-FICTIONAL)'
   tier: correctness-only
   false_friend: false
   provenance:
-    kind: assumption
-    question_id: Q9
+    kind: maintainer
+    date: 2026-12
 - id: D-SHARED-CAPACITY
   components:
   - database
@@ -2338,6 +2340,23 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: engine/README.md "Security"; deploy/README.md "What reaches the logs"
+- id: R-EDGE-CACHE
+  component: engine-live
+  statement: keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers
+    ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs .
+  enforces: []
+  provenance:
+    kind: documented
+    source: "engine/README.md \"Polling, caching and streams\":\n  \"Responses are Cache-Control: public, max-age=5, s-maxage=5\
+      \ for\n  Cloudflare\"; maintainer, 2026-12"
+- id: R-PLATFORM-LOGS
+  component: deploy-host
+  statement: a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not
+    to the code; keep Cloudflare features that store full request URLs off .
+  enforces: []
+  provenance:
+    kind: maintainer
+    date: 2026-12
 - id: R-FCM-KEY
   component: deploy-host
   statement: a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated
@@ -2375,8 +2394,8 @@ downstream_responsibilities:
   statement: keep only fictional riders, staff and routes in the demo operator, whose review code is public .
   enforces: []
   provenance:
-    kind: assumption
-    question_id: Q9
+    kind: maintainer
+    date: 2026-12
 - id: R-REVIEW-ACCOUNT
   component: database
   statement: keep the review account's password only in the password manager and Play Console; rotate it by deleting the user
