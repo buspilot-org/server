@@ -1,14 +1,14 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:71a3ef83cbc906e9e5c4321f734c84f40c6d0b373f4e29df1dfda50582ed4c62
-model_status: draft
+prose_version: threat-model.md@sha256:3f868cca50f7961c01be798681b4996a030ba1008113deb91f21831fd97903dc
+model_status: under-review
 triage_policy: strict
 confidence:
-  documented: 219
-  maintainer: 0
-  inferred: 4
-  assumption: 39
+  documented: 230
+  maintainer: 45
+  inferred: 0
+  assumption: 6
 generation:
   model: Claude Opus 5.5 (claude-opus-5-5)
   effort: default
@@ -63,7 +63,8 @@ components:
     source: deploy/README.md
 - name: release-path
   scope: in
-  reachability_precondition: reachable only by whoever can merge to main or update the host
+  reachability_precondition: reachable only by whoever can merge to main, run the image workflow on main, write the GHCR package,
+    or update the host
   provenance:
     kind: documented
     source: README "Hosted project (demo)", "Deploys"
@@ -672,6 +673,39 @@ entry_points:
       kind: documented
       source: deploy/README.md "Settings"
     obligation_id: ob-trusted
+- id: .github/workflows/engine-image.yml
+  component: release-path
+  parameters:
+  - name: 'the trigger: a push to main that changes engine/, or a manual run (publishes only from main)'
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Automatic updates", "The image"
+    obligation_id: ob-trusted
+  - name: the Supabase check run on the head of main
+    attacker_controllable: false
+    control_kinds:
+    - collaborator-implementation
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "Migrations first"
+    obligation_id: ob-trusted
+- id: deploy/engine-update.sh
+  component: release-path
+  parameters:
+  - name: the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)
+    attacker_controllable: false
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: deploy/README.md "On srv01"
+    obligation_id: ob-trusted
 contract_dimensions:
 - component: database
   dimension: numeric-domain
@@ -696,15 +730,15 @@ contract_dimensions:
   status: not-applicable
   conditions: relational rows with foreign keys; jsonb inputs are read flat by the RPCs
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: database
   dimension: callback-execution
   status: not-applicable
   conditions: no client-supplied code; triggers and policies are the project's own
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: database
   dimension: serialization-reconstruction
   status: claimed
@@ -777,15 +811,15 @@ contract_dimensions:
   status: not-applicable
   conditions: flat JSON body
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: edge-invite-staff
   dimension: callback-execution
   status: not-applicable
   conditions: no client-supplied code
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: edge-invite-staff
   dimension: serialization-reconstruction
   status: claimed
@@ -799,8 +833,8 @@ contract_dimensions:
   status: not-applicable
   conditions: stateless per request
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: edge-invite-staff
   dimension: concurrency-reentrancy
   status: claimed
@@ -848,8 +882,8 @@ contract_dimensions:
   status: not-applicable
   conditions: no client-supplied code
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: engine-positions
   dimension: serialization-reconstruction
   status: claimed
@@ -911,15 +945,15 @@ contract_dimensions:
   status: not-applicable
   conditions: no nested input
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: engine-live
   dimension: callback-execution
   status: not-applicable
   conditions: no client-supplied code
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: engine-live
   dimension: serialization-reconstruction
   status: claimed
@@ -989,15 +1023,15 @@ contract_dimensions:
   status: not-applicable
   conditions: no nested input
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: engine-alerts
   dimension: callback-execution
   status: not-applicable
   conditions: no client-supplied code
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - component: engine-alerts
   dimension: serialization-reconstruction
   status: claimed
@@ -1043,36 +1077,38 @@ contract_dimensions:
   status: not-applicable
   conditions: configuration, no request input
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: deploy-host
   dimension: failure-atomicity
-  status: not-applicable
-  conditions: no transactions; restart policy only
+  status: claimed
+  conditions: an update that does not become healthy within 180 s is rolled back to the previous image, which then stays until
+    a newer image is published
+  property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: documented
+    source: deploy/README.md "On srv01", step 5
 - component: deploy-host
   dimension: recursive-cyclic-topology
   status: not-applicable
   conditions: configuration files
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: deploy-host
   dimension: callback-execution
   status: not-applicable
   conditions: no client code
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: deploy-host
   dimension: serialization-reconstruction
   status: not-applicable
   conditions: no client data
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: deploy-host
   dimension: reference-lifecycle
   status: disclaimed
@@ -1101,23 +1137,24 @@ contract_dimensions:
   status: not-applicable
   conditions: no request input
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: release-path
   dimension: failure-atomicity
   status: disclaimed
-  conditions: a merge applies migrations at once; an Engine rollback does not roll back migrations; there is no CI
+  conditions: a merge applies migrations at once; an Engine rollback (engine-update.sh rollback or pin) does not roll back
+    migrations; no check runs before a merge
   property_id: D-MERGE-IS-DEPLOY
   provenance:
     kind: documented
-    source: 'deploy/README.md "Rolling back": "A rollback of the engine does not roll back database migrations"'
+    source: 'deploy/README.md "Everyday commands": "A rollback of the engine does not roll back database migrations"'
 - component: release-path
   dimension: recursive-cyclic-topology
   status: not-applicable
   conditions: not applicable
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: release-path
   dimension: callback-execution
   status: disclaimed
@@ -1128,33 +1165,36 @@ contract_dimensions:
     source: README "Hosted project (demo
 - component: release-path
   dimension: serialization-reconstruction
-  status: not-applicable
-  conditions: not applicable
+  status: disclaimed
+  conditions: the host runs the image the main tag names; it checks no signature or digest
+  property_id: D-IMAGE-NOT-VERIFIED
   provenance:
     kind: assumption
-    question_id: Q5
+    question_id: Q8
 - component: release-path
   dimension: reference-lifecycle
   status: not-applicable
   conditions: not applicable
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 - component: release-path
   dimension: concurrency-reentrancy
-  status: disclaimed
-  conditions: a migration can be live before the Engine that needs it, or the other way round; the order is a manual step
-  property_id: D-MERGE-IS-DEPLOY
+  status: claimed
+  conditions: the image workflow runs one at a time on main and moves the main tag only after the Supabase check succeeded
+    on the head of main, so the published Engine never runs before its migrations; the host's updater runs one at a time (a
+    lock)
+  property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
     kind: documented
-    source: 'deploy/README.md "Updating": "its migration is live once it is merged, before the engine is updated"'
+    source: 'deploy/README.md "Migrations first"; "On srv01": "A run takes a lock"'
 - component: release-path
   dimension: resource-complexity
   status: not-applicable
   conditions: not applicable
   provenance:
-    kind: assumption
-    question_id: Q5
+    kind: maintainer
+    date: 2026-12
 outputs:
 - component: engine-live
   channel: 'live route, trip and stop views (v: 1 JSON)'
@@ -1307,6 +1347,19 @@ outputs:
   invariants: []
   downstream_must_not_assume: []
 - component: deploy-host
+  channel: platform logs (Supabase, Cloudflare, GitHub)
+  taint: constrained
+  taint_provenance:
+    kind: assumption
+    question_id: Q12
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-platform-logs-supabase-cloudflare-github
+    statement: that the code's logging rules (§1.5) bind the platforms
+    provenance:
+      kind: assumption
+      question_id: Q12
+- component: deploy-host
   channel: Engine and cloudflared logs
   taint: constrained
   taint_provenance:
@@ -1364,8 +1417,8 @@ adversaries:
   - read or change another operator's routes, staff, shifts, tracks or codes
   - bind a phone to another operator's vehicle
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: maintainer
+    date: 2026-12
 - name: staff-within-their-own-operator
   scope: in
   capabilities:
@@ -1455,19 +1508,29 @@ adversaries:
   - open a pull request
   excluded_capabilities:
   - merging
+  - running workflows
   - any secret
   goals: []
   provenance:
+    kind: maintainer
+    date: 2026-12
+- name: holder-of-write-access-to-the-ghcr-package-buspilot-engine
+  scope: out
+  capabilities:
+  - replace the image the host runs within about 5 minutes
+  excluded_capabilities: []
+  goals: []
+  provenance:
     kind: assumption
-    question_id: Q5
+    question_id: Q8
 - name: supabase-cloudflare-google-apple-co-tenants-on-those-platfor
   scope: out
   capabilities: []
   excluded_capabilities: []
   goals: []
   provenance:
-    kind: assumption
-    question_id: Q1
+    kind: maintainer
+    date: 2026-12
 dependency_policy:
   zero_runtime_dependencies: false
   provenance:
@@ -1665,7 +1728,7 @@ build_flags:
   provenance:
     kind: documented
     source: 'README "Sign-in for app review": "without the hook, Supabase Auth allows it"'
-- name: app review account
+- name: app review account and review data
   default: none
   security_relevant: true
   maintainer_stance: supported
@@ -1719,6 +1782,26 @@ build_flags:
   provenance:
     kind: documented
     source: 'README "Database": "seed.sql adds a fictional demo school"; supabase/config.toml [remotes.demo]'
+- name: ENGINE_IMAGE=buspilot-engine:deployed and the update timer
+  default: 'unset (manual: Compose builds from the clone)'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-ENGINE-AFTER-MIGRATIONS
+    effect: preserves
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Updating": "There are two ways; use one at a time."'
+- name: engine-update.sh pin, rollback
+  default: follows main
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-ENGINE-AFTER-MIGRATIONS
+    effect: voids
+  provenance:
+    kind: documented
+    source: deploy/README.md "Everyday commands"
 - name: Engine port published on the host
   default: none published
   security_relevant: true
@@ -1949,6 +2032,19 @@ properties_claimed:
   provenance:
     kind: documented
     source: README "Hosted project (demo
+- id: P-ENGINE-AFTER-MIGRATIONS
+  kind: correctness
+  components:
+  - release-path
+  - deploy-host
+  tier: correctness-only
+  conditions: with automatic updates the host runs a published image only after its migrations are live; unhealthy images
+    are rolled back
+  violation_symptoms:
+  - wrong-output
+  provenance:
+    kind: documented
+    source: 'deploy/README.md "Migrations first": "so the engine never starts before its schema"; "On srv01", step 5'
 properties_disclaimed:
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
@@ -1995,34 +2091,35 @@ properties_disclaimed:
   statement: 'hiding follow activity from editors in alert_delivery: the policy "editors read alert deliveries" shows per
     follow the subscription id, trip, stop pass, kind and time, without the device'
   conditions: 'database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns
-    follow activity per pseudonymous follow, not who follows. Basis: open; whether this is intended is Q7'
+    follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted'
   tier: correctness-only
   false_friend: false
   provenance:
-    kind: inferred
-    question_id: Q7
+    kind: maintainer
+    date: 2026-12
 - id: D-PUBLIC-OPERATOR-DETAILS
   components:
   - database
   statement: 'hiding an operator''s settings from the public: anon reads every column of operator (plan, retention and shift
     settings) for an operator with an active public route'
-  conditions: 'database, table operator. Basis: open'
+  conditions: 'database, table operator. Basis: a maintainer ruling: accepted'
   tier: correctness-only
   false_friend: false
   provenance:
-    kind: inferred
-    question_id: Q7
+    kind: maintainer
+    date: 2026-12
 - id: D-ETA-RIDER-PROGRESS
   components:
   - database
   statement: 'hiding a trip''s progress from arrival-time-only riders: they read trip_instance rows of their routes, including
     progress_m, vehicle_id and off_route_since'
-  conditions: 'database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: open'
+  conditions: 'database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: a maintainer
+    ruling: a deviation, to be fixed in buspilot-org/server#87; disclaimed until that fix is merged'
   tier: security-critical
   false_friend: false
   provenance:
-    kind: inferred
-    question_id: Q7
+    kind: maintainer
+    date: 2026-12
 - id: D-ANON-ACCOUNTS-FREE
   components:
   - database
@@ -2131,13 +2228,67 @@ properties_disclaimed:
   components:
   - release-path
   statement: 'a gate between a merge and production: merging to main applies migrations, Edge Functions and Auth settings
-    to the hosted project; there is no CI; an Engine rollback does not roll back migrations'
+    to the hosted project at once, and with automatic updates the Engine follows within minutes; the image workflow''s checks
+    run after the merge, not before; no check runs for the database'
   conditions: 'release-path. Basis: stated'
   tier: security-critical
   false_friend: false
   provenance:
     kind: documented
     source: 'README "Deploys": "Don''t run config push or db push by hand; merging deploys", "(there is no CI'
+- id: D-IMAGE-NOT-VERIFIED
+  components:
+  - release-path
+  - deploy-host
+  statement: 'verification of the Engine image on the host: the updater pulls ghcr.io/buspilot-org/buspilot-engine:main without
+    credentials and runs it; it checks no signature, attestation or digest, so whoever can write the package controls the
+    Engine'
+  conditions: 'release-path, deploy-host. Basis: open, Q8'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: assumption
+    question_id: Q8
+- id: D-DEMO-REVIEW-CODE
+  components:
+  - database
+  statement: 'a private demo operator: the rider app''s review code is the seed''s invite code, published in this repository,
+    and exists on the demo project with no expiry or use limit, so anyone can join the demo operator''s audience'
+  conditions: 'database, the demo operator only. Basis: open, Q9'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: assumption
+    question_id: Q9
+- id: D-SHARED-CAPACITY
+  components:
+  - database
+  - edge-invite-staff
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  statement: 'capacity reserved per operator: one operator''s riders or staff can use up what all share (2000 Engine streams,
+    Supabase''s hourly email limit, 15 staff invitations per project and hour, the free plan''s quotas)'
+  conditions: 'every family. Basis: a maintainer ruling'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-DB-TLS-UNVERIFIED
+  components:
+  - engine-positions
+  - engine-live
+  - engine-alerts
+  - deploy-host
+  statement: 'a claim that the Engine''s connection to the session pooler is encrypted: it depends on the host''s DATABASE_URL,
+    which the maintainer has not checked yet'
+  conditions: 'engine-*, deploy-host. Basis: a maintainer ruling'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: maintainer
+    date: 2026-12
 - id: D-ALERT-DELIVERY-GUARANTEE
   components:
   - engine-alerts
@@ -2152,8 +2303,8 @@ downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
   statement: 'treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check
-    config diff for a change to config.toml, never run config push or db push by hand *", "Deploys")*. Which GitHub settings
-    protect main is Q5.'
+    config diff for a change to config.toml, never run config push or db push by hand *", "Deploys")*. Who may merge to main
+    and run workflows, and the branch rules, are operator configuration .'
   enforces: []
   provenance:
     kind: documented
@@ -2222,6 +2373,21 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: "engine/README.md \"Deploying\n  the migration\"; deploy/README.md \"Updating\""
+- id: R-ENGINE-UPDATES
+  component: release-path
+  statement: use one update mode at a time; in automatic mode do not build on the host; keep write access to the GHCR package
+    as narrow as merge rights; pin or roll back with engine-update.sh, remembering that migrations do not roll back .
+  enforces: []
+  provenance:
+    kind: documented
+    source: "deploy/README.md\n  \"Updating\", \"Automatic updates\", \"Everyday commands\""
+- id: R-DEMO-OPERATOR-FICTIONAL
+  component: database
+  statement: keep only fictional riders, staff and routes in the demo operator, whose review code is public .
+  enforces: []
+  provenance:
+    kind: assumption
+    question_id: Q9
 - id: R-REVIEW-ACCOUNT
   component: database
   statement: keep the review account's password only in the password manager and Play Console; rotate it by deleting the user
@@ -2250,8 +2416,8 @@ downstream_responsibilities:
   statement: clients escape staff-written names, titles and posts before rendering them .
   enforces: []
   provenance:
-    kind: assumption
-    question_id: Q1
+    kind: maintainer
+    date: 2026-12
 known_misuses:
 - id: mu-school-route-public
   components:
@@ -2299,6 +2465,14 @@ known_misuses:
   - database
   pattern: a migration that adds a table or function without RLS and explicit grants
   safer_alternative: enable RLS and revoke execute from public and anon
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-build-in-automatic-mode
+  components:
+  - release-path
+  pattern: running docker compose up --build on the host in automatic mode
+  safer_alternative: update through engine-update.sh only
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md

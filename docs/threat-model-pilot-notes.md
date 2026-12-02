@@ -7,8 +7,9 @@ Alpha-Omega `threat-model` plugin, version 1.2.1 at commit `192fd60`
 mode: the agent wrote version 1 from the repository and collected the first
 wave of questions for the maintainer in §1.18. This is the pilot for the
 Buspilot repositories (buspilot-org/internal#29; this repository's issue is
-buspilot-org/server#80). The model is a **draft** until wave 1 is answered;
-its triage policy is `strict`.
+buspilot-org/server#80). The maintainer answered wave 1 on 2026-12-02;
+the model is now *under maintainer review* with wave 2 open, and its triage
+policy stays `strict`.
 
 ## Time spent
 
@@ -19,10 +20,13 @@ its triage policy is `strict`.
 | Draft | about 30 min | Written section by section; most claims are **documented**, because the READMEs and migration headers already state the contract. |
 | Backtest, sidecar, JSON export, validator | about 15 min | Synthesized only: the repository has no advisories, security-labelled issues or "by design" rulings. The validator passed on the first run. |
 | Fresh-subagent review of the draft, fixes | about 20 min | A reviewer on another model found no blocking problem and about 25 corrections: properties that claimed more than their source (positions shown only when fresh holds in the Engine, not in the database policy; "nothing stored" about unknown IDs, which live as rate-limit keys; logs; retention), limits cited to READMEs that only the code states, a proposed answer on TLS the repository could not support, and repository settings that should not be listed in a public file. All were fixed before wave 1 was sent. |
-| **Total so far** | **about 100 min agent time** | The maintainer's answers to wave 1 and the later waves are still to come. |
+| Apply wave 1, re-bind to `f3fbecd` (#82, #84: the Engine image workflow, the update timer, the review data), wave 2, `SECURITY.md` | about 30 min | Tags promoted by script; the new release path needed rows in §1.2, §1.4, §1.6, §1.7, §1.9, §1.10, §1.12 and §1.13, one property and two disclaimers. One validator round. |
+| **Total so far** | **about 130 min agent time** | Plus the maintainer's reading; wave 2 is still to come. |
 
-Counts at this draft: 219 documented / 0 maintainer / 4 inferred / 39
-assumption, counted as the validator counts.
+Counts: first draft 219 documented / 0 maintainer / 4 inferred / 39
+assumption; after wave 1 and the re-binding 230 documented / 45 maintainer /
+0 inferred / 6 assumption (the six wait for wave 2), counted as the
+validator counts.
 
 ## Question-bank sections used
 
@@ -82,9 +86,14 @@ Buspilot extension:
   `trust_boundaries`); it folds the 39 assumption tags into `inferred`
   (§1.19).
 
-## Wave 1 (asked)
+## Wave 1 (answered 2026-12-02)
 
-The questions are in §1.18 of the model. Summary:
+Answered by the maintainer on 2026-12-02 and applied; the questions are
+retired from the model and kept here. Every proposed answer was accepted,
+with two changes: the TLS point of Q5 stays open (not checked on the host
+yet, so the model disclaims it as `D-DB-TLS-UNVERIFIED`), and for Q7 (c)
+the maintainer wants a fix, not only a disclaimer
+(buspilot-org/server#87; the disclaimer stays until the fix is merged).
 
 - Q1 Roles and deployment context (the demo is production; self-hosting on
   the same terms). Proposed: yes.
@@ -107,17 +116,42 @@ The questions are in §1.18 of the model. Summary:
   row for anon (correctness-only), `progress_m` at arrival-time level (a
   deviation to fix, disclaimed until then).
 
+## Wave 2 (asked 2026-12-02)
+
+In §1.18 of the model: Q8 the Engine image (no signature check; the GHCR
+package writer is trusted; Geolonia Q96, Q102), Q9 the demo's public review
+code (R-DEMO-OPERATOR-FICTIONAL), Q10 input sizes by ruling (Geolonia Q43,
+Q62), Q11 per-account and per-process limits and a Cloudflare cache rule
+(Geolonia Q44, Q67), Q12 platform logs (Geolonia Q53).
+
+## Re-binding to `f3fbecd` (2026-12-02)
+
+- **What it covers**: buspilot-org/server#82 (the app-review script now
+  creates an always-due review trip and makes the seed's invite code a
+  permanent review code on the demo project) and #84 (the first workflow:
+  the Engine image is checked, built and pushed to GHCR, and its `main` tag
+  moves only after the Supabase check run succeeded; the host follows that
+  tag with `engine-update.sh` and a systemd timer, with health-checked
+  rollback). Main was merged into the branch, not rebased.
+- **What the bank lacked**: a question for *a host that pulls a mutable
+  tag*: "We believe the host runs whatever the tag names and checks no
+  signature; whoever can write the package is trusted like the operator.
+  Proposed: a stated limit, signing a candidate issue." (Q8 here.) And one
+  for *review or demo data in a production project*: "We believe data made
+  for store reviewers (a public code, an always-due trip) lives only in a
+  fictional operator. Proposed: an obligation to keep it fictional." (Q9.)
+- **Citations**: the re-binding changed no cited file under `engine/src` or
+  `supabase/migrations`, so no `file:line` citation moved; the validator
+  confirms every one resolves.
+
 ## Later waves (drafted, not asked yet)
 
 Grouped by section as in the earlier pilots. Each gets a proposed answer
 when it is asked.
 
-- **Wave 2 — inputs and limits** (Geolonia Q43, Q44, Q62, Q67): the
-  unbounded inputs (`D-INPUT-SIZE`: claim limits or keep the disclaimer,
-  which escalates under the silence floor); the rate limits that live in
-  memory per process; anonymous accounts as a multiplier and CAPTCHA
-  (buspilot-org/server#10); tokens valid until expiry; unbounded `speed` and
-  `accuracy`; an upper bound for the trip windows.
+- **Remaining from the old wave 2** (Geolonia Q44): tokens valid until
+  expiry; unbounded `speed` and `accuracy`; an upper bound for the trip
+  windows.
 - **Wave 3 — collaborators and outputs** (Geolonia Q48, Q49, Q53, Q68):
   what Supabase's and Cloudflare's own logs keep (request metadata, the
   failed-request URLs); push text through Google and Apple; whether the
@@ -138,12 +172,11 @@ belong in issues, not in the model; none was filed by this run.
    deliveries" shows follow activity per pseudonymous follow to editors.
    Narrowing it to counts would match the promise more closely; add a
    pgTAP test either way.
-2. `trip_instance` at arrival-time level: riders read `progress_m`,
-   `vehicle_id` and `off_route_since` (Q7). Hide them below map level, as
-   the live API does.
-3. `operator` for `anon`: every column (plan, retention and shift
-   settings) is readable for an operator with a public route (Q7). Expose
-   only the public columns.
+2. ~~`trip_instance` at arrival-time level: riders read `progress_m`,
+   `vehicle_id` and `off_route_since` (Q7).~~ Filed as
+   buspilot-org/server#87 by the maintainer (2026-12-02).
+3. `operator` for `anon` (optional; accepted as correctness-only in Q7):
+   every column is readable for an operator with a public route.
 4. A per-device token for `/v1/positions` (engine/README.md already says
    "not done yet").
 5. A dedicated database role for the Engine with only the grants it needs,
@@ -170,8 +203,8 @@ belong in issues, not in the model; none was filed by this run.
     `anon` unless listed (today only `private` has such a test).
 14. Caps on follows per device, `trigger_value`, invite labels, live-trip
     titles and stop lists, and `device.push_token`.
-15. Base images pinned by digest; images built in CI and pulled on the
-    host (buspilot-org/server#22).
+15. Base images pinned by digest. (Images built in CI and pulled on the
+    host: done in buspilot-org/server#84.)
 16. engine/README.md says that nothing about an unknown device is stored,
     "not even the ID", but the ID lives as a rate-limit key in memory for
     up to a few minutes; say so.
@@ -183,6 +216,8 @@ belong in issues, not in the model; none was filed by this run.
     condition to the policy, as the live API has.
 19. Default privileges cannot keep `execute` on new `public` functions from
     `PUBLIC`; item 13's test is the guard.
+20. Signed Engine images or provenance attestations, checked by
+    `engine-update.sh` before it runs an image (Q8).
 
 Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 (buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).
@@ -195,6 +230,8 @@ Already filed and referenced instead: CAPTCHA for anonymous sign-ins
   §1.10, §1.12, §1.15) by a short script kept outside the repository; the
   components, side effects, properties and misuses are listed in that
   script and must be kept in step with the prose by hand.
+- `SECURITY.md` — the reporting channel (private vulnerability reporting)
+  and a short summary of what counts as a vulnerability, linking the model.
 - `threat-model.json` — the flat export (`schema.json`, spec 1), completed
   by hand after each export: `description` and the `trust_boundaries` texts
   are set from fixed strings, and their provenance to `documented` (§1.4).

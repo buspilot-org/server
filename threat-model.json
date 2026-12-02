@@ -1,13 +1,13 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "01c7b649c42ef6c1202dc5b323745108ac85ae27",
+  "commit": "f3fbecd3fdaf2b91198f3dfe493c8a08569730bf",
   "date": "2026-12-02",
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 219,
-    "inferred": 43
+    "documented": 275,
+    "inferred": 6
   },
   "components": [
     {
@@ -107,7 +107,10 @@
     },
     {
       "name": "release-path",
-      "entry_points": [],
+      "entry_points": [
+        ".github/workflows/engine-image.yml",
+        "deploy/engine-update.sh"
+      ],
       "touches": [],
       "in_scope": true,
       "provenance": "documented",
@@ -169,7 +172,7 @@
       "component": "release-path",
       "boundary": "GitHub main to the hosted project: a merge applies migrations, Edge Functions and Auth settings through the Supabase GitHub integration.",
       "provenance": "documented",
-      "reachability_precondition": "reachable only by whoever can merge to main or update the host"
+      "reachability_precondition": "reachable only by whoever can merge to main, run the image workflow on main, write the GHCR package, or update the host"
     }
   ],
   "entry_points": [
@@ -568,6 +571,33 @@
       "caller_must_enforce": "trusted",
       "provenance": "documented",
       "source": "deploy/README.md \"Settings\""
+    },
+    {
+      "entry_point": ".github/workflows/engine-image.yml",
+      "parameter": "the trigger: a push to main that changes engine/, or a manual run (publishes only from main)",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Automatic updates\", \"The image\""
+    },
+    {
+      "entry_point": ".github/workflows/engine-image.yml",
+      "parameter": "the Supabase check run on the head of main",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Migrations first\""
+    },
+    {
+      "entry_point": "deploy/engine-update.sh",
+      "parameter": "the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)",
+      "attacker_controllable": "no",
+      "component": "release-path",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "deploy/README.md \"On srv01\""
     }
   ],
   "environment": {
@@ -586,7 +616,7 @@
       "**Runtime, Engine**: Node.js 26 with type stripping, one process, in a container that runs as the `node` user on a read-only file system with no Linux capabilities, `no-new-privileges` and a 384 MB memory limit. All Engine state (trips, caches, rate-limit buckets, open streams, claimed alerts) is in that one process; the deployment runs one process; alert claims are made in the database and stay correct even with several processes. Rate limits and stream limits are per process.",
       "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
-      "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string, which the repository does not set.",
+      "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
       "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
       "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes no file.",
@@ -668,7 +698,7 @@
       "source": "README \"Sign-in for app review\": \"without the hook, Supabase Auth allows it\""
     },
     {
-      "name": "app review account",
+      "name": "app review account and review data",
       "default": "none",
       "effect": "narrows P-PASSWORD-SIGNIN-REVIEW-ONLY",
       "discouraged": false,
@@ -716,6 +746,22 @@
       "source": "README \"Database\": \"seed.sql adds a fictional demo school\"; supabase/config.toml [remotes.demo]"
     },
     {
+      "name": "ENGINE_IMAGE=buspilot-engine:deployed and the update timer",
+      "default": "unset (manual: Compose builds from the clone)",
+      "effect": "preserves P-ENGINE-AFTER-MIGRATIONS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Updating\": \"There are two ways; use one at a time.\""
+    },
+    {
+      "name": "engine-update.sh pin, rollback",
+      "default": "follows main",
+      "effect": "voids P-ENGINE-AFTER-MIGRATIONS",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Everyday commands\""
+    },
+    {
       "name": "Engine port published on the host",
       "default": "none published",
       "effect": "narrows P-POSITION-SENDER-BOUND",
@@ -739,6 +785,7 @@
     "out_of_scope": [
       "operator-of-the-deployment-holder-of-the-host-the-supabase-p",
       "contributor-without-merge-rights",
+      "holder-of-write-access-to-the-ghcr-package-buspilot-engine",
       "supabase-cloudflare-google-apple-co-tenants-on-those-platfor"
     ],
     "provenance": "inferred"
@@ -887,6 +934,14 @@
       "conditions": "the hosted schema, functions and Auth settings are what main holds; seed never runs there",
       "provenance": "documented",
       "source": "README \"Hosted project (demo"
+    },
+    {
+      "property": "P-ENGINE-AFTER-MIGRATIONS",
+      "violation_symptom": "wrong-output",
+      "severity_tier": "correctness",
+      "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Migrations first\": \"so the engine never starts before its schema\"; \"On srv01\", step 5"
     }
   ],
   "properties_not_provided": [
@@ -913,24 +968,24 @@
     },
     {
       "property": "D-ALERT-DELIVERY-TO-EDITORS",
-      "reason": "database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: open; whether this is intended is Q7",
+      "reason": "database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q7"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-PUBLIC-OPERATOR-DETAILS",
-      "reason": "database, table operator. Basis: open",
+      "reason": "database, table operator. Basis: a maintainer ruling: accepted",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q7"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-ETA-RIDER-PROGRESS",
-      "reason": "database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: open",
+      "reason": "database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: a maintainer ruling: a deviation, to be fixed in buspilot-org/server#87; disclaimed until that fix is merged",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q7"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-ANON-ACCOUNTS-FREE",
@@ -1003,6 +1058,34 @@
       "source": "README \"Deploys\": \"Don't run config push or db push by hand; merging deploys\", \"(there is no CI"
     },
     {
+      "property": "D-IMAGE-NOT-VERIFIED",
+      "reason": "release-path, deploy-host. Basis: open, Q8",
+      "false_friend": false,
+      "provenance": "inferred",
+      "source": "open question Q8"
+    },
+    {
+      "property": "D-DEMO-REVIEW-CODE",
+      "reason": "database, the demo operator only. Basis: open, Q9",
+      "false_friend": false,
+      "provenance": "inferred",
+      "source": "open question Q9"
+    },
+    {
+      "property": "D-SHARED-CAPACITY",
+      "reason": "every family. Basis: a maintainer ruling",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-DB-TLS-UNVERIFIED",
+      "reason": "engine-*, deploy-host. Basis: a maintainer ruling",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
       "property": "D-ALERT-DELIVERY-GUARANTEE",
       "reason": "engine-alerts. Basis: stated",
       "false_friend": false,
@@ -1029,7 +1112,7 @@
     "sign in as the review driver"
   ],
   "downstream_responsibilities": [
-    "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Which GitHub settings protect main is Q5.",
+    "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Who may merge to main and run workflows, and the branch rules, are operator configuration .",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, anonymous sign-ins, pg_cron running .",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI .",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",
@@ -1038,6 +1121,8 @@
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand .",
     "delete ~/.cloudflared-buspilot/cert.pem once the tunnel works; it can manage every tunnel and DNS record of the zone .",
     "apply a migration and update the Engine in the order the change says (for example, privacy windows: stop the Engine, merge, start the new Engine) .",
+    "use one update mode at a time; in automatic mode do not build on the host; keep write access to the GHCR package as narrow as merge rights; pin or roll back with engine-update.sh, remembering that migrations do not roll back .",
+    "keep only fictional riders, staff and routes in the demo operator, whose review code is public .",
     "keep the review account's password only in the password manager and Play Console; rotate it by deleting the user .",
     "clients send the access token in the Authorization header, never in the URL, and refresh it .",
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
@@ -1073,6 +1158,11 @@
       "pattern": "a migration that adds a table or function without RLS and explicit grants",
       "why_unsafe": "**A migration that adds a table or function without RLS and explicit grants**: the hosted project's auto-RLS and the parity test catch tables, not functions; revoke `execute` from `public` and `anon` on new functions (`P-ANON-READ-ONLY`).",
       "instead": "enable RLS and revoke execute from public and anon"
+    },
+    {
+      "pattern": "running docker compose up --build on the host in automatic mode",
+      "why_unsafe": "**Running `docker compose up -d --build` in automatic mode**: it replaces the published image with a build from the clone until the next update (`R-ENGINE-UPDATES`).",
+      "instead": "update through engine-update.sh only"
     },
     {
       "pattern": "using the anon key or an anonymous account as a person's identity",
@@ -1125,39 +1215,29 @@
   ],
   "open_questions": [
     {
-      "claim": "Q1: Roles and deployment context: we believe the roles are the anonymous rider device (untrusted, free to create), staff per operator (trusted for their operator and role, untrusted towards every other), the position sender (holds only a device ID), the public visitor, and the operator of the deployment (trusted, has already won); Supabase, Cloudflare, Google and Apple are trusted platforms. The hosted project is treated as production although it is called a demo, a self-hosted deployment is supported on the same terms when it meets §1.13, and clients must escape staff text before rendering it. Is that right, and is a role missing (for example a parent who shares an invite code)?",
-      "field": "description",
-      "proposed": "yes, as written; no role missing."
+      "claim": "Q8: The Engine image: the host's updater runs whatever image the public GHCR tag `buspilot-engine:main` names, without a signature, attestation or digest check. We believe whoever can write that package (the workflow's token on `main`, organization owners) is trusted like the operator and has already won, and that the missing verification is a stated limit (`D-IMAGE-NOT-VERIFIED`, security-critical), with signed images or provenance attestations as a candidate issue. Confirm.",
+      "field": "adversaries",
+      "proposed": "yes; signing is a candidate issue."
     },
     {
-      "claim": "Q2: The operator boundary as the primary property (this also ratifies the `not applicable` rows of the §1.7 matrix): we believe `P-TENANT-RLS` (Data API and RPCs) and `P-LIVE-MIRRORS-RLS` (the Engine) are the two enforcement points, that staff of another operator are the in-scope co-tenant, that a co-tenant who uses up shared capacity (the Engine's 2000 streams, Supabase's hourly email limit, the 15 staff invitations per project and hour, the free plan's quotas) is disclaimed rather than claimed, and that one model covers the database, the Edge Function and the Engine because they share one release (`main`) and one adversary model. Confirm, and say whether any entry point reaches operator data without passing one of the two points.",
-      "field": "description",
-      "proposed": "yes; no other entry point; shared capacity disclaimed."
-    },
-    {
-      "claim": "Q3: Configuration support: we believe the supported production posture is `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP` behind Cloudflare with no published port, `LOG_LEVEL=info`, the default trip windows (other values an operator choice that widens the privacy window), the custom access token hook on, and anonymous sign-ins without CAPTCHA for now (buspilot-org/server#10). Unset `LIVE_CLIENT_IP_HEADER` is for local development only; a published Engine port, a forgeable IP header, or Auth without the hook are unsupported and route to `OUT-OF-MODEL: non-default-build`. Confirm each.",
-      "field": "build_variants",
-      "proposed": "yes to each."
-    },
-    {
-      "claim": "Q4: Side effects: we believe the Engine talks only to the database, the JWKS URL, Google's token endpoint and FCM; spawns nothing; writes no file; reads the environment only in `config.ts`; the database makes no outbound calls (no `pg_net`); and `invite-staff` calls only Supabase Auth and the database. Are these promises the project keeps (a new outbound host would be a model change), or only what the code does today?",
-      "field": "environment",
-      "proposed": "promises; a new outbound host or extension is a §1.16 trigger."
-    },
-    {
-      "claim": "Q5: Settings outside the repository: the repository has no workflows, so no check runs before a merge, and a merge applies migrations to the hosted project at once; who may merge to `main`, the branch rules and the organization's settings decide who can change production. Those settings were read for this draft and are reported to the maintainer, not listed here. Whether the Engine's connection to the session pooler uses TLS depends on the connection string on the host, which this repository does not show. We propose: whoever can merge to `main` or holds the host has already won; a contributor without merge rights is out of scope because nothing runs before a merge; these settings are operator configuration, recorded as §1.13 obligations, and a missing setting is a hardening candidate, not a vulnerability in the code. Confirm, and say whether the connection string on the host asks for TLS (`sslmode`).",
-      "field": "environment",
-      "proposed": "yes; for TLS, the maintainer checks the host's `DATABASE_URL`, and `sslmode=require` in `deploy/.env.example` becomes a candidate issue until then."
-    },
-    {
-      "claim": "Q6: Reporting and meta: the repository has no `SECURITY.md`, private vulnerability reporting is off, and the organization has no default `SECURITY.md`. We propose to turn on private vulnerability reporting, add a `SECURITY.md` that links this model once this wave is answered, bind the model to commit `01c7b64` and re-run it at the first release tag and at a §1.16 trigger, keep the triage policy `strict`, and cite only this repository as **documented** (the design notes in buspilot-org/internal stay background, because readers of this public repository cannot see them). Confirm each.",
-      "field": "§1.1",
-      "proposed": "yes to each; the maintainer turns on private vulnerability reporting."
-    },
-    {
-      "claim": "Q7: The privacy promises as the code keeps them: \"staff never read who follows which stop\" holds for `subscription`, `follow_notice` and `device`, but editors can read `alert_delivery` (subscription id, trip, stop pass, kind, time); `anon` reads every column of `operator` for an operator with a public route; arrival-time-only riders read `trip_instance.progress_m` and `vehicle_id` of their trips. We propose: `alert_delivery` names no device, so accept it as follow activity per pseudonymous follow, like the counts staff already get, correctness-only, with narrowing it to counts as an optional candidate issue; accept the public operator row as correctness-only; and treat `progress_m` at arrival-time level as a deviation from \"no map at `invited_eta`\" (a candidate issue), disclaimed as security-critical until fixed.",
+      "claim": "Q9: The demo's review data: `play-review-account.sql` makes the seed's published invite code a permanent rider review code on the demo project and gives \"Bus 2\" an always-due review trip. We believe the demo operator holds only fictional riders, staff and routes, so anyone joining it with the public code learns nothing real, and that keeping it so is an obligation (`R-DEMO-OPERATOR-FICTIONAL`). Confirm.",
       "field": "properties_not_provided",
-      "proposed": "as proposed for all three."
+      "proposed": "yes; the demo operator stays fictional."
+    },
+    {
+      "claim": "Q10: Input sizes: most text and jsonb columns, the number of follows per device, `trigger_value`, the stop and audience lists of RPCs and `device.push_token` have no limit of their own (`D-INPUT-SIZE`). Today that disclaimer rests on silence, so it escalates every report. We propose a ruling: disclaimed for now, with caps as a candidate issue, so that a report of a large but valid input closes and a report that crosses operators stays `VALID` under `P-TENANT-RLS`. Confirm, or name caps to claim.",
+      "field": "properties_not_provided",
+      "proposed": "disclaim by ruling; caps are a candidate issue."
+    },
+    {
+      "claim": "Q11: Limits per account and per process: anonymous accounts cost nothing, so per-account limits multiply (`D-ANON-ACCOUNTS-FREE`), and the Engine's limits live in memory per process, with no limit on member polling or public `GET`s (`D-RATE-LIMITS`). We propose to keep both as stated limits until CAPTCHA (buspilot-org/server#10), and to name a Cloudflare cache rule for the public JSON as an operator obligation. Confirm.",
+      "field": "properties_not_provided",
+      "proposed": "yes; the cache rule becomes an obligation in §1.13."
+    },
+    {
+      "claim": "Q12: Platform logs: Supabase, Cloudflare and GitHub keep request metadata (client addresses, URLs, timing) for their own retention, while the code logs only what §1.5 lists. We propose that a privacy report about those logs routes to the operator's platform settings, not to the code, and that Cloudflare features that store full request URLs stay off. Confirm.",
+      "field": "downstream_responsibilities",
+      "proposed": "yes."
     }
   ]
 }
