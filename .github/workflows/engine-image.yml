@@ -1,0 +1,143 @@
+# Builds the engine image on every push to main that changes engine/ and
+# publishes it to GHCR (public, no credentials needed to pull):
+#
+#   ghcr.io/buspilot-org/buspilot-engine:sha-<7 hex>   one per commit (a manual
+#                                                      rebuild replaces it)
+#   ghcr.io/buspilot-org/buspilot-engine:main          the newest build whose
+#                                                      migrations are live
+#
+# srv01 follows the `main` tag (deploy/engine-update.sh, deploy/README.md).
+# `main` moves only after the Supabase GitHub integration has applied the
+# commit's migrations to the hosted project (check run "Supabase Preview"),
+# so the engine never starts before its schema.
+
+name: Engine image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine-image.yml"
+  # Rebuild by hand (e.g. for a base image fix). Publishes only from main, see `if`.
+  workflow_dispatch:
+
+permissions: {}
+
+# Runs on main queue instead of overlapping, so an older build finishing late
+# never moves `main` backwards. Per ref, so a dispatch on another branch never
+# cancels a queued main run.
+concurrency:
+  group: engine-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/buspilot-org/buspilot-engine
+
+jobs:
+  check:
+    name: Lint, typecheck, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          # Same release as the Dockerfile's base image.
+          node-version: 26.13.1
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+
+  image:
+    name: Build and publish
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read  # checkout, and reading the head of main
+      checks: read    # waiting for the Supabase check run
+      packages: write # pushing to GHCR
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          docker build --pull \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
+            --label "org.opencontainers.image.title=buspilot-engine" \
+            --tag "${IMAGE}:sha-${GITHUB_SHA::7}" \
+            engine
+
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push sha tag
+        run: docker push "${IMAGE}:sha-${GITHUB_SHA::7}"
+
+      # The Supabase GitHub integration applies migrations when main moves and
+      # reports it as the check run "Supabase Preview" on that commit (usually
+      # within a minute). Move `main` once that check succeeded on the head of
+      # main: the integration deploys the whole branch, so a check on a newer
+      # commit covers this one's migrations too (and a superseded commit's own
+      # check may never finish). If a newer commit on main changes the engine,
+      # its own run moves the tag instead.
+      - name: Wait for the migrations
+        id: wait
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo="repos/${GITHUB_REPOSITORY}"
+          deadline=$(( $(date +%s) + 900 ))
+          result=none
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            head=$(gh api "${repo}/commits/main" --jq .sha) || { sleep 15; continue; }
+            if [ "$head" != "$GITHUB_SHA" ]; then
+              newer=$(gh api "${repo}/compare/${GITHUB_SHA}...${head}" \
+                --jq '[.files[].filename | select(startswith("engine/") or . == ".github/workflows/engine-image.yml")] | length') \
+                || { sleep 15; continue; }
+              if [ "$newer" != "0" ]; then
+                echo "::notice::main is now at ${head::7}, which changes the engine; its own run moves the main tag."
+                echo "move=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            result=$(gh api "${repo}/commits/${head}/check-runs?check_name=Supabase%20Preview" \
+              --jq '[.check_runs[] | select(.app.slug == "supabase")] | sort_by(.started_at) | last | if . == null then "missing" else (.status + "/" + (.conclusion // "")) end') \
+              || { sleep 15; continue; }
+            case "$result" in
+              completed/success)
+                echo "Supabase check passed on ${head::7}: the migrations are live."
+                echo "move=true" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              completed/*)
+                echo "::error::Supabase check on ${head::7} ended with ${result#completed/}; main tag not moved. sha-${GITHUB_SHA::7} is published and can be pinned by hand."
+                exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::No successful Supabase check after 15 minutes (last state: ${result}); main tag not moved."
+          exit 1
+
+      - name: Move main tag
+        if: steps.wait.outputs.move == 'true'
+        run: |
+          docker tag "${IMAGE}:sha-${GITHUB_SHA::7}" "${IMAGE}:main"
+          docker push "${IMAGE}:main"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io

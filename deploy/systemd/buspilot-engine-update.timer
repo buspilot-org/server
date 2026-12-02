@@ -1,0 +1,11 @@
+# Checks for a new engine image every 5 minutes.
+[Unit]
+Description=Buspilot engine: check for a new image every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
