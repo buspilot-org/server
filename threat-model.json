@@ -1,12 +1,12 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "f3fbecd3fdaf2b91198f3dfe493c8a08569730bf",
+  "commit": "2294c13d344ed6cf0f50cf21799430d547ee8212",
   "date": "2026-12-02",
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 275,
+    "documented": 276,
     "inferred": 6
   },
   "components": [
@@ -829,7 +829,7 @@
       "severity_tier": "security",
       "conditions": "positions only at map level, active trip, on route (fresh in the Engine); never history",
       "provenance": "documented",
-      "source": "engine/README.md \"Who sees what\"; README \"Route visibility\"; supabase/migrations/20261123111629_row_level_security.sql comment: \"The position is shown only at map level\""
+      "source": "supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql header: \"Riders never read a trip's vehicle or progress\"; supabase/migrations/20261214100000_staff_trip_views.sql header"
     },
     {
       "property": "P-NO-COORDS-OUTSIDE-WINDOW",
@@ -941,7 +941,7 @@
       "severity_tier": "correctness",
       "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
       "provenance": "documented",
-      "source": "deploy/README.md \"Migrations first\": \"so the engine never starts before its schema\"; \"Automatic updates\", step 5"
+      "source": ".github/workflows/engine-image.yml header: \"so the engine never starts before its schema\"; deploy/README.md \"Migrations first\", \"On the host\", step 5"
     }
   ],
   "properties_not_provided": [
@@ -976,13 +976,6 @@
     {
       "property": "D-PUBLIC-OPERATOR-DETAILS",
       "reason": "database, table operator. Basis: a maintainer ruling: accepted",
-      "false_friend": false,
-      "provenance": "documented",
-      "source": "maintainer ruling, 2026-12"
-    },
-    {
-      "property": "D-ETA-RIDER-PROGRESS",
-      "reason": "database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: a maintainer ruling: a deviation, to be fixed in buspilot-org/server#87; disclaimed until that fix is merged",
       "false_friend": false,
       "provenance": "documented",
       "source": "maintainer ruling, 2026-12"

@@ -23,7 +23,7 @@ policy stays `strict`.
 | Apply wave 1, re-bind to `f3fbecd` (#82, #84: the Engine image workflow, the update timer, the review data), wave 2, `SECURITY.md` | about 30 min | Tags promoted by script; the new release path needed rows in §1.2, §1.4, §1.6, §1.7, §1.9, §1.10, §1.12 and §1.13, one property and two disclaimers. One validator round. |
 | **Total so far** | **about 130 min agent time** | Plus the maintainer's reading; wave 2 is still to come. |
 
-Counts: first draft 219 documented / 0 maintainer / 4 inferred / 39
+Counts (now 231 documented / 45 maintainer / 0 inferred / 6 assumption): first draft 219 documented / 0 maintainer / 4 inferred / 39
 assumption; after wave 1 and the re-binding 230 documented / 45 maintainer /
 0 inferred / 6 assumption (the six wait for wave 2), counted as the
 validator counts.
@@ -93,7 +93,8 @@ retired from the model and kept here. Every proposed answer was accepted,
 with two changes: the TLS point of Q5 stays open (not checked on the host
 yet, so the model disclaims it as `D-DB-TLS-UNVERIFIED`), and for Q7 (c)
 the maintainer wants a fix, not only a disclaimer
-(buspilot-org/server#87; the disclaimer stays until the fix is merged).
+(buspilot-org/server#87). It was fixed the same day in #89, office#62 and
+#90, and the disclaimer was removed at the re-binding to `2294c13`.
 
 - Q1 Roles and deployment context (the demo is production; self-hosting on
   the same terms). Proposed: yes.
@@ -148,6 +149,27 @@ Q62), Q11 per-account and per-process limits and a Cloudflare cache rule
 - **Citations**: the re-binding changed no cited file under `engine/src` or
   `supabase/migrations`, so no `file:line` citation moved; the validator
   confirms every one resolves.
+
+## Re-binding to `2294c13` (2026-12-02)
+
+- **What it covers**: #88 (deployment docs and comments without the host's
+  name or other services of our own setup), #89 (the staff-only views
+  `staff_trip_instance` and `staff_trip`) and #90 (select on
+  `trip_instance.progress_m`, `trip_instance.vehicle_id` and
+  `trip.vehicle_id` revoked from `anon` and `authenticated`), the fix for
+  #87 from wave 1.
+- **What changed**: `D-ETA-RIDER-PROGRESS` is gone; `P-POSITION-ONLY-ACTIVE-TRIP`
+  now states the fixed rule, what riders still read on purpose
+  (`off_route_since`, `progress_at`, `last_confirmed_stop_sequence`), and a
+  new off-switch (a later grant on those columns, or a staff view without
+  the level-3 condition). The backtest case for it now routes `VALID`.
+- **Citations**: the `deploy/README.md` citations were checked against the
+  new text; the update steps are now cited by the heading "On the host",
+  and the quote "so the engine never starts before its schema" by the
+  workflow's header, where it actually is. No `file:line` citation moved.
+- **Lesson**: a wave-1 answer that asks for a fix rather than a disclaimer
+  can land before the model is accepted; re-bind and remove the disclaimer
+  in the same pull request rather than leaving it for an amendment.
 
 ## Later waves (drafted, not asked yet)
 

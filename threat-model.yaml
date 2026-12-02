@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b996fb416c42b09d30772ff6e14e61b530127727db1c31dde977ab82d12ed315
+prose_version: threat-model.md@sha256:63d107a57e54e51044f02977774e9ae75352a7e71efd314acbfcc96b59033ce9
 model_status: under-review
 triage_policy: strict
 confidence:
-  documented: 230
+  documented: 231
   maintainer: 45
   inferred: 0
   assumption: 6
@@ -1087,7 +1087,7 @@ contract_dimensions:
   property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
     kind: documented
-    source: deploy/README.md "Automatic updates", step 5
+    source: deploy/README.md "On the host", step 5
 - component: deploy-host
   dimension: recursive-cyclic-topology
   status: not-applicable
@@ -1187,7 +1187,7 @@ contract_dimensions:
   property_id: P-ENGINE-AFTER-MIGRATIONS
   provenance:
     kind: documented
-    source: 'deploy/README.md "Migrations first"; "Automatic updates": "A run takes a lock"'
+    source: 'deploy/README.md "Migrations first"; "On the host": "A run takes a lock"'
 - component: release-path
   dimension: resource-complexity
   status: not-applicable
@@ -1873,8 +1873,8 @@ properties_claimed:
   - info-leak
   provenance:
     kind: documented
-    source: 'engine/README.md "Who sees what"; README "Route visibility"; supabase/migrations/20261123111629_row_level_security.sql
-      comment: "The position is shown only at map level"'
+    source: 'supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql header: "Riders never read a trip''s vehicle
+      or progress"; supabase/migrations/20261214100000_staff_trip_views.sql header'
 - id: P-NO-COORDS-OUTSIDE-WINDOW
   kind: confidentiality
   components:
@@ -2044,8 +2044,8 @@ properties_claimed:
   - wrong-output
   provenance:
     kind: documented
-    source: 'deploy/README.md "Migrations first": "so the engine never starts before its schema"; "Automatic updates", step
-      5'
+    source: '.github/workflows/engine-image.yml header: "so the engine never starts before its schema"; deploy/README.md "Migrations
+      first", "On the host", step 5'
 properties_disclaimed:
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
@@ -2105,18 +2105,6 @@ properties_disclaimed:
     settings) for an operator with an active public route'
   conditions: 'database, table operator. Basis: a maintainer ruling: accepted'
   tier: correctness-only
-  false_friend: false
-  provenance:
-    kind: maintainer
-    date: 2026-12
-- id: D-ETA-RIDER-PROGRESS
-  components:
-  - database
-  statement: 'hiding a trip''s progress from arrival-time-only riders: they read trip_instance rows of their routes, including
-    progress_m, vehicle_id and off_route_since'
-  conditions: 'database; they get no shape, no stop locations beyond two followed stops and no coordinates. Basis: a maintainer
-    ruling: a deviation, to be fixed in buspilot-org/server#87; disclaimed until that fix is merged'
-  tier: security-critical
   false_friend: false
   provenance:
     kind: maintainer
