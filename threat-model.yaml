@@ -1,14 +1,14 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:44bed4e031c458e7b9312583a4500f8358a41bf874cd0f208da3092515314c6a
+prose_version: threat-model.md@sha256:71a3ef83cbc906e9e5c4321f734c84f40c6d0b373f4e29df1dfda50582ed4c62
 model_status: draft
 triage_policy: strict
 confidence:
-  documented: 218
+  documented: 219
   maintainer: 0
   inferred: 4
-  assumption: 40
+  assumption: 39
 generation:
   model: Claude Opus 5.5 (claude-opus-5-5)
   effort: default
@@ -160,7 +160,8 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: none — P-POSITION-SENDER-BOUND; the operator keeps device IDs secret (R-DEVICE-ID-SECRET)
+    caller_must_enforce: none — P-POSITION-SENDER-BOUND; the operator of the deployment and the bus operator's staff keep
+      device IDs secret (R-DEVICE-ID-SECRET)
     provenance:
       kind: documented
       source: engine/README.md "Positions (OsmAnd
@@ -177,11 +178,12 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - size
-    caller_must_enforce: none — 8 KiB body limit (413); query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)
+    caller_must_enforce: none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID
+      in proxy logs (R-DEVICE-ID-SECRET)
     provenance:
       kind: documented
       source: deploy/README.md "What reaches the logs"
-    obligation_id: ob-none-8-kib-body-limit-413-query-string-senders-p
+    obligation_id: ob-none-8-kib-body-limit-413-at-engine-src-http-pos
   - name: request rate
     attacker_controllable: true
     control_kinds:
@@ -488,11 +490,12 @@ entry_points:
     control_kinds:
     - data
     - size
-    caller_must_enforce: none — at most 400 days; calendars by RLS
+    caller_must_enforce: none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars
+      by RLS
     provenance:
       kind: documented
-      source: README "National holidays"
-    obligation_id: ob-none-at-most-400-days-calendars-by-rls
+      source: 'README "National holidays": "service_days(from, to, operator_id'
+    obligation_id: ob-none-at-most-400-days-supabase-migrations-202611
 - id: tracking_shift_open(device_id)
   component: database
   parameters:
@@ -756,11 +759,11 @@ contract_dimensions:
 - component: edge-invite-staff
   dimension: numeric-domain
   status: claimed
-  conditions: email ≤ 254, display name ≤ 60, role from a closed set
+  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:100), display name ≤ 60, role from a closed set
   property_id: P-INVITE-STAFF-OWNER-ONLY
   provenance:
     kind: documented
-    source: README "Staff"
+    source: 'README "Staff": { operator_id, email, role, display_name? }'
 - component: edge-invite-staff
   dimension: failure-atomicity
   status: claimed
@@ -809,7 +812,8 @@ contract_dimensions:
 - component: edge-invite-staff
   dimension: resource-complexity
   status: claimed
-  conditions: quotas above; answer times rounded to 3 s
+  conditions: quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, Q2); answer
+    times rounded to 3 s
   property_id: P-INVITE-STAFF-OWNER-ONLY
   provenance:
     kind: documented
@@ -817,8 +821,8 @@ contract_dimensions:
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
-  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and ≤ 5 min ahead; anything else dropped with 200; speed and
-    accuracy have no upper bound
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:169);
+    anything else dropped with 200; speed and accuracy have no upper bound
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -873,7 +877,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: resource-complexity
   status: claimed
-  conditions: body 8 KiB, per-device and per-IP rate limits
+  conditions: per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:80)
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -966,11 +970,12 @@ contract_dimensions:
     source: engine/README.md "Who sees what"
 - component: engine-alerts
   dimension: numeric-domain
-  status: not-applicable
-  conditions: no external numeric input; values come from the database
+  status: disclaimed
+  conditions: trigger_value (minutes or stops before) is written by riders, checked only to be above 0
+  property_id: D-INPUT-SIZE
   provenance:
-    kind: assumption
-    question_id: Q2
+    kind: documented
+    source: 'README "Follows": "The trigger is unchanged (trigger minutes / stops, trigger_value"'
 - component: engine-alerts
   dimension: failure-atomicity
   status: claimed
@@ -1780,7 +1785,7 @@ properties_claimed:
   - database
   - engine-live
   tier: security-critical
-  conditions: positions only at map level, active trip, on route, fresh; never history
+  conditions: positions only at map level, active trip, on route (fresh in the Engine); never history
   violation_symptoms:
   - info-leak
   provenance:
@@ -1829,8 +1834,8 @@ properties_claimed:
   components:
   - engine-positions
   tier: security-critical
-  conditions: a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, not stored
-    or logged
+  conditions: a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, no database
+    row or log line
   violation_symptoms:
   - integrity-bypass
   provenance:
@@ -1859,7 +1864,7 @@ properties_claimed:
   - integrity-bypass
   provenance:
     kind: documented
-    source: 'supabase/migrations/20261123111627_schema.sql header: "Anonymous (rider'
+    source: 'supabase/migrations/20261123111627_schema.sql comment on staff_role_reject_anonymous: "Anonymous (rider'
 - id: P-PASSWORD-SIGNIN-REVIEW-ONLY
   kind: authentication
   components:
@@ -1902,7 +1907,7 @@ properties_claimed:
   - engine-alerts
   - deploy-host
   tier: security-critical
-  conditions: no coordinates, paths, tokens, push targets or IPs in logs; device IDs only at debug
+  conditions: no coordinates or request paths in logs, no push targets or tokens in alert logs; device IDs only at debug
   violation_symptoms:
   - info-leak
   provenance:
@@ -1914,13 +1919,14 @@ properties_claimed:
   components:
   - database
   tier: security-critical
-  conditions: retention jobs delete positions, deliveries, notices, devices and logs on schedule
+  conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance,
+    stop_event and scan counts are not purged by time
   violation_symptoms:
   - x-data-retained
   provenance:
     kind: documented
     source: README "Follows", "Live trips"; deploy/README.md "Positions in the database"; supabase/migrations/20261123111634_retention.sql
-      header
+      header table
 - id: P-ALERT-AT-MOST-ONCE
   kind: correctness
   components:
@@ -1988,9 +1994,9 @@ properties_disclaimed:
   - database
   statement: 'hiding follow activity from editors in alert_delivery: the policy "editors read alert deliveries" shows per
     follow the subscription id, trip, stop pass, kind and time, without the device'
-  conditions: 'database, table alert_delivery; subscription itself stays hidden (P-STAFF-NO-FOLLOWS). Basis: open; whether
-    this is intended is Q7'
-  tier: security-critical
+  conditions: 'database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns
+    follow activity per pseudonymous follow, not who follows. Basis: open; whether this is intended is Q7'
+  tier: correctness-only
   false_friend: false
   provenance:
     kind: inferred
@@ -2047,7 +2053,8 @@ properties_disclaimed:
   - engine-positions
   - engine-live
   statement: limits on member polling and public GETs in the Engine, limits that survive a restart or span several processes,
-    or per-IP limits that group IPv6 addresses for positions and scans
+    per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map
+    keeps at most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
     in memory)'
   tier: correctness-only
@@ -2058,10 +2065,11 @@ properties_disclaimed:
 - id: D-INPUT-SIZE
   components:
   - database
+  - engine-alerts
   statement: size limits on most text and jsonb columns, the number of follows per device, trigger_value, the stop and audience
     lists of RPCs, and device.push_token
-  conditions: 'database; the Data API, Supabase''s request limits and the free plan''s database size are the outer bounds.
-    Basis: absence of a statement'
+  conditions: 'database, engine-alerts (trigger_value); the Data API, Supabase''s request limits and the free plan''s database
+    size are the outer bounds. Basis: absence of a statement'
   tier: security-critical
   false_friend: false
   provenance:
@@ -2308,8 +2316,8 @@ known_non_findings:
   - engine-positions
   symptom: x-authentication-bypass
   tool_pattern: /v1/positions accepts requests without authentication and answers 200
-  conditions: the report shows a 200 for an unknown or short ID, and no stored or logged trace of it and no change to any
-    trip
+  conditions: the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change
+    to any trip
   discharged_by:
   - P-POSITION-SENDER-BOUND
   provenance:
@@ -2319,7 +2327,7 @@ known_non_findings:
   components:
   - database
   symptom: info-leak
-  tool_pattern: the anon key is in the apps and the website
+  tool_pattern: the anon key that public pages send to Supabase is public
   conditions: the report shows only that the key is public, not a read or write beyond what RLS allows for anon
   discharged_by:
   - P-ANON-READ-ONLY

@@ -6,8 +6,8 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 218,
-    "inferred": 44
+    "documented": 219,
+    "inferred": 43
   },
   "components": [
     {
@@ -178,7 +178,7 @@
       "parameter": "id / deviceid",
       "attacker_controllable": "yes",
       "component": "engine-positions",
-      "caller_must_enforce": "none — P-POSITION-SENDER-BOUND; the operator keeps device IDs secret (R-DEVICE-ID-SECRET)",
+      "caller_must_enforce": "none — P-POSITION-SENDER-BOUND; the operator of the deployment and the bus operator's staff keep device IDs secret (R-DEVICE-ID-SECRET)",
       "provenance": "documented",
       "source": "engine/README.md \"Positions (OsmAnd"
     },
@@ -196,7 +196,7 @@
       "parameter": "body size; fields in the query string",
       "attacker_controllable": "yes",
       "component": "engine-positions",
-      "caller_must_enforce": "none — 8 KiB body limit (413); query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)",
+      "caller_must_enforce": "none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)",
       "provenance": "documented",
       "source": "deploy/README.md \"What reaches the logs\""
     },
@@ -439,9 +439,9 @@
       "parameter": "date range, operator",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — at most 400 days; calendars by RLS",
+      "caller_must_enforce": "none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars by RLS",
       "provenance": "documented",
-      "source": "README \"National holidays\""
+      "source": "README \"National holidays\": \"service_days(from, to, operator_id"
     },
     {
       "entry_point": "tracking_shift_open(device_id)",
@@ -572,7 +572,7 @@
   ],
   "environment": {
     "assumes": [
-      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or more than 5 minutes in the future are dropped.",
+      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:169`).",
       "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live` and `buspilot_shift`; timers reload everything as a safety net.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
       "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — two `fetch` calls (`auth.ts`, `fcm.ts`); the HTTP server comes from `@hono/node-server`.",
@@ -583,7 +583,7 @@
       "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
     ],
     "does_not": [
-      "**Runtime, Engine**: Node.js 26 with type stripping, one process, in a container that runs as the `node` user on a read-only file system with no Linux capabilities, `no-new-privileges` and a 384 MB memory limit. All Engine state (trips, caches, rate-limit buckets, open streams, claimed alerts) is in that one process; a second Engine process is supported only for the alert claims, which are made in the database. Rate limits and stream limits are per process.",
+      "**Runtime, Engine**: Node.js 26 with type stripping, one process, in a container that runs as the `node` user on a read-only file system with no Linux capabilities, `no-new-privileges` and a 384 MB memory limit. All Engine state (trips, caches, rate-limit buckets, open streams, claimed alerts) is in that one process; the deployment runs one process; alert claims are made in the database and stay correct even with several processes. Rate limits and stream limits are per process.",
       "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string, which the repository does not set.",
@@ -780,7 +780,7 @@
       "property": "P-POSITION-ONLY-ACTIVE-TRIP",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
-      "conditions": "positions only at map level, active trip, on route, fresh; never history",
+      "conditions": "positions only at map level, active trip, on route (fresh in the Engine); never history",
       "provenance": "documented",
       "source": "engine/README.md \"Who sees what\"; README \"Route visibility\"; supabase/migrations/20261123111629_row_level_security.sql comment: \"The position is shown only at map level\""
     },
@@ -812,7 +812,7 @@
       "property": "P-POSITION-SENDER-BOUND",
       "violation_symptom": "integrity-bypass",
       "severity_tier": "security",
-      "conditions": "a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, not stored or logged",
+      "conditions": "a position changes state only for the vehicle its device ID belongs to; unknown IDs answered 200, no database row or log line",
       "provenance": "documented",
       "source": "engine/README.md \"Positions (OsmAnd"
     },
@@ -830,7 +830,7 @@
       "severity_tier": "security",
       "conditions": "a trigger refuses a staff role for an anonymous account",
       "provenance": "documented",
-      "source": "supabase/migrations/20261123111627_schema.sql header: \"Anonymous (rider"
+      "source": "supabase/migrations/20261123111627_schema.sql comment on staff_role_reject_anonymous: \"Anonymous (rider"
     },
     {
       "property": "P-PASSWORD-SIGNIN-REVIEW-ONLY",
@@ -860,7 +860,7 @@
       "property": "P-LOGS-NO-POSITIONS",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
-      "conditions": "no coordinates, paths, tokens, push targets or IPs in logs; device IDs only at debug",
+      "conditions": "no coordinates or request paths in logs, no push targets or tokens in alert logs; device IDs only at debug",
       "provenance": "documented",
       "source": "deploy/README.md \"Logs and status\": \"The engine never logs coordinates or request paths\"; engine/README.md \"Arrival alerts\": \"never push targets, access tokens or positions\""
     },
@@ -868,9 +868,9 @@
       "property": "P-RETENTION",
       "violation_symptom": "x-data-retained",
       "severity_tier": "security",
-      "conditions": "retention jobs delete positions, deliveries, notices, devices and logs on schedule",
+      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance, stop_event and scan counts are not purged by time",
       "provenance": "documented",
-      "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header"
+      "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header table"
     },
     {
       "property": "P-ALERT-AT-MOST-ONCE",
@@ -913,7 +913,7 @@
     },
     {
       "property": "D-ALERT-DELIVERY-TO-EDITORS",
-      "reason": "database, table alert_delivery; subscription itself stays hidden (P-STAFF-NO-FOLLOWS). Basis: open; whether this is intended is Q7",
+      "reason": "database, table alert_delivery; subscription and device stay hidden (P-STAFF-NO-FOLLOWS), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: open; whether this is intended is Q7",
       "false_friend": false,
       "provenance": "inferred",
       "source": "open question Q7"
@@ -955,7 +955,7 @@
     },
     {
       "property": "D-INPUT-SIZE",
-      "reason": "database; the Data API, Supabase's request limits and the free plan's database size are the outer bounds. Basis: absence of a statement",
+      "reason": "database, engine-alerts (trigger_value); the Data API, Supabase's request limits and the free plan's database size are the outer bounds. Basis: absence of a statement",
       "false_friend": false,
       "provenance": "documented",
       "source": "supabase/migrations/20261123111627_schema.sql column definitions"
@@ -1083,12 +1083,12 @@
   "known_non_findings": [
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
-      "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, and no stored or logged trace of it and no change to any trip.",
+      "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
       "cites": "properties_provided[8]",
-      "suppression": "the report shows a 200 for an unknown or short ID, and no stored or logged trace of it and no change to any trip"
+      "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {
-      "reported_as": "the anon key is in the apps and the website",
+      "reported_as": "the anon key that public pages send to Supabase is public",
       "why_safe": "Covers database; symptom 'info-leak'. Exact-match conditions (§1.15): the report shows only that the key is public, not a read or write beyond what RLS allows for `anon`.",
       "cites": "properties_provided[1]",
       "suppression": "the report shows only that the key is public, not a read or write beyond what RLS allows for anon"
@@ -1130,7 +1130,7 @@
       "proposed": "yes, as written; no role missing."
     },
     {
-      "claim": "Q2: The operator boundary as the primary property: we believe `P-TENANT-RLS` (Data API and RPCs) and `P-LIVE-MIRRORS-RLS` (the Engine) are the two enforcement points, that staff of another operator are the in-scope co-tenant, that a co-tenant who uses up shared capacity (the Engine's 2000 streams, Supabase's hourly email limit, the free plan's quotas) is disclaimed rather than claimed, and that one model covers the database, the Edge Function and the Engine because they share one release (`main`) and one adversary model. Confirm, and say whether any entry point reaches operator data without passing one of the two points.",
+      "claim": "Q2: The operator boundary as the primary property (this also ratifies the `not applicable` rows of the §1.7 matrix): we believe `P-TENANT-RLS` (Data API and RPCs) and `P-LIVE-MIRRORS-RLS` (the Engine) are the two enforcement points, that staff of another operator are the in-scope co-tenant, that a co-tenant who uses up shared capacity (the Engine's 2000 streams, Supabase's hourly email limit, the 15 staff invitations per project and hour, the free plan's quotas) is disclaimed rather than claimed, and that one model covers the database, the Edge Function and the Engine because they share one release (`main`) and one adversary model. Confirm, and say whether any entry point reaches operator data without passing one of the two points.",
       "field": "description",
       "proposed": "yes; no other entry point; shared capacity disclaimed."
     },
@@ -1145,9 +1145,9 @@
       "proposed": "promises; a new outbound host or extension is a §1.16 trigger."
     },
     {
-      "claim": "Q5: Settings outside the repository: at the bound commit, `main` has no branch protection and no rulesets, the repository has no workflows, one person holds admin rights, the organization does not require two-factor authentication, and the Supabase GitHub app has write access to Actions and workflows of the repositories it is installed on. A merge applies migrations to the hosted project at once. Whether the Engine's connection to the session pooler uses TLS depends on the connection string on the host, which this repository does not show. We propose: whoever can merge to `main` or holds the host has already won; a contributor without merge rights is out of scope because nothing runs before a merge; these settings are operator configuration, recorded as §1.13 obligations, and a missing setting is a hardening candidate, not a vulnerability in the code; the pooler connection uses TLS. Confirm, and confirm the TLS point.",
+      "claim": "Q5: Settings outside the repository: the repository has no workflows, so no check runs before a merge, and a merge applies migrations to the hosted project at once; who may merge to `main`, the branch rules and the organization's settings decide who can change production. Those settings were read for this draft and are reported to the maintainer, not listed here. Whether the Engine's connection to the session pooler uses TLS depends on the connection string on the host, which this repository does not show. We propose: whoever can merge to `main` or holds the host has already won; a contributor without merge rights is out of scope because nothing runs before a merge; these settings are operator configuration, recorded as §1.13 obligations, and a missing setting is a hardening candidate, not a vulnerability in the code. Confirm, and say whether the connection string on the host asks for TLS (`sslmode`).",
       "field": "environment",
-      "proposed": "yes; TLS on (the Supabase pooler requires it)."
+      "proposed": "yes; for TLS, the maintainer checks the host's `DATABASE_URL`, and `sslmode=require` in `deploy/.env.example` becomes a candidate issue until then."
     },
     {
       "claim": "Q6: Reporting and meta: the repository has no `SECURITY.md`, private vulnerability reporting is off, and the organization has no default `SECURITY.md`. We propose to turn on private vulnerability reporting, add a `SECURITY.md` that links this model once this wave is answered, bind the model to commit `01c7b64` and re-run it at the first release tag and at a §1.16 trigger, keep the triage policy `strict`, and cite only this repository as **documented** (the design notes in buspilot-org/internal stay background, because readers of this public repository cannot see them). Confirm each.",
@@ -1155,7 +1155,7 @@
       "proposed": "yes to each; the maintainer turns on private vulnerability reporting."
     },
     {
-      "claim": "Q7: The privacy promises as the code keeps them: \"staff never read who follows which stop\" holds for `subscription`, `follow_notice` and `device`, but editors can read `alert_delivery` (subscription id, trip, stop pass, kind, time); `anon` reads every column of `operator` for an operator with a public route; arrival-time-only riders read `trip_instance.progress_m` and `vehicle_id` of their trips. We propose to treat the `alert_delivery` policy as a deviation from the promise (a candidate issue to narrow it to counts or remove it) and to disclaim it until fixed; to accept the public operator row as correctness-only; and to treat `progress_m` at arrival-time level as a deviation from \"no map at `invited_eta`\" (a candidate issue), disclaimed until fixed.",
+      "claim": "Q7: The privacy promises as the code keeps them: \"staff never read who follows which stop\" holds for `subscription`, `follow_notice` and `device`, but editors can read `alert_delivery` (subscription id, trip, stop pass, kind, time); `anon` reads every column of `operator` for an operator with a public route; arrival-time-only riders read `trip_instance.progress_m` and `vehicle_id` of their trips. We propose: `alert_delivery` names no device, so accept it as follow activity per pseudonymous follow, like the counts staff already get, correctness-only, with narrowing it to counts as an optional candidate issue; accept the public operator row as correctness-only; and treat `progress_m` at arrival-time level as a deviation from \"no map at `invited_eta`\" (a candidate issue), disclaimed as security-critical until fixed.",
       "field": "properties_not_provided",
       "proposed": "as proposed for all three."
     }

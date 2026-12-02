@@ -18,9 +18,10 @@ its triage policy is `strict`.
 | Recon and surface pass | about 20 min | About 23,700 lines in scope (32 migrations, the Engine, the Edge Function, the deployment). Two read-only subagents read the migrations and the Engine in parallel and wrote notes with `file:line` citations; the READMEs, `config.toml`, the deployment files and the GitHub settings were read directly. |
 | Draft | about 30 min | Written section by section; most claims are **documented**, because the READMEs and migration headers already state the contract. |
 | Backtest, sidecar, JSON export, validator | about 15 min | Synthesized only: the repository has no advisories, security-labelled issues or "by design" rulings. The validator passed on the first run. |
-| **Total so far** | **about 80 min agent time** | The maintainer's answers to wave 1 and the later waves are still to come. |
+| Fresh-subagent review of the draft, fixes | about 20 min | A reviewer on another model found no blocking problem and about 25 corrections: properties that claimed more than their source (positions shown only when fresh holds in the Engine, not in the database policy; "nothing stored" about unknown IDs, which live as rate-limit keys; logs; retention), limits cited to READMEs that only the code states, a proposed answer on TLS the repository could not support, and repository settings that should not be listed in a public file. All were fixed before wave 1 was sent. |
+| **Total so far** | **about 100 min agent time** | The maintainer's answers to wave 1 and the later waves are still to come. |
 
-Counts at this draft: 218 documented / 0 maintainer / 4 inferred / 40
+Counts at this draft: 219 documented / 0 maintainer / 4 inferred / 39
 assumption, counted as the validator counts.
 
 ## Question-bank sections used
@@ -62,14 +63,14 @@ Buspilot extension:
 
 ## What did not fit
 
-- **Length.** The validator warns at about 15,700 words (it expects 800 to
+- **Length.** The validator warns at about 16,200 words (it expects 800 to
   7,000). Seven families, a 44-row input table and a 62-row matrix are what
   a multi-tenant service needs; the earlier hosted-service pilot ended at a
   similar length.
 - **Library dimensions.** Recursive topology and callback execution are
   "not applicable" for every family; the two `x-` dimensions carry the
   contract that matters here (tenant isolation, location privacy).
-- **The database as one family.** RLS policies, 25 client-callable RPCs,
+- **The database as one family.** RLS policies, 29 client-callable RPCs,
   triggers, retention jobs and the access token hook are one family,
   `database`, because they share one release (`main`) and one boundary.
   The input table therefore groups RPCs by the guard they share.
@@ -78,7 +79,7 @@ Buspilot extension:
   public repository cannot see them; the draft cites only this repository
   and asks in Q6 whether that is right.
 - **The JSON export** needed the usual hand completion (`description`,
-  `trust_boundaries`); it folds the 40 assumption tags into `inferred`
+  `trust_boundaries`); it folds the 39 assumption tags into `inferred`
   (§1.19).
 
 ## Wave 1 (asked)
@@ -93,17 +94,18 @@ The questions are in §1.18 of the model. Summary:
   published port, `LOG_LEVEL=info`, the hook on; the rest unsupported.
   Proposed: yes.
 - Q4 Side effects are promises. Proposed: yes.
-- Q5 Settings outside the repository (no branch protection, no CI, one
-  admin, no required 2FA, the Supabase app's permissions, TLS to the
-  pooler): operator configuration and §1.13 obligations. Proposed: yes; TLS
-  on.
+- Q5 Settings outside the repository (no CI; who may merge to `main`;
+  TLS to the pooler): operator configuration and §1.13 obligations.
+  Proposed: yes; the maintainer checks `sslmode` on the host. The GitHub
+  and organization settings read for this draft go to the maintainer
+  directly, not into this public file.
 - Q6 Reporting and meta: turn on private vulnerability reporting, add
   `SECURITY.md` after the wave, bind to `01c7b64`, `strict`, cite only this
   repository. Proposed: yes.
 - Q7 The privacy promises against the code: `alert_delivery` readable by
-  editors, the full `operator` row for anon, `progress_m` at arrival-time
-  level. Proposed: deviations to fix (candidate issues), disclaimed until
-  then; the operator row correctness-only.
+  editors (no device, so accepted as correctness-only), the full `operator`
+  row for anon (correctness-only), `progress_m` at arrival-time level (a
+  deviation to fix, disclaimed until then).
 
 ## Later waves (drafted, not asked yet)
 
@@ -132,10 +134,10 @@ when it is asked.
 The model describes the server as it is. These came up while reading and
 belong in issues, not in the model; none was filed by this run.
 
-1. `alert_delivery`: the policy "editors read alert deliveries" shows
-   follow activity per subscription to editors, against "staff never see
-   who follows which stop" (Q7). Narrow it to counts, or remove it; add a
-   pgTAP test.
+1. `alert_delivery` (optional, Q7): the policy "editors read alert
+   deliveries" shows follow activity per pseudonymous follow to editors.
+   Narrowing it to counts would match the promise more closely; add a
+   pgTAP test either way.
 2. `trip_instance` at arrival-time level: riders read `progress_m`,
    `vehicle_id` and `off_route_since` (Q7). Hide them below map level, as
    the live API does.
@@ -161,9 +163,9 @@ belong in issues, not in the model; none was filed by this run.
     `TRIP_WINDOW_*_MINUTES`.
 11. `/healthz` is public through the tunnel; consider a smaller public
     answer.
-12. Repository settings: branch protection on `main`, a CI workflow that
-    runs `supabase test db` and `npm run check`, private vulnerability
-    reporting, two-factor authentication for the organization (Q5, Q6).
+12. Repository settings: a CI workflow that runs `supabase test db` and
+    `npm run check`, private vulnerability reporting, and the merge rules
+    the maintainer settles in Q5 and Q6.
 13. A pgTAP test that no function in `public` is executable by `PUBLIC` or
     `anon` unless listed (today only `private` has such a test).
 14. Caps on follows per device, `trigger_value`, invite labels, live-trip
@@ -175,6 +177,12 @@ belong in issues, not in the model; none was filed by this run.
     up to a few minutes; say so.
 17. Review the Supabase GitHub app's permissions (write access to Actions
     and workflows).
+18. The database policy on `vehicle_state` has no age check: when the
+    Engine stops during a trip, map-level riders keep reading the last
+    position through the Data API until the Engine runs again. Add an age
+    condition to the policy, as the live API has.
+19. Default privileges cannot keep `execute` on new `public` functions from
+    `PUBLIC`; item 13's test is the guard.
 
 Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 (buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).
