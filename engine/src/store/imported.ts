@@ -19,10 +19,10 @@
  * returns to the provider's list). A digest of all tokens comes back first:
  * while it is unchanged, the reload reads one short row.
  *
- * The gtfs service writes a file's rows before it marks the version active,
- * in two transactions: a reload in between keeps the cached rows, and the
- * next reload after the version change loads the new ones (at most one
- * timer interval later; activating a version sends no notification).
+ * The gtfs service writes a file's rows and marks its version active in
+ * the same transaction (gtfs/src/importer.ts), so a token never changes
+ * without its rows or the other way round. Activating a version sends no
+ * notification: the new rows are loaded at the next timer reload.
  */
 import type postgres from 'postgres';
 
@@ -49,15 +49,16 @@ async function readTokens(tx: Tx, previous: string): Promise<{ digest: string; t
   const rows = await tx<{ digest: string; operator_id: string | null; token: string | null }[]>`
     with t as (
       select o.id::text as operator_id,
-             md5(concat_ws('|',
+             -- format() keeps every field in place (concat_ws would skip nulls).
+             md5(format('%s|%s|%s|%s',
                to_jsonb(o)::text,
-               (select string_agg(v.id::text || '@' || v.applied_at::text, ',' order by v.id)
+               (select string_agg(v.id::text || '@' || coalesce(v.applied_at::text, '-'), ',' order by v.id)
                   from public.gtfs_source s
                   join public.gtfs_source_version v on v.source_id = s.id and v.status = 'active'
                  where s.operator_id = o.id),
                (select string_agg(to_jsonb(a)::text, ',' order by to_jsonb(a)::text)
                   from public.gtfs_attribution a where a.operator_id = o.id),
-               (select count(*) from public.route r where r.operator_id = o.id and r.active)::text
+               (select count(*) from public.route r where r.operator_id = o.id and r.active)
              )) as token
         from public.operator o
        where o.source = 'import'
@@ -77,6 +78,7 @@ export class ImportedRows<T> {
   readonly #load: ImportedLoader<T>;
   readonly #empty: () => T;
   #digest = '';
+  #refreshing = false;
   readonly #tokens = new Map<string, string>();
   readonly #rows = new Map<string, T>();
   readonly stats: ImportedStats = { checks: 0, operatorLoads: 0, lastLoaded: [] };
@@ -90,9 +92,22 @@ export class ImportedRows<T> {
    * Reads the tokens and loads the operators whose token changed. Run it in
    * a repeatable-read transaction with the other reads of the same reload,
    * so tokens and rows are from the same moment. On failure nothing changes
-   * (the next reload tries again).
+   * (the next reload tries again). Callers must not overlap (Engine.reload
+   * and LiveHub.reload run one at a time): two refreshes from different
+   * moments could store older rows under the newer digest. An overlapping
+   * call is refused.
    */
   async refresh(tx: Tx): Promise<ReadonlyMap<string, T>> {
+    if (this.#refreshing) throw new Error('imported timetables: a refresh is already running');
+    this.#refreshing = true;
+    try {
+      return await this.#refresh(tx);
+    } finally {
+      this.#refreshing = false;
+    }
+  }
+
+  async #refresh(tx: Tx): Promise<ReadonlyMap<string, T>> {
     this.stats.checks++;
     const { digest, tokens } = await readTokens(tx, this.#digest);
     if (tokens === null) return this.#rows;
@@ -114,6 +129,20 @@ export class ImportedRows<T> {
     }
     return this.#rows;
   }
+}
+
+/** Which operators a schedule query reads: every office operator, or these (imported) ones. */
+export type OperatorScope = 'office' | readonly string[];
+
+/**
+ * The condition for `column` (a table's operator_id, e.g. 'r.operator_id').
+ * Imported operators are filtered on the table's own column, so its
+ * operator_id index is used.
+ */
+export function inScope(tx: Tx, scope: OperatorScope, column: string): postgres.Fragment {
+  return scope === 'office'
+    ? tx`exists (select 1 from public.operator so where so.id = ${tx(column)} and so.source = 'office')`
+    : tx`${tx(column)} = any(${scope}::uuid[])`;
 }
 
 /** Groups rows by operator into `into` (created with `empty` per operator); rows without one are skipped. */

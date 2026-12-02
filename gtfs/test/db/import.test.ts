@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
+import { applyModel } from '../../src/apply.ts';
+import { openFeed } from '../../src/feed.ts';
 import { PgImporter } from '../../src/importer.ts';
+import { buildModel } from '../../src/model.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 import { buildZip } from '../zipbuilder.ts';
@@ -234,6 +237,27 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     assert.equal(await status(uid), 'active');
     const [b] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
     assert.equal(b?.n, 4);
+  });
+
+  it('writes the rows and marks the version active in one transaction (server#104)', async () => {
+    const op = await operatorId();
+    const [src] = await sql<{ organization_id: string; feed_id: string }[]>`select organization_id, feed_id from public.gtfs_source where id = ${sourceId}`;
+    assert.ok(src);
+    const model = buildModel(openFeed(feed({ stops: ['S1', 'S2', 'S3', 'S4', 'S5'], trips: trips(11, ['S1', 'S2', 'S3', 'S4', 'S5']) })));
+    const info = { sourceId, organizationId: src.organization_id, feedId: src.feed_id, feedName: null, operatorId: op };
+    // The engine loads an imported operator again only when its active
+    // version changes: if marking the version fails, no rows may change.
+    await assert.rejects(applyModel(sql, info, model, { onApplied: () => Promise.reject(new Error('lost the connection')) }), /lost the connection/);
+    const [a] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
+    assert.equal(a?.n, 4, 'nothing written');
+    let seen = -1;
+    await assert.rejects(applyModel(sql, info, model, {
+      onApplied: async (tx) => {
+        seen = (await tx<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`)[0]?.n ?? -1;
+        throw new Error('rolled back on purpose');
+      },
+    }), /on purpose/);
+    assert.equal(seen, 5, 'runs after the rows are written, in the same transaction');
   });
 
   it('rejects a file that the policy blocks, and keeps the last good one', async () => {

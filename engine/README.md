@@ -554,12 +554,12 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 
 ## Imported timetables and database egress
 
-Imported timetables (operators with `operator.source = 'import'`, written by the gtfs service, server#46) are large: the 55 Hyogo and Toyama feeds alone are about 38 MB per full load, and the timer reloads would read them about 20 GB a day. So the engine loads them only when they change (server#104):
+Imported timetables (operators with `operator.source = 'import'`, written by the gtfs service, server#46) are large: the 55 Hyogo and Toyama feeds alone are about 24 MB per full load (cache and live API), and the timer reloads would read them about 17 GB a day. So the engine loads them only when they change (server#104):
 
 - Every reload of the cache and of the live API's schedule first reads a **version token** per imported operator: a hash of its active `gtfs_source_version` (`id`, `applied_at`), its operator row, its attribution and how many of its routes are active (the gtfs service hides a feed's routes when it leaves the provider's list). While no token changed, that is one short row (a digest of all tokens).
-- An imported operator's operator row, routes, stops, shapes, patterns, pattern stops, trips and slug history are loaded on the engine's first load and again only when its token changed, in the same repeatable-read transaction as the tokens. The rows of an operator that was deleted or is no longer imported are dropped.
+- An imported operator's operator row, routes, stops, shapes, patterns, pattern stops, trips, slug history and short codes are loaded on the engine's first load and again only when its token changed, in the same repeatable-read transaction as the tokens. The rows of an operator that was deleted or is no longer imported are dropped.
 - Office operators (`operator.source = 'office'`) are reloaded on every reload and change notification, as before. A change notification sent by an import's writes therefore reloads only the office operators and the tokens.
-- Edits to an imported operator's rows without a new version (not expected: only the gtfs service writes them) are not seen until its next version. Activating a version sends no notification: the new timetable is loaded at the next timer reload (within `LIVE_RELOAD_SECONDS` for the live API, `CACHE_RELOAD_SECONDS` for the cache).
+- The gtfs service writes a file's rows and marks its version active in one transaction, so the token cannot change without the rows or the other way round. Edits to an imported operator's rows without a new version (not expected: only the gtfs service writes them) are not seen until its next version. Activating a version sends no notification: the new timetable is loaded at the next timer reload (within `LIVE_RELOAD_SECONDS` for the live API, `CACHE_RELOAD_SECONDS` for the cache).
 
 ## Tests
 

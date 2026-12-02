@@ -13,7 +13,8 @@ import type { I18nText } from '../alerts/types.ts';
 import type { StopState, TripStatus } from '../core/types.ts';
 import type { Attribution, LiveInstanceRow, LivePart, LiveSnapshot, LiveSnapshotPart, StaffRole, Visibility } from '../live/types.ts';
 import type { ImportedRows } from './imported.ts';
-import { groupInto } from './imported.ts';
+import type { OperatorScope } from './imported.ts';
+import { groupInto, inScope } from './imported.ts';
 
 export const LIVE_CHANNEL = 'buspilot_live';
 
@@ -60,50 +61,51 @@ export const emptyLiveSchedule = (): LiveSchedule => ({
   operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], routeSlugHistory: [], stopSlugHistory: [], publicCodes: [],
 });
 
-/** The schedule rows of the operators `scope` selects (a condition on `o`, public.operator), by operator. */
-async function loadSchedules(tx: Tx, scope: postgres.Fragment): Promise<Map<string, LiveSchedule>> {
+/** The schedule rows of the operators in `scope`, by operator. */
+async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, LiveSchedule>> {
+  const where = (column: string): postgres.Fragment => inScope(tx, scope, column);
   const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null }[]>`
       select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution
         from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id
-       where ${scope}`,
+       where ${where('o.id')}`,
     tx<{
       id: string; operator_id: string; slug: string; name: I18nText; short_name: string | null;
       color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean;
     }[]>`
       select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active
-        from public.route r join public.operator o on o.id = r.operator_id
-       where ${scope}`,
+        from public.route r
+       where ${where('r.operator_id')}`,
     tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number }[]>`
       select s.id, s.operator_id, s.slug, s.name,
              extensions.st_x(s.location::extensions.geometry) as lon,
              extensions.st_y(s.location::extensions.geometry) as lat
-        from public.stop s join public.operator o on o.id = s.operator_id
-       where ${scope}`,
+        from public.stop s
+       where ${where('s.operator_id')}`,
     tx<{ id: string; operator_id: string; route_id: string; archived: boolean }[]>`
       select p.id, p.operator_id, p.route_id, p.archived_at is not null as archived
-        from public.trip_pattern p join public.operator o on o.id = p.operator_id
-       where ${scope}`,
+        from public.trip_pattern p
+       where ${where('p.operator_id')}`,
     tx<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
       select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
-        from public.pattern_stop ps join public.operator o on o.id = ps.operator_id
-       where ${scope}`,
+        from public.pattern_stop ps
+       where ${where('ps.operator_id')}`,
     tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
       select t.id, t.pattern_id, t.start_time, t.headsign, t.vehicle_id
-        from public.trip t join public.operator o on o.id = t.operator_id
-       where ${scope}`,
+        from public.trip t
+       where ${where('t.operator_id')}`,
     tx<{ operator_id: string; slug: string; route_id: string }[]>`
       select h.operator_id, h.slug, h.route_id
-        from public.route_slug_history h join public.operator o on o.id = h.operator_id
-       where ${scope}`,
+        from public.route_slug_history h
+       where ${where('h.operator_id')}`,
     tx<{ operator_id: string; slug: string; stop_id: string }[]>`
       select h.operator_id, h.slug, h.stop_id
-        from public.stop_slug_history h join public.operator o on o.id = h.operator_id
-       where ${scope}`,
+        from public.stop_slug_history h
+       where ${where('h.operator_id')}`,
     tx<{ code: string; kind: 'route' | 'stop'; operator_id: string; target_id: string | null; revoked: boolean }[]>`
       select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
-        from public.public_code c join public.operator o on o.id = c.operator_id
-       where ${scope}`,
+        from public.public_code c
+       where ${where('c.operator_id')}`,
   ]);
   const by = new Map<string, LiveSchedule>();
   const e = emptyLiveSchedule;
@@ -135,7 +137,7 @@ async function loadSchedules(tx: Tx, scope: postgres.Fragment): Promise<Map<stri
 
 /** Imported operators' schedule rows (ImportedRows loader). */
 export function loadImportedSchedules(tx: Tx, operatorIds: string[]): Promise<Map<string, LiveSchedule>> {
-  return loadSchedules(tx, tx`o.id = any(${operatorIds}::uuid[])`);
+  return loadSchedules(tx, operatorIds);
 }
 
 /**
@@ -146,7 +148,7 @@ export function loadImportedSchedules(tx: Tx, operatorIds: string[]): Promise<Ma
  */
 async function loadSchedule(tx: Tx, imported: ImportedRows<LiveSchedule>): Promise<Partial<LiveSnapshotPart>> {
   const [office, importedRows, operatorHistory, sheets, orphanCodes] = await Promise.all([
-    loadSchedules(tx, tx`o.source = 'office'`),
+    loadSchedules(tx, 'office'),
     imported.refresh(tx),
     tx<{ slug: string; operator_id: string | null }[]>`
       select slug, operator_id from public.operator_slug_history`,

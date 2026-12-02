@@ -163,13 +163,18 @@ describe('imported timetables load only when their version changes (server#104)'
   });
 
   it('drops the rows of an imported operator that is gone', async () => {
+    const codes = (await store.loadLiveSnapshot(['schedule']) as LiveSnapshot).publicCodes
+      .filter((c) => c.operatorId === OP_IMPORT).map((c) => c.code);
+    assert.ok(codes.length > 0);
     await sql`delete from public.gtfs_source where id = ${SOURCE}`;
     await sql`delete from public.operator where id = ${OP_IMPORT}`;
     assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: undefined });
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     assert.ok(!snap.operators.some((o) => o.id === OP_IMPORT));
     assert.ok(!snap.stops.some((s) => s.operatorId === OP_IMPORT));
-    assert.ok(!snap.publicCodes.some((c) => c.operatorId === OP_IMPORT && c.targetId !== null));
+    // Its short codes stay as tombstones of a deleted operator (loaded with every reload, for the 404 page).
+    for (const code of codes) assert.equal(snap.publicCodes.find((c) => c.code === code)?.operatorId, null);
+    assert.ok(!snap.publicCodes.some((c) => c.operatorId === OP_IMPORT));
     const rows = await store.loadSnapshot(NOW);
     assert.ok(!rows.shapes.some((s) => s.operatorId === OP_IMPORT));
     assert.ok(!rows.operators.some((o) => o.id === OP_IMPORT));
