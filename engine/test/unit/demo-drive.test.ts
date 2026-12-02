@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { buildPath, distAt, lateSeconds, parseLineString, pointAt, positionNow, type PlannedTrip } from '../../tools/demo-drive.ts';
+
+// A 1 km line east along the equator-ish (Kobe latitude), with a loop back.
+const path = buildPath(parseLineString('LINESTRING(135.2 34.7, 135.21 34.7, 135.2 34.7)'));
+const stops = [
+  { arrival: 0, departure: 0, dist: 0 },
+  { arrival: 300, departure: 360, dist: path.cum[1] ?? 0 },
+  { arrival: 660, departure: 660, dist: path.cum[2] ?? 0 },
+];
+
+describe('demo drive', () => {
+  it('measures the path along its vertices', () => {
+    assert.ok(Math.abs((path.cum[1] ?? 0) - 915) < 5, `leg ${path.cum[1]}`);
+    assert.ok(Math.abs((path.cum[2] ?? 0) - 2 * (path.cum[1] ?? 0)) < 0.01);
+  });
+
+  it('waits at the first stop, drives evenly, stands at a stop, ends at the last', () => {
+    assert.equal(distAt(stops, -60), 0);
+    assert.ok(Math.abs(distAt(stops, 150) - (path.cum[1] ?? 0) / 2) < 0.01);
+    assert.equal(distAt(stops, 330), path.cum[1]);
+    assert.equal(distAt(stops, 9999), path.cum[2]);
+  });
+
+  it('places the bus on the way back of a loop, heading west', () => {
+    const p = pointAt(path, (path.cum[1] ?? 0) * 1.5);
+    assert.ok(Math.abs(p.lon - 135.205) < 1e-6 && Math.abs(p.lat - 34.7) < 1e-9);
+    assert.ok(Math.abs(p.bearing - 270) < 1, `bearing ${p.bearing}`);
+  });
+
+  it('is late by the same 0–3 minutes for a trip every time', () => {
+    const a = lateSeconds('d1000000-0000-4000-8000-000000000001');
+    assert.equal(a, lateSeconds('d1000000-0000-4000-8000-000000000001'));
+    assert.ok(a >= 0 && a <= 180);
+  });
+
+  it('drives the trip whose window is open, else waits for the next one', () => {
+    const trip = (id: string, start: number): PlannedTrip => ({ instanceId: id, deviceId: 'd', vehicleName: 'Bus', start, stops, path });
+    const trips = [trip('a', 10_000), trip('b', 20_000)];
+    const driving = positionNow(trips, 10_150);
+    assert.equal(driving?.trip.instanceId, 'a');
+    assert.equal(driving.moving, true);
+    const idle = positionNow(trips, 15_000);
+    assert.equal(idle?.trip.instanceId, 'b');
+    assert.equal(idle.moving, false);
+    assert.equal(positionNow(trips, 30_000), null);
+  });
+});
