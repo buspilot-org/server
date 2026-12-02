@@ -15,12 +15,33 @@ export type StaffRole = 'owner' | 'editor' | 'driver';
 /** Access level, as private.route_access returns it: 0 none, 1 arrival times only, 2 map, 3 staff. */
 export type Level = 0 | 1 | 2 | 3;
 
+/**
+ * Who published an imported operator's timetable (server#46, view
+ * public.gtfs_attribution). Shown wherever its routes and stops are.
+ */
+export interface Attribution {
+  publisherName: string | null;
+  publisherUrl: string | null;
+  feedName: string | null;
+  feedPageUrl: string | null;
+  licenceId: string | null;
+  licenceUrl: string | null;
+  /** When the publisher last updated the timetable (ISO 8601). */
+  asOf: string | null;
+  timetableStartsOn: string | null;
+  timetableEndsOn: string | null;
+  /** The repository the feed came from, and its metadata licence. */
+  provider: { name: I18nText; url: string; licenceId: string };
+}
+
 export interface LiveOperatorRow {
   id: string;
   slug: string;
   name: I18nText;
   timezone: string;
   defaultVisibility: Visibility;
+  /** Imported operators only. */
+  attribution?: Attribution | null;
 }
 
 export interface LiveRouteRow {

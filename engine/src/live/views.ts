@@ -22,7 +22,7 @@ import { localDate, serviceTime } from '../core/time.ts';
 import type { StopState, TripRuntime, TripStatus } from '../core/types.ts';
 import type { StopEventRow } from '../store/store.ts';
 import type { Directory, PlannedVisit } from './directory.ts';
-import type { Level, LiveInstanceRow, LiveRouteRow, LiveStopRow, VehicleFix } from './types.ts';
+import type { Attribution, Level, LiveInstanceRow, LiveRouteRow, LiveStopRow, VehicleFix } from './types.ts';
 
 export const FORMAT_VERSION = 1;
 
@@ -61,6 +61,8 @@ export interface OperatorRef {
   id: string;
   slug: string;
   name: I18nText;
+  /** Imported operators only: publisher, licence, "as of" (server#46). Riders must see it with the data. */
+  attribution?: Attribution;
 }
 
 export interface StopRef {
@@ -193,7 +195,8 @@ function accessName(level: Level): AccessName {
 
 function operatorRef(ctx: ViewContext, operatorId: string): OperatorRef | null {
   const o = ctx.dir.operators.get(operatorId);
-  return o ? { id: o.id, slug: o.slug, name: o.name } : null;
+  if (!o) return null;
+  return o.attribution ? { id: o.id, slug: o.slug, name: o.name, attribution: o.attribution } : { id: o.id, slug: o.slug, name: o.name };
 }
 
 export function routeRef(r: LiveRouteRow): RouteRef {
