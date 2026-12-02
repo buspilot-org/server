@@ -18,6 +18,9 @@
  *   `device.push_token`.
  * - On each cache reload: `cancelled` alerts for trip instances staff
  *   cancelled.
+ * - An alert FCM accepted counts as activity of the device (activity.ts):
+ *   the 90-day purge keeps devices that still get alerts. Follow notices
+ *   and the retention warning do not count.
  * - On each subscription reload: pushes new follow notices (a follow ended
  *   or lost routes, `follow_notice`) once each (`pushed_at`).
  * - Live trips: nothing once `visible_until` has passed (riders no longer
@@ -115,6 +118,7 @@ export class AlertDispatcher implements TripObserver {
   readonly #cfg: AlertConfig;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #limiter: Limiter;
+  readonly #activity: { record(deviceId: string): void } | null;
   #index: FollowIndex = indexFollows([]);
   #byId = new Map<string, Subscription>();
   #routes = new Map<string, RouteInfo>();
@@ -146,6 +150,8 @@ export class AlertDispatcher implements TripObserver {
     log: Logger;
     config: AlertConfig;
     sleep?: (ms: number) => Promise<void>;
+    /** Told about each device FCM accepted an alert for (delivered alerts count as activity, server#99). */
+    activity?: { record(deviceId: string): void };
   }) {
     this.#store = opts.store;
     this.#sender = opts.sender;
@@ -154,6 +160,7 @@ export class AlertDispatcher implements TripObserver {
     this.#cfg = opts.config;
     this.#sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#limiter = new Limiter(opts.config.maxConcurrentSends);
+    this.#activity = opts.activity ?? null;
   }
 
   async reloadSubscriptions(): Promise<void> {
@@ -384,6 +391,7 @@ export class AlertDispatcher implements TripObserver {
       }
       if (res.ok) {
         this.metrics.alertsSent++;
+        this.#activity?.record(p.sub.deviceId);
         await this.#finish(id, this.#clock.now(), 'sent');
         this.#log.info('alert sent', { ...fields, kind: p.variant });
         return;

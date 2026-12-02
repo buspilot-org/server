@@ -1,11 +1,14 @@
 /**
  * Entry point: configuration, database, cache, alert dispatcher, HTTP server
  * and the periodic jobs (cache and subscription reload, trip instance
- * creation, closing trips whose window passed).
+ * creation, closing trips whose window passed, device activity, retention
+ * warnings).
  */
 import { serve } from '@hono/node-server';
+import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { FcmSender } from './alerts/fcm.ts';
+import { RetentionWarner } from './alerts/retention.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
@@ -19,13 +22,19 @@ import { PgStore } from './store/pg.ts';
 const config = loadConfig();
 const log = createLogger(config.logLevel);
 const store = new PgStore(config.databaseUrl);
-const alerts = config.push === null ? null : new AlertDispatcher({
+const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
+// Delivered alerts count as rider activity (server#99), written once a minute.
+const activity = new ActivityRecorder({ store, clock: systemClock, log });
+const alerts = sender === null ? null : new AlertDispatcher({
   store,
-  sender: new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField }),
+  sender,
   clock: systemClock,
   log,
   config: config.alerts,
+  activity,
 });
+// One push about 7 days before the 90-day purge removes an unused rider device (server#99).
+const retention = sender === null ? null : new RetentionWarner({ store, sender, clock: systemClock, log });
 if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts are off');
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and every
@@ -161,6 +170,11 @@ void start().then(async () => {
     every('tick', config.tickS, () => engine.tick()),
   );
   if (alerts) timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
+  timers.push(every('device activity flush', 60, () => activity.flush()));
+  if (retention) {
+    timers.push(every('retention warnings', 3600, () => retention.run()));
+    void retention.run().catch((err: unknown) => { log.warn('retention warnings failed', { error: errorMessage(err) }); });
+  }
 });
 
 function shutdown(signal: string): void {
@@ -174,7 +188,9 @@ function shutdown(signal: string): void {
       // Let sends in progress finish (they are claimed already), save the
       // last sheet scans (none arrive any more), then close.
       void (alerts?.idle() ?? Promise.resolve())
+        .then(() => retention?.stop())
         .then(() => scans.flush())
+        .then(() => activity.flush())
         .then(() => store.close())
         .finally(() => process.exit(0));
     });
