@@ -37,13 +37,27 @@ grant select (
 -- (the row lock with ti.*, the change check, the returned row). It now locks
 -- by id only and reads the row through public.staff_trip_instance; who may
 -- save what is unchanged (RLS on trip_instance, staff_trip_access).
-create or replace function public.save_live_trip(p_trip_id uuid DEFAULT NULL::uuid, p_operator_id uuid DEFAULT NULL::uuid, p_title jsonb DEFAULT NULL::jsonb, p_vehicle_id uuid DEFAULT NULL::uuid, p_route_id uuid DEFAULT NULL::uuid, p_visible_until timestamp with time zone DEFAULT NULL::timestamp with time zone, p_service_date date DEFAULT NULL::date, p_stops jsonb DEFAULT NULL::jsonb, p_audiences jsonb DEFAULT NULL::jsonb)
- RETURNS jsonb
- LANGUAGE plpgsql
- SET search_path TO ''
+create or replace function public.save_live_trip(
+  p_trip_id uuid default null,
+  p_operator_id uuid default null,
+  p_title jsonb default null,
+  p_vehicle_id uuid default null,
+  p_route_id uuid default null,
+  p_visible_until timestamptz default null,
+  p_service_date date default null,
+  p_stops jsonb default null,
+  p_audiences jsonb default null
+)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
 as $$
 declare
-  v_trip public.trip_instance;
+  -- The staff view's row type, so `select v.* into v_trip` below matches it
+  -- whatever the order of the view's columns.
+  v_trip public.staff_trip_instance;
   v_id uuid;
   v_operator_id uuid;
 begin

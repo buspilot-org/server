@@ -7,7 +7,8 @@
 --   routes: RE (invited_eta), RM (invited_map), RP (public), one pattern and
 --   one timetable trip each: TE, TM (usual vehicle V1), TP (usual vehicle V2)
 --   instances, all active, progress 1234 m: IE (TE), IM (TM), IP (TP), and a
---   live trip IL without route on V1
+--   live trip IL without route on V1, and live trip IN without route or
+--   vehicle (any driver may see it)
 --   audiences: aud_E (route RE, arrival times), aud_M (route RM, map),
 --              aud_L (live trip IL, arrival times)
 --   riders: riderE in aud_E, riderM in aud_M, riderL in aud_L; anon
@@ -15,7 +16,7 @@
 --   positions: V1 on IM (map route), V2 on IP (public route)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(64);
+select plan(67);
 
 insert into auth.users (id, email, is_anonymous) values
   ('e2800000-0000-4000-8000-0000000000e1', 'editor-q@example.test', false),
@@ -67,7 +68,8 @@ insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, 
   ('28700000-0000-4000-8000-0000000000a0', '28000000-0000-4000-8000-000000000001', current_date, 'scheduled', '28600000-0000-4000-8000-0000000000a0', '28300000-0000-4000-8000-0000000000a0', '28100000-0000-4000-8000-0000000000a0', '28500000-0000-4000-8000-000000000001', 'active', 1234, now()),
   ('28700000-0000-4000-8000-0000000000b0', '28000000-0000-4000-8000-000000000001', current_date, 'scheduled', '28600000-0000-4000-8000-0000000000b0', '28300000-0000-4000-8000-0000000000b0', '28100000-0000-4000-8000-0000000000b0', '28500000-0000-4000-8000-000000000002', 'active', 1234, now());
 insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, progress_m, title, started_at) values
-  ('28700000-0000-4000-8000-0000000000c0', '28000000-0000-4000-8000-000000000001', current_date, 'live', '28500000-0000-4000-8000-000000000001', 'active', 1234, '{"en": "IL"}', now());
+  ('28700000-0000-4000-8000-0000000000c0', '28000000-0000-4000-8000-000000000001', current_date, 'live', '28500000-0000-4000-8000-000000000001', 'active', 1234, '{"en": "IL"}', now()),
+  ('28700000-0000-4000-8000-0000000000d0', '28000000-0000-4000-8000-000000000001', current_date, 'live', null, 'active', 1234, '{"en": "IN"}', now());
 
 insert into public.audience (id, operator_id, name) values
   ('28800000-0000-4000-8000-0000000000e0', '28000000-0000-4000-8000-000000000001', '{"en": "aud_E"}'),
@@ -100,8 +102,8 @@ select ok(not has_table_privilege('authenticated', 'public.staff_trip', 'update'
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "e2800000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 
-select is((select count(*)::int from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001'), 4,
-  'editor: all four instances in staff_trip_instance');
+select is((select count(*)::int from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001'), 5,
+  'editor: all five instances in staff_trip_instance');
 select results_eq(
   $$select id from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   $$select id from public.trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
@@ -131,8 +133,8 @@ select results_eq(
   $$select id from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   $$select id from public.trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   'driver: staff_trip_instance has the rows trip_instance shows');
-select is((select count(*)::int from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001'), 3,
-  'driver: the three instances on V1, not the public trip on V2');
+select is((select count(*)::int from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001'), 4,
+  'driver: the three instances on V1 and the one without vehicle, not the public trip on V2');
 select results_eq(
   $$select id from public.staff_trip where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   $$select id from public.trip where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
@@ -148,6 +150,10 @@ select results_eq(
   $$select id from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   $$select id from public.trip_instance where operator_id = '28000000-0000-4000-8000-000000000001' order by id$$,
   'driver without vehicle: staff_trip_instance has the rows trip_instance shows');
+select results_eq(
+  $$select id from public.staff_trip_instance where operator_id = '28000000-0000-4000-8000-000000000001'$$,
+  $$values ('28700000-0000-4000-8000-0000000000d0'::uuid)$$,
+  'driver without vehicle: only the trip without vehicle');
 
 -- Riders: no rows at any level ------------------------------------------------
 
@@ -279,6 +285,9 @@ select throws_ok($$select progress_m, vehicle_id from public.trip_instance where
   'live-trip eta rider: progress and vehicle are refused');
 select is((select title->>'en' from public.trip_instance where id = '28700000-0000-4000-8000-0000000000c0'), 'IL',
   'live-trip eta rider: still reads the live trip');
+select throws_ok(
+  $$select public.save_live_trip(p_trip_id => '28700000-0000-4000-8000-0000000000c0', p_title => '{"en": "x"}')$$,
+  '42501', null, 'live-trip eta rider: save_live_trip refuses the trip it can read');
 
 -- Map route rider: loses the raw columns, keeps the position.
 reset role;
@@ -337,6 +346,19 @@ select is(
   (public.save_live_trip(p_trip_id => (select (r->>'id')::uuid from saved), p_title => '{"en": "D1 renamed"}',
      p_vehicle_id => '28500000-0000-4000-8000-000000000001'))->'trip'->>'title',
   '{"en": "D1 renamed"}', 'driver: save_live_trip edits the trip');
+-- Saving the same values again does not update the row (same row version).
+reset role;
+create temp table before_noop on commit drop as
+select ti.ctid::text as c from public.trip_instance ti where ti.id = (select (r->>'id')::uuid from saved);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e2800000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+select public.save_live_trip(p_trip_id => (select (r->>'id')::uuid from saved), p_title => '{"en": "D1 renamed"}',
+  p_vehicle_id => '28500000-0000-4000-8000-000000000001');
+reset role;
+select is((select ti.ctid::text from public.trip_instance ti where ti.id = (select (r->>'id')::uuid from saved)),
+  (select c from before_noop), 'driver: a save that changes nothing leaves the trip row untouched');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e2800000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 select throws_ok(
   $$select public.save_live_trip(p_trip_id => '28700000-0000-4000-8000-0000000000b0', p_title => '{"en": "x"}')$$,
   '42501', null, 'driver: save_live_trip refuses a trip on another vehicle');

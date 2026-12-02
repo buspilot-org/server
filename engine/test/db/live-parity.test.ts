@@ -89,7 +89,8 @@ insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, 
   ('${id('903')}', '${OP}', current_date, 'scheduled', '${id('803')}', null, 'planned');
 insert into public.trip_instance (id, operator_id, service_date, kind, route_id, vehicle_id, status, title, visible_until, ended_at) values
   ('${id('911')}', '${OP}', current_date, 'live', null, '${id('701')}', 'active', '{"en": "tour"}', null, null),
-  ('${id('912')}', '${OP}', current_date, 'live', '${ROUTES.eta}', null, 'active', '{"en": "on eta"}', null, null),
+  -- On the eta route with a bus (server#87: members get times, no position).
+  ('${id('912')}', '${OP}', current_date, 'live', '${ROUTES.eta}', '${id('702')}', 'active', '{"en": "on eta"}', null, null),
   ('${id('913')}', '${OP}', current_date, 'live', null, null, 'active', '{"en": "over"}', now() - interval '1 minute', null),
   -- Yesterday's tour, ended more than a day ago: loaded, but its planned stops no longer count.
   ('${id('914')}', '${OP}', current_date - 1, 'live', null, null, 'completed', '{"en": "old"}', null, now() - interval '30 hours'),
@@ -175,6 +176,7 @@ describe('live API access = RLS (parity)', () => {
   let loaded = new Set<string>();
   let stopIds: string[] = [];
   const viewers: [string, Claims][] = [['visitor', null], ...Object.entries(USERS)];
+  let positionsShown = 0;
 
   before(async () => {
     await cleanup();
@@ -295,16 +297,42 @@ describe('live API access = RLS (parity)', () => {
         assert.equal(db.staff.has(r.id), r.level === 3, `trip instance ${r.id} in staff_trip_instance`);
         if (loaded.has(r.id)) assert.equal(index.tripAccess(uid, r.id, now) === 3, db.staff.has(r.id), `trip instance ${r.id}: engine level 3`);
       }
-      const ctx = { dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now, staleAfterS: 120 };
+      // The engine follows every active trip, and each vehicle on one has a
+      // fresh fix linked to it, so a position is shown wherever the level allows.
+      const active = [...loaded].map((t) => dir.instances.get(t)).filter((i) => i?.status === 'active');
+      const ctx = {
+        dir,
+        runtime: (tid: string) => {
+          const i = active.find((x) => x?.id === tid);
+          if (!i) return undefined;
+          const progress = { status: 'active', vehicleId: i.vehicleId, startedAt: now, endedAt: null, offRouteSince: i.offRouteSince, lastFixAt: now, stops: i.stopEvents };
+          return { progress } as never;
+        },
+        fix: (vehicleId: string) => {
+          const i = active.find((x) => x?.vehicleId === vehicleId);
+          return i ? { vehicleId, operatorId: i.operatorId, tripInstanceId: i.id, lon: 135.2, lat: 34.7, speedKmh: 20, heading: 90, accuracyM: 5, at: now } : undefined;
+        },
+        atStartStop: () => undefined,
+        now,
+        staleAfterS: 120,
+      };
       for (const t of loaded) {
         const v = tripOnlyView(ctx, { uid }, t);
         if (!v) continue;
         const keys = JSON.stringify(v).match(/"[A-Za-z_]+":/g) ?? [];
         assert.ok(!keys.some((k) => /progress|vehicle_?id/i.test(k)), `trip ${t}: no progress or vehicle id in the live API`);
-        if (index.tripAccess(uid, t, now) < 2) assert.equal(v.trip.vehicle, null, `trip ${t}: no position below map level`);
+        const i = dir.instances.get(t);
+        const shown = v.trip.vehicle !== null;
+        assert.equal(shown, index.tripAccess(uid, t, now) >= 2 && i?.status === 'active' && i.vehicleId !== null && i.offRouteSince === null,
+          `trip ${t}: a position exactly at map level, on an active trip with a vehicle`);
+        if (shown) positionsShown++;
       }
     });
   }
+
+  it('some viewer sees a position (the check above is not vacuous)', () => {
+    assert.ok(positionsShown > 0);
+  });
 
   it('the fixture covers every level', () => {
     const seen = new Set<number>();
