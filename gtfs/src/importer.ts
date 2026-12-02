@@ -90,25 +90,30 @@ export class PgImporter implements Importer {
       this.log.warn('timetable not imported', { feed: name, uid: version.file_uid, blocking: decision.blocking.map((b) => b.code).join(',') });
       return;
     }
+    // The version is marked active in the same transaction as its rows: the
+    // engine reloads an imported operator only when its active version
+    // changes (server#104), so the two must never be apart.
     const result = await applyModel(sql, {
       sourceId, organizationId: source.organization_id, feedId: source.feed_id, feedName: source.feed_name, operatorId: source.operator_id,
-    }, model, { force });
+    }, model, {
+      force,
+      onApplied: async (tx, applied) => {
+        await tx`update public.gtfs_source_version set status = 'superseded' where source_id = ${sourceId} and status = 'active'`;
+        await tx`
+          update public.gtfs_source_version
+          set status = 'active', applied_at = now(),
+              validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, deleted: applied.deleted })}::jsonb)
+          where id = ${version.id}`;
+        await tx`
+          update public.gtfs_source set status = 'ok', last_error = null
+          where id = ${sourceId} and status in ('new', 'ok', 'held', 'failed')`;
+      },
+    });
     if (result.status === 'held') {
       await sql`update public.gtfs_source set status = 'held', last_error = ${result.reason ?? 'held'} where id = ${sourceId}`;
       this.log.warn('timetable held: too much would be deleted', { feed: name, uid: version.file_uid, reason: result.reason });
       return;
     }
-    await sql.begin(async (tx) => {
-      await tx`update public.gtfs_source_version set status = 'superseded' where source_id = ${sourceId} and status = 'active'`;
-      await tx`
-        update public.gtfs_source_version
-        set status = 'active', applied_at = now(),
-            validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, deleted: result.deleted })}::jsonb)
-        where id = ${version.id}`;
-      await tx`
-        update public.gtfs_source set status = 'ok', last_error = null
-        where id = ${sourceId} and status in ('new', 'ok', 'held', 'failed')`;
-    });
     this.log.info('timetable imported', {
       feed: name, uid: version.file_uid, trips: result.counts.trips, stops: result.counts.stops,
       deleted_trips: result.deleted.trips, deleted_stops: result.deleted.stops,

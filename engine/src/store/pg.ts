@@ -21,8 +21,15 @@ import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleS
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
-import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
-import type { InstanceRow, PersistResult, PlannedStopRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess, VehicleDeviceRow } from './store.ts';
+import { LIVE_PARTS } from '../live/types.ts';
+import type { LiveSchedule } from './live.ts';
+import { emptyLiveSchedule, listenLiveChanges, loadImportedSchedules, loadLiveSnapshot } from './live.ts';
+import type { OperatorScope } from './imported.ts';
+import { ImportedRows, groupInto, inScope } from './imported.ts';
+import type {
+  InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
+  VehicleDeviceRow,
+} from './store.ts';
 
 type Sql = postgres.Sql;
 
@@ -30,6 +37,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
+  /** Imported operators' timetables for the core cache and the live directory, loaded when their version changes (server#104). */
+  readonly coreImports = new ImportedRows<CoreTimetable>(loadCoreTimetables, emptyCoreTimetable);
+  readonly liveImports = new ImportedRows<LiveSchedule>(loadImportedSchedules, emptyLiveSchedule);
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
     this.sql = postgres(databaseUrl, {
@@ -83,7 +93,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
   }
 
   loadLiveSnapshot(parts?: readonly LivePart[]): Promise<LiveSnapshotPart> {
-    return loadLiveSnapshot(this.sql, parts);
+    return loadLiveSnapshot(this.sql, parts ?? LIVE_PARTS, this.liveImports);
   }
 
   listenLiveChanges(onChange: (table: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
@@ -137,11 +147,18 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
   }
 
   async loadSnapshot(now: Date): Promise<SnapshotRows> {
-    const sql = this.sql;
-    const [shifts, operators, vehicles, shapes, patterns, patternStops, instances, live] = await Promise.all([
-      this.loadShifts(),
-      sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
-        select id, timezone, shift_end_margin_minutes, shift_idle_end_minutes from public.operator`,
+    const shifts = await this.loadShifts();
+    return this.sql.begin('isolation level repeatable read read only', async (sql) => {
+      await sql`set local statement_timeout = '60s'`;
+      return this.#loadSnapshot(sql, now, shifts);
+    });
+  }
+
+  async #loadSnapshot(sql: postgres.TransactionSql, now: Date, shifts: ShiftRow[]): Promise<SnapshotRows> {
+    // Office operators on every reload; imported ones only when their version changed (server#104).
+    const [office, imported, vehicles, instances, live] = await Promise.all([
+      loadCoreTimetables(sql, 'office'),
+      this.coreImports.refresh(sql),
       // Every active vehicle: a vehicle without its own device runs through
       // the phone of an open shift.
       sql<{
@@ -161,23 +178,6 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
              where r.vehicle_id = v.id order by r.fix_time desc limit 1
           ) rp on true
          where v.active`,
-      sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
-        select id, operator_id,
-               (extensions.st_asgeojson(geom::extensions.geometry)::json -> 'coordinates') as coordinates,
-               extensions.st_length(geom) as length_m
-          from public.shape`,
-      sql<{ id: string; operator_id: string; route_id: string; shape_id: string | null }[]>`
-        select id, operator_id, route_id, shape_id from public.trip_pattern`,
-      sql<{
-        pattern_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
-        dist_along_shape: number | null; arrival_offset: number; departure_offset: number;
-      }[]>`
-        select ps.pattern_id, ps.stop_sequence, ps.stop_id,
-               extensions.st_x(s.location::extensions.geometry) as lon,
-               extensions.st_y(s.location::extensions.geometry) as lat,
-               ps.dist_along_shape, ps.arrival_offset, ps.departure_offset
-          from public.pattern_stop ps
-          join public.stop s on s.id = ps.stop_id`,
       sql<{
         id: string; operator_id: string; service_date: string; trip_id: string; pattern_id: string; route_id: string;
         start_time: number; vehicle_id: string | null; default_vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
@@ -249,10 +249,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
+    const timetable = mergeTimetables(office, imported);
     return {
-      operators: operators.map((o) => ({
-        id: o.id, timezone: o.timezone, shiftEndMarginS: o.shift_end_margin_minutes * 60, shiftIdleEndS: o.shift_idle_end_minutes * 60,
-      })),
+      operators: timetable.operators,
       vehicles: vehicles.map((v) => ({
         id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
         lastFixAt: v.recorded_at, phase: v.phase,
@@ -260,12 +259,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
           ? null : { at: v.rp_fix_time, lon: v.rp_lon, lat: v.rp_lat },
       })),
       shifts,
-      shapes: shapes.map((s) => ({ id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m })),
-      patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id })),
-      patternStops: patternStops.map((s) => ({
-        patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, lon: s.lon, lat: s.lat,
-        distAlongShape: s.dist_along_shape, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
-      })),
+      shapes: timetable.shapes,
+      patterns: timetable.patterns,
+      patternStops: timetable.patternStops,
       instances: [
         ...instances.map((i): InstanceRow => ({
           id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'scheduled', tripId: i.trip_id, patternId: i.pattern_id,
@@ -724,4 +720,79 @@ function vehicleStateQuery(sql: postgres.TransactionSql, vs: VehicleStateWrite, 
       recorded_at = excluded.recorded_at,
       last_trip_ended_at = greatest(public.vehicle_state.last_trip_ended_at, excluded.last_trip_ended_at)
     where public.vehicle_state.recorded_at < excluded.recorded_at`;
+}
+
+/** The parts of the core snapshot that come from an operator's timetable. */
+export interface CoreTimetable {
+  operators: OperatorRow[];
+  shapes: ShapeRow[];
+  patterns: PatternRow[];
+  patternStops: PatternStopRow[];
+}
+
+const emptyCoreTimetable = (): CoreTimetable => ({ operators: [], shapes: [], patterns: [], patternStops: [] });
+
+/** Operators, shapes, patterns and pattern stops of the operators in `scope`, by operator. */
+async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorScope): Promise<Map<string, CoreTimetable>> {
+  const [operators, shapes, patterns, patternStops] = await Promise.all([
+    sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
+      select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes from public.operator o where ${inScope(sql, scope, 'o.id')}`,
+    sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
+      select sh.id, sh.operator_id,
+             (extensions.st_asgeojson(sh.geom::extensions.geometry)::json -> 'coordinates') as coordinates,
+             extensions.st_length(sh.geom) as length_m
+        from public.shape sh
+       where ${inScope(sql, scope, 'sh.operator_id')}`,
+    sql<{ id: string; operator_id: string; route_id: string; shape_id: string | null }[]>`
+      select p.id, p.operator_id, p.route_id, p.shape_id
+        from public.trip_pattern p
+       where ${inScope(sql, scope, 'p.operator_id')}`,
+    sql<{
+      pattern_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
+      dist_along_shape: number | null; arrival_offset: number; departure_offset: number;
+    }[]>`
+      select ps.pattern_id, ps.stop_sequence, ps.stop_id,
+             extensions.st_x(s.location::extensions.geometry) as lon,
+             extensions.st_y(s.location::extensions.geometry) as lat,
+             ps.dist_along_shape, ps.arrival_offset, ps.departure_offset
+        from public.pattern_stop ps
+        join public.stop s on s.id = ps.stop_id
+       where ${inScope(sql, scope, 'ps.operator_id')}`,
+  ]);
+  const by = new Map<string, CoreTimetable>();
+  groupInto(by, emptyCoreTimetable, operators, (o) => o.id, (t, o) => t.operators.push({
+    id: o.id, timezone: o.timezone, shiftEndMarginS: o.shift_end_margin_minutes * 60, shiftIdleEndS: o.shift_idle_end_minutes * 60,
+  }));
+  groupInto(by, emptyCoreTimetable, shapes, (s) => s.operator_id, (t, s) => t.shapes.push({
+    id: s.id, operatorId: s.operator_id, coordinates: s.coordinates, lengthM: s.length_m,
+  }));
+  groupInto(by, emptyCoreTimetable, patterns, (p) => p.operator_id, (t, p) => t.patterns.push({
+    id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id,
+  }));
+  // Pattern stops by their pattern's operator (an operator_id column would add megabytes per load of all imports).
+  const patternOperator = new Map(patterns.map((p) => [p.id, p.operator_id]));
+  groupInto(by, emptyCoreTimetable, patternStops, (s) => patternOperator.get(s.pattern_id), (t, s) => t.patternStops.push({
+    patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, lon: s.lon, lat: s.lat,
+    distAlongShape: s.dist_along_shape, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
+  }));
+  return by;
+}
+
+/**
+ * Office and imported timetables as one. An operator in both (it was
+ * claimed between the two reads, which run in the same transaction, so
+ * only in theory) counts as office.
+ */
+function mergeTimetables(office: ReadonlyMap<string, CoreTimetable>, imported: ReadonlyMap<string, CoreTimetable>): CoreTimetable {
+  const out = emptyCoreTimetable();
+  const add = (t: CoreTimetable): void => {
+    // Loops, not push(...rows): an imported feed has tens of thousands of pattern stops.
+    for (const r of t.operators) out.operators.push(r);
+    for (const r of t.shapes) out.shapes.push(r);
+    for (const r of t.patterns) out.patterns.push(r);
+    for (const r of t.patternStops) out.patternStops.push(r);
+  };
+  for (const t of office.values()) add(t);
+  for (const [id, t] of imported) if (!office.has(id)) add(t);
+  return out;
 }

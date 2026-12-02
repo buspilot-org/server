@@ -66,7 +66,17 @@ function lineString(points: [number, number][]): string {
 // The rows are plain JSON already (strings, numbers, null, objects of strings).
 const json = (sql: Pick<postgres.Sql, 'json'>, v: unknown) => sql.json(v as postgres.JSONValue);
 
-export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: ImportModel, options: { force?: boolean } = {}): Promise<ApplyResult> {
+export interface ApplyOptions {
+  force?: boolean;
+  /**
+   * Runs in the same transaction once the rows are written (not when held):
+   * the importer marks the version active there, so the rows and the version
+   * the engine checks (server#104) always change together.
+   */
+  onApplied?: (tx: postgres.TransactionSql, result: ApplyResult) => Promise<void>;
+}
+
+export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: ImportModel, options: ApplyOptions = {}): Promise<ApplyResult> {
   const counts = { stops: model.stops.length, routes: model.routes.length, trips: model.trips.length, patterns: model.patterns.length };
   try {
     return await sql.begin(async (tx) => {
@@ -233,12 +243,14 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
         select private.create_trip_instances(
           (now() at time zone 'Asia/Tokyo')::date, (now() at time zone 'Asia/Tokyo')::date + 1, ${op}::uuid)`;
 
-      return {
-        status: 'applied' as const,
+      const result: ApplyResult = {
+        status: 'applied',
         operatorId: op,
         counts,
         deleted: { stops: delStops.count, routes: delRoutes.count, trips: delTrips.count, patterns: delPatterns.count },
       };
+      await options.onApplied?.(tx, result);
+      return result;
     });
   } catch (err) {
     if (err instanceof Held) {

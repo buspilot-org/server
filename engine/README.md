@@ -28,7 +28,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `POSITIONS_RATE_PER_IP`, `POSITIONS_BURST_PER_IP` | `50`, `1000` | The same per client IP, only with `LIVE_CLIENT_IP_HEADER` (several phones can share a carrier NAT or depot Wi-Fi) |
 | `POSITIONS_MAX_AGE_HOURS` | `48` | Older fixes are dropped (beyond `recent_position`'s 48 hours) |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | |
-| `CACHE_RELOAD_SECONDS` | `300` | Safety-net reload of vehicles, shapes, patterns and trip instances |
+| `CACHE_RELOAD_SECONDS` | `300` | Safety-net reload of vehicles, shapes, patterns and trip instances (imported timetables only when their version changed: [Imported timetables](#imported-timetables-and-database-egress)) |
 | `SHIFT_RELOAD_SECONDS` | `30` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift changes also arrive by LISTEN |
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
 | `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
@@ -479,7 +479,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 
 `/v1/live/trips/:id` returns `{ v, generatedAt, operator, route, trip }` (`route` is `null` when the viewer may not see the route, e.g. a tour's audience). Stop endpoints return `{ v, generatedAt, operator, stop, routes, arrivals }`; each arrival has the trip ID, kind, trip status, route ID, headsign, `sequence` (a loop visits a stop twice), state, scheduled and expected times, `tracked`, `stale`, `offRoute`, `delayS` and `atStartStop` (the bus waits at this first stop of a planned trip). Translatable texts are objects keyed by language, as in the database. Ignore fields you do not know; a breaking change raises `v`.
 
-**Imported timetables** (open GTFS-JP feeds, server#46): the `operator` of an imported operator carries `attribution` (from the view `public.gtfs_attribution`): `publisherName`, `publisherUrl`, `feedName`, `feedPageUrl`, `licenceId`, `licenceUrl`, `asOf` (when the publisher last updated the timetable), `timetableStartsOn`, `timetableEndsOn`, and `provider` (`name`, `url`, `licenceId`: the GTFS data repository, whose metadata is CC BY 4.0). Apps and pages must show it with the routes and stops, e.g. 「時刻表: 明石市（CC BY 4.0）、2026年10月4日時点。GTFSデータリポジトリより」. Show `asOf` as a date in the operator's time zone (`Asia/Tokyo` for imports), not by cutting the UTC string. Office operators have no `attribution`. Changes reach the engine at its regular reload (`LIVE_RELOAD_SECONDS`, 60 s by default).
+**Imported timetables** (open GTFS-JP feeds, server#46): the `operator` of an imported operator carries `attribution` (from the view `public.gtfs_attribution`): `publisherName`, `publisherUrl`, `feedName`, `feedPageUrl`, `licenceId`, `licenceUrl`, `asOf` (when the publisher last updated the timetable), `timetableStartsOn`, `timetableEndsOn`, and `provider` (`name`, `url`, `licenceId`: the GTFS data repository, whose metadata is CC BY 4.0). Apps and pages must show it with the routes and stops, e.g. 「時刻表: 明石市（CC BY 4.0）、2026年10月4日時点。GTFSデータリポジトリより」. Show `asOf` as a date in the operator's time zone (`Asia/Tokyo` for imports), not by cutting the UTC string. Office operators have no `attribution`. Changes reach the engine at its regular reload (`LIVE_RELOAD_SECONDS`, 60 s by default), as a new version of the operator's timetable ([Imported timetables and database egress](#imported-timetables-and-database-egress)).
 
 ### Polling, caching and streams
 
@@ -551,6 +551,15 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 - **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
 - **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
 - Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
+
+## Imported timetables and database egress
+
+Imported timetables (operators with `operator.source = 'import'`, written by the gtfs service, server#46) are large: the 55 Hyogo and Toyama feeds alone are about 24 MB per full load (cache and live API), and the timer reloads would read them about 17 GB a day. So the engine loads them only when they change (server#104):
+
+- Every reload of the cache and of the live API's schedule first reads a **version token** per imported operator: a hash of its active `gtfs_source_version` (`id`, `applied_at`), its operator row, its attribution and how many of its routes are active (the gtfs service hides a feed's routes when it leaves the provider's list). While no token changed, that is one short row (a digest of all tokens).
+- An imported operator's operator row, routes, stops, shapes, patterns, pattern stops, trips, slug history and short codes are loaded on the engine's first load and again only when its token changed, in the same repeatable-read transaction as the tokens. The rows of an operator that was deleted or is no longer imported are dropped.
+- Office operators (`operator.source = 'office'`) are reloaded on every reload and change notification, as before. A change notification sent by an import's writes therefore reloads only the office operators and the tokens.
+- The gtfs service writes a file's rows and marks its version active in one transaction, so the token cannot change without the rows or the other way round. Edits to an imported operator's rows without a new version (not expected: only the gtfs service writes them) are not seen until its next version. Activating a version sends no notification: the new timetable is loaded at the next timer reload (within `LIVE_RELOAD_SECONDS` for the live API, `CACHE_RELOAD_SECONDS` for the cache).
 
 ## Tests
 
