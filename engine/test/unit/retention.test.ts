@@ -176,12 +176,46 @@ describe('warning before the 90-day purge', () => {
     assert.equal(sender.attempts.length, 1);
   });
 
+  it('does not use up the warning when the message cannot be built', async () => {
+    const clock = new FakeClock(new Date('2026-12-02T10:00:00+09:00'));
+    const store = new FakeRetentionStore();
+    store.due = [{ ...warning('d1', 'ja'), timezone: 'Not/A_Zone' }, warning('d2', 'ja')];
+    const sender = new FakeSender(clock);
+    await new RetentionWarner({ store, sender, clock, log: silentLogger }).run();
+    assert.equal(store.marks.has('d1'), false, 'not claimed');
+    assert.deepEqual(sender.sent.map((m) => m.target), ['fid-d2'], 'the others are still sent');
+  });
+
+  it('joins a run in progress and claims nothing after stop', async () => {
+    const clock = new FakeClock(new Date('2026-12-02T10:00:00+09:00'));
+    const store = new FakeRetentionStore();
+    store.due = [warning('d1', 'ja'), warning('d2', 'ja')];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const sender = new FakeSender(clock);
+    const send = sender.send.bind(sender);
+    sender.send = async (msg) => { await gate; return send(msg); };
+    const w = new RetentionWarner({ store, sender, clock, log: silentLogger });
+    const first = w.run();
+    assert.equal(w.run(), first, 'one run at a time');
+    await new Promise((resolve) => setImmediate(resolve));
+    const stopped = w.stop();
+    release();
+    await stopped;
+    assert.deepEqual(sender.sent.map((m) => m.target), ['fid-d1'], 'the send in progress finishes; no new claim');
+    assert.equal(store.marks.has('d2'), false);
+    await w.run();
+    assert.equal(sender.sent.length, 1, 'no runs after stop');
+  });
+
   it('says when, in plain words, in Japanese or English', () => {
     const ja = retentionWarningText(warning('d1', 'ja'));
-    assert.equal(ja.title, 'フォローしている停留所を残すには');
+    assert.equal(ja.title, 'Buspilotの設定を残すには');
+    assert.match(ja.body, /フォローしている停留所や参加している路線などの設定/);
     assert.match(ja.body, /12月10日に削除されます/);
     assert.match(ja.body, /12月9日までにBuspilotを開いてください/);
     const en = retentionWarningText(warning('d1', 'en-GB'));
+    assert.equal(en.title, 'Keep your Buspilot settings');
     assert.match(en.body, /removed on 10 December/);
     assert.match(en.body, /open Buspilot by 9 December/);
     // No language: Japanese (as other messages).

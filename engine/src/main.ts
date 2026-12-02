@@ -188,6 +188,7 @@ function shutdown(signal: string): void {
       // Let sends in progress finish (they are claimed already), save the
       // last sheet scans (none arrive any more), then close.
       void (alerts?.idle() ?? Promise.resolve())
+        .then(() => retention?.stop())
         .then(() => scans.flush())
         .then(() => activity.flush())
         .then(() => store.close())

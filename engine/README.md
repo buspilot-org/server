@@ -385,17 +385,17 @@ When a follow can no longer apply, the database ends it (or removes some of its 
 The daily purge removes a rider device, its follows, memberships and notices 90 days after `device.last_seen_at` (migration `20261123111634_retention.sql`). Two things keep riders who rely on alerts from losing them (migration `20261217100000_rider_retention.sql`):
 
 - **Delivered alerts count as activity.** When FCM accepts an alert for a device, the engine notes the device and refreshes `last_seen_at` once a minute in one batch (`private.touch_devices_on_alert`). Each device is written at most once a day: the engine sends a device at most once a day, and the database leaves devices seen in the last 24 hours alone. A device that still gets alerts is never removed. Follow notices and the warning below do not count.
-- **One warning before removal.** Every hour the engine asks `private.retention_warnings_due` for devices last seen more than 83 days ago (about 7 days before removal) that have a push token and at least one follow or active membership, were not warned in this period, and for which it is daytime (09:00–19:59) in the time zone of an operator they follow or belong to. It claims each (`device.retention_warned_at`, also across processes), then sends one push. A send that may work later releases the claim for the next run; an invalid target clears the push token. The mark is cleared when the device is active again (the app touches `last_seen_at`, or an alert is delivered), so a later period can warn again. Riders cannot set or clear the mark.
+- **One warning before removal.** Every hour the engine asks `private.retention_warnings_due` for devices last seen more than 83 days ago (about 7 days before removal) that have a push token and at least one follow or active membership, were not warned in this period, and for which it is daytime (09:00–19:59) in the time zone of an operator they follow or belong to (Asia/Tokyo if none or not a valid zone), and the day to open the app by has not passed. It builds the message, claims the device (`device.retention_warned_at`, also across processes), then sends one push. A send that may work later releases the claim for the next run; an invalid target clears the push token. At shutdown the engine claims no more warnings and lets the send in progress finish. The mark is cleared when the device is active again (the app touches `last_seen_at`, or an alert is delivered), so a later period can warn again. Riders cannot set or clear the mark.
 
 ```json
 {
   "data": { "v": "1", "type": "retention_warning", "removal_at": "2026-12-09T18:17:00.000Z" },
-  "notification": { "title": "Keep your followed stops", "body": "You have not opened Buspilot for a while. Your followed stops and other settings will be removed on 10 December. To keep them, open Buspilot by 9 December." },
+  "notification": { "title": "Keep your Buspilot settings", "body": "You have not opened Buspilot for a while. Your followed stops, joined routes and other settings will be removed on 10 December. To keep them, open Buspilot by 9 December." },
   "android": { "priority": "NORMAL", "ttl": "86400s", "notification": { "channel_id": "trip_changes", "tag": "retention", "sound": "default" } }
 }
 ```
 
-`removal_at` is when the purge run that removes the device starts (daily 18:17 UTC = 03:17 JST); the text names that day and asks the rider to open the app by the day before. Opening the app is all it takes.
+`removal_at` is when the purge run that removes the device starts (daily 18:17 UTC = 03:17 JST; 90 days ending up to 10 minutes after the run time count for that run, so the date is never later than the real one); the text names that day and asks the rider to open the app by the day before. Opening the app is all it takes.
 
 **What the rider app must do** (follow-ups for buspilot-org/rider-app):
 

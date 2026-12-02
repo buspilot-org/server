@@ -4,7 +4,7 @@
 -- Uses the demo operator from seed.sql (Asia/Tokyo): audience 601, stop 202.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(37);
 
 -- Rider devices (last seen, relative to now):
 --   a: member, push token, 85 days      → warned
@@ -52,6 +52,14 @@ select is(private.device_removal_at('2026-01-01 10:00Z'), '2026-04-01 18:17Z'::t
   'removal: the first daily purge run (18:17 UTC) after 90 days, same day');
 select is(private.device_removal_at('2026-01-01 20:00Z'), '2026-04-02 18:17Z'::timestamptz,
   'removal: the next day when the 90 days end after that day''s run');
+select is(private.device_removal_at(timestamptz '2026-01-01 18:17Z' - interval '90 days'), '2026-01-01 18:17Z'::timestamptz,
+  'removal: 90 days ending right at the run time count for that run (cron starts a little late)');
+select is(private.device_removal_at(timestamptz '2026-01-01 18:26Z' - interval '90 days'), '2026-01-01 18:17Z'::timestamptz,
+  'removal: never told later than the real run (10-minute margin)');
+set local timezone = 'Europe/Berlin';
+select is(private.device_removal_at('2026-01-01 10:00Z'), '2026-04-01 18:17Z'::timestamptz,
+  'removal: the same in a session time zone with daylight saving');
+reset timezone;
 
 -- =============================================================================
 -- Who is warned
@@ -70,6 +78,34 @@ select is(
     where id = 'f9900000-0000-4000-8000-00000000000a'),
   'the warning carries the removal time, push token, language and the operator''s time zone');
 select is((select count(*)::int from private.retention_warnings_due(1, (select day from t_at))), 1, 'at most p_limit rows');
+-- Operator time zones: another valid zone decides daytime; an invalid one
+-- falls back to Asia/Tokyo instead of failing every warning.
+update public.operator set timezone = 'Europe/Berlin' where id = 'd0000000-0000-4000-8000-000000000001';
+select is_empty(
+  $$ select device_id from private.retention_warnings_due(500, (select day from t_at)) $$,
+  '02:00 in Berlin: nobody is warned');
+select is(
+  (select timezone from private.retention_warnings_due(500, (select day from t_at) + interval '9 hours') where device_id = 'f9900000-0000-4000-8000-00000000000a'),
+  'Europe/Berlin', '11:00 in Berlin: warned, with the operator''s zone');
+-- A device with a fixed date: last seen 2026-09-01 10:00Z, removed by the
+-- run at 2026-11-30 18:17Z (19:17 in Berlin), open the app by 29 November.
+insert into auth.users (id, is_anonymous) values ('f9900000-0000-4000-8000-000000000005', true);
+insert into public.device (id, push_token, last_seen_at) values ('f9900000-0000-4000-8000-000000000005', 'fid-5', '2026-09-01 10:00Z');
+insert into public.membership (operator_id, device_id, audience_id) values
+  ('d0000000-0000-4000-8000-000000000001', 'f9900000-0000-4000-8000-000000000005', 'd0000000-0000-4000-8000-000000000601');
+select isnt_empty(
+  $$ select device_id from private.retention_warnings_due(500, '2026-11-29 15:00Z')
+      where device_id = 'f9900000-0000-4000-8000-000000000005' $$,
+  '16:00 in Berlin on the day before removal: warned (open the app by today)');
+select is_empty(
+  $$ select device_id from private.retention_warnings_due(500, '2026-11-30 09:00Z')
+      where device_id = 'f9900000-0000-4000-8000-000000000005' $$,
+  '10:00 in Berlin on the removal day: not warned, the day to open the app by has passed');
+update public.operator set timezone = 'Not/A_Zone' where id = 'd0000000-0000-4000-8000-000000000001';
+select is(
+  (select timezone from private.retention_warnings_due(500, (select day from t_at)) where device_id = 'f9900000-0000-4000-8000-00000000000a'),
+  'Asia/Tokyo', 'an invalid operator zone falls back to Asia/Tokyo');
+update public.operator set timezone = 'Asia/Tokyo' where id = 'd0000000-0000-4000-8000-000000000001';
 
 -- =============================================================================
 -- Claimed once per period
@@ -104,14 +140,19 @@ select is((select retention_warned_at from public.device where id = 'f9900000-00
 -- =============================================================================
 -- Riders cannot change the mark; activity clears it
 -- =============================================================================
+create temporary table t_a as select retention_warned_at as mark from public.device where id = 'f9900000-0000-4000-8000-00000000000a';
+grant select on t_a to authenticated;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "f9900000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);
 update public.device set retention_warned_at = null where id = 'f9900000-0000-4000-8000-00000000000a';
-update public.device set retention_warned_at = now() where id = 'f9900000-0000-4000-8000-00000000000a';
 reset role;
-select is(
-  (select retention_warned_at is not null and last_seen_at < now() - interval '84 days' from public.device where id = 'f9900000-0000-4000-8000-00000000000a'),
-  true, 'a rider update of retention_warned_at alone changes nothing');
+select is((select retention_warned_at from public.device where id = 'f9900000-0000-4000-8000-00000000000a'), (select mark from t_a),
+  'a rider cannot clear the mark');
+set local role authenticated;
+update public.device set retention_warned_at = now() + interval '1 day' where id = 'f9900000-0000-4000-8000-00000000000a';
+reset role;
+select is((select retention_warned_at from public.device where id = 'f9900000-0000-4000-8000-00000000000a'), (select mark from t_a),
+  'a rider cannot change the mark');
 
 set local role authenticated;
 -- The rider app opens: touches last_seen_at.
@@ -126,6 +167,14 @@ update public.device set retention_warned_at = now(), last_seen_at = last_seen_a
 reset role;
 select is((select retention_warned_at from public.device where id = 'f9900000-0000-4000-8000-00000000000c'), null,
   'a rider cannot set the mark to skip the warning');
+
+insert into auth.users (id, is_anonymous) values ('f9900000-0000-4000-8000-000000000009', true);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f9900000-0000-4000-8000-000000000009", "role": "authenticated", "is_anonymous": true}', true);
+insert into public.device (id, retention_warned_at) values ('f9900000-0000-4000-8000-000000000009', now());
+reset role;
+select is((select retention_warned_at from public.device where id = 'f9900000-0000-4000-8000-000000000009'), null,
+  'nor when registering the device');
 
 -- =============================================================================
 -- Delivered alerts count as activity

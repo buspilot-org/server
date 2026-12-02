@@ -66,15 +66,19 @@ create trigger device_retention_warning
 -- The purge job runs daily at 18:17 UTC (03:17 JST, cron
 -- 'buspilot-purge-expired-data', 20261123111634_retention.sql) and deletes
 -- devices with last_seen_at < now() - 90 days. So a device is removed by the
--- first run after last_seen_at + 90 days. Keep in step with that schedule.
+-- first run after last_seen_at + 90 days. pg_cron starts a little after
+-- 18:17:00, so 90 days ending up to 10 minutes after 18:17 count for that
+-- run: the date told to the rider is never later than the real one. Keep in
+-- step with that schedule. Computed in UTC, independent of the session time
+-- zone.
 create function private.device_removal_at(p_last_seen_at timestamptz)
 returns timestamptz
 language sql
 immutable
 set search_path = ''
 as $$
-  select ((((((p_last_seen_at + interval '90 days') at time zone 'UTC') - interval '18 hours 17 minutes')::date + 1)
-           + time '18:17') at time zone 'UTC');
+  select ((((p_last_seen_at at time zone 'UTC') + interval '90 days' - interval '18 hours 27 minutes')::date + 1)
+          + time '18:17') at time zone 'UTC';
 $$;
 
 comment on function private.device_removal_at(timestamptz) is
@@ -112,8 +116,10 @@ $$;
 -- before removal) and not removed yet, not warned in this period, with a push
 -- token and at least one follow or active membership. Only while it is
 -- daytime (09:00–19:59) in the time zone of an operator the device follows or
--- belongs to (Asia/Tokyo if none), so nobody is woken at night; the engine
--- asks again later. Oldest first, at most p_limit rows. p_now: tests only.
+-- belongs to (Asia/Tokyo if none, or if the operator's zone is not a valid
+-- name), so nobody is woken at night; the engine asks again later. Not once
+-- the day before removal (the day the rider is asked to open the app by) has
+-- passed there. Oldest first, at most p_limit rows. p_now: tests only.
 create function private.retention_warnings_due(p_limit integer default 500, p_now timestamptz default now())
 returns table (
   device_id uuid,
@@ -139,6 +145,7 @@ as $$
                   select s.operator_id from public.subscription s where s.device_id = d.id
                   union
                   select m.operator_id from public.membership m where m.device_id = d.id and m.revoked_at is null)
+            and o.timezone in (select n.name from pg_catalog.pg_timezone_names n)
           order by o.timezone
           limit 1),
         'Asia/Tokyo') as timezone
@@ -150,11 +157,15 @@ as $$
      and (exists (select 1 from public.subscription s where s.device_id = d.id)
           or exists (select 1 from public.membership m where m.device_id = d.id and m.revoked_at is null))
      and extract(hour from p_now at time zone tz.timezone) between 9 and 19
+     and (private.device_removal_at(d.last_seen_at) at time zone tz.timezone)::date - 1
+         >= (p_now at time zone tz.timezone)::date
    order by d.last_seen_at
    limit greatest(p_limit, 0);
 $$;
 
--- Marks the warning as sent and returns the mark. Only a caller that got a
+-- Marks the warning as sent and returns the mark. (An alert delivered right
+-- after the claim clears the mark again; the rider then gets a warning that
+-- was no longer needed, which is harmless.) Only a caller that got a
 -- mark may push. Null if another engine process claimed it, or the device was
 -- active or removed meanwhile (last_seen_at no longer the one the warning was
 -- built for).

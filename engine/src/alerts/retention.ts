@@ -35,6 +35,8 @@ export class RetentionWarner {
   readonly #log: Logger;
   readonly #limit: number;
   readonly metrics: RetentionMetrics = { warningsSent: 0, warningsFailed: 0, lastRunAt: null };
+  #running: Promise<void> | null = null;
+  #stopping = false;
 
   constructor(opts: { store: RetentionStore; sender: PushSender; clock: Clock; log: Logger; limit?: number }) {
     this.#store = opts.store;
@@ -44,14 +46,30 @@ export class RetentionWarner {
     this.#limit = opts.limit ?? 500;
   }
 
-  /** Sends the warnings due now, one after another. */
-  async run(): Promise<void> {
+  /** Sends the warnings due now, one after another. A run in progress is joined, not started twice. */
+  run(): Promise<void> {
+    if (this.#stopping) return Promise.resolve();
+    this.#running ??= this.#run().finally(() => { this.#running = null; });
+    return this.#running;
+  }
+
+  /** Shutdown: claims no more warnings; resolves when the current send is done. */
+  async stop(): Promise<void> {
+    this.#stopping = true;
+    await this.#running?.catch(() => undefined);
+  }
+
+  async #run(): Promise<void> {
     const due = await this.#store.loadRetentionWarnings(this.#limit);
     for (const w of due) {
+      if (this.#stopping) return;
       try {
+        // Built before the claim: a message that cannot be built (a bad time
+        // zone) must not use up the warning.
+        const payload = buildRetentionWarningPayload(w, this.#clock.now());
         const mark = await this.#store.claimRetentionWarning(w.deviceId, w.lastSeenKey);
         if (mark === null) continue; // Another process, or the device was active meanwhile.
-        const res = await this.#sender.send({ target: w.pushToken, payload: buildRetentionWarningPayload(w, this.#clock.now()) });
+        const res = await this.#sender.send({ target: w.pushToken, payload });
         if (res.ok) {
           this.metrics.warningsSent++;
           this.#log.info('retention warning sent', { deviceId: w.deviceId });

@@ -245,12 +245,12 @@ export function retentionWarningText(w: RetentionWarning): { title: string; body
   const date = (d: { day: number; month: number }): string => (lang === 'ja' ? `${d.month}月${d.day}日` : `${d.day} ${monthsEn[d.month - 1] ?? ''}`);
   return {
     ja: {
-      title: 'フォローしている停留所を残すには',
-      body: `しばらくBuspilotが開かれていません。フォローしている停留所などの設定は${date(removal)}に削除されます。残すには、${date(by)}までにBuspilotを開いてください。`,
+      title: 'Buspilotの設定を残すには',
+      body: `しばらくBuspilotが開かれていません。フォローしている停留所や参加している路線などの設定は${date(removal)}に削除されます。残すには、${date(by)}までにBuspilotを開いてください。`,
     },
     en: {
-      title: 'Keep your followed stops',
-      body: `You have not opened Buspilot for a while. Your followed stops and other settings will be removed on ${date(removal)}. To keep them, open Buspilot by ${date(by)}.`,
+      title: 'Keep your Buspilot settings',
+      body: `You have not opened Buspilot for a while. Your followed stops, joined routes and other settings will be removed on ${date(removal)}. To keep them, open Buspilot by ${date(by)}.`,
     },
   }[lang];
 }
