@@ -370,9 +370,9 @@
       "parameter": "sizes of text, jsonb and arrays in writes (invite_code.label, live trip titles, device.push_token, pattern names, checklist answers)",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none claimed — D-INPUT-SIZE",
+      "caller_must_enforce": "none — P-INPUT-SIZE: text, names in each language, jsonb lists and the push token are capped; a write over a cap is refused (23514; checklist answers 22023)",
       "provenance": "documented",
-      "source": "supabase/migrations/20261123111627_schema.sql column definitions"
+      "source": "supabase/migrations/20261223100000_input_limits.sql header"
     },
     {
       "entry_point": "Storage bucket operator-branding",
@@ -424,7 +424,7 @@
       "parameter": "stop, scope, routes, trip, schedule, trigger",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a device follows only stops and routes it can see; trigger_value and the number of follows are not capped (D-INPUT-SIZE)",
+      "caller_must_enforce": "none — a device follows only stops and routes it can see; at most 100 follows per device and 50 routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE)",
       "provenance": "documented",
       "source": "README \"Follows\", \"Access (RLS"
     },
@@ -920,6 +920,14 @@
       "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header table"
     },
     {
+      "property": "P-INPUT-SIZE",
+      "violation_symptom": "x-resource-exhaustion",
+      "severity_tier": "correctness",
+      "conditions": "text, multilingual names, jsonb lists, the push token, follows per device, routes per follow, stops per pattern and live trip, audiences per live trip, items per checklist and trigger_value are capped in the database (23514 or 54000)",
+      "provenance": "documented",
+      "source": "supabase/migrations/20261223100000_input_limits.sql header"
+    },
+    {
       "property": "P-ALERT-AT-MOST-ONCE",
       "violation_symptom": "wrong-output",
       "severity_tier": "correctness",
@@ -1003,10 +1011,10 @@
     },
     {
       "property": "D-INPUT-SIZE",
-      "reason": "database, engine-alerts (trigger_value); the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling: disclaimed for now, caps are tracked in buspilot-org/server#98",
+      "reason": "database: limits on the number of rows staff create per operator (routes, stops, posts, audiences, invite codes), on columns only the service role writes, and an exact count limit under concurrent writes; the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped fields moved to P-INPUT-SIZE (buspilot-org/server#98)",
       "false_friend": false,
       "provenance": "documented",
-      "source": "supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12"
+      "source": "supabase/migrations/20261223100000_input_limits.sql header; maintainer, 2026-12"
     },
     {
       "property": "D-HEALTHZ-PUBLIC",
