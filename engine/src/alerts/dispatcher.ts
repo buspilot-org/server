@@ -44,7 +44,7 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
 import type { DueConfig } from './due.ts';
-import { dueAlert, isMuted } from './due.ts';
+import { dueAlert, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPayload } from './messages.ts';
@@ -100,6 +100,12 @@ interface Pending {
   delayS: number | null;
   /** Not sent after this. */
   expiresAt: Date;
+  /** The pass is the trip's first stop: the text says when the bus leaves (server#123). */
+  firstStop: boolean;
+  /** At the first stop: the scheduled (or planned) departure, if known. */
+  departure: Date | null;
+  /** `passed`: the bus stopped at the stop before it left (server#26). */
+  stopped: boolean;
 }
 
 /** Runs at most `n` tasks at a time, in FIFO order. */
@@ -243,6 +249,8 @@ export class AlertDispatcher implements TripObserver {
       if (targets.length === 0 || hidden(u.instance, now)) return;
       const sequences = stopSequences(u.instance);
       for (const { sub, sequence } of targets) {
+        const firstStop = isFirstStop(sequences, sequence);
+        const departure = firstStop ? scheduledDeparture(u.instance, sequence) : null;
         const due = dueAlert({
           sub,
           sequence,
@@ -251,18 +259,21 @@ export class AlertDispatcher implements TripObserver {
           stops: u.progress.stops,
           etas: u.etas,
           scheduledArrival: scheduledArrival(u.instance, sequence),
+          scheduledDeparture: departure,
           offRoute: u.progress.offRouteSince !== null,
           fixAt: u.fixAt,
           now,
           approachingClaimed: this.#isClaimed(u.instance.id, sub, sequence, 'approaching'),
         }, this.#cfg);
         if (due === null) continue;
-        const passedAt = u.progress.stops.find((s) => s.sequence === sequence)?.passedAt ?? now;
         const expiresAt = due.variant === 'passed'
-          ? addSeconds(passedAt, this.#cfg.passedMaxAgeS)
+          ? addSeconds(due.leftAt ?? now, this.#cfg.passedMaxAgeS)
           // Approaching, arrived, delayed: useful until the bus leaves the stop (checked before each attempt), at most 30 min.
           : addSeconds(now, 30 * 60);
-        this.#dispatch({ variant: due.variant, sub, sequence, instance: u.instance, pass: null, eta: due.eta, delayS: due.delayS, expiresAt });
+        this.#dispatch({
+          variant: due.variant, sub, sequence, instance: u.instance, pass: null, eta: due.eta, delayS: due.delayS, expiresAt,
+          firstStop, departure, stopped: due.stopped ?? false,
+        });
       }
     } catch (err) {
       this.#log.error('alert evaluation failed', { tripInstanceId: u.instance.id, error: errorMessage(err) });
@@ -323,7 +334,8 @@ export class AlertDispatcher implements TripObserver {
         for (const pass of duePasses(sub, idx, now, this.#instanceTrips)) {
           this.#dispatch({
             variant: 'approaching', sub, sequence: pass.sequence, instance: null, pass,
-            eta: pass.arrival, delayS: null, expiresAt: pass.arrival,
+            eta: pass.at, delayS: null, expiresAt: pass.at,
+            firstStop: pass.departure !== null, departure: pass.departure, stopped: false,
           });
         }
       }
@@ -353,7 +365,10 @@ export class AlertDispatcher implements TripObserver {
       if (!started && scheduled <= now) continue;
       let expiresAt = started && scheduled < addSeconds(now, 30 * 60) ? addSeconds(now, 30 * 60) : scheduled;
       if (instance.visibleUntil !== null && instance.visibleUntil < expiresAt) expiresAt = instance.visibleUntil;
-      this.#dispatch({ variant: 'cancelled', sub, sequence, instance, pass: null, eta: null, delayS: null, expiresAt });
+      this.#dispatch({
+        variant: 'cancelled', sub, sequence, instance, pass: null, eta: null, delayS: null, expiresAt,
+        firstStop: false, departure: null, stopped: false,
+      });
     }
   }
 
@@ -521,11 +536,14 @@ export class AlertDispatcher implements TripObserver {
 
   #payload(p: Pending, deliveryId: string, now: Date): ReturnType<typeof buildPayload> | null {
     const ttlS = (p.expiresAt.getTime() - now.getTime()) / 1000;
-    const common = { variant: p.variant, sub: p.sub, sequence: p.sequence, eta: p.eta, delayS: p.delayS, deliveryId, now, ttlS };
+    const common = {
+      variant: p.variant, sub: p.sub, sequence: p.sequence, eta: p.eta, delayS: p.delayS, deliveryId, now, ttlS,
+      firstStop: p.firstStop, departure: p.departure, stopped: p.stopped,
+    };
     if (p.pass !== null) {
       return buildPayload({
         ...common, route: this.#routes.get(p.pass.routeId) ?? null, patternId: p.pass.patternId,
-        tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true,
+        tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true, scheduledArrival: p.pass.arrival,
         tripKind: 'scheduled', tripTitle: null, tripStart: p.pass.tripStart,
       });
     }
@@ -550,6 +568,21 @@ export class AlertDispatcher implements TripObserver {
 /** A live trip past visible_until: riders no longer see it, so no alerts. */
 function hidden(instance: TripInstance, now: Date): boolean {
   return instance.visibleUntil !== null && instance.visibleUntil <= now;
+}
+
+/**
+ * When the bus should leave a stop by the plan: scheduled trips from the
+ * schedule, live trips from the planned departure (falling back to the
+ * planned arrival). A live trip on a pattern has no plan: null. Used at a
+ * trip's first stop (server#123).
+ */
+export function scheduledDeparture(instance: TripInstance, sequence: number): Date | null {
+  if (instance.kind === 'scheduled') {
+    const ps = instance.pattern?.stops.find((p) => p.sequence === sequence);
+    return ps === undefined ? null : addSeconds(instance.startAt, ps.departureOffsetS);
+  }
+  const planned = instance.itinerary?.stops.find((p) => p.sequence === sequence);
+  return planned?.plannedDeparture ?? planned?.plannedArrival ?? null;
 }
 
 /**

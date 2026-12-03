@@ -15,14 +15,17 @@
  *   that serves the stop twice gives one pass per visit (the alert key holds
  *   the stop sequence).
  * - The follow rules are those of live alerts (follows.ts: scope, routes,
- *   trip, schedule, muted). Trigger "N minutes before": N minutes before the
- *   scheduled arrival. Trigger "N stops before": when the trip is scheduled
- *   to leave the stop N places earlier (the first stop if fewer); a follow of
- *   the trip's first stop, which has none before it, gets it
- *   FIRST_STOP_LEAD_S before the departure. Either way at least
- *   MIN_LEAD_S before the arrival.
- * - Due from the trigger until the scheduled arrival: an engine that was
- *   down at the trigger still sends while it is useful.
+ *   trip, schedule, muted).
+ * - The alert counts to the scheduled arrival, except at the trip's first
+ *   stop (a loop's first pass): the bus starts there, so it counts to the
+ *   scheduled departure and says 出発 (server#123, stop-lifecycle.md).
+ * - Trigger "N minutes before": N minutes before that time. Trigger "N
+ *   stops before": when the trip is scheduled to leave the stop N places
+ *   earlier (the first stop if fewer); a follow of the trip's first stop,
+ *   which has none before it, gets it FIRST_STOP_LEAD_S before the
+ *   departure. Either way at least MIN_LEAD_S before that time.
+ * - Due from the trigger until that time: an engine that was down at the
+ *   trigger still sends while it is useful.
  * - Only "approaching" (kind `approaching`): without a vehicle the engine
  *   cannot know whether the bus came, passed, is late or was cancelled.
  * - A trip that has a trip instance on that date (GTFS-RT matching it,
@@ -38,7 +41,7 @@ import type { Subscription } from './types.ts';
 
 /** Trigger "N stops before" at the trip's first stop: this long before it leaves (s). */
 export const FIRST_STOP_LEAD_S = 5 * 60;
-/** A trigger is at least this long before the scheduled arrival (s): timetables often give stops the same minute. */
+/** A trigger is at least this long before the time the alert counts to (s): timetables often give stops the same minute. */
 export const MIN_LEAD_S = 60;
 
 /** The calendar runs on this date (YYYY-MM-DD): `private.calendar_runs_on`. */
@@ -130,6 +133,10 @@ export interface TimetablePass {
   tripStart: Date;
   /** Scheduled arrival at the followed stop. */
   arrival: Date;
+  /** Scheduled departure, at the trip's first stop only (server#123); else null. */
+  departure: Date | null;
+  /** The time the alert counts to: the departure at the first stop, else the arrival. */
+  at: Date;
   /** When the alert is due. */
   triggerAt: Date;
 }
@@ -139,21 +146,26 @@ export function tripDateKey(tripId: string, serviceDate: string): string {
   return `${tripId}:${serviceDate}`;
 }
 
+/** The offset the alert counts to: the departure at the trip's first stop (index 0), else the arrival. */
+function targetOffsetS(stop: PatternStopRow, index: number): number {
+  return index === 0 ? stop.departureOffsetS : stop.arrivalOffsetS;
+}
+
 /** When the alert for this pass is due (see the module comment). */
 export function triggerAt(sub: Subscription, stops: readonly PatternStopRow[], index: number, dayStart: (s: number) => Date, startTimeS: number): Date {
   const stop = stops[index];
   if (stop === undefined) throw new Error('pattern stop out of range');
-  const arrivalS = startTimeS + stop.arrivalOffsetS;
+  const targetS = startTimeS + targetOffsetS(stop, index);
   let atS: number;
-  if (sub.trigger === 'minutes') atS = arrivalS - sub.triggerValue * 60;
-  else if (index === 0) atS = startTimeS + stop.departureOffsetS - FIRST_STOP_LEAD_S;
+  if (sub.trigger === 'minutes') atS = targetS - sub.triggerValue * 60;
+  else if (index === 0) atS = targetS - FIRST_STOP_LEAD_S;
   else atS = startTimeS + (stops[Math.max(0, index - sub.triggerValue)]?.departureOffsetS ?? 0);
-  return dayStart(Math.min(atS, arrivalS - MIN_LEAD_S));
+  return dayStart(Math.min(atS, targetS - MIN_LEAD_S));
 }
 
 /**
  * Passes of the follow's stop that are due now: between their trigger and
- * the scheduled arrival, on a service date the trip runs and the follow is
+ * the time the alert counts to, on a service date the trip runs and the follow is
  * on, of a route (and trip) the follow may alert for, not left to live
  * alerts (`live`: trip_id:service_date of trip instances).
  */
@@ -182,7 +194,8 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
       if (cal === undefined) continue;
       for (const { date, startMs } of days) {
         const arrivalMs = startMs + (trip.startTimeS + stop.arrivalOffsetS) * 1000;
-        if (arrivalMs <= nowMs) continue;
+        const atMs = startMs + (trip.startTimeS + targetOffsetS(stop, index)) * 1000;
+        if (atMs <= nowMs) continue;
         const time = (sec: number): Date => new Date(startMs + sec * 1000);
         const trigger = triggerAt(sub, pattern.stops, index, time, trip.startTimeS);
         if (trigger.getTime() > nowMs) continue;
@@ -192,7 +205,8 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
         if (!running || live.has(tripDateKey(trip.id, date))) continue;
         out.push({
           sub, tripId: trip.id, routeId: pattern.routeId, patternId, serviceDate: date, sequence: stop.sequence,
-          tripStart: time(trip.startTimeS), arrival: new Date(arrivalMs), triggerAt: trigger,
+          tripStart: time(trip.startTimeS), arrival: new Date(arrivalMs),
+          departure: index === 0 ? new Date(atMs) : null, at: new Date(atMs), triggerAt: trigger,
         });
       }
     }
@@ -204,20 +218,24 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
  * Checked right before each send attempt: the pass is still in the
  * timetable as now loaded (same trip, pattern, stop and times, still
  * running that day), the follow (fresh from the last reload) still applies
- * and is not muted, and the bus is not due yet. A trip instance that
+ * and is not muted, and the time it counts to has not come yet. A trip instance that
  * appeared meanwhile does not stop it: the claim holds the key live alerts
  * would use for the same pass, so they would not send it.
  */
 export function stillDue(p: TimetablePass, sub: Subscription, idx: TimetableIndex | undefined, now: Date): boolean {
-  if (idx === undefined || p.arrival <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
+  if (idx === undefined || p.at <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
   if (sub.stopId !== p.sub.stopId || !sub.routeIds.has(p.routeId) || (sub.scope === 'trip' && sub.tripId !== p.tripId)) return false;
   if (!onSchedule(sub, p.serviceDate)) return false;
   if (idx.tripPattern.get(p.tripId) !== p.patternId) return false;
   const pattern = idx.patterns.get(p.patternId);
   const trip = pattern?.trips.find((t) => t.id === p.tripId);
-  const stop = pattern?.stops.find((s) => s.sequence === p.sequence);
+  const index = pattern?.stops.findIndex((s) => s.sequence === p.sequence) ?? -1;
+  const stop = pattern?.stops[index];
   const cal = trip === undefined ? undefined : idx.calendars.get(trip.calendarId);
   if (pattern === undefined || trip === undefined || stop === undefined || cal === undefined || stop.stopId !== sub.stopId) return false;
   if (pattern.routeId !== p.routeId || !runsOn(cal, p.serviceDate, idx.holidays)) return false;
-  return serviceTime(p.serviceDate, trip.startTimeS + stop.arrivalOffsetS, idx.timezone).getTime() === p.arrival.getTime();
+  // Still the first stop (or not) and at the same times.
+  if ((index === 0) !== (p.departure !== null)) return false;
+  return serviceTime(p.serviceDate, trip.startTimeS + stop.arrivalOffsetS, idx.timezone).getTime() === p.arrival.getTime()
+    && serviceTime(p.serviceDate, trip.startTimeS + targetOffsetS(stop, index), idx.timezone).getTime() === p.at.getTime();
 }

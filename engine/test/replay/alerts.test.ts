@@ -135,6 +135,27 @@ describe('alerts: passed without stopping and missed alerts', () => {
     assert.match(s.sender.sent[2]?.payload.notification.body ?? '', /passed Stop 3 without stopping/);
   });
 
+  it('notify_passed after a stop (server#26): "The bus has left" once it departs; not at the last stop', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, {
+      subscriptions: [
+        subscription('A', 3, { notifyPassed: true, language: 'ja' }),
+        subscription('B', 3),
+        subscription('C', 6, { notifyPassed: true }),
+      ],
+    });
+    // The bus stops 30 s at every stop, the last one included, and drives off.
+    await s.feed(exampleRun(s, 'T1').fixes);
+    assert.equal(s.state('T1', 3), 'departed');
+    assert.equal(s.state('T1', 6), 'departed');
+    const sent = s.sender.sent.map((m) => `${m.payload.data.subscription_id ?? ''}:${m.payload.data.kind ?? ''}`);
+    assert.deepEqual(sent, ['A:approaching', 'B:approaching', 'A:passed', 'C:approaching']);
+    const left = s.sender.sent[2];
+    assert.equal(left?.payload.notification.body, 'バスは停留所3を出発しました。');
+    assert.equal(left.payload.android.notification.tag, 'T1:3', 'replaces the approaching notification');
+    const departedAt = s.store.instance('T1').stopEvents.find((e) => e.sequence === 3)?.departedAt;
+    assert.ok(departedAt && left.at.getTime() - departedAt.getTime() < 30_000, 'sent when the bus leaves');
+  });
+
   it('a gap in the data: stop 4 passed meanwhile gets no approaching alert; stop 5 gets it at once (example "Gaps in the data")', async () => {
     const s = await Scenario.create(exampleRoute(T1), {}, {
       subscriptions: [subscription('A', 4), subscription('B', 5), subscription('C', 4, { notifyPassed: true })],

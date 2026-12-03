@@ -10,7 +10,8 @@
  * - passes are told apart geometrically (Polyline.candidates);
  * - the GPS course must match the direction of the route when moving; a
  *   course the recent movement (over at least 10 m) clearly contradicts is wrong
- *   (an emulator, some phones), and the movement is the direction then;
+ *   (an emulator, some phones), and the movement is the direction then; a
+ *   course of exactly 0° is unknown (server#16);
  * - the match nearest ahead of the progress wins (near-ties: the schedule);
  *   a match continuing a pending confirmation wins instead if it is at
  *   least as close to the fix;
@@ -77,6 +78,16 @@ const COURSE_CHECK_MAX_GAP_S = 15;
 /** At most this many recent fixes are kept (one per second for COURSE_CHECK_MAX_GAP_S, and some). */
 const MAX_RECENT = 20;
 
+/**
+ * A course of exactly 0° means "no course": the Android emulator and some
+ * phones send it without a bearing, and Traccar reports 0 when a device sends
+ * none (server#16). A bus really heading due north loses nothing: the
+ * movement between fixes gives the direction then.
+ */
+export function knownCourse(course: number | null): number | null {
+  return course === null || course === 0 ? null : course;
+}
+
 const bearingFrom = (a: XY, b: XY): number => ((Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI + 360) % 360;
 
 /** Direction of movement over the recent fixes (see COURSE_CHECK_CHORD_M), or null. */
@@ -122,7 +133,7 @@ export function matchPosition(
   // (some devices and emulators report about 0° whatever the direction): the
   // movement is the direction then (server#57).
   const movement = movementDirection(recent, xy, at);
-  const reported = fix.speedKmh >= t.headingCheckMinSpeedKmh ? fix.course : null;
+  const reported = fix.speedKmh >= t.headingCheckMinSpeedKmh ? knownCourse(fix.course) : null;
   const course = reported !== null && movement !== null && !fits(reported, movement) ? movement : reported;
   const headingOk = (c: Projection): boolean => course === null || fitsDirection(c, course);
 

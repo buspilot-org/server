@@ -67,6 +67,25 @@ describe('timetable alerts (server#94)', () => {
     assert.equal(s.sender.sent[1]?.payload.data.trip_id, 'T0900');
   });
 
+  it('the trip\'s first stop (server#123): counts to the departure and says 出発', async () => {
+    // A follow of stop 1, where T0800 starts; here the bus waits there from 07:58 to 08:00.
+    const s = await imported([subscription('A', 1, { language: 'ja' })]);
+    const t = timetable();
+    s.store.rows.importedTimetables = new Map([[OPERATOR, {
+      ...t, patternStops: t.patternStops.map((x) => (x.patternId === 'P1' && x.sequence === 1 ? { ...x, arrivalOffsetS: -120 } : x)),
+    }]]);
+    await s.engine.reload();
+    await evaluate(s, '2026-12-02T07:54:30');
+    assert.deepEqual(s.sender.kinds(), [], 'not 5 min before the arrival (07:58)');
+    await evaluate(s, '2026-12-02T07:55:10');
+    assert.deepEqual(s.sender.kinds(), ['approaching@1']);
+    const msg = s.sender.sent[0];
+    assert.equal(msg?.payload.notification.title, '朝便A（時刻表）');
+    assert.equal(msg.payload.notification.body, '時刻表では5分後（08:00）に停留所1を出発する予定です。');
+    assert.equal(msg.payload.data.scheduled_departure, at('2026-12-02T08:00:00').toISOString());
+    assert.equal(msg.payload.data.scheduled_arrival, at('2026-12-02T07:58:00').toISOString());
+  });
+
   it('an engine that was down at the trigger still sends while the bus is not due', async () => {
     const s = await imported();
     await evaluate(s, '2026-12-02T08:04:30');

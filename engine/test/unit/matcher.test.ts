@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds as t } from '../../src/config.ts';
-import { matchPosition, pickCandidate, type MatchState } from '../../src/core/matcher.ts';
+import { knownCourse, matchPosition, pickCandidate, type MatchState } from '../../src/core/matcher.ts';
 import { Polyline, type XY } from '../../src/geo/plane.ts';
 
 // arrival-alerts.md example: the shared street. Out along y = 0 (east, 90°),
@@ -116,6 +116,19 @@ describe('route matcher', () => {
     assert.equal(wrongWay.m, null, 'driving against the route: hold');
     const slowNoCheck = matchPosition(shape, state(1000), fix({ x: 1010, y: 0 }, 5, 3, 270), null, t);
     assert.equal(slowNoCheck.m, 1010, 'no heading check when (nearly) standing');
+  });
+
+  it('a GPS course of exactly 0° is unknown, also without recent movement to check it (server#16)', () => {
+    // Driving south, the first fix after a while (nothing to compare the
+    // course with): 0° would be the opposite direction; unknown, accepted.
+    const south = new Polyline([{ x: 0, y: 0 }, { x: 0, y: -3000 }]);
+    const r = matchPosition(south, state(1000), fix({ x: 0, y: -1040 }, 5, 30, 0), null, t);
+    assert.ok(r.m !== null && Math.abs(r.m - 1040) < 1, String(r.m));
+    const north = matchPosition(south, state(1000), fix({ x: 0, y: -1040 }, 5, 30, 1), null, t);
+    assert.equal(north.m, null, 'a real course against the route still holds');
+    assert.equal(knownCourse(0), null);
+    assert.equal(knownCourse(359.5), 359.5);
+    assert.equal(knownCourse(null), null);
   });
 
   it('a GPS course the movement clearly contradicts is ignored: the movement is the direction (server#57)', () => {

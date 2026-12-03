@@ -54,6 +54,11 @@ describe('OsmAnd parsing', () => {
     assert.equal(parseOsmAnd('abc', iso)?.fixTime.getTime(), FIX_S * 1000);
     assert.equal(parseOsmAnd('abc', iso)?.valid, false);
     assert.equal(parseOsmAnd('abc', new URLSearchParams('lat=1&lon=2&timestamp=1'))?.speedKmh, 0);
+    // server#16: 0 (and 360) is what a device without a bearing sends: unknown.
+    assert.equal(parseOsmAnd('abc', new URLSearchParams('lat=1&lon=2&timestamp=1&bearing=0'))?.course, null);
+    assert.equal(parseOsmAnd('abc', new URLSearchParams('lat=1&lon=2&timestamp=1&bearing=0.0'))?.course, null);
+    assert.equal(parseOsmAnd('abc', new URLSearchParams('lat=1&lon=2&timestamp=1&bearing=360'))?.course, null);
+    assert.equal(parseOsmAnd('abc', new URLSearchParams('lat=1&lon=2&timestamp=1&bearing=0.5'))?.course, 0.5);
   });
 
   it('no usable fix: null, never an exception', () => {

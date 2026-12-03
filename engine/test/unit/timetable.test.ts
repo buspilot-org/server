@@ -76,6 +76,54 @@ describe('timetable alerts: which passes are due', () => {
     assert.deepEqual(due(stops, at('2026-12-02T09:55:00')), ['L1000@1/2026-12-02'], `first stop: ${FIRST_STOP_LEAD_S / 60} min before it leaves`);
   });
 
+  it('the trip\'s first stop counts to the departure, not the arrival (server#123)', () => {
+    // WAIT starts at stop 1 at 07:00 and waits there until 07:05.
+    const t = timetable();
+    const wait = indexTimetable({
+      ...t,
+      patterns: [...t.patterns, { id: 'WAIT', operatorId: t.operatorId, routeId: ROUTE, shapeId: null }],
+      patternStops: [...t.patternStops, stop('WAIT', 1, 1, 0, 300), stop('WAIT', 2, 2, 600)],
+      trips: [{ id: 'W0700', patternId: 'WAIT', startTimeS: hhmm('07:00'), calendarId: 'daily' }],
+    });
+    const passes = (now: Date) => duePasses(subscription('A', 1), wait, now, none);
+    assert.deepEqual(passes(at('2026-12-02T06:59:59')), [], 'not 5 min before the arrival');
+    const [p] = passes(at('2026-12-02T07:00:00'));
+    assert.ok(p, '5 min before the departure');
+    assert.equal(p.departure?.getTime(), at('2026-12-02T07:05:00').getTime());
+    assert.equal(p.at.getTime(), at('2026-12-02T07:05:00').getTime());
+    assert.equal(p.arrival.getTime(), at('2026-12-02T07:00:00').getTime());
+    assert.equal(passes(at('2026-12-02T07:04:59')).length, 1, 'due while the bus waits');
+    assert.deepEqual(passes(at('2026-12-02T07:05:00')), [], 'not once it leaves');
+    assert.equal(stillDue(p, subscription('A', 1), wait, at('2026-12-02T07:03:00')), true);
+    const later = indexTimetable({
+      ...t,
+      patterns: [...t.patterns, { id: 'WAIT', operatorId: t.operatorId, routeId: ROUTE, shapeId: null }],
+      patternStops: [...t.patternStops, stop('WAIT', 1, 1, 0, 360), stop('WAIT', 2, 2, 600)],
+      trips: [{ id: 'W0700', patternId: 'WAIT', startTimeS: hhmm('07:00'), calendarId: 'daily' }],
+    });
+    assert.equal(stillDue(p, subscription('A', 1), later, at('2026-12-02T07:03:00')), false, 'the departure moved');
+    // A middle stop: no departure, counts to the arrival.
+    const [mid] = duePasses(subscription('A', 2), idx, at('2026-12-02T08:03:00'), none);
+    assert.equal(mid?.departure, null);
+    assert.equal(mid.at.getTime(), mid.arrival.getTime());
+  });
+
+  it('a loop: the first pass counts to the departure, the last pass to the arrival', () => {
+    const t = timetable();
+    const loop = indexTimetable({
+      ...t,
+      patternStops: t.patternStops.map((x) => (x.patternId === 'LOOP' && x.sequence === 1 ? { ...x, departureOffsetS: 120 }
+        : x.patternId === 'LOOP' && x.sequence === 3 ? { ...x, departureOffsetS: 1320 } : x)),
+    });
+    const [first] = duePasses(subscription('A', 2), loop, at('2026-12-02T09:58:00'), none);
+    assert.equal(first?.sequence, 1);
+    assert.equal(first.at.getTime(), at('2026-12-02T10:02:00').getTime());
+    const [last] = duePasses(subscription('A', 2), loop, at('2026-12-02T10:16:00'), none);
+    assert.equal(last?.sequence, 3);
+    assert.equal(last.departure, null);
+    assert.equal(last.at.getTime(), at('2026-12-02T10:20:00').getTime());
+  });
+
   it('"N stops before": when the trip is due to leave the stop N places earlier', () => {
     // Stop 4 at 08:15; one stop before: stop 3, leaves 08:11 (arrives 08:10).
     const one = subscription('A', 4, { trigger: 'stops', triggerValue: 1 });

@@ -85,7 +85,8 @@ export function parseOsmAnd(deviceId: string, params: URLSearchParams): Position
     lat,
     lon,
     speedKmh: speedKnots === null ? 0 : Math.max(0, speedKnots * KNOTS_TO_KMH),
-    course: course === null || course < 0 ? null : course % 360,
+    // 0 is what devices without a bearing send (server#16): unknown.
+    course: course === null || course <= 0 || course % 360 === 0 ? null : course % 360,
     accuracyM: accuracy !== null && accuracy > 0 ? accuracy : null,
     valid: valid === null || !/^(false|0)$/i.test(valid.trim()),
   };

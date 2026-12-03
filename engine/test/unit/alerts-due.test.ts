@@ -29,6 +29,7 @@ function input(over: Partial<DueInput> = {}): DueInput {
     stops: stops({}),
     etas: new Map([[40, new Date(NOW.getTime() + 300_000)]]),
     scheduledArrival: new Date(NOW.getTime() + 300_000),
+    scheduledDeparture: null,
     offRoute: false,
     fixAt: new Date(NOW.getTime() - 1000),
     now: NOW,
@@ -100,10 +101,34 @@ describe('due logic: states of the subscribed stop', () => {
     assert.equal(variant({ sub, stops: stops({ 40: 'passed' }, { passedAt: new Date(NOW.getTime() - 59_000) }) }), 'passed');
   });
 
-  it('arrived: "the bus is at your stop"; departed: nothing', () => {
+  it('arrived: "the bus is at your stop"; departed: nothing without notify_passed', () => {
     assert.equal(variant({ stops: stops({ 40: 'arrived' }) }), 'arrived');
-    assert.equal(variant({ stops: stops({ 40: 'departed' }) }), null);
-    assert.equal(variant({ sub: subscription('A', 40, { notifyPassed: true }), stops: stops({ 40: 'departed' }) }), null);
+    assert.equal(variant({ stops: stops({ 40: 'departed' }, { departedAt: new Date(NOW.getTime() - 5000) }) }), null);
+  });
+
+  it('departed with notify_passed: "the bus has left" (server#26), with the same age and subscription rules as passed', () => {
+    const sub = subscription('A', 40, { notifyPassed: true, createdAt: new Date(NOW.getTime() - 60_000) });
+    const departedAt = new Date(NOW.getTime() - 5000);
+    const due = dueAlert(input({ sub, stops: stops({ 40: 'departed' }, { arrivedAt: new Date(NOW.getTime() - 25_000), departedAt }) }), cfg);
+    assert.equal(due?.variant, 'passed');
+    assert.equal(due.stopped, true);
+    assert.equal(due.leftAt, departedAt);
+    assert.equal(variant({ sub, stops: stops({ 40: 'departed' }, { departedAt: new Date(NOW.getTime() - 601_000) }) }), null);
+    assert.equal(variant({ sub, stops: stops({ 40: 'departed' }, { departedAt: new Date(NOW.getTime() - 61_000) }) }), null);
+    assert.equal(variant({ sub, stops: stops({ 40: 'departed' }, { departedAt: null }) }), null);
+    // Drove past: passed, not stopped.
+    const drove = dueAlert(input({ sub, stops: stops({ 40: 'passed' }, { passedAt: departedAt }) }), cfg);
+    assert.equal(drove?.stopped, false);
+  });
+
+  it('departed at the first stop: sent; at the last stop (the bus ends there): nothing', () => {
+    const departedAt = new Date(NOW.getTime() - 5000);
+    const first = subscription('A', 10, { notifyPassed: true });
+    assert.equal(variant({ sub: first, sequence: 10, stops: stops({ 10: 'departed' }, { departedAt }) }), 'passed');
+    const last = subscription('A', 50, { notifyPassed: true });
+    assert.equal(variant({ sub: last, sequence: 50, stops: stops({ 50: 'departed' }, { departedAt }) }), null);
+    // Passed without stopping at the last stop is still told.
+    assert.equal(variant({ sub: last, sequence: 50, stops: stops({ 50: 'passed' }, { passedAt: departedAt }) }), 'passed');
   });
 
   it('only the evaluated pass (stop_sequence) counts', () => {
@@ -125,5 +150,52 @@ describe('due logic: delayed', () => {
     assert.equal(variant({ ...late, approachingClaimed: true }), null);
     assert.equal(variant({ ...late, sub: subscription('A', 40, { triggerValue: 20 }) }), 'approaching');
     assert.equal(variant(late, { ...cfg, delayThresholdS: 0 }), null);
+  });
+});
+
+describe('due logic: the trip\'s first stop counts to the departure (server#123)', () => {
+  const first = (over: Partial<DueInput> = {}): DueInput => input({ sub: subscription('A', 10), sequence: 10, ...over });
+
+  it('a bus on time: due N minutes before the scheduled departure, not the arrival', () => {
+    // Arrives in 3 min, leaves in 8 min: a 5-min alert is not due yet.
+    const over = {
+      etas: new Map([[10, new Date(NOW.getTime() + 3 * 60_000)]]),
+      scheduledArrival: new Date(NOW.getTime() + 3 * 60_000),
+      scheduledDeparture: new Date(NOW.getTime() + 8 * 60_000),
+    };
+    assert.equal(dueAlert(first(over), cfg), null);
+    const due = dueAlert(first({ ...over, scheduledDeparture: new Date(NOW.getTime() + 5 * 60_000) }), cfg);
+    assert.equal(due?.variant, 'approaching');
+    assert.equal(due.eta?.getTime(), NOW.getTime() + 5 * 60_000, 'the ETA is when it leaves');
+  });
+
+  it('a late bus: the later ETA counts; delayed is measured from the departure', () => {
+    const over = {
+      etas: new Map([[10, new Date(NOW.getTime() + 20 * 60_000)]]),
+      scheduledArrival: new Date(NOW.getTime() + 5 * 60_000),
+      scheduledDeparture: new Date(NOW.getTime() + 10 * 60_000),
+    };
+    const due = dueAlert(first(over), cfg);
+    assert.equal(due?.variant, 'delayed');
+    assert.equal(due.delayS, 600);
+    assert.equal(due.eta?.getTime(), NOW.getTime() + 20 * 60_000);
+  });
+
+  it('a middle stop still counts to the arrival', () => {
+    const over = {
+      etas: new Map([[40, new Date(NOW.getTime() + 5 * 60_000)]]),
+      scheduledDeparture: new Date(NOW.getTime() + 8 * 60_000),
+    };
+    assert.equal(dueAlert(input(over), cfg)?.eta?.getTime(), NOW.getTime() + 5 * 60_000);
+  });
+
+  it('a loop: only its first pass is the first stop', () => {
+    const loop = [10, 20, 30, 10 + 1000];
+    const over = {
+      sequences: loop,
+      etas: new Map([[10, new Date(NOW.getTime() + 3 * 60_000)]]),
+      scheduledDeparture: new Date(NOW.getTime() + 8 * 60_000),
+    };
+    assert.equal(dueAlert(first(over), cfg), null, 'first pass: counts to the departure');
   });
 });
