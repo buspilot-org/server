@@ -104,13 +104,16 @@ export class NewsPusher {
       this.metrics.postsClaimed++;
       this.#log.info('news post taken for push', { postId: t.postId, recipients: t.recipients });
     }
+    const counts = new Map<Outcome, number>();
     while (!this.#stopping) {
       const due = await this.#store.loadPostDeliveries(this.#cfg.batch, this.#cfg.maxAgeS);
       const outcomes = await Promise.all(due.map((d) => this.#deliver(d)));
+      for (const o of outcomes) counts.set(o, (counts.get(o) ?? 0) + 1);
       // Done when the last batch was not full, or nothing in it moved on
       // (another engine took them; a target that could not be cleared).
       if (due.length < this.#cfg.batch || outcomes.every((o) => o === 'taken' || o === 'requeued')) break;
     }
+    if (counts.size > 0) this.#log.info('news pushes done', Object.fromEntries(counts));
     this.metrics.lastRunAt = this.#clock.now().toISOString();
   }
 
@@ -150,7 +153,8 @@ export class NewsPusher {
         if (res.ok) {
           this.metrics.newsSent++;
           await this.#finish(d, this.#clock.now(), 'sent');
-          this.#log.info('news push sent', fields);
+          // Per device at debug only: one post can go to thousands of phones.
+          this.#log.debug('news push sent', fields);
           return 'sent';
         }
         if (res.invalidTarget) {
