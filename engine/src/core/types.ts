@@ -107,7 +107,7 @@ export interface TripInstance {
   /**
    * Scheduled trips: the scheduled start. Live trips: when the trip may
    * start: the first planned stop's time if it has one (`timedStart`), else
-   * when it was saved (not before its service day).
+   * when it was saved (not before its service day, nor its `notBefore`).
    */
   startAt: Date;
   /**
@@ -120,6 +120,11 @@ export interface TripInstance {
   timedStart: boolean;
   /** Live trips: endAt is the last planned stop's time. */
   timedEnd: boolean;
+  /**
+   * Live trips: staff's earliest start (`trip_instance.not_before`, server#121).
+   * The window opens no earlier; without planned times it is already in startAt.
+   */
+  notBefore: Date | null;
 }
 
 export interface StopProgress {

@@ -19,13 +19,13 @@ const vehicle: Vehicle = { id: 'v1', operatorId: 'op', deviceId: null, signInReq
 function trip(id: string, over: Partial<TripInstance>, progress: Partial<TripProgress> = {}, scheduledVehicleId: string | null = 'v1'): TripRuntime {
   const instance: TripInstance = {
     id, operatorId: 'op', serviceDate: '2026-11-24', kind: 'scheduled', tripId: `trip-${id}`, routeId: 'r', pattern: null, itinerary: null,
-    title: null, visibleUntil: null, startAt: min(0), endAt: min(30), timedStart: true, timedEnd: true, ...over,
+    title: null, visibleUntil: null, startAt: min(0), endAt: min(30), timedStart: true, timedEnd: true, notBefore: null, ...over,
   };
   const base = progressFromRow({
     id, operatorId: 'op', serviceDate: instance.serviceDate, kind: instance.kind, tripId: instance.tripId, patternId: null, routeId: 'r',
     startTimeS: null, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, stopEvents: [], title: null, visibleUntil: null,
-    createdAt: START, plannedStops: [],
+    createdAt: START, notBefore: null, plannedStops: [],
   }, instance);
   return { instance, scheduledVehicleId, progress: { ...base, ...progress } };
 }
@@ -66,6 +66,18 @@ describe('system check: trip', () => {
     assert.deepEqual(tripCheck([cancelled], vehicle, min(0), TZ, t), { status: 'none', reason: 'no_trip_today' });
     const moved = trip('B', { startAt: min(60), endAt: min(90) }, { vehicleId: 'v1' }, 'v2');
     assert.equal(tripCheck([moved], vehicle, min(0), TZ, t).status, 'later');
+  });
+
+  it('a due live trip without a first planned time yields to a due timed one (server#121); later goes by the window', () => {
+    const ret = trip('RET', { kind: 'live', tripId: null, pattern: null, timedStart: false, timedEnd: false, startAt: min(-600), endAt: min(24 * 60) }, { vehicleId: 'v1' }, 'v1');
+    const out = trip('OUT', { kind: 'live', tripId: null, pattern: null, startAt: min(30), endAt: min(90) }, { vehicleId: 'v1' }, 'v1');
+    const id = (r: ReturnType<typeof tripCheck>): string | null => ('trip' in r ? r.trip.instance.id : null);
+    assert.equal(id(tripCheck([ret, out], vehicle, min(0), TZ, t)), 'RET', 'OUT not due yet');
+    assert.equal(id(tripCheck([ret, out], vehicle, min(20), TZ, t)), 'OUT', 'OUT due: the engine starts it, not RET');
+    // An earliest start moves a timed trip's window, and with it "later".
+    const a = trip('A', { kind: 'live', tripId: null, pattern: null, startAt: min(60), endAt: min(90), notBefore: min(200) }, { vehicleId: 'v1' }, 'v1');
+    const b = trip('B', { kind: 'live', tripId: null, pattern: null, startAt: min(120), endAt: min(240) }, { vehicleId: 'v1' }, 'v1');
+    assert.equal(id(tripCheck([a, b], vehicle, min(0), TZ, t)), 'B');
   });
 
   it('a live trip only for the vehicle staff set', () => {

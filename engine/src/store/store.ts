@@ -105,10 +105,11 @@ export interface InstanceRow {
   startedAt: Date | null;
   endedAt: Date | null;
   stopEvents: StopEventRow[];
-  /** Live trips: title, visible_until, created_at and planned stops (sorted by sequence; empty for scheduled trips). */
+  /** Live trips: title, visible_until, created_at, not_before and planned stops (sorted by sequence; empty for scheduled trips). */
   title: I18nText | null;
   visibleUntil: Date | null;
   createdAt: Date;
+  notBefore: Date | null;
   plannedStops: PlannedStopRow[];
 }
 

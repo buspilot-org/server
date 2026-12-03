@@ -20,7 +20,7 @@ import { errorMessage } from '../log.ts';
 import type { PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
 import type { StartStreak } from './assigner.ts';
 import {
-  activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, releasedProgress, scheduledInstance, startCandidates,
+  activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance, startCandidates,
   takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
@@ -824,7 +824,9 @@ export class Engine {
     }
     // A live trip started too early (no first planned time, no stop reached)
     // gives the vehicle back to a due scheduled trip once the bus actually
-    // starts it (the same start detection as without a live trip).
+    // starts it (the same start detection as without a live trip), or, with
+    // no scheduled trip due, at once to a due timed live trip (assigner.ts
+    // rule 6).
     let released: TripRuntime | null = null;
     let takeover: StartOption | undefined;
     let takeoverStreaks: Map<string, StartStreak> | null = null;
@@ -833,15 +835,31 @@ export class Engine {
       const pending = this.#pendingTakeover.get(trip.instance.id);
       if (pending !== undefined && pending.trip.progress.status === 'planned') {
         takeover = pending;
-      } else if (own.length > 0) {
-        streaks = new Map();
-        takeover = this.#evaluateStarts(own, this.#streaks.get(vehicle.id), streaks, xy, at, p.speedKmh);
-        takeoverStreaks = streaks;
+      } else {
+        const s = new Map<string, StartStreak>();
+        if (own.length > 0) takeover = this.#evaluateStarts(own, this.#streaks.get(vehicle.id), s, xy, at, p.speedKmh);
+        // A due timed live trip takes over unless the bus is on its way to
+        // start a due scheduled trip (a start streak on its route).
+        const timedLive = !takeover && s.size === 0
+          ? ownTimedLiveDue(this.#trips.values(), vehicle, at, t, (x) => this.#refused.has(`${vehicle.id}:${x.instance.id}`))
+          : [];
+        if (timedLive.length > 0) takeover = this.#evaluateStarts(timedLive, this.#streaks.get(vehicle.id), s, xy, at, p.speedKmh);
+        if (own.length > 0 || timedLive.length > 0) {
+          streaks = s;
+          takeoverStreaks = s;
+        }
       }
-      if (takeover) {
+      // Staff set an earliest start after the trip started (too early): it
+      // goes back to planned and starts again then (assigner.ts rule 7).
+      const tooEarly = !takeover && trip.instance.notBefore !== null && trip.instance.notBefore > at;
+      if (tooEarly || takeover) {
         writes.release = trip.instance.id;
         updates.set(trip, { base: trip.progress, next: releasedProgress(trip.progress) });
-        logs.push(['live trip released for a scheduled trip', { tripInstanceId: trip.instance.id, vehicleId: vehicle.id }]);
+        logs.push(takeover
+          ? ['live trip released for a due trip', {
+              tripInstanceId: trip.instance.id, vehicleId: vehicle.id, forTripInstanceId: takeover.trip.instance.id, forKind: takeover.trip.instance.kind,
+            }]
+          : ['live trip released before its earliest start', { tripInstanceId: trip.instance.id, vehicleId: vehicle.id }]);
         released = trip;
         trip = undefined;
       }

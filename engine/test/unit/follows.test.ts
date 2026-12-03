@@ -20,7 +20,7 @@ function trip(over: Partial<TripInstance> = {}): TripInstance {
   return {
     id: 'T1', operatorId: OPERATOR, serviceDate: '2026-11-24', kind: 'scheduled', tripId: 'trip-1', routeId: ROUTE,
     pattern: pattern(['a', 'b', 'c', 'b', 'd']), itinerary: null, title: null, visibleUntil: null,
-    startAt: new Date('2026-11-23T22:30:00Z'), endAt: new Date('2026-11-23T23:00:00Z'), timedStart: true, timedEnd: true,
+    startAt: new Date('2026-11-23T22:30:00Z'), endAt: new Date('2026-11-23T23:00:00Z'), timedStart: true, timedEnd: true, notBefore: null,
     ...over,
   };
 }

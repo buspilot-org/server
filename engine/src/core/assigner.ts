@@ -27,6 +27,24 @@
  *    over. The live trip goes back to `planned` (its vehicle kept, no
  *    progress, no ETAs, no alerts) and starts again by rule 3 once no
  *    scheduled trip is due. Decided 2026-11-26.
+ * 6. Two live trips on one vehicle (server#121, decided 2026-12-03): a live
+ *    trip without a planned time at its first stop also yields to a due
+ *    live trip of the vehicle that has one (rule 3), and while it has
+ *    reached no stop it is taken over by one that becomes due (rule 5, at
+ *    once: a timed live trip starts with the first position in its
+ *    window). If a scheduled trip of the vehicle is due too and the bus is
+ *    on the first part of its route, the scheduled trip takes over once
+ *    the bus starts it, as before; otherwise the timed live trip does.
+ * 7. Earliest start (`not_before`, server#121): a live trip's window opens
+ *    no earlier. Staff set it for a return without planned times ("not
+ *    before 12:00"), so it cannot start, or even reach its last stop, in
+ *    the morning before the outbound trip. Set on a live trip without a
+ *    first planned time that already runs (started too early), it sends
+ *    the trip back to planned if it has reached no stop (like rule 5); one
+ *    that has reached a stop, or has a first planned time, runs on. A
+ *    running trip's window always includes its start, so no later change
+ *    of its window (earliest start, first planned time, service date) ends
+ *    it as "window closed".
  * Live trips are only followed with a vehicle (`trip_instance.vehicle_id`);
  * one saved for "any vehicle" waits until staff choose one.
  */
@@ -47,14 +65,20 @@ import type { TripInstance, TripProgress, TripRuntime, Vehicle } from './types.t
  *   the last planned stop's time, or without one after the end of its
  *   service day; a live trip on a pattern, once started, until its start
  *   plus the pattern's running time plus tripWindowAfterS.
+ * - Live: never before not_before (staff's earliest start, rule 7).
  * - Live: never after visible_until (riders no longer see the trip).
  */
 export function tripWindow(tr: TripRuntime, t: Thresholds): { from: Date; to: Date } {
   const i = tr.instance;
   if (i.kind === 'scheduled') return { from: addSeconds(i.startAt, -t.tripWindowBeforeS), to: addSeconds(i.endAt, t.tripWindowAfterS) };
-  const from = i.timedStart ? addSeconds(i.startAt, -t.tripWindowBeforeS) : i.startAt;
+  let from = i.timedStart ? addSeconds(i.startAt, -t.tripWindowBeforeS) : i.startAt;
+  // Staff's earliest start (rule 7); an untimed startAt already includes it.
+  if (i.notBefore !== null && i.notBefore > from) from = i.notBefore;
   let to = addSeconds(i.endAt, t.tripWindowAfterS);
   const started = tr.progress.startedAt;
+  // A running trip's window always includes its start: an earliest start
+  // set later never ends it (the engine releases it instead, rule 7).
+  if (started !== null && started < from) from = started;
   if (!i.timedEnd && i.pattern !== null && started !== null) {
     to = addSeconds(started, (i.pattern.stops[i.pattern.stops.length - 1]?.arrivalOffsetS ?? 0) + t.tripWindowAfterS);
   }
@@ -119,14 +143,15 @@ export function startCandidates(trips: Iterable<TripRuntime>, vehicle: Vehicle, 
  * Planned live trips of this vehicle with an open window, earliest first.
  * They go before scheduled trips (rule 2 above), except that one without a
  * first planned time is left out while a scheduled trip of this vehicle is
- * due (rule 3).
+ * due (rule 3), or a live trip of this vehicle with a first planned time
+ * (rule 6).
  */
 export function liveStartCandidates(
   trips: Iterable<TripRuntime>,
   vehicle: Vehicle,
   at: Date,
   t: Thresholds,
-  /** Scheduled trips the database refused to this vehicle: not due for it. */
+  /** Trips the database refused to this vehicle since the last reload: not due for it. */
   refused: (tr: TripRuntime) => boolean = () => false,
 ): TripRuntime[] {
   const all = [...trips];
@@ -134,20 +159,40 @@ export function liveStartCandidates(
   let scheduledDue: boolean | null = null;
   for (const tr of all) {
     if (tr.instance.kind !== 'live' || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
-    if (tr.instance.operatorId !== vehicle.operatorId || !windowOpen(tr, at, t)) continue;
+    if (tr.instance.operatorId !== vehicle.operatorId || !windowOpen(tr, at, t) || refused(tr)) continue;
     if (!tr.instance.timedStart) {
       scheduledDue ??= scheduledTripDue(all, vehicle, at, t, refused);
       if (scheduledDue) continue;
     }
     out.push(tr);
   }
+  const timed = out.filter((tr) => tr.instance.timedStart);
+  return (timed.length > 0 ? timed : out).sort((a, b) => a.instance.startAt.getTime() - b.instance.startAt.getTime());
+}
+
+/** Rule 6: the due live trips of this vehicle with a first planned time, earliest first. */
+export function ownTimedLiveDue(
+  trips: Iterable<TripRuntime>,
+  vehicle: Vehicle,
+  at: Date,
+  t: Thresholds,
+  /** Trips the database refused to this vehicle since the last reload (staff cancelled or moved them): not due for it. */
+  refused: (tr: TripRuntime) => boolean = () => false,
+): TripRuntime[] {
+  const out: TripRuntime[] = [];
+  for (const tr of trips) {
+    if (tr.instance.kind !== 'live' || !tr.instance.timedStart || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
+    if (refused(tr)) continue;
+    if (tr.instance.operatorId === vehicle.operatorId && windowOpen(tr, at, t)) out.push(tr);
+  }
   return out.sort((a, b) => a.instance.startAt.getTime() - b.instance.startAt.getTime());
 }
 
 /**
- * Rule 5: this running live trip may be taken over (untimed, reached no
- * stop). It is, once a due scheduled trip of the vehicle (ownScheduledDue)
- * actually starts.
+ * Rules 5 and 6: this running live trip may be taken over (untimed, reached
+ * no stop). It is, once a due scheduled trip of the vehicle
+ * (ownScheduledDue) actually starts, or, with no scheduled trip due, at
+ * once by a due timed live trip of the vehicle (ownTimedLiveDue).
  */
 export function takeoverEligible(tr: TripRuntime): boolean {
   if (tr.instance.kind !== 'live' || tr.instance.timedStart || tr.progress.status !== 'active') return false;

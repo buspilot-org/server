@@ -425,6 +425,125 @@ describe('precedence on one vehicle', () => {
   });
 });
 
+// A club's away game (server#121): outbound with planned times, return without.
+// Club ground (1) 07:00 → station (2) 07:20 → away ground (3, no time); back:
+// away ground → station → club ground, no times.
+const CLUB: XY = { x: 0, y: 6000 };
+const STATION: XY = { x: 1500, y: 6000 };
+const AWAY: XY = { x: 25_000, y: 6000 };
+const DEPOT: XY = { x: -3000, y: 6000 };
+const outbound = [
+  { sequence: 1, at: CLUB, plannedDeparture: local('07:00') },
+  { sequence: 2, at: STATION, plannedArrival: local('07:20'), plannedDeparture: local('07:20') },
+  { sequence: 3, at: AWAY },
+];
+const ret = [{ sequence: 1, at: AWAY }, { sequence: 2, at: STATION }, { sequence: 3, at: CLUB }];
+const SAVED_DAY_BEFORE = local('20:00', -24 * 3600);
+
+/** The game day from `from` at `startXY`: boarding at the club ground, the station, the game, back to station and ground. */
+function gameDay(s: Scenario, from: Date, startXY: XY): Track {
+  const t = new Track(s.shape, from, { startXY, intervalS: 30 });
+  if (startXY !== CLUB) t.goTo(CLUB, 30);
+  const atClub = t.fixes.at(-1)?.t ?? from;
+  t.dwell(Math.max(60, (local('07:00').getTime() - atClub.getTime()) / 1000));
+  t.goTo(STATION, 30).dwell(5 * 60).goTo(AWAY, 70);
+  const atAway = t.fixes.at(-1)?.t ?? from;
+  t.dwell((local('15:00').getTime() - atAway.getTime()) / 1000);
+  return t.goTo(STATION, 70).dwell(5 * 60).goTo(CLUB, 30).dwell(5 * 60);
+}
+
+// The outbound keeps the bus while it is parked at the away ground (its last
+// stop stays arrived until the bus leaves), so the return starts when the bus
+// drives off: its first stop is passed, the station and the club ground are
+// arrived (and alerted) as usual.
+const OUT_ALL = ['1:arrived', '1:departed', '2:arrived', '2:departed', '3:arrived', '3:departed'];
+const RET_ALL = ['1:passed', '2:arrived', '2:departed', '3:arrived'];
+
+describe('two live trips on one bus (server#121)', () => {
+  it('known limit without an earliest start: positions at the club ground before the outbound is due start the return, which reaches its last stop there', async () => {
+    const s = await Scenario.create(exampleRoute([]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:30'), { startXY: CLUB, intervalS: 30 }).dwell(10 * 60).fixes);
+    assert.equal(s.store.instance('RET').status, 'active');
+    assert.deepEqual(s.transitions('RET'), ['1:passed', '2:passed', '3:arrived'], 'skipped to its last stop, where the children board');
+    await s.feed(gameDay(s, local('06:41'), CLUB).fixes);
+    assert.equal(s.store.instance('RET').status, 'completed', 'over when the bus leaves in the morning; no return in the afternoon');
+    assert.deepEqual(s.transitions('OUT'), ['1:passed', '2:arrived', '2:departed', '3:arrived', '3:departed'], 'the outbound starts only after it');
+  });
+
+  it('with an earliest start the return waits; both trips run in order', async () => {
+    const s = await Scenario.create(exampleRoute([]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE, notBefore: local('12:00') });
+    await s.reload();
+    await s.feed(gameDay(s, local('06:30'), CLUB).fixes);
+    assert.deepEqual(s.transitions('OUT'), OUT_ALL);
+    const o = s.store.instance('OUT');
+    const r = s.store.instance('RET');
+    assert.ok(o.endedAt && r.startedAt && r.startedAt >= o.endedAt && r.startedAt >= local('15:00'), `started ${r.startedAt?.toISOString() ?? ''}`);
+    assert.deepEqual(s.transitions('RET'), RET_ALL);
+    assert.deepEqual(s.store.releases, []);
+  });
+
+  it('without one, the return (saved the day before) yields when both are due: the outbound runs first', async () => {
+    const s = await Scenario.create(exampleRoute([]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE });
+    await s.reload();
+    await s.feed(gameDay(s, local('06:46'), CLUB).fixes);
+    assert.deepEqual(s.transitions('OUT'), OUT_ALL);
+    assert.deepEqual(s.transitions('RET'), RET_ALL);
+    assert.deepEqual(s.store.releases, []);
+  });
+
+  it('without one, a return started early at the depot is taken over once the outbound is due, before it reached a stop', async () => {
+    const s = await Scenario.create(exampleRoute([]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:35'), { startXY: DEPOT, intervalS: 30 }).dwell(5 * 60).fixes);
+    assert.equal(s.store.instance('RET').status, 'active', 'started with the first position (nothing else due)');
+    await s.feed(gameDay(s, local('06:41'), DEPOT).fixes);
+    assert.deepEqual(s.store.releases, ['RET']);
+    assert.ok((s.store.instance('OUT').startedAt ?? new Date(0)) >= local('06:45'));
+    assert.deepEqual(s.transitions('OUT'), OUT_ALL);
+    assert.deepEqual(s.transitions('RET'), RET_ALL);
+  });
+
+  it('an earliest start set while the return runs (started too early, no stop reached) sends it back to planned; it runs in the afternoon', async () => {
+    const s = await Scenario.create(exampleRoute([]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:00'), { startXY: DEPOT, intervalS: 30 }).dwell(5 * 60).fixes);
+    assert.equal(s.store.instance('RET').status, 'active');
+    // Staff see it and set "not before 12:00"; the engine reloads.
+    s.store.instance('RET').notBefore = local('12:00');
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:06'), { startXY: DEPOT, intervalS: 30 }).dwell(60).fixes);
+    assert.deepEqual(s.store.releases, ['RET']);
+    assert.equal(s.store.instance('RET').status, 'planned', 'not completed: it runs later');
+    await s.feed(gameDay(s, local('06:41'), DEPOT).fixes);
+    assert.deepEqual(s.transitions('OUT'), OUT_ALL);
+    assert.deepEqual(s.transitions('RET'), RET_ALL);
+  });
+
+  it('a due scheduled trip the bus is not starting (away from its route) does not keep the outbound from taking over', async () => {
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:00' }]));
+    s.addLiveTrip({ id: 'OUT', serviceDate: DATE, stops: outbound, createdAt: SAVED_DAY_BEFORE });
+    s.addLiveTrip({ id: 'RET', serviceDate: DATE, stops: ret, createdAt: SAVED_DAY_BEFORE });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:30'), { startXY: DEPOT, intervalS: 30 }).dwell(5 * 60).fixes);
+    assert.equal(s.store.instance('RET').status, 'active', 'nothing due at 06:30');
+    await s.feed(gameDay(s, local('06:41'), DEPOT).fixes);
+    assert.deepEqual(s.store.releases, ['RET']);
+    assert.deepEqual(s.transitions('OUT'), OUT_ALL);
+    assert.equal(s.store.instance('T1').status, 'planned');
+  });
+});
+
 describe('live trip with planned stops (itinerary)', () => {
   it('stop events in order, progress, completion; alerts for subscribers of its planned stops', async () => {
     const s = await Scenario.create(exampleRoute([]), {}, {
