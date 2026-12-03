@@ -6,6 +6,13 @@
 # Patch and minor updates come as one grouped PR per ecosystem and directory;
 # major updates come as separate PRs. New releases wait 7 days (cooldown).
 # Merging an engine/ change publishes a new engine image that the host follows.
+#
+# Docker: one PR for both Dockerfiles. Dependabot does not touch the
+# workflows, so before merging a docker PR set `node-version` in engine.yml,
+# engine-image.yml and gtfs.yml to the same release. It keeps the -alpine
+# suffix, so Alpine moves stay manual. Majors of node, @types/node and
+# typescript are skipped: Node stays on the LTS line, and typescript-eslint
+# doesn't support TypeScript 7 yet (#140).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -43,6 +50,11 @@ updates:
     groups:
       npm-engine:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -56,32 +68,27 @@ updates:
     groups:
       npm-gtfs:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: docker
-    directory: /engine
+    directories: [/engine, /gtfs]
     schedule:
       interval: weekly
       day: monday
       timezone: Asia/Tokyo
     groups:
-      docker-engine:
+      docker:
         update-types: [minor, patch]
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 5
-
-  - package-ecosystem: docker
-    directory: /gtfs
-    schedule:
-      interval: weekly
-      day: monday
-      timezone: Asia/Tokyo
-    groups:
-      docker-gtfs:
-        update-types: [minor, patch]
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
