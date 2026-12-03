@@ -40,7 +40,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     memberships: [{ deviceId: MEMBER, audienceId: 'eta' }, { deviceId: MAPPER, audienceId: 'map' }],
     audienceRoutes: [{ audienceId: 'eta', routeId: 'r', canSeeMap: false }, { audienceId: 'map', routeId: 'r', canSeeMap: true }],
     tripAudiences: [],
-    subscriptions: [{ deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null }],
+    subscriptions: [{ deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false }],
     followedStops: [{ deviceId: MEMBER, operatorId: OP, stopId: 's3' }],
     routeSlugHistory: [],
     stopSlugHistory: [],

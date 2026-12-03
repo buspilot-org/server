@@ -197,12 +197,13 @@ export class AccessIndex {
       if (!current) continue;
       level = Math.max(level, this.tripAccess(uid, ti.id, now)) as Level;
     }
-    // Followed for an audience the device is a member of (server#122):
-    // arrival times, also between trips.
+    // Followed for an audience the device is a member of, while a trip of
+    // the audience plans the stop (server#122): arrival times, also between
+    // trips.
     if (level < 1 && uid !== null) {
       const audiences = this.#member.get(uid);
       if (audiences && (this.#subs.get(uid) ?? []).some((s) =>
-        s.scope === 'audience' && s.stopId === stopId && s.audienceId !== null && audiences.has(s.audienceId))) {
+        s.scope === 'audience' && s.stopId === stopId && s.audienceUsesStop && s.audienceId !== null && audiences.has(s.audienceId))) {
         level = 1;
       }
     }

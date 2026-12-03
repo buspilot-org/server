@@ -24,9 +24,12 @@
 -- Seeing the stop between trips: stop_access counts live trips only while
 -- they are current, so a stop used only by the club's trips would disappear
 -- from the rider's follows between game days. A stop the device follows with
--- scope audience, while it is a member, is seen with arrival times (level 1),
--- also if staff later delete the trip that planned it (the follow stays and
--- matches the next trip there). follows_stop (the stop's location for
+-- scope audience, while it is a member and while a trip of the audience that
+-- riders may still see (not past visible_until) plans it, is seen with
+-- arrival times (level 1). When staff remove the stop from all such trips
+-- (e.g. a family's home pick-up after the family left), members lose it
+-- again; the follow stays without a name and matches if a trip plans the stop
+-- again. follows_stop (the stop's location for
 -- arrival-time riders) follows from that, for the device's first two logged
 -- followed stops as for any follow. The engine's live API mirrors both
 -- (engine/src/live/access.ts).
@@ -96,7 +99,8 @@ begin
 end;
 $$;
 
--- One of the audience's live trips has planned the stop (at any time).
+-- One of the audience's live trips has planned the stop (at any time), and
+-- riders may still see that trip (not past visible_until).
 create function private.audience_uses_stop(p_audience_id uuid, p_operator_id uuid, p_stop_id uuid)
 returns boolean
 language sql
@@ -108,7 +112,9 @@ as $$
     select 1
       from public.trip_instance_stop tis
       join public.trip_instance_audience tia on tia.trip_instance_id = tis.trip_instance_id and tia.audience_id = p_audience_id
-     where tis.operator_id = p_operator_id and tis.stop_id = p_stop_id)
+      join public.trip_instance ti on ti.id = tis.trip_instance_id
+     where tis.operator_id = p_operator_id and tis.stop_id = p_stop_id
+       and (ti.visible_until is null or ti.visible_until > now()))
 $$;
 
 -- The device is an active member of the audience.
@@ -263,8 +269,9 @@ grant execute on function public.follow_stop(uuid, public.follow_scope, uuid[], 
 -- -----------------------------------------------------------------------------
 
 -- As in 20261219100000_calendar_access_speed.sql, plus: a stop the current
--- user follows with scope audience, while a member, at arrival-time level
--- (1). One index lookup on the user's follows (none for visitors).
+-- user follows with scope audience, while a member and while a trip of the
+-- audience plans it (audience_uses_stop), at arrival-time level (1). Looked
+-- up only through the user's own follows (nothing for visitors).
 create or replace function private.stop_access(p_stop_id uuid)
 returns smallint
 language sql
@@ -312,6 +319,7 @@ as $$
            and f.operator_id = st.operator_id and f.stop_id = st.id
            and f.scope = 'audience'
            and private.device_in_audience(f.device_id, f.audience_id)
+           and private.audience_uses_stop(f.audience_id, st.operator_id, st.id)
       ) then 1 else 0 end
     )
   end::smallint
