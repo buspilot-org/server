@@ -1,6 +1,7 @@
 # Checks the engine on every pull request (not drafts) that changes engine/
 # (#138): lint, typecheck, unit and replay tests. The same check runs again in
-# "Engine image" on main before the image is published. The database tests
+# "Engine image" on main before the image is published; keep the steps of
+# both in step (Node version, pins). The database tests
 # (npm run test:db) need a local Supabase and stay local. No secrets;
 # read-only token.
 
@@ -21,7 +22,9 @@ concurrency:
 
 jobs:
   check:
-    name: Lint, typecheck, test
+    # Its own name: gtfs.yml and engine-image.yml also have a "Lint,
+    # typecheck, test" job, and checks are told apart (and required) by name.
+    name: "Engine: lint, typecheck, test"
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
