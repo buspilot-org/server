@@ -6,6 +6,11 @@
 #   ghcr.io/buspilot-org/buspilot-engine:main          the newest build whose
 #                                                      migrations are live
 #
+# Both tags are multi-platform (linux/amd64 and linux/arm64): each platform is
+# built natively on its own hosted runner and pushed as sha-<7 hex>-<arch>,
+# then the two are joined into one manifest list. Docker picks the host's
+# platform when pulling.
+#
 # The host follows the `main` tag (deploy/engine-update.sh, deploy/README.md).
 # `main` moves only after the Supabase GitHub integration has applied the
 # commit's migrations to the hosted project (check run "Supabase Preview"),
@@ -55,16 +60,24 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
 
-  image:
-    name: Build and publish
+  build:
+    name: Build (${{ matrix.arch }})
     needs: check
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     permissions:
-      contents: read  # checkout, and reading the head of main
-      checks: read    # waiting for the Supabase check run
+      contents: read  # checkout
       packages: write # pushing to GHCR
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,21 +85,52 @@ jobs:
 
       - name: Build
         run: |
-          docker build --pull \
+          docker build --pull --platform "linux/${ARCH}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
             --label "org.opencontainers.image.title=buspilot-engine" \
-            --tag "${IMAGE}:sha-${GITHUB_SHA::7}" \
+            --tag "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}" \
             engine
+          # A runner of the wrong kind would build the wrong platform silently.
+          built=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}")
+          [ "$built" = "linux/${ARCH}" ] || { echo "::error::built ${built}, expected linux/${ARCH}"; exit 1; }
 
       - name: Log in to GHCR
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
+      - name: Push
+        run: docker push "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
+
+  image:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read  # reading the head of main
+      checks: read    # waiting for the Supabase check run
+      packages: write # pushing to GHCR
+    steps:
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # One tag for both platforms: a manifest list pointing at the two
+      # images pushed above (put together in the registry, nothing is rebuilt).
       - name: Push sha tag
-        run: docker push "${IMAGE}:sha-${GITHUB_SHA::7}"
+        run: |
+          docker buildx imagetools create --tag "${IMAGE}:sha-${GITHUB_SHA::7}" \
+            "${IMAGE}:sha-${GITHUB_SHA::7}-amd64" "${IMAGE}:sha-${GITHUB_SHA::7}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA::7}"
 
       # The Supabase GitHub integration applies migrations when main moves and
       # reports it as the check run "Supabase Preview" on that commit (usually
@@ -134,9 +178,7 @@ jobs:
 
       - name: Move main tag
         if: steps.wait.outputs.move == 'true'
-        run: |
-          docker tag "${IMAGE}:sha-${GITHUB_SHA::7}" "${IMAGE}:main"
-          docker push "${IMAGE}:main"
+        run: docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}:sha-${GITHUB_SHA::7}"
 
       - name: Log out
         if: always()

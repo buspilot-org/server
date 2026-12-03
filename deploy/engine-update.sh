@@ -44,6 +44,22 @@ revision() {
   if [ -n "$rev" ] && [ "$rev" != "<no value>" ]; then printf '%s' "${rev:0:7}"; else printf 'unknown'; fi
 }
 
+# The platform the Docker daemon runs containers for, e.g. linux/arm64.
+host_platform() { docker version --format '{{.Server.Os}}/{{.Server.Arch}}'; }
+
+image_platform() { docker image inspect --format '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null || true; }
+
+# Never switch the engine to an image this host cannot run (Docker pulls an
+# image of another platform with only a warning; the container then fails
+# with "exec format error" until the health check gives up).
+check_platform() { # $1: image ID, $2: how to name it in the message
+  local want got
+  want=$(host_platform) || die "cannot ask Docker for the host's platform"
+  got=$(image_platform "$1")
+  [ "$got" = "$want" ] \
+    || die "$2 is built for ${got:-an unknown platform}, this host runs $want; the engine was not touched. Publish an image for $want (README.md, \"The image\")."
+}
+
 describe() { # image ref or ID → "sha-abc1234 (sha256:0123456789ab)"
   local id
   id=$(image_id "$1")
@@ -101,7 +117,9 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
       [ -n "$out" ] || die "the pinned image ${ref#image:} is gone; pin a published build: $0 pin sha-<commit>"
       printf '%s' "$out" ;;
     *)
-      out=$(docker pull --quiet "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref failed: $out"
+      # Ask for this host's platform: from a multi-platform tag Docker takes
+      # that one; a tag without it fails here instead of being run.
+      out=$(docker pull --quiet --platform "$(host_platform)" "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref for $(host_platform) failed: $out"
       out=$(image_id "$REMOTE:$ref")
       [ -n "$out" ] || die "no image for $REMOTE:$ref after the pull"
       printf '%s' "$out" ;;
@@ -112,6 +130,7 @@ deploy() { # $1: what to run (see target_id)
   local ref="$1" new_id cur_id old_prev_id
   check_auto_mode
   new_id=$(target_id "$ref")
+  check_platform "$new_id" "$ref"
 
   cur_id=$(image_id "$DEPLOYED")
   # First run after switching from the source build: the running image is

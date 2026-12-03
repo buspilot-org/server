@@ -169,13 +169,13 @@ host, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─
                                                                                                 └─ no ─▶ previous image again
 ```
 
-**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is `linux/amd64`. The package is public, so the host pulls without credentials and stores none.
+**The image.** [`.github/workflows/engine-image.yml`](../.github/workflows/engine-image.yml) runs on pushes to `main` that change `engine/` (or the workflow; or by hand from the Actions tab). It checks the engine (`npm run check`), builds `engine/Dockerfile` and pushes two tags to `ghcr.io/buspilot-org/buspilot-engine`: `sha-<7 hex>` for each commit (a manual rebuild of the same commit replaces it; the full commit is in the label `org.opencontainers.image.revision`) and `main`. The image is multi-platform, `linux/amd64` and `linux/arm64`: each is built natively on its own hosted runner and pushed as `sha-<7 hex>-amd64` / `-arm64`, and the two tags above are manifest lists over them, so Docker pulls the host's own platform. The package is public, so the host pulls without credentials and stores none.
 
 **Migrations first.** The `main` tag moves only once the Supabase GitHub integration's check run "Supabase Preview" has succeeded on the head of `main`, i.e. once the migrations up to that commit are applied to the hosted project (usually within a minute of the merge). If the check fails or does not succeed within 15 minutes, `main` stays where it is and the run fails; the `sha-` image is published and can be pinned by hand once the migration is fixed. If a newer commit that changes the engine lands on `main` meanwhile, that commit's run moves the tag; a newer commit that doesn't (docs, `deploy/`, `supabase/` only) is waited for, and then this run moves it.
 
 **On the host.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
 
-1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag); if it is the image that already runs, it ends without a word;
+1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag) for the host's platform; if it is the image that already runs, it ends without a word. An image for another platform is refused before the engine is touched (Docker itself would only warn, and the engine would then fail with `exec format error`);
 2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
 3. recreates only the `engine` service (`docker compose up -d --no-deps --no-build --pull never --force-recreate engine`): never cloudflared, never another project's container, never a prune;
 4. waits up to 180 s for Docker's health check (`/healthz`: database reachable, caches loaded);
@@ -191,7 +191,7 @@ Before the first time, the package must exist and be public:
 
 1. Merge a change under `engine/` (or run **Engine image** from the Actions tab on `main`) and wait for the run to finish.
 2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Under "Manage Actions access" the repository `server` is listed (a package first pushed by this repository's workflow gets that automatically).
-3. Check that pulling works without logging in: `docker pull ghcr.io/buspilot-org/buspilot-engine:main` on the host (or `docker logout ghcr.io` first if you are logged in).
+3. Check that pulling works without logging in, and that the image is for the host's platform: `docker pull ghcr.io/buspilot-org/buspilot-engine:main && docker image inspect --format '{{.Architecture}}' ghcr.io/buspilot-org/buspilot-engine:main` on the host should print `amd64` or `arm64` to match `docker version --format '{{.Server.Arch}}'` (or `docker logout ghcr.io` first if you are logged in).
 
 If the organization does not allow public packages (Organization settings → Packages → Package creation), allow *Public* there first.
 
@@ -213,7 +213,7 @@ systemctl list-timers buspilot-engine-update.timer
 
 The service runs as your user (it needs the `docker` group, like your manual commands) in `/srv/buspilot-engine/deploy`; if the clone is elsewhere, change both paths in the unit file. The first `./engine-update.sh` keeps the image built from source as `buspilot-engine:previous`, so both the automatic rollback and `./engine-update.sh rollback` can go back to it.
 
-The image is built for `linux/amd64` only; check with `uname -m` (`x86_64`). An `arm64` host needs a multi-platform build in the workflow first.
+Images are published for `linux/amd64` and `linux/arm64` (`uname -m`: `x86_64` or `aarch64`). Builds published before server#131 are `linux/amd64` only; `engine-update.sh` refuses them on an `arm64` host, so after switching to automatic updates the first image it takes is the next one that changes `engine/`.
 
 #### Everyday commands
 
