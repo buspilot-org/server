@@ -139,11 +139,15 @@ export interface LiveSnapshot {
   /**
    * Follows (server#73) with their stop resolved (live_trip: the stop now at
    * the planned stop). `routeIds`: the chosen routes (scope routes);
-   * `tripPatternId`: the followed trip's pattern (scope trip).
+   * `tripPatternId`: the followed trip's pattern (scope trip);
+   * `audienceId`, `audienceUsesStop`: scope audience (server#122), and
+   * whether one of the audience's live trips has planned the stop (at any
+   * time; private.audience_uses_stop).
    */
   subscriptions: {
-    deviceId: string; stopId: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip';
+    deviceId: string; stopId: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip' | 'audience';
     routeIds: string[]; tripId: string | null; tripPatternId: string | null; tripInstanceId: string | null;
+    audienceId: string | null; audienceUsesStop: boolean;
   }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
   followedStops: { deviceId: string; operatorId: string; stopId: string }[];

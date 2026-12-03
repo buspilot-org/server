@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { serviceTime } from '../../src/core/time.ts';
 import type { XY } from '../../src/geo/plane.ts';
-import { ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2, liveFollow, subscription, type Fix } from './harness.ts';
+import { ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2, audienceFollow, liveFollow, subscription, type Fix } from './harness.ts';
 import { EXAMPLE_M, exampleRoute, exampleRun } from './routes.ts';
 
 const DATE = '2026-11-24';
@@ -568,6 +568,25 @@ describe('live trip with planned stops (itinerary)', () => {
     await s.restart();
     await s.feed(tourRun(s).fixes);
     assert.equal(s.sender.sent.length, 2);
+  });
+
+  it('a follow of the audience\'s trips at a stop alerts like a follow of the trip; not for trips of other audiences (server#122)', async () => {
+    // The loader gives each audience follow its audience's current live trips (liveTripIds).
+    const s = await Scenario.create(exampleRoute([]), {}, {
+      subscriptions: [
+        audienceFollow('TEAM', 'live-stop-2', ['L2']),
+        audienceFollow('OTHER', 'live-stop-2', ['L9']),
+        audienceFollow('MUSEUM', 'live-stop-3', ['L2'], { trigger: 'stops', triggerValue: 1 }),
+      ],
+    });
+    s.addLiveTrip({ id: 'L2', serviceDate: DATE, stops: tourStops, title: { ja: '遠征', en: 'Away game' } });
+    await s.reload();
+    await s.feed(tourRun(s).fixes);
+    assert.deepEqual(s.sender.sent.map((m) => `${m.payload.data.subscription_id ?? ''}:${m.payload.data.kind ?? ''}@${m.payload.data.stop_sequence ?? ''}`),
+      ['TEAM:approaching@2', 'MUSEUM:approaching@3']);
+    const [first] = s.sender.sent;
+    assert.equal(first?.payload.data.scope, 'audience');
+    assert.equal(first.payload.data.trip_instance_id, 'L2');
   });
 
   it('delayed is measured against the planned arrival, then approaching', async () => {

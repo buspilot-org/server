@@ -396,7 +396,7 @@ export class FakeSender implements PushSender {
 export function subscription(id: string, stopNumber: number, opts: Partial<Subscription> = {}): Subscription {
   return {
     id, operatorId: OPERATOR, deviceId: `device-of-${id}`, scope: 'stop', stopId: `stop-${stopNumber}`, tripId: null,
-    tripInstanceId: null, stopSequence: null, routeIds: new Set([ROUTE]), schedule: 'service_days', weekdays: null, onDate: null,
+    tripInstanceId: null, stopSequence: null, audienceId: null, liveTripIds: new Set(), routeIds: new Set([ROUTE]), schedule: 'service_days', weekdays: null, onDate: null,
     trigger: 'minutes', triggerValue: 5, notifyPassed: false, mutedUntil: null, createdAt: new Date(0),
     pushToken: `fid-${id}`, language: 'en', timezone: TZ, stopName: { ja: `停留所${stopNumber}`, en: `Stop ${stopNumber}` },
     ...opts,
@@ -407,6 +407,13 @@ export function subscription(id: string, stopNumber: number, opts: Partial<Subsc
 export function liveFollow(id: string, tripInstanceId: string, sequence: number, opts: Partial<Subscription> = {}): Subscription {
   return subscription(id, sequence, {
     scope: 'live_trip', stopId: `live-stop-${sequence}`, tripInstanceId, stopSequence: sequence, routeIds: new Set(), ...opts,
+  });
+}
+
+/** A follow of every live trip of an audience at a stop (server#122): `liveTripIds` as the loader would give them. */
+export function audienceFollow(id: string, stopId: string, liveTripIds: string[], opts: Partial<Subscription> = {}): Subscription {
+  return subscription(id, 0, {
+    scope: 'audience', stopId, audienceId: `audience-of-${id}`, liveTripIds: new Set(liveTripIds), routeIds: new Set(), ...opts,
   });
 }
 

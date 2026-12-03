@@ -8,6 +8,8 @@
  *   with a route alike.
  * - `trip`: the instance runs that trip.
  * - `live_trip`: the instance is that live trip; only its planned stop.
+ * - `audience`: the instance is a live trip of the audience (server#122),
+ *   at any planned stop at the followed stop.
  * A trip serving the stop twice (a loop) gives one target per pass, so the
  * rider is alerted at each pass (exactly once per pass: the alert key holds
  * the stop sequence).
@@ -43,6 +45,8 @@ export function appliesTo(sub: Subscription, inst: TripInstance): boolean {
   switch (sub.scope) {
     case 'live_trip':
       return sub.tripInstanceId === inst.id;
+    case 'audience':
+      return inst.kind === 'live' && sub.liveTripIds.has(inst.id) && onSchedule(sub, inst.serviceDate);
     case 'trip':
       if (inst.tripId === null || inst.tripId !== sub.tripId) return false;
       break;

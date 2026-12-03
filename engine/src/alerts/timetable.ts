@@ -158,7 +158,7 @@ export function triggerAt(sub: Subscription, stops: readonly PatternStopRow[], i
  * alerts (`live`: trip_id:service_date of trip instances).
  */
 export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>): TimetablePass[] {
-  if (sub.scope === 'live_trip' || sub.operatorId !== idx.operatorId || isMuted(sub, now)) return [];
+  if (sub.scope === 'live_trip' || sub.scope === 'audience' || sub.operatorId !== idx.operatorId || isMuted(sub, now)) return [];
   const at = idx.byStop.get(sub.stopId);
   if (at === undefined) return [];
   const today = localDate(now, idx.timezone);
@@ -209,7 +209,7 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
  * would use for the same pass, so they would not send it.
  */
 export function stillDue(p: TimetablePass, sub: Subscription, idx: TimetableIndex | undefined, now: Date): boolean {
-  if (idx === undefined || p.arrival <= now || isMuted(sub, now) || sub.scope === 'live_trip') return false;
+  if (idx === undefined || p.arrival <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
   if (sub.stopId !== p.sub.stopId || !sub.routeIds.has(p.routeId) || (sub.scope === 'trip' && sub.tripId !== p.tripId)) return false;
   if (!onSchedule(sub, p.serviceDate)) return false;
   if (idx.tripPattern.get(p.tripId) !== p.patternId) return false;
