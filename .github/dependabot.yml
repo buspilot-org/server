@@ -1,9 +1,87 @@
-# Keeps the SHA-pinned actions in .github/workflows current (weekly PRs).
+# Keeps dependencies current with weekly PRs (Monday, Japan time):
+# - github-actions: the SHA-pinned actions in .github/workflows
+# - npm: the Supabase CLI (root), the engine and the gtfs service
+# - docker: the Node base images of the engine and gtfs Dockerfiles
+#
+# Patch and minor updates come as one grouped PR per ecosystem and directory;
+# major updates come as separate PRs. New releases wait 7 days (cooldown).
+# Merging an engine/ change publishes a new engine image that the host follows.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      actions:
+        update-types: [minor, patch]
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-root:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /engine
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-engine:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /gtfs
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-gtfs:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /engine
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      docker-engine:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /gtfs
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      docker-gtfs:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

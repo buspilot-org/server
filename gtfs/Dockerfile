@@ -10,12 +10,12 @@
 # both Dockerfiles. To update a validator, change its pin here and check the
 # import on the measured feeds before merging.
 
-FROM node:26.13.1-alpine3.24 AS deps
+FROM node:26.14.0-alpine3.24 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-FROM node:26.13.1-alpine3.24 AS tools
+FROM node:26.14.0-alpine3.24 AS tools
 # gtfs-jp-kit at a fixed commit, installed without network access to PyPI
 # (no dependencies; setuptools comes from Alpine).
 ARG GTFS_JP_KIT_COMMIT=b98e69a4489d42d456681471e465c75641b3599c
@@ -28,7 +28,7 @@ ADD --checksum=sha256:80aaf4d745058c77e67307565048a40d42c521a55887f2c8f197481af3
   https://github.com/MobilityData/gtfs-validator/releases/download/v9.0.0/gtfs-validator-9.0.0-cli.jar \
   /opt/gtfs-validator/gtfs-validator-cli.jar
 
-FROM node:26.13.1-alpine3.24
+FROM node:26.14.0-alpine3.24
 ENV NODE_ENV=production
 RUN apk add --no-cache python3 openjdk21-jre-headless
 COPY --from=tools /opt/gtfs-jp-kit /opt/gtfs-jp-kit
