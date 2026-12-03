@@ -49,16 +49,10 @@ host_platform() { docker version --format '{{.Server.Os}}/{{.Server.Arch}}'; }
 
 image_platform() { docker image inspect --format '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null || true; }
 
-# Never switch the engine to an image this host cannot run (Docker pulls an
-# image of another platform with only a warning; the container then fails
-# with "exec format error" until the health check gives up).
-check_platform() { # $1: image ID, $2: how to name it in the message
-  local want got
-  want=$(host_platform) || die "cannot ask Docker for the host's platform"
-  got=$(image_platform "$1")
-  [ "$got" = "$want" ] \
-    || die "$2 is built for ${got:-an unknown platform}, this host runs $want; the engine was not touched. Publish an image for $want (README.md, \"The image\")."
-}
+# Docker pulls an image of another platform with only a warning, and the
+# engine then fails with "exec format error" until the health check gives up:
+# never switch to an image this host cannot run.
+platform_ok() { [ "$(image_platform "$1")" = "$HOST_PLATFORM" ]; }
 
 describe() { # image ref or ID → "sha-abc1234 (sha256:0123456789ab)"
   local id
@@ -118,8 +112,8 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
       printf '%s' "$out" ;;
     *)
       # Ask for this host's platform: from a multi-platform tag Docker takes
-      # that one; a tag without it fails here instead of being run.
-      out=$(docker pull --quiet --platform "$(host_platform)" "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref for $(host_platform) failed: $out"
+      # that one; a tag without it fails here or in platform_ok (deploy).
+      out=$(docker pull --quiet --platform "$HOST_PLATFORM" "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref for $HOST_PLATFORM failed: $out"
       out=$(image_id "$REMOTE:$ref")
       [ -n "$out" ] || die "no image for $REMOTE:$ref after the pull"
       printf '%s' "$out" ;;
@@ -130,7 +124,6 @@ deploy() { # $1: what to run (see target_id)
   local ref="$1" new_id cur_id old_prev_id
   check_auto_mode
   new_id=$(target_id "$ref")
-  check_platform "$new_id" "$ref"
 
   cur_id=$(image_id "$DEPLOYED")
   # First run after switching from the source build: the running image is
@@ -148,7 +141,13 @@ deploy() { # $1: what to run (see target_id)
     die "engine not healthy on $(describe "$new_id"): check the database and .env"
   fi
   if [ "$new_id" = "$(cat "$STATE/failed" 2>/dev/null || true)" ]; then
-    return 0 # failed its health check before; wait for a newer image (status shows it)
+    return 0 # failed its health check or the platform check before; wait for a newer image (status shows it)
+  fi
+  # Nothing is touched yet. A refused image is recorded like a failed one,
+  # so the timer reports it once and then waits for a newer image.
+  if ! platform_ok "$new_id"; then
+    printf '%s\n' "$new_id" > "$STATE/failed"
+    die "$ref is built for $(image_platform "$new_id" || true), this host runs $HOST_PLATFORM; the engine was not touched. It is skipped until a newer image is published (README.md, \"The image\")."
   fi
 
   log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
@@ -191,6 +190,9 @@ deploy() { # $1: what to run (see target_id)
 
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
+HOST_PLATFORM=$(host_platform) || die "cannot ask Docker for the host's platform"
+[ -n "$HOST_PLATFORM" ] || die "Docker reported no platform for this host"
+
 # One run at a time (timer and manual commands).
 exec 9>"$STATE/lock"
 flock --nonblock 9 || { log "another run is in progress; nothing done"; exit 0; }
@@ -228,7 +230,7 @@ case "${1:-follow}" in
     echo "deployed: $(describe "$DEPLOYED")"
     echo "previous: $(describe "$PREVIOUS")"
     if [ -s "$STATE/pin" ]; then echo "pinned:   $(cut -c1-25 "$STATE/pin") (follow main again: $0 unpin)"; else echo "follows:  $REMOTE:main"; fi
-    if [ -s "$STATE/failed" ]; then echo "skipped:  $(cut -c1-19 "$STATE/failed") failed its health check (try it again: rm $STATE/failed)"; fi
+    if [ -s "$STATE/failed" ]; then echo "skipped:  $(cut -c1-19 "$STATE/failed") was refused (health check or platform; try it again: rm $STATE/failed)"; fi
     if uses_deployed; then
       echo "mode:     automatic (ENGINE_IMAGE=$DEPLOYED)"
     else

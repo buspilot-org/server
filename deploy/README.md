@@ -175,7 +175,7 @@ host, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─
 
 **On the host.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
 
-1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag) for the host's platform; if it is the image that already runs, it ends without a word. An image for another platform is refused before the engine is touched (Docker itself would only warn, and the engine would then fail with `exec format error`);
+1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag) for the host's platform; if it is the image that already runs, it ends without a word. An image for another platform is refused before the engine is touched (Docker itself would only warn, and the engine would then fail with `exec format error`) and skipped like a failed one until a newer image is published;
 2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
 3. recreates only the `engine` service (`docker compose up -d --no-deps --no-build --pull never --force-recreate engine`): never cloudflared, never another project's container, never a prune;
 4. waits up to 180 s for Docker's health check (`/healthz`: database reachable, caches loaded);
@@ -191,7 +191,7 @@ Before the first time, the package must exist and be public:
 
 1. Merge a change under `engine/` (or run **Engine image** from the Actions tab on `main`) and wait for the run to finish.
 2. Open the package (organization `buspilot-org` → Packages → `buspilot-engine` → Package settings). If it says *Private*: Danger Zone → Change visibility → Public. Under "Manage Actions access" the repository `server` is listed (a package first pushed by this repository's workflow gets that automatically).
-3. Check that pulling works without logging in, and that the image is for the host's platform: `docker pull ghcr.io/buspilot-org/buspilot-engine:main && docker image inspect --format '{{.Architecture}}' ghcr.io/buspilot-org/buspilot-engine:main` on the host should print `amd64` or `arm64` to match `docker version --format '{{.Server.Arch}}'` (or `docker logout ghcr.io` first if you are logged in).
+3. Check that pulling works without logging in (`docker logout ghcr.io` first if you are logged in), and that the image is for the host's platform: on the host, `docker pull ghcr.io/buspilot-org/buspilot-engine:main && docker image inspect --format '{{.Architecture}}' ghcr.io/buspilot-org/buspilot-engine:main` should print the same as `docker version --format '{{.Server.Arch}}'` (`amd64` or `arm64`). Each build also leaves `sha-<7 hex>-amd64` and `-arm64` tags on the package page; they are the parts of the multi-platform tags.
 
 If the organization does not allow public packages (Organization settings → Packages → Package creation), allow *Public* there first.
 
@@ -213,7 +213,7 @@ systemctl list-timers buspilot-engine-update.timer
 
 The service runs as your user (it needs the `docker` group, like your manual commands) in `/srv/buspilot-engine/deploy`; if the clone is elsewhere, change both paths in the unit file. The first `./engine-update.sh` keeps the image built from source as `buspilot-engine:previous`, so both the automatic rollback and `./engine-update.sh rollback` can go back to it.
 
-Images are published for `linux/amd64` and `linux/arm64` (`uname -m`: `x86_64` or `aarch64`). Builds published before server#131 are `linux/amd64` only; `engine-update.sh` refuses them on an `arm64` host, so after switching to automatic updates the first image it takes is the next one that changes `engine/`.
+Images are published for `linux/amd64` and `linux/arm64` (`uname -m`: `x86_64` or `aarch64`). Builds published before server#131 are `linux/amd64` only; `engine-update.sh` refuses them on an `arm64` host (once, then it waits), so the first image such a host takes comes from the next run of **Engine image** (the merge of server#131 runs one).
 
 #### Everyday commands
 
