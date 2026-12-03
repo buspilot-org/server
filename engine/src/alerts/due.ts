@@ -15,12 +15,20 @@
  *   went out).
  * - Each pass is evaluated on its own (`sequence`): on a loop that serves
  *   the followed stop twice, the rider is alerted at each pass (server#73).
+ * - At the trip's first stop (a loop's first pass) the bus starts: the alert
+ *   counts to the departure, the scheduled one or later if the bus is late
+ *   (server#123, stop-lifecycle.md).
+ * - "Also tell me when the bus has passed my stop" (`notify_passed`): sent
+ *   when the bus has left the stop, whether it drove past (`passed`) or
+ *   stopped there first (`departed`), server#26. Not at the trip's last
+ *   stop: the bus ends there.
  *
  * Whether an alert was already sent is not decided here: the dispatcher
  * claims each one in `alert_delivery` (exactly once).
  */
 import type { StopProgress, TripStatus } from '../core/types.ts';
 import { isFinalStopState } from '../core/types.ts';
+import { FIRST_STOP_LEAD_S } from './timetable.ts';
 import type { AlertVariant, Subscription } from './types.ts';
 
 export interface DueConfig {
@@ -43,6 +51,8 @@ export interface DueInput {
   etas: ReadonlyMap<number, Date>;
   /** Scheduled (or planned) arrival at this pass; null: none, so no `delayed`. */
   scheduledArrival: Date | null;
+  /** Scheduled (or planned) departure at this pass; used at the trip's first stop only. */
+  scheduledDeparture: Date | null;
   offRoute: boolean;
   fixAt: Date;
   now: Date;
@@ -52,10 +62,30 @@ export interface DueInput {
 
 export interface DueAlert {
   variant: AlertVariant;
-  /** ETA at the subscribed stop, if known. */
+  /** ETA at the subscribed stop, if known; at the trip's first stop: when the bus leaves. */
   eta: Date | null;
   /** Delay at the subscribed stop (s), for `delayed`. */
   delayS: number | null;
+  /** `passed`: when the bus left the stop. */
+  leftAt?: Date;
+  /** `passed`: the bus stopped there before it left (`departed`), not drove past. */
+  stopped?: boolean;
+}
+
+/** This pass is the trip's first stop (a loop's first pass). */
+export function isFirstStop(sequences: readonly number[], sequence: number): boolean {
+  return sequences.length > 0 && sequences[0] === sequence;
+}
+
+/** This pass is the trip's last stop (a loop's last pass). */
+export function isLastStop(sequences: readonly number[], sequence: number): boolean {
+  return sequences.length > 0 && sequences[sequences.length - 1] === sequence;
+}
+
+/** At the first stop: the later of the ETA and the scheduled departure (the bus does not leave early). */
+export function departureEta(eta: Date | null, scheduledDeparture: Date | null): Date | null {
+  if (eta === null || scheduledDeparture === null) return eta;
+  return eta > scheduledDeparture ? eta : scheduledDeparture;
 }
 
 export function isMuted(sub: Subscription, now: Date): boolean {
@@ -70,24 +100,39 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
   const stop = input.stops.find((s) => s.sequence === input.sequence);
   if (stop === undefined) return null;
 
-  if (stop.state === 'passed') {
-    const at = stop.passedAt;
+  if (stop.state === 'passed' || stop.state === 'departed') {
+    const stopped = stop.state === 'departed';
+    if (stopped && isLastStop(input.sequences, input.sequence)) return null;
+    const at = stopped ? stop.departedAt : stop.passedAt;
     if (!sub.notifyPassed || at === null || at < sub.createdAt) return null;
     if ((now.getTime() - at.getTime()) / 1000 > cfg.passedMaxAgeS) return null;
-    return { variant: 'passed', eta: null, delayS: null };
+    return { variant: 'passed', eta: null, delayS: null, leftAt: at, stopped };
   }
-  if (stop.state === 'departed') return null;
   if (input.tripStatus !== 'active') return null;
-  if (stop.state === 'arrived') return { variant: 'arrived', eta: null, delayS: null };
+  const first = isFirstStop(input.sequences, input.sequence);
+  if (stop.state === 'arrived') {
+    // A bus waiting early at the first stop: "it is here, leaves at 08:05"
+    // when the rider's lead time before the departure is reached, not at once.
+    const dep = first ? input.scheduledDeparture : null;
+    if (dep !== null && dep.getTime() - now.getTime() > firstStopLeadS(sub) * 1000) return null;
+    return { variant: 'arrived', eta: null, delayS: null };
+  }
 
-  const eta = input.etas.get(input.sequence) ?? null;
+  const rawEta = input.etas.get(input.sequence) ?? null;
+  const eta = first ? departureEta(rawEta, input.scheduledDeparture) : rawEta;
   if (triggerReached(input, eta)) return { variant: 'approaching', eta, delayS: null };
 
-  if (cfg.delayThresholdS > 0 && eta !== null && input.scheduledArrival !== null && !input.approachingClaimed) {
-    const delayS = (eta.getTime() - input.scheduledArrival.getTime()) / 1000;
+  const scheduled = first ? input.scheduledDeparture : input.scheduledArrival;
+  if (cfg.delayThresholdS > 0 && eta !== null && scheduled !== null && !input.approachingClaimed) {
+    const delayS = (eta.getTime() - scheduled.getTime()) / 1000;
     if (delayS >= cfg.delayThresholdS) return { variant: 'delayed', eta, delayS };
   }
   return null;
+}
+
+/** How long before the departure a follow of the trip's first stop is told: N minutes, or FIRST_STOP_LEAD_S for "N stops before" (none before it). */
+export function firstStopLeadS(sub: Subscription): number {
+  return sub.trigger === 'minutes' ? sub.triggerValue * 60 : FIRST_STOP_LEAD_S;
 }
 
 /**

@@ -50,6 +50,18 @@ export interface MessageInput {
   tripStart: Date;
   eta: Date | null;
   delayS: number | null;
+  /** Timetable alerts: the scheduled arrival at the stop (payload `scheduled_arrival`). */
+  scheduledArrival?: Date | null;
+  /**
+   * The pass is the trip's first stop (a loop's first pass): the bus starts
+   * there, so the text says when it leaves, and `eta` is when it leaves
+   * (server#123, stop-lifecycle.md).
+   */
+  firstStop?: boolean;
+  /** At the first stop: the scheduled (or planned) departure, if known. */
+  departure?: Date | null;
+  /** `passed`: the bus stopped at the stop before it left (server#26), not drove past. */
+  stopped?: boolean;
   /** alert_delivery.id */
   deliveryId: string;
   now: Date;
@@ -85,35 +97,61 @@ export function notificationText(m: MessageInput): { title: string; body: string
   const at = m.eta ? clock(m.eta, tz) : null;
   const start = clock(m.tripStart, tz);
   const { day, month } = dayMonth(m.tripStart, tz);
+  // At the trip's first stop the bus starts: the rider wants to know when it leaves (server#123).
+  const first = m.firstStop === true;
 
   if (m.fromTimetable) {
     // Never sounds live or like a promise: the timetable says so (concept/find-my-bus.md, rule 5).
     const due = m.eta ? clock(m.eta, tz) : '';
-    return {
-      title: { ja: `${title}（時刻表）`, en: `${title} (timetable)` }[lang],
-      body: min === null
-        ? { ja: `時刻表では、まもなく${stop}に着く予定です。`, en: `By the timetable, the bus is due at ${stop} soon.` }[lang]
-        : {
-          ja: `時刻表では${min}分後（${due}）に${stop}に着く予定です。`,
-          en: `By the timetable, the bus is due at ${stop} in ${min} min (${due}).`,
-        }[lang],
-    };
+    let body: { ja: string; en: string };
+    if (first) {
+      body = min === null
+        ? { ja: `時刻表では、まもなく${stop}を出発する予定です。`, en: `By the timetable, the bus leaves ${stop} soon.` }
+        : { ja: `時刻表では${min}分後（${due}）に${stop}を出発する予定です。`, en: `By the timetable, the bus leaves ${stop} in ${min} min (${due}).` };
+    } else {
+      body = min === null
+        ? { ja: `時刻表では、まもなく${stop}に着く予定です。`, en: `By the timetable, the bus is due at ${stop} soon.` }
+        : { ja: `時刻表では${min}分後（${due}）に${stop}に着く予定です。`, en: `By the timetable, the bus is due at ${stop} in ${min} min (${due}).` };
+    }
+    return { title: { ja: `${title}（時刻表）`, en: `${title} (timetable)` }[lang], body: body[lang] };
   }
   let body: string;
   switch (m.variant) {
     case 'approaching':
-      body = min === null
-        ? { ja: `バスが${stop}に近づいています。`, en: `The bus is approaching ${stop}.` }[lang]
-        : { ja: `バスはあと約${min}分で${stop}に到着します。`, en: `The bus arrives at ${stop} in about ${min} min.` }[lang];
+      if (first) {
+        body = min === null
+          ? { ja: `バスはまもなく${stop}を出発します。`, en: `The bus leaves ${stop} soon.` }[lang]
+          : { ja: `バスはあと約${min}分で${stop}を出発します。`, en: `The bus leaves ${stop} in about ${min} min.` }[lang];
+      } else {
+        body = min === null
+          ? { ja: `バスが${stop}に近づいています。`, en: `The bus is approaching ${stop}.` }[lang]
+          : { ja: `バスはあと約${min}分で${stop}に到着します。`, en: `The bus arrives at ${stop} in about ${min} min.` }[lang];
+      }
       break;
     case 'arrived':
-      body = { ja: `バスが${stop}に到着しました。`, en: `The bus is at ${stop}.` }[lang];
+      if (first) {
+        // Waiting at the first stop: when it leaves, never a time already past.
+        const dep = m.departure ?? null;
+        body = dep === null
+          ? { ja: `バスが${stop}に来ています。`, en: `The bus is at ${stop}.` }[lang]
+          : dep > m.now
+            ? { ja: `バスが${stop}に来ています。${clock(dep, tz)}発です。`, en: `The bus is at ${stop}. It leaves at ${clock(dep, tz)}.` }[lang]
+            : { ja: `バスが${stop}に来ています。まもなく出発します。`, en: `The bus is at ${stop}. It leaves soon.` }[lang];
+      } else {
+        body = { ja: `バスが${stop}に到着しました。`, en: `The bus is at ${stop}.` }[lang];
+      }
       break;
     case 'passed':
-      body = { ja: `バスは${stop}に停車せずに通過しました。`, en: `The bus passed ${stop} without stopping.` }[lang];
+      // "Also tell me when the bus has passed my stop": it left, stopped or not (server#26).
+      body = m.stopped === true
+        ? { ja: `バスは${stop}を出発しました。`, en: `The bus has left ${stop}.` }[lang]
+        : { ja: `バスは${stop}に停車せずに通過しました。`, en: `The bus passed ${stop} without stopping.` }[lang];
       break;
     case 'delayed':
-      body = {
+      body = first ? {
+        ja: `バスは約${delayMin ?? 0}分遅れています。${stop}を${at ?? ''}ごろ出発予定です。`,
+        en: `The bus is running about ${delayMin ?? 0} min late. Expected to leave ${stop} around ${at ?? ''}.`,
+      }[lang] : {
         ja: `バスは約${delayMin ?? 0}分遅れています。${stop}には${at ?? ''}ごろ到着予定です。`,
         en: `The bus is running about ${delayMin ?? 0} min late. Expected at ${stop} around ${at ?? ''}.`,
       }[lang];
@@ -161,9 +199,12 @@ export function buildPayload(m: MessageInput): PushPayload {
       service_date: m.serviceDate,
       trip_start: m.tripStart.toISOString(),
       // Timetable alerts: no ETA; the scheduled arrival is in `scheduled_arrival`.
+      // At a trip's first stop the ETA is when the bus leaves.
       eta: m.fromTimetable ? '' : m.eta?.toISOString() ?? '',
       source: m.fromTimetable ? 'timetable' : 'live',
-      scheduled_arrival: m.fromTimetable ? m.eta?.toISOString() ?? '' : '',
+      scheduled_arrival: m.fromTimetable ? (m.scheduledArrival ?? m.eta)?.toISOString() ?? '' : '',
+      // The trip's first stop: the scheduled (or planned) departure there; else "" (server#123).
+      scheduled_departure: m.firstStop === true ? m.departure?.toISOString() ?? '' : '',
       delay_s: m.delayS === null ? '' : String(Math.round(m.delayS)),
     },
     notification: notificationText(m),

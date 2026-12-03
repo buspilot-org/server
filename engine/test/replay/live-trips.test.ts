@@ -663,3 +663,30 @@ describe('live trip without route or planned stops', () => {
     assert.equal(s.store.instance('L3').status, 'completed');
   });
 });
+
+describe('live trips: the first stop counts to the departure (server#123)', () => {
+  it('a bus that comes early and waits at the first stop: "it leaves at 09:00", never "arrives"; "has left" when it goes', async () => {
+    const s = await Scenario.create(exampleRoute([]), {}, {
+      subscriptions: [liveSub('A', 1, { language: 'ja', notifyPassed: true }), liveSub('B', 2, { language: 'en', notifyPassed: true })],
+    });
+    s.addLiveTrip({ id: 'L2', serviceDate: DATE, stops: tourStops });
+    await s.reload();
+    // 08:46 two km before the hotel, there at 08:50, waits until 09:00, then to the temple.
+    const t = new Track(s.shape, local('08:46'), { startXY: { x: -2000, y: 2000 }, intervalS: 10 });
+    t.goTo(HOTEL, 30).dwell(10 * 60 + 30).goTo(TEMPLE, 30).dwell(60);
+    await s.feed(t.fixes);
+    assert.equal(s.state('L2', 1), 'departed');
+    const a = s.sender.sent.filter((m) => m.payload.data.subscription_id === 'A');
+    assert.deepEqual(a.map((m) => m.payload.data.kind), ['arrived', 'passed']);
+    assert.match(a[0]?.payload.notification.body ?? '', /^バスが.+に来ています。09:00発です。$/);
+    assert.equal(a[0]?.payload.data.scheduled_departure, local('09:00').toISOString());
+    assert.match(a[1]?.payload.notification.body ?? '', /^バスは.+を出発しました。$/);
+    // There at 08:50, but the rider chose 5 min before: told at 08:55, not at once.
+    assert.ok(a[0].at.getTime() >= local('08:55').getTime() && a[0].at.getTime() < local('08:56').getTime(), a[0].at.toISOString());
+    // The temple (a middle stop) still counts to the arrival.
+    const b = s.sender.sent.filter((m) => m.payload.data.subscription_id === 'B');
+    assert.equal(b[0]?.payload.data.kind, 'approaching');
+    assert.match(b[0].payload.notification.body, /^The bus arrives at .+ in about \d+ min\.$/);
+    assert.equal(b[0].payload.data.scheduled_departure, '');
+  });
+});

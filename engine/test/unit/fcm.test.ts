@@ -209,4 +209,37 @@ describe('push messages', () => {
     assert.equal(p.apns.headers['apns-collapse-id'], 'trip-1:2026-11-24:4');
     assert.equal(p.apns.payload.aps['thread-id'], 'trip-1:2026-11-24');
   });
+
+  it('the trip\'s first stop (server#123): when the bus leaves, ja and en, live and timetable', () => {
+    const dep = base.eta;
+    const fs = { ...base, firstStop: true, departure: dep };
+    const t = (variant: Parameters<typeof notificationText>[0]['variant'], lang: string, over = {}) =>
+      notificationText({ ...fs, variant, sub: subscription('A', 4, { language: lang }), ...over }).body;
+    assert.equal(t('approaching', 'ja'), 'バスはあと約5分で停留所4を出発します。');
+    assert.equal(t('approaching', 'en'), 'The bus leaves Stop 4 in about 5 min.');
+    assert.equal(t('approaching', 'ja', { eta: null }), 'バスはまもなく停留所4を出発します。');
+    assert.equal(t('arrived', 'ja', { eta: null }), 'バスが停留所4に来ています。07:39発です。');
+    assert.equal(t('arrived', 'en', { eta: null }), 'The bus is at Stop 4. It leaves at 07:39.');
+    assert.equal(t('arrived', 'ja', { eta: null, departure: new Date(now.getTime() - 60_000) }), 'バスが停留所4に来ています。まもなく出発します。', 'never a time already past');
+    assert.equal(t('arrived', 'en', { eta: null, departure: null }), 'The bus is at Stop 4.', 'no planned time');
+    assert.equal(t('delayed', 'ja', { delayS: 720 }), 'バスは約12分遅れています。停留所4を07:39ごろ出発予定です。');
+    assert.equal(t('delayed', 'en', { delayS: 720 }), 'The bus is running about 12 min late. Expected to leave Stop 4 around 07:39.');
+
+    const tt = { ...fs, variant: 'approaching' as const, tripInstanceId: null, fromTimetable: true, scheduledArrival: new Date(dep.getTime() - 120_000) };
+    assert.equal(notificationText({ ...tt, sub: subscription('A', 4, { language: 'ja' }) }).body, '時刻表では5分後（07:39）に停留所4を出発する予定です。');
+    assert.equal(notificationText({ ...tt, sub: subscription('A', 4, { language: 'en' }) }).body, 'By the timetable, the bus leaves Stop 4 in 5 min (07:39).');
+    assert.equal(notificationText({ ...tt, sub: subscription('A', 4, { language: 'ja' }) }).title, 'A 朝便A（時刻表）');
+    const p = buildPayload(tt);
+    assert.equal(p.data.scheduled_departure, dep.toISOString());
+    assert.equal(p.data.scheduled_arrival, tt.scheduledArrival.toISOString());
+    assert.equal(buildPayload({ ...base, variant: 'approaching' }).data.scheduled_departure, '', 'other stops: empty');
+    assert.equal(buildPayload({ ...fs, variant: 'approaching' }).data.scheduled_departure, dep.toISOString(), 'live too');
+  });
+
+  it('passed after stopping (server#26): "the bus has left", ja and en', () => {
+    const t = (lang: string) => notificationText({ ...base, variant: 'passed', stopped: true, sub: subscription('A', 4, { language: lang }) }).body;
+    assert.equal(t('ja'), 'バスは停留所4を出発しました。');
+    assert.equal(t('en'), 'The bus has left Stop 4.');
+    assert.equal(notificationText({ ...base, variant: 'passed', stopped: false, sub: subscription('A', 4, { language: 'ja' }) }).body, 'バスは停留所4に停車せずに通過しました。');
+  });
 });
