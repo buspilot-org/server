@@ -81,9 +81,9 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
       { tripInstanceId: 'live-over', audienceId: 'a-tour', canSeeMap: true },
     ],
     subscriptions: [
-      { deviceId: MEMBER, stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
-      { deviceId: MEMBER, stopId: 's2', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
-      { deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
+      { deviceId: MEMBER, stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null },
+      { deviceId: MEMBER, stopId: 's2', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null },
+      { deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null },
     ],
     followedStops: [
       { deviceId: MEMBER, operatorId: OP, stopId: 's1' },
@@ -179,7 +179,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
   const base = snapshot();
   const sub = (deviceId: string, over: Partial<LiveSnapshot['subscriptions'][number]> = {}): LiveSnapshot['subscriptions'][number] => ({
     deviceId, stopId: 's-club', scope: 'audience', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null,
-    audienceId: 'a-club', audienceUsesStop: true, ...over,
+    audienceId: 'a-club', ...over,
   });
   const a = new AccessIndex(snapshot({
     stops: [...base.stops, { id: 's-club', operatorId: OP, slug: 's-club', name: { en: 'club' }, lon: 135, lat: 34 }],
@@ -190,7 +190,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
     })],
     memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }, { deviceId: OTHER_PARENT, audienceId: 'a-club' }],
     tripAudiences: [...base.tripAudiences, { tripInstanceId: 'live-club', audienceId: 'a-club', canSeeMap: false }],
-    subscriptions: [...base.subscriptions, sub(PARENT), sub(FORMER), sub(OTHER_PARENT, { stopId: 's4', audienceUsesStop: false })],
+    subscriptions: [...base.subscriptions, sub(PARENT), sub(FORMER), sub(OTHER_PARENT, { stopId: 's4' })],
     followedStops: [...base.followedStops, { deviceId: PARENT, operatorId: OP, stopId: 's-club' }, { deviceId: FORMER, operatorId: OP, stopId: 's-club' }],
   }));
 
@@ -201,8 +201,8 @@ describe('live access: a stop followed for an audience (server#122)', () => {
     assert.equal(a.stopAccess(null, 's-club', NOW), 0);
   });
 
-  it('only at a stop the audience\'s trips have planned', () => {
-    assert.equal(a.stopAccess(OTHER_PARENT, 's4', NOW), 2, 'the public route only (no audience term)');
+  it('only at the followed stop', () => {
+    assert.equal(a.stopAccess(OTHER_PARENT, 's4', NOW), 2, 'the public route');
     assert.equal(a.stopAccess(OTHER_PARENT, 's1', NOW), 0);
   });
 
@@ -211,7 +211,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
     assert.equal(a.followsStop(FORMER, 's-club', NOW), false);
   });
 
-  it('rider reach counts members following the audience (at any stop), not a former member', () => {
-    assert.equal(a.riderReach('live-club', null, null, 'live', null, NOW).followers, 2);
+  it('rider reach counts members following the audience at a stop the trip plans, not a former member', () => {
+    assert.equal(a.riderReach('live-club', null, null, 'live', null, NOW).followers, 1, 'OTHER_PARENT follows s4, which this trip does not plan');
   });
 });

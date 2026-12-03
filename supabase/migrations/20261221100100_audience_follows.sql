@@ -16,16 +16,20 @@
 -- or routes).
 --
 -- Who may follow: an active member of the audience, at a stop of the same
--- operator that one of the audience's live trips has planned (at any time)
--- and that the device may see now (stop_access ≥ 1).
+-- operator that one of the audience's live trips has planned (at any time),
+-- also between trips (a parent who joins after the last game can follow
+-- before the next one is saved). Members see the planned stops of their
+-- audience's trips anyway.
 --
 -- Seeing the stop between trips: stop_access counts live trips only while
 -- they are current, so a stop used only by the club's trips would disappear
 -- from the rider's follows between game days. A stop the device follows with
--- scope audience, while it is a member and one of the audience's live trips
--- has planned the stop, is seen with arrival times (level 1). follows_stop
--- (the stop's location for arrival-time riders) follows from that. The
--- engine's live API mirrors both (engine/src/live/access.ts).
+-- scope audience, while it is a member, is seen with arrival times (level 1),
+-- also if staff later delete the trip that planned it (the follow stays and
+-- matches the next trip there). follows_stop (the stop's location for
+-- arrival-time riders) follows from that, for the device's first two logged
+-- followed stops as for any follow. The engine's live API mirrors both
+-- (engine/src/live/access.ts).
 --
 -- Ending: the follow ends with a notice (no_access) when the membership is
 -- revoked or deleted by staff (none when the rider leaves themself), and
@@ -120,9 +124,28 @@ as $$
      where m.audience_id = p_audience_id and m.device_id = p_device_id and m.revoked_at is null)
 $$;
 
+-- Scope audience: the stop's operator, if the current user may follow the
+-- audience's trips there (a member, and the audience's live trips have
+-- planned the stop); null otherwise. follow_stop runs as the rider, who may
+-- not see the stop between trips.
+create function private.audience_follow_operator(p_audience_id uuid, p_stop_id uuid)
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select st.operator_id
+    from public.stop st
+    join public.audience a on a.id = p_audience_id and a.operator_id = st.operator_id
+   where st.id = p_stop_id
+     and private.device_in_audience((select auth.uid()), p_audience_id)
+     and private.audience_uses_stop(p_audience_id, st.operator_id, p_stop_id)
+$$;
+
 -- As in 20261211100000_stop_follows.sql, plus scope audience: an active
 -- member, at a stop of the operator that the audience's live trips have
--- planned and that the device sees now.
+-- planned (also between trips).
 drop policy "own subscriptions" on public.subscription;
 drop function private.can_follow(uuid, public.follow_scope, uuid, uuid, uuid);
 
@@ -148,10 +171,7 @@ as $$
        where t.id = p_trip_id and t.operator_id = p_operator_id
          and private.pattern_access(t.pattern_id) >= 1)
     when 'live_trip' then private.trip_instance_access(p_trip_instance_id) >= 1
-    when 'audience' then exists (select 1 from public.audience a where a.id = p_audience_id and a.operator_id = p_operator_id)
-      and private.device_in_audience((select auth.uid()), p_audience_id)
-      and private.audience_uses_stop(p_audience_id, p_operator_id, p_stop_id)
-      and private.stop_access(p_stop_id) >= 1
+    when 'audience' then private.audience_follow_operator(p_audience_id, p_stop_id) = p_operator_id
     else false
   end
 $$;
@@ -201,9 +221,16 @@ begin
   if (p_scope = 'audience') <> (p_audience_id is not null) then
     raise exception 'an audience id goes with scope audience, and only with it' using errcode = 'invalid_parameter_value';
   end if;
-  select st.operator_id into v_operator_id from public.stop st where st.id = p_stop_id;
-  if v_operator_id is null then
-    raise exception 'stop not found' using errcode = 'no_data_found';
+  if p_scope = 'audience' then
+    v_operator_id := private.audience_follow_operator(p_audience_id, p_stop_id);
+    if v_operator_id is null then
+      raise exception 'not a member of the audience, or its trips do not stop there' using errcode = 'insufficient_privilege';
+    end if;
+  else
+    select st.operator_id into v_operator_id from public.stop st where st.id = p_stop_id;
+    if v_operator_id is null then
+      raise exception 'stop not found' using errcode = 'no_data_found';
+    end if;
   end if;
 
   insert into public.subscription (
@@ -236,8 +263,8 @@ grant execute on function public.follow_stop(uuid, public.follow_scope, uuid[], 
 -- -----------------------------------------------------------------------------
 
 -- As in 20261219100000_calendar_access_speed.sql, plus: a stop the current
--- user follows with scope audience, while a member and while the audience's
--- live trips have planned it, at arrival-time level (1).
+-- user follows with scope audience, while a member, at arrival-time level
+-- (1). One index lookup on the user's follows (none for visitors).
 create or replace function private.stop_access(p_stop_id uuid)
 returns smallint
 language sql
@@ -285,7 +312,6 @@ as $$
            and f.operator_id = st.operator_id and f.stop_id = st.id
            and f.scope = 'audience'
            and private.device_in_audience(f.device_id, f.audience_id)
-           and private.audience_uses_stop(f.audience_id, st.operator_id, st.id)
       ) then 1 else 0 end
     )
   end::smallint
@@ -293,8 +319,7 @@ as $$
 $$;
 
 -- As in 20261211100000_stop_follows.sql, plus scope audience (the device
--- sees the stop; with the term above, a member following a stop the
--- audience's live trips have planned).
+-- sees the stop; with the term above, a member following it).
 create or replace function private.follows_stop(p_stop_id uuid)
 returns boolean
 language sql
@@ -490,7 +515,12 @@ $$;
 revoke execute on function
   private.can_follow(uuid, public.follow_scope, uuid, uuid, uuid, uuid),
   private.audience_uses_stop(uuid, uuid, uuid),
-  private.device_in_audience(uuid, uuid)
+  private.device_in_audience(uuid, uuid),
+  private.audience_follow_operator(uuid, uuid)
   from public, anon, authenticated;
--- Used in the RLS policy (run as the rider).
-grant execute on function private.can_follow(uuid, public.follow_scope, uuid, uuid, uuid, uuid) to authenticated;
+-- Used in the RLS policy and by follow_stop (run as the rider; the operator
+-- lookup answers only for the caller's own memberships).
+grant execute on function
+  private.can_follow(uuid, public.follow_scope, uuid, uuid, uuid, uuid),
+  private.audience_follow_operator(uuid, uuid)
+  to authenticated;

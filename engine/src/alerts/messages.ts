@@ -224,7 +224,7 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
   return { title, body };
 }
 
-/** Scope audience ended (no_access): the rider left the audience's trips (server#122). */
+/** Scope audience ended (no_access): staff revoked the membership or deleted the audience (server#122). */
 function audienceGone(name: string | null): { ja: string; en: string } {
   return name === null
     ? { ja: 'このグループの運行を見ることができなくなりました。', en: "You can no longer see this group's trips." }

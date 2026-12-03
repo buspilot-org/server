@@ -4,7 +4,7 @@
 -- Uses the demo operator from seed.sql (stop 203 on route 101, audience 601).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(29);
 
 -- A club: teams U-10 (6a1) and U-12 (6a2). The away ground (2a1) is on no
 -- route; a live trip of U-10 today stops there.
@@ -95,7 +95,7 @@ select set_config('request.jwt.claims', '{"sub": "f9100000-0000-4000-8000-000000
 select throws_ok(
   $$ select public.follow_stop('d0000000-0000-4000-8000-0000000002a1', 'audience',
        p_audience_id => 'd0000000-0000-4000-8000-0000000006a1') $$,
-  'P0002', 'stop not found', 'riderB (U-12) does not even see the away ground'
+  '42501', null, 'riderB (U-12) cannot follow U-10''s trips'
 );
 
 -- riderC follows too (ended later by deleting the audience).
@@ -142,6 +142,31 @@ reset role;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "f9100000-0000-4000-8000-00000000000b", "role": "authenticated", "is_anonymous": true}', true);
 select is(private.stop_access('d0000000-0000-4000-8000-0000000002a1'), 0::smallint, 'nor does riderB (U-12)');
+
+-- riderD (joined after the game) follows before the next trip is saved.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f9100000-0000-4000-8000-00000000000d", "role": "authenticated", "is_anonymous": true}', true);
+select lives_ok(
+  $$ select public.follow_stop('d0000000-0000-4000-8000-0000000002a1', 'audience',
+       p_audience_id => 'd0000000-0000-4000-8000-0000000006a1') $$,
+  'a member may follow between trips (the audience''s trips planned the stop before)'
+);
+select is(private.stop_access('d0000000-0000-4000-8000-0000000002a1'), 1::smallint, 'and then sees the stop');
+
+-- Staff delete the trip that planned the stop: the follows stay and still see it.
+reset role;
+select set_config('request.jwt.claims', '', true);
+delete from public.trip_instance_audience where trip_instance_id = 'd0000000-0000-4000-8000-00000000c001';
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f9100000-0000-4000-8000-00000000000d", "role": "authenticated", "is_anonymous": true}', true);
+select is(private.stop_access('d0000000-0000-4000-8000-0000000002a1'), 1::smallint,
+  'a follow outlives the trip that planned its stop (it matches the next trip there)');
+select throws_ok(
+  $$ select public.follow_stop('d0000000-0000-4000-8000-000000000203', 'audience',
+       p_audience_id => 'd0000000-0000-4000-8000-0000000006a1') $$,
+  '42501', null, 'no new follow where no trip of the audience is planned any more (Sannomiya)'
+);
 
 -- =============================================================================
 -- Ending

@@ -547,8 +547,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
                               and m.device_id = s.device_id
                               and m.revoked_at is null))`,
       // Scope audience (server#122): while the device is an active member,
-      // the audience's own live trips from yesterday (operator's day) on,
-      // until visible_until. The trip's stops are matched in follows.ts.
+      // the audience's own live trips running or from yesterday (operator's
+      // day) on, until visible_until. The trip's stops are matched in
+      // follows.ts.
       sql<Row[]>`
         select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_id, null::uuid as trip_id,
                null::uuid as trip_instance_id, null::integer as stop_sequence, '{}'::uuid[] as route_ids,
@@ -558,7 +559,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
                            join public.trip_instance ti on ti.id = tia.trip_instance_id
                           where tia.audience_id = s.audience_id
                             and ti.kind = 'live'
-                            and ti.service_date >= (now() at time zone o.timezone)::date - 1
+                            and (ti.status = 'active' or ti.service_date >= (now() at time zone o.timezone)::date - 1)
                             and (ti.visible_until is null or ti.visible_until > now())), '{}') as live_trip_ids,
                s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,

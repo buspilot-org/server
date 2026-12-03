@@ -262,25 +262,18 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     tx<{
       device_id: string; stop_id: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip' | 'audience'; route_ids: string[];
       trip_id: string | null; trip_pattern_id: string | null; trip_instance_id: string | null;
-      audience_id: string | null; audience_uses_stop: boolean;
+      audience_id: string | null;
     }[]>`
       select s.device_id, s.stop_id, s.scope::text as scope,
              coalesce((select array_agg(sr.route_id) from public.subscription_route sr where sr.subscription_id = s.id), '{}') as route_ids,
              s.trip_id, t.pattern_id as trip_pattern_id, null::uuid as trip_instance_id,
-             s.audience_id,
-             -- private.audience_uses_stop
-             s.scope = 'audience' and exists (
-               select 1
-                 from public.trip_instance_stop tis
-                 join public.trip_instance_audience tia
-                   on tia.trip_instance_id = tis.trip_instance_id and tia.audience_id = s.audience_id
-                where tis.operator_id = s.operator_id and tis.stop_id = s.stop_id) as audience_uses_stop
+             s.audience_id
         from public.subscription s
         left join public.trip t on t.id = s.trip_id
        where s.scope <> 'live_trip'
-         and exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id)
+         and (s.scope = 'audience' or exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id))
       union all
-      select s.device_id, tis.stop_id, s.scope::text, '{}'::uuid[], null::uuid, null::uuid, s.trip_instance_id, null::uuid, false
+      select s.device_id, tis.stop_id, s.scope::text, '{}'::uuid[], null::uuid, null::uuid, s.trip_instance_id, null::uuid
         from public.subscription s
         join public.trip_instance_stop tis
           on tis.operator_id = s.operator_id and tis.trip_instance_id = s.trip_instance_id and tis.stop_sequence = s.stop_sequence
@@ -296,7 +289,7 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     subscriptions: subscriptions.map((s) => ({
       deviceId: s.device_id, stopId: s.stop_id, scope: s.scope, routeIds: s.route_ids, tripId: s.trip_id,
       tripPatternId: s.trip_pattern_id, tripInstanceId: s.trip_instance_id,
-      audienceId: s.audience_id, audienceUsesStop: s.audience_uses_stop,
+      audienceId: s.audience_id,
     })),
     followedStops: followed.map((f) => ({ deviceId: f.device_id, operatorId: f.operator_id, stopId: f.stop_id })),
   };

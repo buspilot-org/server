@@ -57,7 +57,8 @@ export interface Subscription {
   audienceId: string | null;
   /**
    * Scope audience: the audience's current live trips (its own audiences,
-   * `trip_instance_audience`; from yesterday on, until `visible_until`),
+   * `trip_instance_audience`; running or from yesterday on, until
+   * `visible_until`),
    * access already checked (an active member). Empty for other scopes.
    */
   liveTripIds: ReadonlySet<string>;
