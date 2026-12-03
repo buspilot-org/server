@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:c506515472196a212658ec7393d98ae4ad424f84e25c7c33caf46ba57b3cd92a
+prose_version: threat-model.md@sha256:28255fea3d0a4f62f870a74237cfd326dc4ae0e74b5bda20cd5a75d4280eebd2
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -390,10 +390,11 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - size
-    caller_must_enforce: none claimed — D-INPUT-SIZE
+    caller_must_enforce: 'none — P-INPUT-SIZE: text, names in each language, jsonb lists and the push token are capped;
+      a write over a cap is refused (23514)'
     provenance:
       kind: documented
-      source: supabase/migrations/20261123111627_schema.sql column definitions
+      source: supabase/migrations/20261223100000_input_limits.sql header
     obligation_id: ob-none-claimed-d-input-size
 - id: Storage bucket operator-branding
   component: database
@@ -465,8 +466,8 @@ entry_points:
     control_kinds:
     - resource-name
     - data
-    caller_must_enforce: none — a device follows only stops and routes it can see; trigger_value and the number of follows
-      are not capped (D-INPUT-SIZE)
+    caller_must_enforce: none — a device follows only stops and routes it can see; at most 100 follows per device and 50
+      routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE)
     provenance:
       kind: documented
       source: README "Follows", "Access (RLS
@@ -767,12 +768,13 @@ contract_dimensions:
     source: 'README "Editing a pattern''s stops": "The check is best effort"'
 - component: database
   dimension: resource-complexity
-  status: disclaimed
-  conditions: no limit on most text sizes, follows per device or array lengths in RPCs
-  property_id: D-INPUT-SIZE
+  status: claimed
+  conditions: text and jsonb sizes, follows per device, routes per follow and the lists RPCs save are capped; the number
+    of rows staff create is not (D-INPUT-SIZE)
+  property_id: P-INPUT-SIZE
   provenance:
     kind: documented
-    source: supabase/migrations/20261123111627_schema.sql column definitions
+    source: supabase/migrations/20261223100000_input_limits.sql header
 - component: database
   dimension: x-tenant-isolation
   status: claimed
@@ -1004,12 +1006,12 @@ contract_dimensions:
     source: engine/README.md "Who sees what"
 - component: engine-alerts
   dimension: numeric-domain
-  status: disclaimed
-  conditions: trigger_value (minutes or stops before) is written by riders, checked only to be above 0
-  property_id: D-INPUT-SIZE
+  status: claimed
+  conditions: 'trigger_value (minutes or stops before) is written by riders: 1-120 minutes or 1-50 stops'
+  property_id: P-INPUT-SIZE
   provenance:
     kind: documented
-    source: 'README "Follows": "The trigger is unchanged (trigger minutes / stops, trigger_value"'
+    source: supabase/migrations/20261223100000_input_limits.sql header
 - component: engine-alerts
   dimension: failure-atomicity
   status: claimed
@@ -2011,6 +2013,19 @@ properties_claimed:
     kind: documented
     source: README "Follows", "Live trips"; deploy/README.md "Positions in the database"; supabase/migrations/20261123111634_retention.sql
       header table
+- id: P-INPUT-SIZE
+  kind: correctness
+  components:
+  - database
+  - engine-alerts
+  tier: correctness-only
+  conditions: text, multilingual names, jsonb lists, the push token, follows per device, routes per follow, stops per pattern
+    and live trip, audiences per live trip, items per checklist and trigger_value are capped in the database (23514 or 54000)
+  violation_symptoms:
+  - x-resource-exhaustion
+  provenance:
+    kind: documented
+    source: supabase/migrations/20261223100000_input_limits.sql header
 - id: P-ALERT-AT-MOST-ONCE
   kind: correctness
   components:
@@ -2152,17 +2167,16 @@ properties_disclaimed:
 - id: D-INPUT-SIZE
   components:
   - database
-  - engine-alerts
-  statement: size limits on most text and jsonb columns, the number of follows per device, trigger_value, the stop and audience
-    lists of RPCs, and device.push_token
-  conditions: 'database, engine-alerts (trigger_value); the Data API, Supabase''s request limits and the free plan''s database
-    size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer
-    ruling: disclaimed for now, caps are tracked in buspilot-org/server#98'
+  statement: 'limits on the number of rows staff create per operator (routes, stops, posts, audiences, invite codes), on
+    columns only the service role writes, and an exact count limit under concurrent writes'
+  conditions: 'database; the Data API, Supabase''s request limits and the free plan''s database size are the outer bounds;
+    a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped
+    fields moved to P-INPUT-SIZE (buspilot-org/server#98)'
   tier: security-critical
   false_friend: false
   provenance:
     kind: documented
-    source: supabase/migrations/20261123111627_schema.sql column definitions; maintainer, 2026-12
+    source: supabase/migrations/20261223100000_input_limits.sql header; maintainer, 2026-12
 - id: D-HEALTHZ-PUBLIC
   components:
   - engine-live
