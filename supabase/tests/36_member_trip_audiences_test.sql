@@ -3,7 +3,7 @@
 -- Uses the demo operator from seed.sql (audience 601).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(8);
+select plan(10);
 
 -- Teams U-10 (6b1) and U-12 (6b2). Trip c101 is for both teams, trip c102 for
 -- U-12 only.
@@ -52,8 +52,15 @@ select throws_ok(
   '42501', null, 'a member cannot add their team to a trip'
 );
 delete from public.trip_instance_audience;
+update public.trip_instance_audience set can_see_map = not can_see_map;
 reset role;
 select is((select count(*) from public.trip_instance_audience), 3::bigint, '... nor remove a row');
+select is((select count(*) from public.trip_instance_audience where can_see_map), 0::bigint, '... nor change one');
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select is((select count(*) from public.trip_instance_audience), 0::bigint, 'anonymous visitors read nothing');
+reset role;
 
 -- A trip hidden again (visible_until past): no row, although still a member.
 update public.trip_instance set visible_until = now() - interval '1 minute'
