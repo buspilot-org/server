@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { appliesTo, indexFollows, onSchedule, stillApplies, targetsOf, weekdayBit } from '../../src/alerts/follows.ts';
 import type { Pattern, TripInstance } from '../../src/core/types.ts';
 import { Polyline } from '../../src/geo/plane.ts';
-import { OPERATOR, ROUTE, liveFollow, subscription } from '../replay/harness.ts';
+import { OPERATOR, ROUTE, audienceFollow, liveFollow, subscription } from '../replay/harness.ts';
 
 /** A loop: stops a, b, c, b (b served twice), d. */
 function pattern(stopIds: (string | undefined)[]): Pattern {
@@ -65,6 +65,16 @@ describe('follows: scope and access', () => {
     assert.equal(appliesTo(liveFollow('A', 'L1', 2), live), true);
     assert.equal(appliesTo(liveFollow('A', 'L2', 2), live), false);
   });
+
+  it('audience: the audience\'s live trips (liveTripIds, access checked when loading), on schedule (server#122)', () => {
+    const live = trip({ id: 'L1', kind: 'live', tripId: null, routeId: null });
+    assert.equal(appliesTo(audienceFollow('A', 'b', ['L1', 'L2']), live), true);
+    assert.equal(appliesTo(audienceFollow('A', 'b', ['L2']), live), false, 'a live trip of another audience');
+    assert.equal(appliesTo(audienceFollow('A', 'b', ['T1']), trip()), false, 'never a scheduled trip');
+    const tuesday = trip({ id: 'L1', kind: 'live', tripId: null, routeId: null, serviceDate: '2026-11-24' });
+    assert.equal(appliesTo(audienceFollow('A', 'b', ['L1'], { schedule: 'weekdays', weekdays: 32 }), tuesday), false, 'Saturdays only');
+    assert.equal(appliesTo(audienceFollow('A', 'b', ['L1'], { schedule: 'weekdays', weekdays: 2 }), tuesday), true);
+  });
 });
 
 describe('follows: targets of a trip', () => {
@@ -86,6 +96,17 @@ describe('follows: targets of a trip', () => {
   it('live_trip: its planned stop only', () => {
     const live = trip({ id: 'L1', kind: 'live', tripId: null });
     assert.deepEqual(targetsOf(indexFollows([liveFollow('A', 'L1', 3), liveFollow('B', 'L1', 9)]), live).map((x) => `${x.sub.id}@${String(x.sequence)}`), ['A@3']);
+  });
+
+  it('audience: every pass of each of the audience\'s live trips at the stop; outbound and return alert separately', () => {
+    const outbound = trip({ id: 'OUT', kind: 'live', tripId: null, routeId: null, pattern: pattern(['club', 'x', 'away']) });
+    const ret = trip({ id: 'RET', kind: 'live', tripId: null, routeId: null, pattern: pattern(['away', 'x', 'club']) });
+    const index = indexFollows([audienceFollow('A', 'club', ['OUT', 'RET']), audienceFollow('B', 'away', ['OUT'])]);
+    assert.deepEqual(targetsOf(index, outbound).map((x) => `${x.sub.id}@${String(x.sequence)}`), ['A@1', 'B@3']);
+    assert.deepEqual(targetsOf(index, ret).map((x) => `${x.sub.id}@${String(x.sequence)}`), ['A@3']);
+    const sub = audienceFollow('A', 'club', ['OUT', 'RET']);
+    assert.equal(stillApplies(sub, ret, 3), true);
+    assert.equal(stillApplies({ ...sub, liveTripIds: new Set(['OUT']) }, ret, 3), false, 'membership lost, or the trip no longer shared with the audience');
   });
 
   it('off schedule: no target', () => {

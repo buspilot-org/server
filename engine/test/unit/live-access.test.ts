@@ -81,9 +81,9 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
       { tripInstanceId: 'live-over', audienceId: 'a-tour', canSeeMap: true },
     ],
     subscriptions: [
-      { deviceId: MEMBER, stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
-      { deviceId: MEMBER, stopId: 's2', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
-      { deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null },
+      { deviceId: MEMBER, stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
+      { deviceId: MEMBER, stopId: 's2', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
+      { deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
     ],
     followedStops: [
       { deviceId: MEMBER, operatorId: OP, stopId: 's1' },
@@ -169,5 +169,58 @@ describe('live access: stops and stop locations (stop_access, stop_location)', (
     assert.equal(b.stopLocationVisible(MEMBER, 's1', NOW), false);
     const c = new AccessIndex(snapshot({ memberships: [] }));
     assert.equal(c.stopLocationVisible(MEMBER, 's1', NOW), false);
+  });
+});
+
+describe('live access: a stop followed for an audience (server#122)', () => {
+  const PARENT = 'parent';
+  const OTHER_PARENT = 'other-parent';
+  const FORMER = 'former-parent';
+  const base = snapshot();
+  const sub = (deviceId: string, over: Partial<LiveSnapshot['subscriptions'][number]> = {}): LiveSnapshot['subscriptions'][number] => ({
+    deviceId, stopId: 's-club', scope: 'audience', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null,
+    audienceId: 'a-club', audienceUsesStop: true, ...over,
+  });
+  const a = new AccessIndex(snapshot({
+    stops: [...base.stops, { id: 's-club', operatorId: OP, slug: 's-club', name: { en: 'club' }, lon: 135, lat: 34 }],
+    // Last week's game: over, so the stop is no longer seen through it.
+    instances: [...base.instances, instance({
+      id: 'live-club', kind: 'live', status: 'completed', serviceDate: '2026-11-21', endedAt: new Date('2026-11-21T08:00:00Z'),
+      plannedStops: [{ sequence: 1, stopId: 's-club', plannedArrival: null, plannedDeparture: null }],
+    })],
+    memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }, { deviceId: OTHER_PARENT, audienceId: 'a-club' }],
+    tripAudiences: [...base.tripAudiences, { tripInstanceId: 'live-club', audienceId: 'a-club', canSeeMap: false }],
+    subscriptions: [...base.subscriptions, sub(PARENT), sub(FORMER), sub(OTHER_PARENT, { stopId: 's4' })],
+    followedStops: [...base.followedStops, { deviceId: PARENT, operatorId: OP, stopId: 's-club' }, { deviceId: FORMER, operatorId: OP, stopId: 's-club' }],
+  }));
+
+  it('a member following it sees the stop between trips (arrival times); others do not', () => {
+    assert.equal(a.stopAccess(PARENT, 's-club', NOW), 1);
+    assert.equal(a.stopAccess(OTHER_PARENT, 's-club', NOW), 0, 'a member without a follow');
+    assert.equal(a.stopAccess(FORMER, 's-club', NOW), 0, 'a follow without the membership');
+    assert.equal(a.stopAccess(null, 's-club', NOW), 0);
+  });
+
+  it('not once no trip of the audience plans the stop (staff took it off)', () => {
+    const b = new AccessIndex(snapshot({
+      stops: [...base.stops, { id: 's-club', operatorId: OP, slug: 's-club', name: { en: 'club' }, lon: 135, lat: 34 }],
+      memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }],
+      subscriptions: [...base.subscriptions, sub(PARENT, { audienceUsesStop: false })],
+    }));
+    assert.equal(b.stopAccess(PARENT, 's-club', NOW), 0);
+  });
+
+  it('only at the followed stop', () => {
+    assert.equal(a.stopAccess(OTHER_PARENT, 's4', NOW), 2, 'the public route');
+    assert.equal(a.stopAccess(OTHER_PARENT, 's1', NOW), 0);
+  });
+
+  it('follows_stop: the stop\'s location for the member', () => {
+    assert.equal(a.followsStop(PARENT, 's-club', NOW), true);
+    assert.equal(a.followsStop(FORMER, 's-club', NOW), false);
+  });
+
+  it('rider reach counts members following the audience at a stop the trip plans, not a former member', () => {
+    assert.equal(a.riderReach('live-club', null, null, 'live', null, NOW).followers, 1, 'OTHER_PARENT follows s4, which this trip does not plan');
   });
 });

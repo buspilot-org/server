@@ -22,7 +22,7 @@ export function kindOf(variant: AlertVariant): AlertKind {
 
 export type { I18nText };
 
-export type FollowScope = 'stop' | 'routes' | 'trip' | 'live_trip';
+export type FollowScope = 'stop' | 'routes' | 'trip' | 'live_trip' | 'audience';
 export type FollowSchedule = 'service_days' | 'weekdays' | 'once';
 
 /**
@@ -33,7 +33,9 @@ export type FollowSchedule = 'service_days' | 'weekdays' | 'once';
  * - `routes`: any trip of the chosen routes the device can still see;
  * - `trip`: this one trip (`tripId`), if the device can see its route;
  * - `live_trip`: one planned stop (`tripInstanceId`, `stopSequence`) of one
- *   live trip the device can see.
+ *   live trip the device can see;
+ * - `audience`: every live trip of an audience the device is a member of
+ *   (`audienceId`, server#122), at the stop (`liveTripIds`).
  *
  * A trip that serves the stop twice (a loop) alerts at each pass. The
  * schedule (every day the trip runs, weekdays, once) is checked against the
@@ -51,11 +53,20 @@ export interface Subscription {
   tripInstanceId: string | null;
   /** Scope live_trip: the planned stop. */
   stopSequence: number | null;
+  /** Scope audience (server#122). */
+  audienceId: string | null;
+  /**
+   * Scope audience: the audience's current live trips (its own audiences,
+   * `trip_instance_audience`; running or from yesterday on, until
+   * `visible_until`),
+   * access already checked (an active member). Empty for other scopes.
+   */
+  liveTripIds: ReadonlySet<string>;
   /**
    * Routes whose trips may alert, access already checked: scope stop: every
    * route of the operator the device can see; routes: the chosen ones it can
-   * still see; trip: the trip's route. Empty for live_trip (access is checked
-   * on the trip when loading).
+   * still see; trip: the trip's route. Empty for live_trip and audience
+   * (access is checked on the trip, or the membership, when loading).
    */
   routeIds: ReadonlySet<string>;
   schedule: FollowSchedule;
@@ -105,6 +116,8 @@ export interface FollowNotice {
   routeIds: string[];
   /** A nearby stop to offer following instead (ended because of the stop or the timetable), or null. */
   nearbyStopId: string | null;
+  /** Scope audience: the audience's name when the notice was written, or null. */
+  audienceName: I18nText | null;
   createdAt: Date;
   pushToken: string;
   language: string | null;

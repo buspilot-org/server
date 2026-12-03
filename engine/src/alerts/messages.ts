@@ -212,7 +212,9 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
       route_removed: { ja: '選んだ路線はこの停留所に止まらなくなりました。', en: 'The routes you chose no longer stop here.' },
       no_access: n.scope === 'live_trip'
         ? { ja: 'この運行を見ることができなくなりました。', en: 'You can no longer see this trip.' }
-        : { ja: 'この路線を見ることができなくなりました。', en: 'You can no longer see this route.' },
+        : n.scope === 'audience'
+          ? audienceGone(n.audienceName === null ? null : pick(n.audienceName, lang))
+          : { ja: 'この路線を見ることができなくなりました。', en: 'You can no longer see this route.' },
     }[n.reason][lang];
     body = {
       ja: `${at}のお知らせは届かなくなりました。${why}アプリで確認してください。`,
@@ -220,6 +222,13 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
     }[lang];
   }
   return { title, body };
+}
+
+/** Scope audience ended (no_access): staff revoked the membership or deleted the audience (server#122). */
+function audienceGone(name: string | null): { ja: string; en: string } {
+  return name === null
+    ? { ja: 'このグループの運行を見ることができなくなりました。', en: "You can no longer see this group's trips." }
+    : { ja: `「${name}」の運行を見ることができなくなりました。`, en: `You can no longer see the trips of ${name}.` };
 }
 
 export function buildNoticePayload(n: FollowNotice): PushPayload {

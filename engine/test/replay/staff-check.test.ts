@@ -93,7 +93,7 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
   it('a test position arrives; with an audience that has members, riders can see the trip', async () => {
     const { s, get } = await setup({
       memberships: [{ deviceId: RIDER, audienceId: AUDIENCE }],
-      subscriptions: [{ deviceId: RIDER, stopId: stopId(3), scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null }],
+      subscriptions: [{ deviceId: RIDER, stopId: stopId(3), scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false }],
     });
     const track = new Track(s.shape, new Date(s.tripStart(TRIP).getTime() - 10 * 60_000)).dwell(10);
     await s.feed(track.fixes);

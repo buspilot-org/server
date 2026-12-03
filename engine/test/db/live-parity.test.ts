@@ -36,7 +36,7 @@ const USERS = {
   editor: id('b1'), driver: id('b2'), driverNoVehicle: id('b3'),
 };
 const ROUTES = { pub: id('101'), map: id('102'), eta: id('103'), off: id('104') };
-const STOPS = { s1: id('201'), s2: id('202'), s3: id('203'), s4: id('204'), s5: id('205'), tour: id('206'), s6: id('207') };
+const STOPS = { s1: id('201'), s2: id('202'), s3: id('203'), s4: id('204'), s5: id('205'), tour: id('206'), s6: id('207'), s7: id('208') };
 
 const FIXTURE = `
 insert into auth.users (id, email, is_anonymous) values
@@ -61,7 +61,8 @@ insert into public.stop (id, operator_id, name, location) values
   ('${STOPS.s4}', '${OP}', '{"en": "s4"}', 'SRID=4326;POINT(135.23 34.70)'),
   ('${STOPS.s5}', '${OP}', '{"en": "s5"}', 'SRID=4326;POINT(135.24 34.70)'),
   ('${STOPS.tour}', '${OP}', '{"en": "tour"}', 'SRID=4326;POINT(135.78 34.99)'),
-  ('${STOPS.s6}', '${OP}', '{"en": "s6"}', 'SRID=4326;POINT(135.25 34.70)');
+  ('${STOPS.s6}', '${OP}', '{"en": "s6"}', 'SRID=4326;POINT(135.25 34.70)'),
+  ('${STOPS.s7}', '${OP}', '{"en": "s7"}', 'SRID=4326;POINT(135.26 34.70)');
 insert into public.trip_pattern (id, operator_id, route_id, name) values
   ('${id('301')}', '${OP}', '${ROUTES.pub}', 'pub'), ('${id('302')}', '${OP}', '${ROUTES.map}', 'map'),
   ('${id('303')}', '${OP}', '${ROUTES.eta}', 'eta'), ('${id('304')}', '${OP}', '${ROUTES.off}', 'off');
@@ -108,7 +109,7 @@ insert into public.trip_instance (id, operator_id, service_date, kind, pattern_i
 insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id) values
   ('${OP}', '${id('911')}', 1, '${STOPS.tour}'), ('${OP}', '${id('911')}', 2, '${STOPS.s1}'),
   ('${OP}', '${id('913')}', 1, '${STOPS.s3}'),
-  ('${OP}', '${id('914')}', 1, '${STOPS.s5}'),
+  ('${OP}', '${id('914')}', 1, '${STOPS.s5}'), ('${OP}', '${id('914')}', 2, '${STOPS.s7}'),
   ('${OP}', '${id('915')}', 1, '${STOPS.s3}'),
   ('${OP}', '${id('917')}', 1, '${STOPS.s5}'),
   ('${OP}', '${id('918')}', 1, '${STOPS.s5}');
@@ -137,6 +138,12 @@ insert into public.subscription_route (operator_id, subscription_id, route_id) v
   ('${OP}', '${id('a02')}', '${ROUTES.eta}');
 insert into public.subscription (operator_id, device_id, trip_instance_id, stop_sequence) values
   ('${OP}', '${USERS.tourist}', '${id('911')}', 2);
+-- Scope audience (server#122): the tourist follows the tour audience's trips
+-- at s7, which only yesterday's old tour planned (seen through the follow
+-- alone); the stranger has the same follow without the membership.
+insert into public.subscription (operator_id, device_id, scope, stop_id, audience_id) values
+  ('${OP}', '${USERS.tourist}', 'audience', '${STOPS.s7}', '${id('603')}'),
+  ('${OP}', '${USERS.stranger}', 'audience', '${STOPS.s7}', '${id('603')}');
 -- The member stops following s1: its log row is released but keeps its place,
 -- so s3 (third) still gets no location.
 delete from public.subscription where device_id = '${USERS.member}' and stop_id = '${STOPS.s1}';
@@ -332,6 +339,12 @@ describe('live API access = RLS (parity)', () => {
 
   it('some viewer sees a position (the check above is not vacuous)', () => {
     assert.ok(positionsShown > 0);
+  });
+
+  it('a stop followed for an audience is seen between trips by the member only (the check above covers it)', () => {
+    assert.equal(index.stopAccess(USERS.tourist, STOPS.s7, now), 1);
+    assert.equal(index.stopAccess(USERS.stranger, STOPS.s7, now), 0);
+    assert.equal(index.stopAccess(USERS.member, STOPS.s7, now), 0);
   });
 
   it('the fixture covers every level', () => {

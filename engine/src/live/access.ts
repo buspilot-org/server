@@ -197,6 +197,16 @@ export class AccessIndex {
       if (!current) continue;
       level = Math.max(level, this.tripAccess(uid, ti.id, now)) as Level;
     }
+    // Followed for an audience the device is a member of, while a trip of
+    // the audience plans the stop (server#122): arrival times, also between
+    // trips.
+    if (level < 1 && uid !== null) {
+      const audiences = this.#member.get(uid);
+      if (audiences && (this.#subs.get(uid) ?? []).some((s) =>
+        s.scope === 'audience' && s.stopId === stopId && s.audienceUsesStop && s.audienceId !== null && audiences.has(s.audienceId))) {
+        level = 1;
+      }
+    }
     return level;
   }
 
@@ -212,6 +222,7 @@ export class AccessIndex {
         case 'routes': return s.routeIds.some((r) => this.routeAccess(uid, r) >= 1);
         case 'trip': return s.tripPatternId !== null && this.patternAccess(uid, s.tripPatternId) >= 1;
         case 'live_trip': return s.tripInstanceId !== null && this.tripAccess(uid, s.tripInstanceId, now) >= 1;
+        case 'audience': return this.stopAccess(uid, stopId, now) >= 1;
       }
     });
   }
@@ -238,12 +249,20 @@ export class AccessIndex {
       }
     }
     let followers = 0;
-    // Follows of the trip: its live trip, its trip, or a stop its route
-    // serves (scope stop, or routes including its route) when the device
-    // can see the route. Schedules are not looked at.
+    // Follows of the trip: its live trip, its trip, a stop its route serves
+    // (scope stop, or routes including its route) when the device can see
+    // the route, or one of its audiences (scope audience) while a member,
+    // at a stop the trip plans or its route serves. Schedules are not looked
+    // at.
     const follows = (deviceId: string, s: LiveSnapshot['subscriptions'][number]): boolean => {
       switch (s.scope) {
         case 'live_trip': return s.tripInstanceId === instanceId;
+        case 'audience':
+          return kind === 'live' && s.audienceId !== null
+            && (this.#tripAudiences.get(instanceId) ?? []).some((ta) => ta.audienceId === s.audienceId)
+            && (this.#member.get(deviceId)?.has(s.audienceId) ?? false)
+            && ((this.#stopPlanned.get(s.stopId) ?? []).some((i) => i.id === instanceId)
+              || (routeId !== null && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)));
         case 'trip': return tripId !== null && s.tripId === tripId;
         case 'routes':
         case 'stop':

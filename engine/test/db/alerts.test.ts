@@ -129,6 +129,39 @@ describe('alerts against the seeded database', () => {
     }
   });
 
+  it('scope audience: the audience\'s live trips while the device is a member (server#122)', async () => {
+    const team = { member: 'a1e70000-0000-4000-8000-0000000000b1', revoked: 'a1e70000-0000-4000-8000-0000000000b2' };
+    const [live] = await sql<{ id: string }[]>`
+      insert into public.trip_instance (operator_id, service_date, kind, status)
+      values (${OPERATOR}, ${DATE}, 'live', 'planned')
+      returning id`;
+    assert.ok(live);
+    await sql`
+      insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id)
+      values (${OPERATOR}, ${live.id}, 1, ${STOP_MOTOMACHI})`;
+    await sql`
+      insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id)
+      values (${OPERATOR}, ${live.id}, ${AUDIENCE})`;
+    await sql`
+      insert into public.subscription (id, operator_id, device_id, scope, stop_id, audience_id) values
+        (${team.member}, ${OPERATOR}, ${DEV.member}, 'audience', ${STOP_MOTOMACHI}, ${AUDIENCE}),
+        (${team.revoked}, ${OPERATOR}, ${DEV.revoked}, 'audience', ${STOP_MOTOMACHI}, ${AUDIENCE})`;
+    try {
+      const subs = (await store.loadSubscriptions()).subscriptions.filter((x) => x.id === team.member || x.id === team.revoked);
+      assert.deepEqual(subs.map((x) => x.id), [team.member], 'not for a revoked membership');
+      const [sub] = subs;
+      assert.ok(sub);
+      assert.equal(sub.scope, 'audience');
+      assert.equal(sub.audienceId, AUDIENCE);
+      assert.deepEqual([...sub.liveTripIds], [live.id]);
+      assert.deepEqual([...sub.routeIds], []);
+      assert.equal(sub.stopName.en, 'Motomachi');
+    } finally {
+      await sql`delete from public.subscription where id in (${team.member}, ${team.revoked})`;
+      await sql`delete from public.trip_instance where id = ${live.id}`;
+    }
+  });
+
   it('resolves follows for a trip: the loop stop gives one target per pass', async () => {
     const cache = buildCache(await store.loadSnapshot(NOW));
     const entry = cache.instances.get(tripInstanceId);
