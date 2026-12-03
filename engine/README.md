@@ -33,7 +33,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
 | `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
 | `LOG_LEVEL` | `info` | JSON lines on stdout |
-| `FCM_SERVICE_ACCOUNT_FILE` | – | Path to the Firebase service account key (JSON) for push. Without it (or `FCM_SERVICE_ACCOUNT_JSON`), alerts are off |
+| `FCM_SERVICE_ACCOUNT_FILE` | – | Path to the Firebase service account key (JSON) for push. Without it (or `FCM_SERVICE_ACCOUNT_JSON`), alerts and news pushes are off |
 | `FCM_SERVICE_ACCOUNT_JSON` | – | The same key as JSON in the variable (e.g. from a secret store); set one of the two |
 | `FCM_PROJECT_ID` | key's `project_id` | Firebase project (`buspilot-84a51`) |
 | `FCM_TARGET` | `fid` | What `device.push_token` holds: `fid` (Firebase Installation ID, as the rider app registers it) or `token` (legacy registration token) |
@@ -419,9 +419,37 @@ The daily purge removes a rider device, its follows, memberships and notices 90 
 
 `removal_at` is when the purge run that removes the device starts (daily 18:17 UTC = 03:17 JST; 90 days ending up to 10 minutes after the run time count for that run, so the date is never later than the real one); the text names that day and asks the rider to open the app by the day before. Opening the app is all it takes.
 
+### News pushes (server#136)
+
+A post saved in Office with "send notification" (`post.send_push`) is pushed once, when it goes live (migration `20261224100000_news_push.sql`, code `src/alerts/news.ts`). Every 30 s the engine:
+
+1. **Takes the posts due** (`private.claim_post_pushes`): `send_push` on, `published_at` reached within the last 6 hours, not expired, not taken before. Taking a post inserts its `post_push` row (one per post, so a second engine or a restart takes it no more) and queues one `post_delivery` row per recipient, in one transaction.
+2. **Recipients** are the devices whose rider app lists the post (`private.device_lists_post`): the RLS policy "published posts" evaluated for the device (audience post: members of the audience, and of the route if set; route post: whoever can see the route; general post: members of the operator) and the app's news query (posts of operators it is a member of, and of its own routes as `public.my_routes` lists them: routes added from a link, routes of its follows). Only devices with a push target. pgTAP `38_news_push_test.sql` checks the function against RLS and the app's query, as each device.
+3. **Sends the queued deliveries** (`private.post_deliveries_due`: the post is still due and the device still lists it and has a push target). Each row moves from `queued` to `pending` right before its first attempt, so it is sent at most once across engines and restarts; rows a stopped engine left `queued` are sent by the next one, while the post is due. Results as for alerts: `sent`, `expired`, `invalid_token` (the push token is cleared), `failed: <code>`; retried after 2 s, 10 s and 30 s. News has its own 4 send slots, so a post to many phones never delays arrival alerts.
+
+- **Once per post, ever.** Editing a post (text, times, audience, the switch) sends nothing again, and devices that can see it only later get no push for it. A post with the switch off when it went live is pushed if the switch is turned on within the 6 hours.
+- **Not for old news.** Posts already published when the migration ran are marked as taken (`post_push.recipients` null). A post published more than 6 hours ago (backdated, or the engine was down longer) is not pushed.
+- News pushes do not count as rider activity (the 90-day purge): the operator sends them, the rider does nothing.
+- The app's category filter (hidden categories in the news list) is stored on the phone only, so every category is pushed; `data.category` lets the app skip its in-app banner.
+- Office can read `post_push` (staff of the operator): whether and to how many phones a post was pushed. Riders and staff read no `post_delivery` rows.
+
+```json
+{
+  "data": {
+    "v": "1", "type": "post", "post_id": "<post.id>", "operator_id": "…", "route_id": "",
+    "category": "cancellation", "published_at": "2026-12-03T00:00:00.000Z"
+  },
+  "notification": { "title": "<post title>", "body": "<start of the post, one line, at most 120 characters…>" },
+  "android": { "priority": "NORMAL", "ttl": "86400s", "notification": { "channel_id": "news", "tag": "post:<post.id>", "sound": "default" } },
+  "apns": { "headers": { "apns-priority": "5", "apns-expiration": "…", "apns-collapse-id": "post:<post.id>" }, "payload": { "aps": { "thread-id": "news:<operator_id>", "sound": "default" } } }
+}
+```
+
+Title and body are the post's own text in the device's language (`ja` or `en` as for alerts; a post without that language: English, else Japanese), both in the same language; the title at most 100 characters, the body its start on one line. `route_id` is `""` for a post without a route. TTL: until the post expires, at most a day.
+
 **What the rider app must do** (follow-ups for buspilot-org/rider-app):
 
-1. Create the Android notification channels `arrival_alerts` and `trip_changes` at start (localised names), so users can tune them in system settings; without them Android puts the notifications in the default channel from `com.google.firebase.messaging.default_notification_channel_id`.
+1. Create the Android notification channels `arrival_alerts`, `trip_changes` and `news` at start (localised names), so users can tune them in system settings; without them Android puts the notifications in the default channel from `com.google.firebase.messaging.default_notification_channel_id`.
 2. Tap → open the route at that stop: handle `FirebaseMessaging.onMessageOpenedApp` and `getInitialMessage()` (app started from the notification) with `data.route_id`, `data.stop_id`, `data.stop_sequence` and `data.trip_instance_id`.
 3. In the foreground FCM shows nothing: handle `onMessage` (in-app banner or `flutter_local_notifications` with the same tag).
 4. Keep `device.push_token` and `device.language` current (language changes in the app, a new FID after reinstall or `register()`), and register again after the engine cleared an invalid target (the token is `null` in the device row).
@@ -429,6 +457,7 @@ The daily purge removes a rider device, its follows, memberships and notices 90 
 6. iOS later: APNs key in Firebase, `apns` block is already sent.
 7. Follows (server#73, rider-app#53): create follows with `rpc/follow_stop` (see the server README), list them from `subscription` (with `subscription_route`), and show `follow_notice` rows (read `kind`, `reason`, `stop_name`, `route_ids`; set `read_at`, or delete them). Handle `data.type = follow_notice` pushes: open the notice.
 8. Retention (server#99, rider-app#69): a `data.type = retention_warning` push needs no handling beyond opening the app (starting the app touches `device.last_seen_at`, which keeps everything); ignoring the type is fine.
+9. News (server#136): create the Android channel `news` ("News" / 「お知らせ」); on a `data.type = post` push, open the news of `data.operator_id` (the post is `data.post_id`). App versions without this show the notification in the background (Android: default channel) and ignore the tap's data.
 
 ## Live API
 
@@ -605,6 +634,7 @@ npm run test:db   # integration test against the local Supabase database
 - `test/db/pg.test.ts` also checks `recent_position` and the `trip_track` row the database archived when the seed's loop completed; pgTAP `17_positions_test.sql`: the tables, the archive trigger (line, M values, simplification, stop times, shift, cancelled trips, trips that never ran), RLS and retention.
 - `test/unit/live-scans.test.ts`: sheet scan counting per sheet and local day, unknown sheets, limits, retry after a failed save; `test/db/public-links.test.ts`: generated slugs and the slug history in the live snapshot, scan counts adding up in `print_sheet_scan`; pgTAP `23_public_links_test.sql`: slugs, history, `resolve_public_link`, `join_public_route`, printed sheets and RLS; `test/db/public-links.test.ts` and pgTAP `24_public_codes_test.sql`: short codes created when a route or stop becomes public, kept through renames and private spells, `resolve_public_code`, revoking, sheets with codes, tombstones.
 - `test/unit/`: also the alert due logic (every rule above), push texts, the FCM sender (OAuth JWT, error mapping) and dispatcher retries; `test/unit/follows.test.ts`: follows per trip (each scope, each schedule, a loop with one target per pass, a skipped stop, a new timetable with other sequences, the re-check before sending).
+- `test/unit/news.test.ts`, `test/db/news.test.ts`, pgTAP `38_news_push_test.sql`: news pushes (server#136): the message (language, shortening, TTL), sent once across runs, two engines and a restart, retries, invalid targets, expiry, shutdown; in the database: recipients as the app lists the post (checked against RLS as each device), taken once, not again after edits, old and scheduled posts, the queue, RLS and retention.
 - `test/unit/timetable.test.ts`, `test/replay/timetable-alerts.test.ts`, `test/db/timetable-alerts.test.ts`, pgTAP `32_timetable_alerts_test.sql`: timetable alerts (server#94): service days (weekdays, added and removed dates, holidays), triggers (minutes, stops, the first stop, stops sharing a minute), schedule, scope, routes and mute, loops, a trip after midnight, sent once across evaluations, reloads, a restart and two engines, a timetable change before the send, a trip with a trip instance left to live alerts, the cached trips and calendars loaded once per version, and the delivery keys in the database (live alerts not repeating a timetable alert and the other way round, a deleted trip).
 - `test/replay/alerts.test.ts`: alerts on replayed trips: minutes and stops before, mute, passed without stopping, a GPS gap (stop passed meanwhile; three stops passed in one update), missed approaching → "at your stop", stale positions, off route held and released, the German School loop, a stop served twice (alerted at each pass), follows by scope (stop, routes, trip) and schedule (service days, weekdays, once), follow notices pushed once, restart and retried positions, a failed claim, the next day, delayed, cancelled, send retries, invalid tokens.
 - `test/replay/` (scenarios): synthetic tracks with a fake clock and an in-memory store: the German School loop (passing near stop N+2 before N+1, also standing with GPS pulled onto the later pass), a stop served twice on a loop (with and without `dist_along_shape`), a skipped stop, excursions outside any trip, a bus parked at the first stop, GPS jumps, detours off the route, a tracker reporting every minute, two trips of the same pattern back to back, two vehicles on a trip any vehicle may run, cancellation and vehicle reassignment in the database, an engine restart mid-trip, a failed database write, and ETAs.

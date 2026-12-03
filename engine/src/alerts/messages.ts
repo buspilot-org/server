@@ -9,7 +9,7 @@
  *   app is in the background without any app code.
  */
 import type { TripKind } from '../core/types.ts';
-import type { AlertVariant, FollowNotice, I18nText, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
+import type { AlertVariant, FollowNotice, I18nText, PostDelivery, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
 
 export type Lang = 'ja' | 'en';
 
@@ -350,6 +350,73 @@ export function buildRetentionWarningPayload(w: RetentionWarning, now: Date): Pu
         'apns-collapse-id': tag,
       },
       payload: { aps: { 'thread-id': tag, sound: 'default' } },
+    },
+  };
+}
+
+/** Android channel of news pushes; the rider app creates it ("News" / 「お知らせ」). */
+export const NEWS_CHANNEL = 'news';
+const NEWS_TITLE_MAX = 100;
+const NEWS_BODY_MAX = 120;
+const NEWS_TTL_MAX_S = 24 * 3600;
+
+/**
+ * At most `max` characters (graphemes, so no emoji or kana is cut in half),
+ * with line breaks and runs of spaces as one space, and "…" when cut.
+ */
+export function shorten(text: string, max: number): string {
+  const flat = text.replace(/\s+/gu, ' ').trim();
+  const parts = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(flat)];
+  if (parts.length <= max) return flat;
+  return parts.slice(0, max - 1).map((p) => p.segment).join('').trimEnd() + '…';
+}
+
+/**
+ * Title and start of the post in one language: the device's (ja or en) if
+ * the post has it, else English, Japanese, or any; the body in the same
+ * language as the title where it has it.
+ */
+export function postText(d: PostDelivery): { title: string; body: string } {
+  const want = languageOf(d.language);
+  const lang = [want, 'en', 'ja'].find((l) => (d.title[l] ?? '') !== '') ?? Object.keys(d.title)[0] ?? want;
+  const inLang = (t: I18nText): string => {
+    const v = t[lang];
+    return v !== undefined && v !== '' ? v : pick(t, want);
+  };
+  return { title: shorten(inLang(d.title), NEWS_TITLE_MAX), body: shorten(inLang(d.body), NEWS_BODY_MAX) };
+}
+
+/**
+ * A news post (server#136): `data.type` is `post`; the app opens the news
+ * of the operator on tap. Useful until the post expires, at most a day.
+ */
+export function buildPostPayload(d: PostDelivery, now: Date): PushPayload {
+  const untilExpiry = d.expiresAt === null ? NEWS_TTL_MAX_S : (d.expiresAt.getTime() - now.getTime()) / 1000;
+  const ttlS = Math.max(60, Math.min(NEWS_TTL_MAX_S, Math.round(untilExpiry)));
+  const tag = `post:${d.postId}`;
+  return {
+    data: {
+      v: '1',
+      type: 'post',
+      post_id: d.postId,
+      operator_id: d.operatorId,
+      route_id: d.routeId ?? '',
+      category: d.category,
+      published_at: d.publishedAt.toISOString(),
+    },
+    notification: postText(d),
+    android: {
+      priority: 'NORMAL',
+      ttl: `${ttlS}s`,
+      notification: { channel_id: NEWS_CHANNEL, tag, sound: 'default' },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '5',
+        'apns-expiration': String(Math.floor(now.getTime() / 1000) + ttlS),
+        'apns-collapse-id': tag,
+      },
+      payload: { aps: { 'thread-id': `news:${d.operatorId}`, sound: 'default' } },
     },
   };
 }

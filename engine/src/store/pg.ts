@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
@@ -37,7 +37,7 @@ type Sql = postgres.Sql;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
   /** Imported operators' timetables for the core cache and the live directory, loaded when their version changes (server#104). */
   readonly coreImports = new ImportedRows<CoreTimetable>(loadImportedCoreTimetables, emptyCoreTimetable);
@@ -681,6 +681,38 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
 
   async releaseRetentionWarning(deviceId: string, mark: string): Promise<void> {
     await this.sql`select private.release_retention_warning(${deviceId}, ${mark}::timestamptz)`;
+  }
+
+  /** News pushes (server#136, migration 20261224100000_news_push.sql): takes due posts and queues their deliveries. */
+  async claimPostPushes(maxAgeS: number): Promise<{ postId: string; recipients: number }[]> {
+    const rows = await this.sql<{ post_id: string; recipients: number }[]>`
+      select post_id, recipients from private.claim_post_pushes(make_interval(secs => ${maxAgeS}::double precision))`;
+    return rows.map((r) => ({ postId: r.post_id, recipients: r.recipients }));
+  }
+
+  async loadPostDeliveries(limit: number, maxAgeS: number): Promise<PostDelivery[]> {
+    const rows = await this.sql<{
+      post_id: string; device_id: string; operator_id: string; route_id: string | null; category: string;
+      title: I18nText; body: I18nText; published_at: Date; expires_at: Date | null; push_token: string; language: string | null;
+    }[]>`
+      select post_id, device_id, operator_id, route_id, category, title, body, published_at, expires_at, push_token, language
+        from private.post_deliveries_due(${limit}, make_interval(secs => ${maxAgeS}::double precision))`;
+    return rows.map((r) => ({
+      postId: r.post_id, deviceId: r.device_id, operatorId: r.operator_id, routeId: r.route_id, category: r.category,
+      title: r.title, body: r.body, publishedAt: r.published_at, expiresAt: r.expires_at, pushToken: r.push_token, language: r.language,
+    }));
+  }
+
+  async startPostDelivery(postId: string, deviceId: string): Promise<boolean> {
+    const rows = await this.sql`
+      update public.post_delivery set result = 'pending', attempted_at = now()
+       where post_id = ${postId} and device_id = ${deviceId} and result = 'queued'
+      returning post_id`;
+    return rows.length > 0;
+  }
+
+  async finishPostDelivery(postId: string, deviceId: string, sentAt: Date | null, result: string): Promise<void> {
+    await this.sql`update public.post_delivery set sent_at = ${sentAt}, result = ${result} where post_id = ${postId} and device_id = ${deviceId}`;
   }
 
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */

@@ -2,13 +2,14 @@
  * Entry point: configuration, database, cache, alert dispatcher, HTTP server
  * and the periodic jobs (cache and subscription reload, trip instance
  * creation, closing trips whose window passed, device activity, retention
- * warnings).
+ * warnings, news pushes).
  */
 import { serve } from '@hono/node-server';
 import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { AreaFiles } from './areas/service.ts';
 import { FcmSender } from './alerts/fcm.ts';
+import { NewsPusher } from './alerts/news.ts';
 import { RetentionWarner } from './alerts/retention.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
@@ -23,6 +24,8 @@ import { PgStore } from './store/pg.ts';
 const config = loadConfig();
 /** How often timetable-based alerts are worked out (s). */
 const TIMETABLE_EVAL_SECONDS = 30;
+/** How often news posts with "send notification" are looked for and pushed (s). */
+const NEWS_POLL_SECONDS = 30;
 const log = createLogger(config.logLevel);
 const store = new PgStore(config.databaseUrl);
 const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
@@ -38,6 +41,8 @@ const alerts = sender === null ? null : new AlertDispatcher({
 });
 // One push about 7 days before the 90-day purge removes an unused rider device (server#99).
 const retention = sender === null ? null : new RetentionWarner({ store, sender, clock: systemClock, log });
+// News posts with "send notification" switched on, pushed once each (server#136).
+const news = sender === null ? null : new NewsPusher({ store, sender, clock: systemClock, log });
 if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts are off');
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and every
@@ -205,6 +210,7 @@ void start().then(async () => {
     timers.push(every('retention warnings', 3600, () => retention.run()));
     void retention.run().catch((err: unknown) => { log.warn('retention warnings failed', { error: errorMessage(err) }); });
   }
+  if (news) timers.push(every('news pushes', NEWS_POLL_SECONDS, () => news.run()));
 });
 
 function shutdown(signal: string): void {
@@ -219,6 +225,7 @@ function shutdown(signal: string): void {
       // last sheet scans (none arrive any more), then close.
       void (alerts?.idle() ?? Promise.resolve())
         .then(() => retention?.stop())
+        .then(() => news?.stop())
         .then(() => scans.flush())
         .then(() => activity.flush())
         .then(() => store.close())
