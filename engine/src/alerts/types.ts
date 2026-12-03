@@ -191,6 +191,37 @@ export interface RetentionStore {
   clearPushToken(deviceId: string, token: string): Promise<void>;
 }
 
+/** A queued news push (server#136): one post to one device. */
+export interface PostDelivery {
+  postId: string;
+  deviceId: string;
+  operatorId: string;
+  routeId: string | null;
+  /** `post_category`: cancellation, delay, general, event. */
+  category: string;
+  title: I18nText;
+  body: I18nText;
+  publishedAt: Date;
+  expiresAt: Date | null;
+  /** Never logged. */
+  pushToken: string;
+  language: string | null;
+}
+
+/** News pushes (server#136). The database picks the recipients and records the claims. */
+export interface NewsStore {
+  /** Takes the posts due for a push and queues their deliveries (private.claim_post_pushes). Returns the posts taken. */
+  claimPostPushes(maxAgeS: number): Promise<{ postId: string; recipients: number }[]>;
+  /** Queued deliveries still due (private.post_deliveries_due). */
+  loadPostDeliveries(limit: number, maxAgeS: number): Promise<PostDelivery[]>;
+  /** Moves a delivery from queued to pending. Only a caller that got true may send. */
+  startPostDelivery(postId: string, deviceId: string): Promise<boolean>;
+  finishPostDelivery(postId: string, deviceId: string, sentAt: Date | null, result: string): Promise<void>;
+  /** Back from pending to queued (a send that may work later), not before `notBefore` (null: at once). */
+  requeuePostDelivery(postId: string, deviceId: string, notBefore: Date | null): Promise<void>;
+  clearPushToken(deviceId: string, token: string): Promise<void>;
+}
+
 export interface AlertStore {
   loadSubscriptions(): Promise<FollowSet>;
   /** Notices not pushed yet, recent ones of devices with a push target. */
