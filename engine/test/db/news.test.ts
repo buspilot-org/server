@@ -99,4 +99,20 @@ describe('news pushes against the seeded database', () => {
       select result from public.post_delivery where post_id = ${POST.fresh} and device_id = ${DEV.outsider}`;
     assert.equal(row?.result, 'invalid_token');
   });
+
+  it('a send that may work later is queued again with not_before', async () => {
+    await sql`update public.device set push_token = 'fid-news-out-2' where id = ${DEV.outsider}`;
+    await sql`update public.post_delivery set result = 'queued' where post_id = ${POST.fresh} and device_id = ${DEV.outsider}`;
+    const clock = new FakeClock(new Date());
+    const sender = new FakeSender(clock);
+    const unavailable = { ok: false as const, code: 'UNAVAILABLE', retryable: true, invalidTarget: false };
+    sender.script = [unavailable, unavailable, unavailable, unavailable];
+    const pusher = new NewsPusher({ store: a, sender, clock, log: silentLogger, sleep: () => Promise.resolve() });
+    await pusher.run();
+    const [row] = await sql<{ result: string; waits: boolean }[]>`
+      select result, not_before > now() + interval '4 minutes' as waits
+        from public.post_delivery where post_id = ${POST.fresh} and device_id = ${DEV.outsider}`;
+    assert.deepEqual(row, { result: 'queued', waits: true });
+    assert.equal((await a.loadPostDeliveries(500, 6 * 3600)).filter((d) => d.postId === POST.fresh).length, 0, 'not due before not_before');
+  });
 });

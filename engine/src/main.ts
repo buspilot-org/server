@@ -43,7 +43,7 @@ const alerts = sender === null ? null : new AlertDispatcher({
 const retention = sender === null ? null : new RetentionWarner({ store, sender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
 const news = sender === null ? null : new NewsPusher({ store, sender, clock: systemClock, log });
-if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts are off');
+if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off');
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and every
 // LIVE_RELOAD_SECONDS.
@@ -217,6 +217,8 @@ function shutdown(signal: string): void {
   log.info('shutting down', { signal });
   stopping = true;
   for (const t of timers) clearInterval(t);
+  // News first: no new sends, waiting retries cut short and queued again.
+  const newsStopped = news?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   void streams.closeAll().then(() => liveHub.close()).then(() => {
@@ -225,7 +227,7 @@ function shutdown(signal: string): void {
       // last sheet scans (none arrive any more), then close.
       void (alerts?.idle() ?? Promise.resolve())
         .then(() => retention?.stop())
-        .then(() => news?.stop())
+        .then(() => newsStopped)
         .then(() => scans.flush())
         .then(() => activity.flush())
         .then(() => store.close())

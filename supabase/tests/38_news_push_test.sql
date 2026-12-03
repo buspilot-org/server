@@ -6,7 +6,7 @@
 -- Uses the demo operator from seed.sql (route 101 for audience 601 only).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(31);
+select plan(36);
 
 -- Route 102: public, with a pattern through stop 203. Audience 602: no routes.
 insert into public.route (id, operator_id, slug, name, short_name, visibility) values
@@ -16,13 +16,17 @@ insert into public.trip_pattern (id, operator_id, route_id, shape_id, name, dire
    'd0000000-0000-4000-8000-000000000401', 'Public B', 0);
 insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
   ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000302', 1, 'd0000000-0000-4000-8000-000000000203', 0, 0);
+-- Route 103: public but inactive. Operator 0ff: another operator.
+insert into public.route (id, operator_id, slug, name, short_name, visibility, active) values
+  ('d0000000-0000-4000-8000-000000000103', 'd0000000-0000-4000-8000-000000000001', 'news-inactive', '{"en": "Inactive C"}', 'C', 'public', false);
+insert into public.operator (id, slug, name) values ('d0000000-0000-4000-8000-0000000000ff', 'news-other', '{"en": "Other"}');
 insert into public.audience (id, operator_id, name) values
   ('d0000000-0000-4000-8000-000000000602', 'd0000000-0000-4000-8000-000000000001', '{"en": "Staff families"}');
 
 -- Rider devices:
 --   a: member of 601, push target, ja
 --   b: member of 601, no push target
---   c: added public route 102 from a link
+--   c: added public route 102 from a link (and 103 before it went inactive)
 --   d: no membership, nothing of route 102
 --   e: revoked membership of 601
 --   f: follows stop 203 (scope stop: routes 101 and 102 stop there; sees 102)
@@ -45,7 +49,8 @@ insert into public.membership (operator_id, device_id, audience_id, revoked_at) 
   ('d0000000-0000-4000-8000-000000000001', 'f9c00000-0000-4000-8000-00000000000e', 'd0000000-0000-4000-8000-000000000601', now() - interval '1 day'),
   ('d0000000-0000-4000-8000-000000000001', 'f9c00000-0000-4000-8000-000000000007', 'd0000000-0000-4000-8000-000000000602', null);
 insert into public.public_route_member (device_id, operator_id, route_id) values
-  ('f9c00000-0000-4000-8000-00000000000c', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000102');
+  ('f9c00000-0000-4000-8000-00000000000c', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000102'),
+  ('f9c00000-0000-4000-8000-00000000000c', 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000103');
 insert into public.subscription (operator_id, device_id, stop_id) values
   ('d0000000-0000-4000-8000-000000000001', 'f9c00000-0000-4000-8000-00000000000f', 'd0000000-0000-4000-8000-000000000203');
 
@@ -53,6 +58,7 @@ insert into public.subscription (operator_id, device_id, stop_id) values
 --   e1 general      e2 route 101       e3 audience 601     e4 audience 602
 --   e5 route 102    e6 switch off      e7 published 7 h ago
 --   e8 expired      e9 scheduled in an hour                ea draft
+--   eb route 103 (inactive)            ec general post of another operator
 insert into public.post (id, operator_id, title, body, audience_id, route_id, published_at, expires_at, send_push) values
   ('d0000000-0000-4000-8000-0000000000e1', 'd0000000-0000-4000-8000-000000000001', '{"en": "General"}', '{"en": "x"}', null, null, now() - interval '1 minute', null, true),
   ('d0000000-0000-4000-8000-0000000000e2', 'd0000000-0000-4000-8000-000000000001', '{"en": "Route A"}', '{"en": "x"}', null, 'd0000000-0000-4000-8000-000000000101', now() - interval '1 minute', null, true),
@@ -63,7 +69,9 @@ insert into public.post (id, operator_id, title, body, audience_id, route_id, pu
   ('d0000000-0000-4000-8000-0000000000e7', 'd0000000-0000-4000-8000-000000000001', '{"en": "Old"}', '{"en": "x"}', null, null, now() - interval '7 hours', null, true),
   ('d0000000-0000-4000-8000-0000000000e8', 'd0000000-0000-4000-8000-000000000001', '{"en": "Expired"}', '{"en": "x"}', null, null, now() - interval '1 hour', now() - interval '1 minute', true),
   ('d0000000-0000-4000-8000-0000000000e9', 'd0000000-0000-4000-8000-000000000001', '{"en": "Later"}', '{"en": "x"}', null, null, now() + interval '1 hour', null, true),
-  ('d0000000-0000-4000-8000-0000000000ea', 'd0000000-0000-4000-8000-000000000001', '{"en": "Draft"}', '{"en": "x"}', null, null, null, null, true);
+  ('d0000000-0000-4000-8000-0000000000ea', 'd0000000-0000-4000-8000-000000000001', '{"en": "Draft"}', '{"en": "x"}', null, null, null, null, true),
+  ('d0000000-0000-4000-8000-0000000000eb', 'd0000000-0000-4000-8000-000000000001', '{"en": "Route C"}', '{"en": "x"}', null, 'd0000000-0000-4000-8000-000000000103', now() - interval '1 minute', null, true),
+  ('d0000000-0000-4000-8000-0000000000ec', 'd0000000-0000-4000-8000-0000000000ff', '{"en": "Elsewhere"}', '{"en": "x"}', null, null, now() - interval '1 minute', null, true);
 
 create temporary table t_dev (k text, id uuid);
 insert into t_dev select x, ('f9c00000-0000-4000-8000-00000000000' || x)::uuid from unnest(array['a', 'b', 'c', 'd', 'e', 'f']) x;
@@ -86,7 +94,7 @@ begin
     insert into t_lists
     select v.k, right(p.id::text, 2)
       from public.post p
-     where p.title->>'en' is not null and right(p.id::text, 2) ~ '^e[1-9a]$'
+     where p.title->>'en' is not null and right(p.id::text, 2) ~ '^e[1-9a-c]$'
        and (p.operator_id in (select m.operator_id from public.membership m where m.device_id = v.id and m.revoked_at is null)
             or p.route_id in (select r.id from public.my_routes() r));
     reset role;
@@ -96,12 +104,12 @@ end $$;
 select is(
   (select string_agg(k || ':' || post, ' ' order by k, post) from t_lists),
   'a:e1 a:e2 a:e3 a:e5 a:e6 a:e7 b:e1 b:e2 b:e3 b:e5 b:e6 b:e7 c:e5 f:e5 g:e1 g:e4 g:e5 g:e6 g:e7',
-  'as each device, the app lists: members their operator''s posts, the route and audience posts they may see; a link or a follow the public route''s posts');
+  'as each device, the app lists: members their operator''s posts, the route and audience posts they may see; a link or a follow the public route''s posts; nothing of an inactive route or another operator');
 select is(
   (select string_agg(d.k || ':' || right(p.id::text, 2), ' ' order by d.k, right(p.id::text, 2))
      from t_dev d
      cross join public.post p
-    where right(p.id::text, 2) ~ '^e[1-9a]$'
+    where right(p.id::text, 2) ~ '^e[1-9a-c]$'
       and private.device_lists_post(d.id, p.id)),
   (select string_agg(k || ':' || post, ' ' order by k, post) from t_lists),
   'device_lists_post gives the same for every device and post');
@@ -113,7 +121,7 @@ select ok(not private.device_lists_post('f9c00000-0000-4000-8000-00000000000a', 
 create temporary table t_claim as select * from private.claim_post_pushes();
 select is(
   (select string_agg(right(post_id::text, 2) || '=' || recipients, ' ' order by post_id) from t_claim),
-  'e1=2 e2=1 e3=1 e4=1 e5=4',
+  'e1=2 e2=1 e3=1 e4=1 e5=4 eb=0 ec=0',
   'taken: due posts with send_push, with their recipients (devices with a push target)');
 select is(
   (select string_agg(d.k || ':' || right(pd.post_id::text, 2), ' ' order by d.k, pd.post_id)
@@ -145,6 +153,7 @@ select is((select string_agg(right(post_id::text, 2) || '=' || recipients, ' ') 
   'a scheduled post is taken when it goes live');
 update public.post set send_push = true, published_at = now() - interval '2 hours' where id = 'd0000000-0000-4000-8000-0000000000ea';
 select is((select count(*)::int from private.claim_post_pushes(interval '1 hour')), 0, 'p_max_age: older posts are not taken');
+update public.post set send_push = false where id = 'd0000000-0000-4000-8000-0000000000ea';
 
 -- =============================================================================
 -- Queue
@@ -169,6 +178,21 @@ select is(
      from private.post_deliveries_due(500) x join t_dev d on d.id = x.device_id),
   'a:e1 a:e5 a:e6 a:e9',
   'not due: pending, no push target any more, membership revoked, post expired, switch turned off');
+select is((select count(*)::int from private.claim_post_pushes()), 0, 'nothing new to take');
+select is(
+  (select string_agg(d.k || ':' || right(pd.post_id::text, 2) || '=' || pd.result, ' ' order by d.k, pd.post_id)
+     from public.post_delivery pd join t_dev d on d.id = pd.device_id),
+  'a:e1=queued a:e2=expired a:e3=expired a:e5=queued a:e6=queued a:e9=queued c:e5=pending f:e5=expired '
+  'g:e1=expired g:e4=expired g:e5=expired g:e6=expired g:e9=expired',
+  'taking also marks queued rows that are no longer due as expired, once');
+
+update public.post_delivery set not_before = now() + interval '5 minutes'
+ where post_id = 'd0000000-0000-4000-8000-0000000000e1' and device_id = 'f9c00000-0000-4000-8000-00000000000a';
+select is((select string_agg(right(post_id::text, 2), ' ' order by post_id) from private.post_deliveries_due(500)), 'e5 e6 e9',
+  'queued again after a failure that may work later: not before not_before');
+update public.post_delivery set not_before = now() - interval '1 second'
+ where post_id = 'd0000000-0000-4000-8000-0000000000e1' and device_id = 'f9c00000-0000-4000-8000-00000000000a';
+select is((select count(*)::int from private.post_deliveries_due(500)), 4, 'due again once not_before passed');
 
 -- =============================================================================
 -- Deleting
@@ -215,8 +239,11 @@ update public.post_delivery set created_at = now() - interval '31 days'
 select is(private.purge_post_deliveries(), 1, 'deliveries older than 30 days are purged');
 select ok(exists (select 1 from public.post_push where post_id = 'd0000000-0000-4000-8000-0000000000e5'),
   'the post stays marked as pushed');
-select is((select schedule || ' ' || command from cron.job where jobname = 'buspilot-purge-post-deliveries'),
-  '29 18 * * * select private.purge_post_deliveries()', 'purged daily');
+update public.post_delivery set created_at = now() - interval '31 days'
+ where post_id = 'd0000000-0000-4000-8000-0000000000e4' and device_id = 'f9c00000-0000-4000-8000-000000000007';
+select lives_ok('select private.purge_expired_data()', 'the daily purge runs');
+select ok(not exists (select 1 from public.post_delivery where post_id = 'd0000000-0000-4000-8000-0000000000e4'),
+  'the daily purge (purge_expired_data) purges them');
 
 select * from finish();
 rollback;

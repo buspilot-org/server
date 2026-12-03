@@ -13,11 +13,15 @@
  * 2. sends the queued deliveries (`private.post_deliveries_due`, which
  *    checks again that the post is due and the device still lists it). Each
  *    one is moved from queued to pending right before its first attempt, so
- *    several engines and restarts send it at most once.
+ *    several engines and restarts send it once (a retry after a network
+ *    error can repeat it: FCM may have taken the first attempt).
  *
- * Retries, invalid targets and errors as for arrival alerts (dispatcher.ts):
- * retried with backoff while the post is still due, UNREGISTERED clears the
- * push token. News has its own send slots, so a post to many phones never
+ * Retried with backoff in the run (2, 10, 30 s). A send that may still work
+ * later (network, FCM unavailable, OAuth) is then queued again for
+ * `requeueAfterS`, while the post is due (6 hours); only errors that will
+ * not go away are final. UNREGISTERED clears the push token, as for alerts.
+ * On shutdown a waiting retry is cut short and queued again for the next
+ * engine. News has its own send slots, so a post to many phones never
  * delays arrival alerts. News pushes do not count as rider activity (the
  * 90-day purge): the operator sends them, the rider does nothing.
  *
@@ -39,6 +43,8 @@ export interface NewsConfig {
   maxConcurrentSends: number;
   /** Deliveries loaded at a time. */
   batch: number;
+  /** A send that may work later is queued again for this long (s) after the last retry. */
+  requeueAfterS: number;
 }
 
 export const defaultNewsConfig: NewsConfig = {
@@ -46,6 +52,7 @@ export const defaultNewsConfig: NewsConfig = {
   retryDelaysS: [2, 10, 30],
   maxConcurrentSends: 4,
   batch: 500,
+  requeueAfterS: 300,
 };
 
 export interface NewsMetrics {
@@ -54,6 +61,8 @@ export interface NewsMetrics {
   newsFailed: number;
   /** Not sent: the post expired or became too old before an attempt. */
   newsExpired: number;
+  /** Queued again after a failure that may work later (or at shutdown). */
+  newsRequeued: number;
   pushTokensCleared: number;
   lastRunAt: string | null;
 }
@@ -72,7 +81,12 @@ export class NewsPusher {
   readonly #invalidTargets = new Map<string, string>();
   #running: Promise<void> | null = null;
   #stopping = false;
-  readonly metrics: NewsMetrics = { postsClaimed: 0, newsSent: 0, newsFailed: 0, newsExpired: 0, pushTokensCleared: 0, lastRunAt: null };
+  /** Resolves on stop: cuts waiting retries short. */
+  readonly #stopped: Promise<void>;
+  #wake: () => void = () => undefined;
+  /** Final failures by FCM code in this run; only the first of each code is logged. */
+  readonly #failures = new Map<string, number>();
+  readonly metrics: NewsMetrics = { postsClaimed: 0, newsSent: 0, newsFailed: 0, newsExpired: 0, newsRequeued: 0, pushTokensCleared: 0, lastRunAt: null };
 
   constructor(opts: { store: NewsStore; sender: PushSender; clock: Clock; log: Logger; config?: Partial<NewsConfig>; sleep?: (ms: number) => Promise<void> }) {
     this.#store = opts.store;
@@ -82,6 +96,7 @@ export class NewsPusher {
     this.#cfg = { ...defaultNewsConfig, ...opts.config };
     this.#sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#limiter = new Limiter(this.#cfg.maxConcurrentSends);
+    this.#stopped = new Promise((resolve) => { this.#wake = resolve; });
   }
 
   /** Takes new posts and sends what is queued. A run in progress is joined, not started twice. */
@@ -94,11 +109,13 @@ export class NewsPusher {
   /** Shutdown: starts no more deliveries; resolves when the sends in progress are done. */
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#wake();
     await this.#running?.catch(() => undefined);
   }
 
   async #run(): Promise<void> {
     this.#invalidTargets.clear();
+    this.#failures.clear();
     const taken = await this.#store.claimPostPushes(this.#cfg.maxAgeS);
     for (const t of taken) {
       this.metrics.postsClaimed++;
@@ -113,7 +130,9 @@ export class NewsPusher {
       // (another engine took them; a target that could not be cleared).
       if (due.length < this.#cfg.batch || outcomes.every((o) => o === 'taken' || o === 'requeued')) break;
     }
-    if (counts.size > 0) this.#log.info('news pushes done', Object.fromEntries(counts));
+    if (counts.size > 0) {
+      this.#log.info('news pushes done', { ...Object.fromEntries(counts), ...(this.#failures.size > 0 ? { failedCodes: [...this.#failures].map(([c, n]) => `${c}=${String(n)}`).join(' ') } : {}) });
+    }
     this.metrics.lastRunAt = this.#clock.now().toISOString();
   }
 
@@ -170,25 +189,47 @@ export class NewsPusher {
           this.#log.info('news push not sent: push target invalid, cleared', { ...fields, code: res.code });
           return 'invalid_token';
         }
-        const wait = this.#cfg.retryDelaysS[attempt];
-        if (res.retryable && this.#stopping) {
-          // Not sent: queued again for the next engine.
-          await this.#finish(d, null, 'queued');
-          return 'requeued';
-        }
-        if (!res.retryable || wait === undefined) {
+        if (!res.retryable) {
           this.metrics.newsFailed++;
           await this.#finish(d, null, `failed: ${res.code}`);
-          this.#log[res.retryable ? 'warn' : 'error']('news push failed', { ...fields, code: res.code, attempts: attempt + 1 });
+          this.#logFailure(fields, res.code, attempt + 1);
           return 'failed';
         }
-        await this.#sleep(Math.max(wait, res.retryAfterS ?? 0) * 1000);
+        const wait = this.#cfg.retryDelaysS[attempt];
+        if (this.#stopping || wait === undefined) {
+          // Not sent, may work later: queued again (at shutdown for the next engine at once).
+          return await this.#requeue(d, this.#stopping ? 0 : this.#cfg.requeueAfterS);
+        }
+        await Promise.race([this.#sleep(Math.max(wait, res.retryAfterS ?? 0) * 1000), this.#stopped]);
+        // Woken by stop (TypeScript cannot see the field change during the wait).
+        if (this.#stopRequested()) return await this.#requeue(d, 0);
       }
     } catch (err) {
       this.#log.warn('news push failed', { ...fields, error: errorMessage(err) });
       // Never started: still queued, for the next run.
       return claim.started ? 'failed' : 'requeued';
     }
+  }
+
+  #stopRequested(): boolean {
+    return this.#stopping;
+  }
+
+  async #requeue(d: PostDelivery, afterS: number): Promise<Outcome> {
+    this.metrics.newsRequeued++;
+    try {
+      await this.#store.requeuePostDelivery(d.postId, d.deviceId, afterS > 0 ? new Date(this.#clock.now().getTime() + afterS * 1000) : null);
+    } catch (err) {
+      this.#log.warn('queueing a news push again failed', { postId: d.postId, deviceId: d.deviceId, error: errorMessage(err) });
+    }
+    return 'requeued';
+  }
+
+  /** The first final failure per FCM code and run is logged (an error: usually configuration); the rest are counted. */
+  #logFailure(fields: Record<string, string>, code: string, attempts: number): void {
+    const n = this.#failures.get(code) ?? 0;
+    this.#failures.set(code, n + 1);
+    if (n === 0) this.#log.error('news push failed', { ...fields, code, attempts });
   }
 
   async #finish(d: PostDelivery, sentAt: Date | null, result: string): Promise<void> {

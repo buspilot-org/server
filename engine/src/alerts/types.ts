@@ -217,6 +217,8 @@ export interface NewsStore {
   /** Moves a delivery from queued to pending. Only a caller that got true may send. */
   startPostDelivery(postId: string, deviceId: string): Promise<boolean>;
   finishPostDelivery(postId: string, deviceId: string, sentAt: Date | null, result: string): Promise<void>;
+  /** Back from pending to queued (a send that may work later), not before `notBefore` (null: at once). */
+  requeuePostDelivery(postId: string, deviceId: string, notBefore: Date | null): Promise<void>;
   clearPushToken(deviceId: string, token: string): Promise<void>;
 }
 

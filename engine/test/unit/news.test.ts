@@ -31,7 +31,7 @@ class FakeNewsStore implements NewsStore {
   due = new Map<string, PostDelivery[]>();
   readonly taken = new Set<string>();
   /** post:device → delivery and result. */
-  readonly rows = new Map<string, { d: PostDelivery; result: string; sentAt: Date | null }>();
+  readonly rows = new Map<string, { d: PostDelivery; result: string; sentAt: Date | null; notBefore?: Date | null }>();
   cleared: string[] = [];
   failStart = 0;
   claimPostPushes(): Promise<{ postId: string; recipients: number }[]> {
@@ -45,7 +45,8 @@ class FakeNewsStore implements NewsStore {
     return Promise.resolve(out);
   }
   loadPostDeliveries(limit: number): Promise<PostDelivery[]> {
-    return Promise.resolve([...this.rows.values()].filter((r) => r.result === 'queued').slice(0, limit).map((r) => r.d));
+    // Rows queued again with a wait are not due in the same run.
+    return Promise.resolve([...this.rows.values()].filter((r) => r.result === 'queued' && !r.notBefore).slice(0, limit).map((r) => r.d));
   }
   startPostDelivery(postId: string, deviceId: string): Promise<boolean> {
     if (this.failStart > 0) {
@@ -61,6 +62,14 @@ class FakeNewsStore implements NewsStore {
     const r = this.rows.get(`${postId}:${deviceId}`);
     if (r) Object.assign(r, { sentAt, result });
     return Promise.resolve();
+  }
+  requeuePostDelivery(postId: string, deviceId: string, notBefore: Date | null): Promise<void> {
+    const r = this.rows.get(`${postId}:${deviceId}`);
+    if (r?.result === 'pending') Object.assign(r, { result: 'queued', notBefore });
+    return Promise.resolve();
+  }
+  notBefore(postId: string, deviceId: string): Date | null | undefined {
+    return this.rows.get(`${postId}:${deviceId}`)?.notBefore;
   }
   clearPushToken(deviceId: string): Promise<void> {
     this.cleared.push(deviceId);
@@ -94,7 +103,10 @@ describe('news push message', () => {
     assert.deepEqual(p.notification, { title: 'Service cancelled', body: 'Morning route A does not run today.' });
     assert.equal(p.android.notification.channel_id, 'news');
     assert.equal(p.android.notification.tag, 'post:post-1');
-    assert.equal(p.android.priority, 'NORMAL');
+    assert.equal(p.android.priority, 'HIGH', 'cancellations and delays: high');
+    assert.equal(buildPostPayload(delivery('post-1', 'd1', { category: 'delay' }), NOW).android.priority, 'HIGH');
+    assert.equal(buildPostPayload(delivery('post-1', 'd1', { category: 'general' }), NOW).android.priority, 'NORMAL');
+    assert.equal(buildPostPayload(delivery('post-1', 'd1', { category: 'event' }), NOW).android.priority, 'NORMAL');
     assert.equal(p.android.ttl, '86400s', 'no expiry: a day');
     assert.equal(p.apns.headers['apns-collapse-id'], 'post:post-1');
     assert.equal(p.apns.payload.aps['thread-id'], 'news:op-1');
@@ -198,7 +210,7 @@ describe('news pusher', () => {
     assert.equal(store.result('post-1', 'd1'), 'sent');
   });
 
-  it('gives up after the last retry; a configuration error is not retried', async () => {
+  it('after the last retry a send that may work later is queued again with a wait; a configuration error is final', async () => {
     const { store, sender, pusher } = setup();
     store.due.set('post-1', [delivery('post-1', 'd1'), delivery('post-1', 'd2')]);
     const unavailable = { ok: false as const, code: 'UNAVAILABLE', retryable: true, invalidTarget: false };
@@ -206,8 +218,26 @@ describe('news pusher', () => {
     await pusher.run();
     assert.equal(sender.attempts.length, 5);
     assert.equal(store.result('post-1', 'd1'), 'failed: SENDER_ID_MISMATCH');
-    assert.equal(store.result('post-1', 'd2'), 'failed: UNAVAILABLE');
-    assert.equal(pusher.metrics.newsFailed, 2);
+    assert.equal(store.result('post-1', 'd2'), 'queued');
+    // 2 + 10 + 30 s of retries, then 5 minutes.
+    assert.equal(store.notBefore('post-1', 'd2')?.getTime(), NOW.getTime() + 42_000 + 300_000);
+    assert.equal(pusher.metrics.newsFailed, 1);
+    assert.equal(pusher.metrics.newsRequeued, 1);
+  });
+
+  it('logs the first final failure per code and run, counts the rest', async () => {
+    const clock = new FakeClock(NOW);
+    const store = new FakeNewsStore();
+    const sender = new FakeSender(clock);
+    const lines: { msg: string; fields?: Record<string, unknown> }[] = [];
+    const log = { ...silentLogger, error: (msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields }); }, info: (msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields }); } };
+    const pusher = new NewsPusher({ store, sender, clock, log });
+    store.due.set('post-1', ['d1', 'd2', 'd3'].map((d) => delivery('post-1', d)));
+    const mismatch = { ok: false as const, code: 'SENDER_ID_MISMATCH', retryable: false, invalidTarget: false };
+    sender.script = [mismatch, mismatch, mismatch];
+    await pusher.run();
+    assert.equal(lines.filter((l) => l.msg === 'news push failed').length, 1);
+    assert.equal(lines.find((l) => l.msg === 'news pushes done')?.fields?.failedCodes, 'SENDER_ID_MISMATCH=3');
   });
 
   it('UNREGISTERED clears the push token', async () => {
@@ -255,6 +285,24 @@ describe('news pusher', () => {
     await stopping.done;
     assert.equal(store.result('post-1', 'd1'), 'queued');
     await pusher.run();
-    assert.equal(sender.attempts.length, 2, 'a stopped pusher sends nothing');
+    assert.equal(sender.attempts.length, 1, 'the retry wait is cut short: no second attempt');
+    await pusher.run();
+    assert.equal(sender.attempts.length, 1, 'a stopped pusher sends nothing');
+  });
+
+  it('stop wakes a long retry wait at once', async () => {
+    const clock = new FakeClock(NOW);
+    const store = new FakeNewsStore();
+    const sender = new FakeSender(clock);
+    // A wait that never ends by itself.
+    const pusher = new NewsPusher({ store, sender, clock, log: silentLogger, sleep: () => new Promise<void>(() => undefined) });
+    store.due.set('post-1', [delivery('post-1', 'd1')]);
+    sender.script = [{ ok: false, code: 'UNAVAILABLE', retryable: true, invalidTarget: false }];
+    const run = pusher.run();
+    await new Promise((r) => setImmediate(r));
+    await pusher.stop();
+    await run;
+    assert.equal(store.result('post-1', 'd1'), 'queued');
+    assert.equal(store.notBefore('post-1', 'd1'), null, 'for the next engine at once');
   });
 });

@@ -12,9 +12,14 @@
 --   again, and devices that can see it only later get no push for it.
 -- - post_delivery: one row per post and device. 'queued' when the post is
 --   taken, 'pending' right before the send, then the outcome. Each row is
---   sent at most once, also with several engines and across restarts;
---   queued rows a stopped engine left are sent by the next one, while the
---   post is still due.
+--   sent once, also with several engines and across restarts; a retry
+--   after a network error can repeat it (FCM may have taken the first
+--   attempt). A send that may work later (network, FCM unavailable) is
+--   queued again with a wait (not_before); queued rows a stopped engine
+--   left are sent by the next one, while the post is still due. Queued rows
+--   whose post is no longer due are marked 'expired'.
+-- - Retention: post_delivery 30 days, in private.purge_expired_data (as
+--   alert_delivery); post_push stays with its post.
 -- - Posts already published when this migration runs are marked as taken:
 --   no pushes for old news when the feature ships. Posts scheduled for later
 --   are pushed when they go live.
@@ -40,6 +45,8 @@ create table public.post_delivery (
   result text not null default 'queued',
   created_at timestamptz not null default now(),
   attempted_at timestamptz,
+  -- Queued again after a send that may work later: not before this time.
+  not_before timestamptz,
   sent_at timestamptz,
   primary key (post_id, device_id)
 );
@@ -164,6 +171,23 @@ declare
   v record;
   v_n integer;
 begin
+  -- Queued rows that will not be sent any more: the post is no longer due
+  -- (switch off, expired, too old, deleted posts go by cascade), or the
+  -- device no longer lists it or lost its push target. Marked once, so they
+  -- are not looked at again every run.
+  update public.post_delivery pd
+     set result = 'expired'
+    from public.post p, public.device d
+   where pd.result = 'queued'
+     and p.id = pd.post_id
+     and d.id = pd.device_id
+     and (not p.send_push
+          or p.published_at is null
+          or p.published_at <= now() - p_max_age
+          or (p.expires_at is not null and p.expires_at <= now())
+          or d.push_token is null or d.push_token = ''
+          or not private.device_lists_post(pd.device_id, pd.post_id));
+
   for v in
     select p.id, p.operator_id, p.route_id
       from public.post p
@@ -201,7 +225,7 @@ end;
 $$;
 
 comment on function private.claim_post_pushes(interval) is
-  'Takes the posts with send_push that are due for a push (published within p_max_age, not expired, not taken yet) and queues one delivery per device that lists the post and has a push target (server#136).';
+  'Marks queued deliveries that are no longer due as expired. Takes the posts with send_push that are due for a push (published within p_max_age, not expired, not taken yet) and queues one delivery per device that lists the post and has a push target (server#136).';
 
 -- Queued deliveries to send now: the post is still due (send_push, published
 -- within p_max_age, not expired), the device still lists it and has a push
@@ -223,6 +247,7 @@ as $$
     join public.post p on p.id = pd.post_id
     join public.device d on d.id = pd.device_id
    where pd.result = 'queued'
+     and (pd.not_before is null or pd.not_before <= now())
      and p.send_push
      and p.published_at > now() - p_max_age
      and d.push_token is not null and d.push_token <> ''
@@ -235,8 +260,8 @@ comment on function private.post_deliveries_due(integer, interval) is
   'Queued news pushes to send now (server#136): post still due, device still lists it and has a push target.';
 
 -- -----------------------------------------------------------------------------
--- Retention: deliveries 30 days, as alert_delivery. post_push stays with its
--- post, so a post is never pushed twice.
+-- Retention: deliveries 30 days, as alert_delivery, in the daily purge.
+-- post_push stays with its post, so a post is never pushed twice.
 -- -----------------------------------------------------------------------------
 
 create function private.purge_post_deliveries()
@@ -270,5 +295,50 @@ grant execute on function
   private.purge_post_deliveries()
 to service_role;
 
--- Daily at 03:29 JST (18:29 UTC), after the purge of expired data.
-select cron.schedule('buspilot-purge-post-deliveries', '29 18 * * *', 'select private.purge_post_deliveries()');
+-- The daily purge (latest in 20261211100000_stop_follows.sql), with the
+-- news deliveries added.
+create or replace function private.purge_expired_data()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  -- Before the followed-stop log purge: stops released now are freed in 30
+  -- days, not today.
+  perform private.purge_finished_live_trip_subscriptions();
+  perform private.purge_past_once_follows();
+  perform private.purge_shift_log();
+  perform private.purge_post_deliveries();
+
+  delete from public.alert_delivery where created_at < now() - interval '30 days';
+  delete from public.follow_notice where created_at < now() - interval '30 days';
+  delete from public.vehicle_event where received_at < now() - interval '30 days';
+  delete from public.boarding_event where occurred_at < now() - interval '30 days';
+  delete from private.invite_redemption_failure where attempted_at < now() - interval '1 day';
+  -- Followed-stop log: freed 30 days after the device stopped following.
+  delete from private.followed_stop_log where released_at < now() - interval '30 days';
+
+  -- Inactive rider devices: delete the anonymous auth user; device,
+  -- memberships, subscriptions and alert log follow by cascade.
+  delete from auth.users u
+   using public.device d
+   where d.id = u.id
+     and u.is_anonymous
+     and d.last_seen_at < now() - interval '90 days';
+  delete from public.device d where d.last_seen_at < now() - interval '90 days';
+
+  -- Anonymous users that never registered a device (public routes only):
+  -- delete 90 days after their last session activity (token refresh) or
+  -- sign-in. Their sessions go with them.
+  delete from auth.users u
+   where u.is_anonymous
+     and not exists (select 1 from public.device d where d.id = u.id)
+     and greatest(
+           u.created_at,
+           u.last_sign_in_at,
+           (select max(greatest(s.updated_at, s.refreshed_at at time zone 'UTC'))
+              from auth.sessions s where s.user_id = u.id)
+         ) < now() - interval '90 days';
+end;
+$$;

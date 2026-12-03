@@ -396,7 +396,7 @@ When a follow can no longer apply, the database ends it (or removes some of its 
     "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>", "nearby_stop_id": ""
   },
   "notification": { "title": "About a stop you follow", "body": "You no longer get alerts for Sannomiya. This stop was removed. Open the app to see more." },
-  "android": { "priority": "NORMAL", "ttl": "86400s", "notification": { "channel_id": "trip_changes", "tag": "follow:<subscription_id>", "sound": "default" } }
+  "android": { "priority": "HIGH", "ttl": "86400s", "notification": { "channel_id": "trip_changes", "tag": "follow:<subscription_id>", "sound": "default" } }
 }
 ```
 
@@ -425,13 +425,13 @@ A post saved in Office with "send notification" (`post.send_push`) is pushed onc
 
 1. **Takes the posts due** (`private.claim_post_pushes`): `send_push` on, `published_at` reached within the last 6 hours, not expired, not taken before. Taking a post inserts its `post_push` row (one per post, so a second engine or a restart takes it no more) and queues one `post_delivery` row per recipient, in one transaction.
 2. **Recipients** are the devices whose rider app lists the post (`private.device_lists_post`): the RLS policy "published posts" evaluated for the device (audience post: members of the audience, and of the route if set; route post: whoever can see the route; general post: members of the operator) and the app's news query (posts of operators it is a member of, and of its own routes as `public.my_routes` lists them: routes added from a link, routes of its follows). Only devices with a push target. pgTAP `38_news_push_test.sql` checks the function against RLS and the app's query, as each device.
-3. **Sends the queued deliveries** (`private.post_deliveries_due`: the post is still due and the device still lists it and has a push target). Each row moves from `queued` to `pending` right before its first attempt, so it is sent at most once across engines and restarts; rows a stopped engine left `queued` are sent by the next one, while the post is due. Results as for alerts: `sent`, `expired`, `invalid_token` (the push token is cleared), `failed: <code>`; retried after 2 s, 10 s and 30 s. News has its own 4 send slots, so a post to many phones never delays arrival alerts.
+3. **Sends the queued deliveries** (`private.post_deliveries_due`: the post is still due, the device still lists it and has a push target, and `not_before` has passed). Each row moves from `queued` to `pending` right before its first attempt, so it is sent once across engines and restarts; a retry after a network error can repeat it (FCM may have taken the first attempt). Retried after 2 s, 10 s and 30 s; a send that may still work later (network, FCM unavailable or 5xx, OAuth) is then queued again with `not_before` 5 minutes ahead, while the post is due. Only errors that will not go away are final: `sent`, `expired`, `invalid_token` (the push token is cleared), `failed: <code>` (the first per code and run is logged, the rest counted in the run's summary line). At shutdown the engine starts no more sends, cuts waiting retries short and queues them again for the next engine. Queued rows whose post is no longer due (switch off, expired, too old) or whose device no longer lists it or lost its push target are marked `expired` when posts are taken, so they are not looked at again. News has its own 4 send slots, so a post to many phones never delays arrival alerts.
 
 - **Once per post, ever.** Editing a post (text, times, audience, the switch) sends nothing again, and devices that can see it only later get no push for it. A post with the switch off when it went live is pushed if the switch is turned on within the 6 hours.
 - **Not for old news.** Posts already published when the migration ran are marked as taken (`post_push.recipients` null). A post published more than 6 hours ago (backdated, or the engine was down longer) is not pushed.
 - News pushes do not count as rider activity (the 90-day purge): the operator sends them, the rider does nothing.
 - The app's category filter (hidden categories in the news list) is stored on the phone only, so every category is pushed; `data.category` lets the app skip its in-app banner.
-- Office can read `post_push` (staff of the operator): whether and to how many phones a post was pushed. Riders and staff read no `post_delivery` rows.
+- Office can read `post_push` (staff of the operator): whether and to how many phones a post was pushed. Riders and staff read no `post_delivery` rows; they are purged after 30 days by the daily purge (`private.purge_expired_data`), `post_push` stays with its post.
 
 ```json
 {
@@ -445,7 +445,7 @@ A post saved in Office with "send notification" (`post.send_push`) is pushed onc
 }
 ```
 
-Title and body are the post's own text in the device's language (`ja` or `en` as for alerts; a post without that language: English, else Japanese), both in the same language; the title at most 100 characters, the body its start on one line. `route_id` is `""` for a post without a route. TTL: until the post expires, at most a day.
+Title and body are the post's own text in the device's language (`ja` or `en` as for alerts; a post without that language: English, else Japanese), both in the same language; the title at most 100 characters, the body its start on one line. `route_id` is `""` for a post without a route. Android priority `HIGH` for `cancellation` and `delay`, else `NORMAL`. TTL: until the post expires, at most a day.
 
 **What the rider app must do** (follow-ups for buspilot-org/rider-app):
 
@@ -457,7 +457,7 @@ Title and body are the post's own text in the device's language (`ja` or `en` as
 6. iOS later: APNs key in Firebase, `apns` block is already sent.
 7. Follows (server#73, rider-app#53): create follows with `rpc/follow_stop` (see the server README), list them from `subscription` (with `subscription_route`), and show `follow_notice` rows (read `kind`, `reason`, `stop_name`, `route_ids`; set `read_at`, or delete them). Handle `data.type = follow_notice` pushes: open the notice.
 8. Retention (server#99, rider-app#69): a `data.type = retention_warning` push needs no handling beyond opening the app (starting the app touches `device.last_seen_at`, which keeps everything); ignoring the type is fine.
-9. News (server#136): create the Android channel `news` ("News" / 「お知らせ」); on a `data.type = post` push, open the news of `data.operator_id` (the post is `data.post_id`). App versions without this show the notification in the background (Android: default channel) and ignore the tap's data.
+9. News (server#136): create the Android channel `news` ("News" / 「お知らせ」); on a `data.type = post` push, open the news list (all operators) scrolled to `data.post_id`. App versions without this show the notification in the background (Android: default channel) and ignore the tap's data.
 
 ## Live API
 

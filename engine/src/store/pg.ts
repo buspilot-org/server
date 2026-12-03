@@ -715,6 +715,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     await this.sql`update public.post_delivery set sent_at = ${sentAt}, result = ${result} where post_id = ${postId} and device_id = ${deviceId}`;
   }
 
+  async requeuePostDelivery(postId: string, deviceId: string, notBefore: Date | null): Promise<void> {
+    await this.sql`
+      update public.post_delivery set result = 'queued', not_before = ${notBefore}
+       where post_id = ${postId} and device_id = ${deviceId} and result = 'pending'`;
+  }
+
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */
   async addSheetScans(rows: readonly SheetScanRow[]): Promise<void> {
     if (rows.length === 0) return;

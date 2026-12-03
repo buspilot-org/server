@@ -406,7 +406,8 @@ export function buildPostPayload(d: PostDelivery, now: Date): PushPayload {
     },
     notification: postText(d),
     android: {
-      priority: 'NORMAL',
+      // Cancellations and delays may change the rider's plans now.
+      priority: d.category === 'cancellation' || d.category === 'delay' ? 'HIGH' : 'NORMAL',
       ttl: `${ttlS}s`,
       notification: { channel_id: NEWS_CHANNEL, tag, sound: 'default' },
     },
