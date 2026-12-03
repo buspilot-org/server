@@ -1,9 +1,94 @@
-# Keeps the SHA-pinned actions in .github/workflows current (weekly PRs).
+# Keeps dependencies current with weekly PRs (Monday, Japan time):
+# - github-actions: the SHA-pinned actions in .github/workflows
+# - npm: the Supabase CLI (root), the engine and the gtfs service
+# - docker: the Node base images of the engine and gtfs Dockerfiles
+#
+# Patch and minor updates come as one grouped PR per ecosystem and directory;
+# major updates come as separate PRs. New releases wait 7 days (cooldown).
+# Merging an engine/ change publishes a new engine image that the host follows.
+#
+# Docker: one PR for both Dockerfiles. Dependabot does not touch the
+# workflows, so before merging a docker PR set `node-version` in engine.yml,
+# engine-image.yml and gtfs.yml to the same release. It keeps the -alpine
+# suffix, so Alpine moves stay manual. Majors of node, @types/node and
+# typescript are skipped: Node stays on the LTS line, and typescript-eslint
+# doesn't support TypeScript 7 yet (#140).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      actions:
+        update-types: [minor, patch]
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-root:
+        update-types: [minor, patch]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /engine
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-engine:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /gtfs
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      npm-gtfs:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directories: [/engine, /gtfs]
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      docker:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
