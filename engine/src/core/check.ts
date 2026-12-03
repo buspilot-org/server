@@ -86,10 +86,14 @@ export function tripCheck(
     }
     if (!isToday) continue;
     ownToday = true;
-    if (tripWindow(tr, t).from > now && (!later || tr.instance.startAt < later.instance.startAt)) later = tr;
+    const from = tripWindow(tr, t).from;
+    if (from > now && (!later || from < tripWindow(later, t).from)) later = tr;
   }
-  due.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
-  const first = due[0];
+  // A live trip without a first planned time yields to a due timed one (assigner.ts rule 6).
+  const timedLiveDue = due.some((d) => d.tr.instance.kind === 'live' && d.tr.instance.timedStart);
+  const candidates = timedLiveDue ? due.filter((d) => d.tr.instance.kind !== 'live' || d.tr.instance.timedStart) : due;
+  candidates.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
+  const first = candidates[0];
   if (first) return { status: 'due', trip: first.tr };
   if (later) return { status: 'later', trip: later };
   if (ownToday) return { status: 'none', reason: 'no_trip_left_today' };

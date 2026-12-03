@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds } from '../../src/config.ts';
 import {
-  activeTrip, liveStartCandidates, ownScheduledDue, releasedProgress, scheduleStart, startCandidates, takeoverEligible, tripWindow,
+  activeTrip, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduleStart, startCandidates, takeoverEligible,
+  tripWindow,
 } from '../../src/core/assigner.ts';
 import { progressFromRow } from '../../src/core/cache.ts';
 import type { TripInstance, TripProgress, TripRuntime, Vehicle } from '../../src/core/types.ts';
@@ -26,13 +27,13 @@ const pattern = {
 function trip(id: string, over: Partial<TripInstance>, progress: Partial<TripProgress> = {}): TripRuntime {
   const instance: TripInstance = {
     id, operatorId: 'op', serviceDate: '2026-11-24', kind: 'scheduled', tripId: `trip-${id}`, routeId: 'r', pattern, itinerary: null,
-    title: null, visibleUntil: null, startAt: min(0), endAt: min(10), timedStart: true, timedEnd: true, ...over,
+    title: null, visibleUntil: null, startAt: min(0), endAt: min(10), timedStart: true, timedEnd: true, notBefore: null, ...over,
   };
   const base = progressFromRow({
     id, operatorId: 'op', serviceDate: '2026-11-24', kind: instance.kind, tripId: instance.tripId, patternId: 'p', routeId: 'r',
     startTimeS: null, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, stopEvents: [], title: null, visibleUntil: null,
-    createdAt: START, plannedStops: [],
+    createdAt: START, notBefore: null, plannedStops: [],
   }, instance);
   return { instance, scheduledVehicleId: null, progress: { ...base, ...progress } };
 }
@@ -56,6 +57,13 @@ describe('trip windows', () => {
     tr.progress = { ...tr.progress, status: 'active', startedAt: min(100) };
     assert.deepEqual(Object.values(tripWindow(tr, t)), [min(5), min(100 + 10 + 30)]);
     assert.equal(scheduleStart(tr).getTime(), min(100).getTime(), 'pattern offsets count from the actual start');
+  });
+
+  it('live with planned times and an earliest start: opens at the later of the two (server#121)', () => {
+    const tr = trip('L', { kind: 'live', tripId: null, pattern: null, startAt: min(60), endAt: min(180), notBefore: min(55) });
+    assert.deepEqual(Object.values(tripWindow(tr, t)), [min(55), min(210)]);
+    tr.instance.notBefore = min(30);
+    assert.deepEqual(Object.values(tripWindow(tr, t)), [min(45), min(210)]);
   });
 });
 
@@ -96,6 +104,24 @@ describe('precedence', () => {
     const refusedTrip = trip('S6', {});
     refusedTrip.scheduledVehicleId = 'v1';
     assert.deepEqual(liveStartCandidates([untimed, refusedTrip], vehicle, min(1), t, (x) => x === refusedTrip).map((x) => x.instance.id), ['L']);
+  });
+
+  it('a live trip without a first planned time yields to a due timed live trip of the vehicle (server#121)', () => {
+    // The return, saved the day before (window open all day), and the outbound with planned times.
+    const ret = trip('RET', { kind: 'live', tripId: null, pattern: null, timedStart: false, timedEnd: false, startAt: min(-600), endAt: min(24 * 60) }, { vehicleId: 'v1' });
+    const out = trip('OUT', { kind: 'live', tripId: null, pattern: null, startAt: min(60), endAt: min(120) }, { vehicleId: 'v1' });
+    const ids = (trips: TripRuntime[], at: Date): string[] => liveStartCandidates(trips, vehicle, at, t).map((x) => x.instance.id);
+    assert.deepEqual(ids([ret, out], min(30)), ['RET'], 'OUT not due yet (window from 45 min)');
+    assert.deepEqual(ids([ret, out], min(50)), ['OUT'], 'OUT due: RET yields although it may start earlier');
+    assert.deepEqual(ownTimedLiveDue([ret, out], vehicle, min(50), t).map((x) => x.instance.id), ['OUT']);
+    assert.deepEqual(ownTimedLiveDue([ret, out], vehicle, min(30), t), []);
+    const otherVehicle = trip('OUT2', { kind: 'live', tripId: null, pattern: null, startAt: min(60), endAt: min(120) }, { vehicleId: 'v2' });
+    assert.deepEqual(ids([ret, otherVehicle], min(50)), ['RET'], 'a timed live trip of another vehicle does not count');
+    const refusedOut = (x: TripRuntime): boolean => x === out;
+    assert.deepEqual(liveStartCandidates([ret, out], vehicle, min(50), t, refusedOut).map((x) => x.instance.id), ['RET'], 'OUT refused to v1 (cancelled or moved): RET may start');
+    assert.deepEqual(ownTimedLiveDue([ret, out], vehicle, min(50), t, refusedOut), [], '... and OUT takes nothing over');
+    out.progress = { ...out.progress, status: 'completed' };
+    assert.deepEqual(ids([ret, out], min(130)), ['RET'], 'OUT ended');
   });
 
   it('takeover: which running live trips may be taken over, and by which scheduled trips', () => {

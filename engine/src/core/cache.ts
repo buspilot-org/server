@@ -146,7 +146,7 @@ function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<s
   return {
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'scheduled', tripId: r.tripId,
     routeId: pattern.routeId, pattern, itinerary: null, title: null, visibleUntil: null,
-    startAt, endAt: new Date(startAt.getTime() + lastOffset * 1000), timedStart: true, timedEnd: true,
+    startAt, endAt: new Date(startAt.getTime() + lastOffset * 1000), timedStart: true, timedEnd: true, notBefore: null,
   };
 }
 
@@ -155,7 +155,7 @@ function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<s
  * stops (an itinerary), or neither (position only). Its window (assigner.ts,
  * tripWindow): from the first to the last planned time if it has any, else
  * from when it was saved (not before its service day) to the end of its
- * service day.
+ * service day; never before staff's earliest start (not_before).
  */
 function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>): TripInstance | null {
   let pattern: Pattern | null = null;
@@ -172,12 +172,14 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
   const firstTime = first?.plannedDeparture ?? first?.plannedArrival ?? null;
   const lastTime = last?.plannedArrival ?? last?.plannedDeparture ?? null;
   const dayStart = serviceDayStart(r.serviceDate, op.timezone);
-  const startAt = firstTime ?? new Date(Math.max(dayStart.getTime(), r.createdAt.getTime()));
+  // Without a first planned time: from when it was saved, not before its
+  // day nor staff's earliest start (server#121).
+  const startAt = firstTime ?? new Date(Math.max(dayStart.getTime(), r.createdAt.getTime(), r.notBefore?.getTime() ?? 0));
   const endAt = lastTime ?? serviceTime(r.serviceDate, 24 * 3600, op.timezone);
   return {
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'live', tripId: null,
     routeId: pattern?.routeId ?? r.routeId, pattern, itinerary, title: r.title, visibleUntil: r.visibleUntil,
-    startAt, endAt, timedStart: firstTime !== null, timedEnd: lastTime !== null,
+    startAt, endAt, timedStart: firstTime !== null, timedEnd: lastTime !== null, notBefore: r.notBefore,
   };
 }
 

@@ -218,12 +218,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
         vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
         progress_m: number; progress_at: Date | null; last_confirmed_stop_sequence: number | null;
         off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date;
-        title: I18nText | null; visible_until: Date | null;
+        title: I18nText | null; visible_until: Date | null; not_before: Date | null;
       }[]>`
         select ti.id, ti.operator_id, ti.service_date::text as service_date, ti.pattern_id, ti.route_id,
                ti.vehicle_id, ti.status, ti.started_by,
                ti.progress_m, ti.progress_at, ti.last_confirmed_stop_sequence, ti.off_route_since,
-               ti.started_at, ti.ended_at, ti.created_at, ti.title, ti.visible_until
+               ti.started_at, ti.ended_at, ti.created_at, ti.title, ti.visible_until, ti.not_before
           from public.trip_instance ti
           left join public.route r on r.id = ti.route_id
          where ti.kind = 'live'
@@ -289,7 +289,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
           startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
           offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at,
           stopEvents: eventsByInstance.get(i.id) ?? [],
-          title: null, visibleUntil: null, createdAt: i.created_at, plannedStops: [],
+          title: null, visibleUntil: null, createdAt: i.created_at, notBefore: null, plannedStops: [],
         })),
         ...live.map((i): InstanceRow => ({
           id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'live', tripId: null, patternId: i.pattern_id,
@@ -297,7 +297,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, LiveStore, St
           startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
           offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at,
           stopEvents: eventsByInstance.get(i.id) ?? [],
-          title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at,
+          title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at, notBefore: i.not_before,
           plannedStops: (plannedByInstance.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
         })),
       ],

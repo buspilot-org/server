@@ -11,7 +11,7 @@
 -- is kept in the setting test.r1.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(49);
+select plan(62);
 
 insert into auth.users (id, email, is_anonymous) values
   ('aa000000-0000-4000-8000-0000000000e1', 'editor-slt@example.test', false),
@@ -115,6 +115,137 @@ select results_eq(
   $$ values (1, 'upcoming'), (2, 'upcoming') $$,
   'each planned stop gets an upcoming stop event'
 );
+
+-- =============================================================================
+-- Earliest start (server#121): p_not_before null keeps, -infinity removes
+-- =============================================================================
+select is(
+  (select not_before from public.trip_instance where id = (current_setting('test.r1')::jsonb ->> 'id')::uuid),
+  null,
+  'a new trip has no earliest start'
+);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "aa000000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+select is(
+  public.save_live_trip(
+    p_trip_id => (current_setting('test.r1')::jsonb ->> 'id')::uuid,
+    p_title => '{"en": "Tour"}',
+    p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+    p_not_before => '2026-12-05T12:00:00+09:00'
+  ) #>> '{trip,not_before}',
+  to_jsonb('2026-12-05T12:00:00+09:00'::timestamptz) #>> '{}',
+  'driver D sets an earliest start; the saved trip returns it'
+);
+select is(
+  (select not_before from public.staff_trip_instance where id = (current_setting('test.r1')::jsonb ->> 'id')::uuid),
+  '2026-12-05T12:00:00+09:00'::timestamptz,
+  'staff read it in staff_trip_instance'
+);
+select lives_ok(
+  $$ select public.save_live_trip(
+       p_trip_id => (current_setting('test.r1')::jsonb ->> 'id')::uuid,
+       p_title => '{"en": "Tour"}',
+       p_vehicle_id => 'a5000000-0000-4000-8000-000000000001'
+     ) $$,
+  'a save without p_not_before (a client that does not know it)'
+);
+select is(
+  (select not_before from public.staff_trip_instance where id = (current_setting('test.r1')::jsonb ->> 'id')::uuid),
+  '2026-12-05T12:00:00+09:00'::timestamptz,
+  '... keeps the earliest start'
+);
+select throws_ok(
+  $$ select public.save_live_trip(
+       p_trip_id => (current_setting('test.r1')::jsonb ->> 'id')::uuid,
+       p_title => '{"en": "Tour"}',
+       p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+       p_not_before => 'infinity'
+     ) $$,
+  '22023', null,
+  'infinity is not an earliest start'
+);
+select is(
+  public.save_live_trip(
+    p_trip_id => (current_setting('test.r1')::jsonb ->> 'id')::uuid,
+    p_title => '{"en": "Tour"}',
+    p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+    p_not_before => '-infinity'
+  ) #>> '{trip,not_before}',
+  null,
+  '-infinity removes the earliest start'
+);
+select throws_ok(
+  $$ select public.save_live_trip(
+       p_trip_id => (current_setting('test.r1')::jsonb ->> 'id')::uuid,
+       p_title => '{"en": "Tour"}',
+       p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+       p_not_before => '2026-12-06T00:30:00+09:00'
+     ) $$,
+  '22023', 'the earliest start is after the end of the trip',
+  'an earliest start after the end of the service day (last stop without a time) is refused'
+);
+select is(
+  public.save_live_trip(
+    p_operator_id => 'a0000000-0000-4000-8000-000000000001',
+    p_title => '{"en": "Return"}',
+    p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+    p_service_date => '2026-12-05',
+    p_stops => '[{"stop_id": "a2000000-0000-4000-8000-000000000001", "stop_sequence": 1},
+                 {"stop_id": "a2000000-0000-4000-8000-000000000002", "stop_sequence": 2}]',
+    p_not_before => '2026-12-05T12:00:00+09:00'
+  ) #>> '{trip,not_before}',
+  to_jsonb('2026-12-05T12:00:00+09:00'::timestamptz) #>> '{}',
+  'a new trip saved with an earliest start'
+);
+select is(
+  public.save_live_trip(
+    p_operator_id => 'a0000000-0000-4000-8000-000000000001',
+    p_title => '{"en": "Now"}',
+    p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+    p_service_date => '2026-12-05',
+    p_not_before => '-infinity'
+  ) #>> '{trip,not_before}',
+  null,
+  '-infinity on a new trip saves none'
+);
+select throws_ok(
+  $$ select public.save_live_trip(
+       p_operator_id => 'a0000000-0000-4000-8000-000000000001',
+       p_title => '{"en": "Tour"}',
+       p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+       p_service_date => '2026-12-05',
+       p_stops => '[{"stop_id": "a2000000-0000-4000-8000-000000000001", "stop_sequence": 1},
+                    {"stop_id": "a2000000-0000-4000-8000-000000000002", "stop_sequence": 2,
+                     "planned_arrival": "2026-12-05T11:00:00+09:00"}]',
+       p_not_before => '2026-12-05T11:30:00+09:00'
+     ) $$,
+  '22023', 'the earliest start is after the end of the trip',
+  'an earliest start after the last planned time is refused (nothing saved)'
+);
+select throws_ok(
+  $$ select public.save_live_trip(
+       p_operator_id => 'a0000000-0000-4000-8000-000000000001',
+       p_title => '{"en": "Return"}',
+       p_vehicle_id => 'a5000000-0000-4000-8000-000000000001',
+       p_service_date => '2026-12-05',
+       p_visible_until => '2026-12-05T13:00:00+09:00',
+       p_not_before => '2026-12-05T14:00:00+09:00'
+     ) $$,
+  '22023', 'the earliest start is after the end of the trip',
+  'an earliest start after visible_until is refused'
+);
+reset role;
+select set_config('request.jwt.claims', '', true);
+select is(
+  (select pg_get_constraintdef(c.oid) from pg_constraint c
+    where c.conrelid = 'public.trip_instance'::regclass and c.conname = 'trip_instance_not_before_live'),
+  'CHECK (((not_before IS NULL) OR (kind = ''live''::trip_instance_kind)))',
+  'only live trips have an earliest start (check constraint)'
+);
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "aa000000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+reset role;
+select set_config('request.jwt.claims', '', true);
 
 -- Followers: rA, rAC follow stop 1; rB follows stops 1 and 2.
 insert into public.subscription (operator_id, device_id, trip_instance_id, stop_sequence)

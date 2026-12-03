@@ -57,7 +57,7 @@ describe('live trips in the cache', () => {
     id, operatorId: 'o', serviceDate: '2026-11-24', kind: 'live', tripId: null, patternId: null, routeId: null, startTimeS: null,
     vehicleId: 'v', defaultVehicleId: null, status: 'planned', startedBy: 'driver', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, stopEvents: [], title: { en: 'Tour' },
-    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'),
+    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null,
     plannedStops: planned.map((p, i) => ({ sequence: i + 1, lon: p.lon, lat: p.lat, plannedArrival: p.arr, plannedDeparture: p.dep })),
   });
 
@@ -91,5 +91,18 @@ describe('live trips in the cache', () => {
     const m = c.get('middle-only')?.instance;
     assert.equal(m?.timedStart, false);
     assert.equal(m.timedEnd, false);
+  });
+
+  it('an earliest start (not_before) moves the start of a trip without a first planned time, never earlier (server#121)', () => {
+    const r = rows([{ x: 0, y: 0 }, { x: 1000, y: 0 }], [{ at: { x: 0, y: 0 }, offset: 0 }, { at: { x: 1000, y: 0 }, offset: 120 }]);
+    const noon = new Date('2026-11-24T03:00:00Z');
+    const early = new Date('2026-11-23T10:00:00Z');
+    const stops = [{ lon: 135.19, lat: 34.69, arr: null, dep: null }, { lon: 135.2, lat: 34.69, arr: null, dep: null }];
+    r.instances.push({ ...live('noon', stops), notBefore: noon }, { ...live('early', stops), notBefore: early });
+    const c = buildCache(r).instances;
+    const n = c.get('noon')?.instance;
+    assert.equal(n?.startAt.toISOString(), noon.toISOString());
+    assert.equal(n.notBefore?.toISOString(), noon.toISOString());
+    assert.equal(c.get('early')?.instance.startAt.toISOString(), '2026-11-23T20:00:00.000Z', 'when it was saved, the later one');
   });
 });
