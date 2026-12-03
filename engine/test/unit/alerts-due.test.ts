@@ -181,6 +181,18 @@ describe('due logic: the trip\'s first stop counts to the departure (server#123)
     assert.equal(due.eta?.getTime(), NOW.getTime() + 20 * 60_000);
   });
 
+  it('a bus waiting early at the first stop: "it is here" at the lead time before the departure, not at once', () => {
+    const arrived = { stops: stops({ 10: 'arrived' }), etas: new Map<number, Date>() };
+    assert.equal(variant({ ...first(arrived), scheduledDeparture: new Date(NOW.getTime() + 5 * 60_000 + 1) }), null);
+    assert.equal(variant({ ...first(arrived), scheduledDeparture: new Date(NOW.getTime() + 5 * 60_000) }), 'arrived');
+    assert.equal(variant({ ...first(arrived), scheduledDeparture: new Date(NOW.getTime() - 60_000) }), 'arrived', 'departure past: at once');
+    assert.equal(variant({ ...first(arrived), scheduledDeparture: null }), 'arrived', 'no planned time: at once');
+    const stopsSub = subscription('A', 10, { trigger: 'stops', triggerValue: 2 });
+    assert.equal(variant({ ...first(arrived), sub: stopsSub, scheduledDeparture: new Date(NOW.getTime() + 6 * 60_000) }), null, '"N stops before": 5 min before it leaves');
+    assert.equal(variant({ ...first(arrived), sub: stopsSub, scheduledDeparture: new Date(NOW.getTime() + 5 * 60_000) }), 'arrived');
+    assert.equal(variant({ stops: stops({ 40: 'arrived' }), scheduledDeparture: new Date(NOW.getTime() + 30 * 60_000) }), 'arrived', 'other stops: at once');
+  });
+
   it('a middle stop still counts to the arrival', () => {
     const over = {
       etas: new Map([[40, new Date(NOW.getTime() + 5 * 60_000)]]),

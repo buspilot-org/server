@@ -681,7 +681,8 @@ describe('live trips: the first stop counts to the departure (server#123)', () =
     assert.match(a[0]?.payload.notification.body ?? '', /^バスが.+に来ています。09:00発です。$/);
     assert.equal(a[0]?.payload.data.scheduled_departure, local('09:00').toISOString());
     assert.match(a[1]?.payload.notification.body ?? '', /^バスは.+を出発しました。$/);
-    assert.ok(a[0].at.getTime() >= local('08:49').getTime(), 'not before the bus is there: its ETA (08:50) is not when it leaves');
+    // There at 08:50, but the rider chose 5 min before: told at 08:55, not at once.
+    assert.ok(a[0].at.getTime() >= local('08:55').getTime() && a[0].at.getTime() < local('08:56').getTime(), a[0].at.toISOString());
     // The temple (a middle stop) still counts to the arrival.
     const b = s.sender.sent.filter((m) => m.payload.data.subscription_id === 'B');
     assert.equal(b[0]?.payload.data.kind, 'approaching');

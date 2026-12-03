@@ -249,8 +249,10 @@ export class AlertDispatcher implements TripObserver {
       if (targets.length === 0 || hidden(u.instance, now)) return;
       const sequences = stopSequences(u.instance);
       for (const { sub, sequence } of targets) {
-        const firstStop = isFirstStop(sequences, sequence);
-        const departure = firstStop ? scheduledDeparture(u.instance, sequence) : null;
+        // The first stop counts to the departure and says 出発 only when the plan
+        // has one (a live trip on a pattern has no times: its ETA is an arrival).
+        const departure = isFirstStop(sequences, sequence) ? scheduledDeparture(u.instance, sequence) : null;
+        const firstStop = departure !== null;
         const due = dueAlert({
           sub,
           sequence,

@@ -28,6 +28,7 @@
  */
 import type { StopProgress, TripStatus } from '../core/types.ts';
 import { isFinalStopState } from '../core/types.ts';
+import { FIRST_STOP_LEAD_S } from './timetable.ts';
 import type { AlertVariant, Subscription } from './types.ts';
 
 export interface DueConfig {
@@ -108,9 +109,15 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
     return { variant: 'passed', eta: null, delayS: null, leftAt: at, stopped };
   }
   if (input.tripStatus !== 'active') return null;
-  if (stop.state === 'arrived') return { variant: 'arrived', eta: null, delayS: null };
-
   const first = isFirstStop(input.sequences, input.sequence);
+  if (stop.state === 'arrived') {
+    // A bus waiting early at the first stop: "it is here, leaves at 08:05"
+    // when the rider's lead time before the departure is reached, not at once.
+    const dep = first ? input.scheduledDeparture : null;
+    if (dep !== null && dep.getTime() - now.getTime() > firstStopLeadS(sub) * 1000) return null;
+    return { variant: 'arrived', eta: null, delayS: null };
+  }
+
   const rawEta = input.etas.get(input.sequence) ?? null;
   const eta = first ? departureEta(rawEta, input.scheduledDeparture) : rawEta;
   if (triggerReached(input, eta)) return { variant: 'approaching', eta, delayS: null };
@@ -121,6 +128,11 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
     if (delayS >= cfg.delayThresholdS) return { variant: 'delayed', eta, delayS };
   }
   return null;
+}
+
+/** How long before the departure a follow of the trip's first stop is told: N minutes, or FIRST_STOP_LEAD_S for "N stops before" (none before it). */
+export function firstStopLeadS(sub: Subscription): number {
+  return sub.trigger === 'minutes' ? sub.triggerValue * 60 : FIRST_STOP_LEAD_S;
 }
 
 /**
