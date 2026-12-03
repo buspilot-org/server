@@ -1,10 +1,11 @@
 -- Size limits for user input (server#98, 20261223100000_input_limits.sql):
 -- each limit at the limit (accepted) and one over (refused), with the error
--- the apps recognise. Uses the demo operator from seed.sql (stops 201-205,
+-- the apps recognise. Routes per follow are tested by direct inserts (the demo operator has
+-- one route, so follow_stop cannot pass 50). Uses the demo operator from seed.sql (stops 201-205,
 -- route 101, pattern 301, audience 601).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(54);
+select plan(83);
 
 -- A string of n characters (multibyte, as Japanese names are).
 create function pg_temp.s(n integer) returns text language sql as $$ select repeat('あ', n) $$;
@@ -112,6 +113,58 @@ select throws_ok(
   '23514', null, 'a live trip title over 200 characters is refused'
 );
 
+-- At the limit (one test per column) for the limits tested above only one over.
+select lives_ok(
+  format($$ update public.stop set notes = jsonb_build_object('ja', %1$L) where id = 'd0000000-0000-4000-8000-000000000201';
+            update public.audience set name = jsonb_build_object('ja', %2$L) where id = 'd0000000-0000-4000-8000-000000000601';
+            update public.vehicle set name = %3$L where operator_id = 'd0000000-0000-4000-8000-000000000001';
+            update public.trip_pattern set name = %2$L where id = 'd0000000-0000-4000-8000-000000000301';
+            update public.trip set headsign = jsonb_build_object('ja', %4$L) where operator_id = 'd0000000-0000-4000-8000-000000000001';
+            update public.service_calendar set name = %2$L where operator_id = 'd0000000-0000-4000-8000-000000000001';
+            update public.calendar_exception set reason = %2$L where operator_id = 'd0000000-0000-4000-8000-000000000001' $$,
+         pg_temp.s(2000), pg_temp.s(200), pg_temp.s(100), pg_temp.s(500)),
+  'notes 2000, audience, pattern, calendar names and reasons 200, vehicle name 100, headsign 500: accepted'
+);
+select lives_ok(
+  format($$ insert into public.operator_link (operator_id, label, url) values
+            ('d0000000-0000-4000-8000-000000000001', jsonb_build_object('ja', %L), %L) $$,
+         pg_temp.s(200), 'https://example.org/' || repeat('a', 2028)),
+  'a link label of 200 and a URL of 2048 characters are accepted'
+);
+select throws_ok(
+  format($$ insert into public.operator_link (operator_id, label, url) values
+            ('d0000000-0000-4000-8000-000000000001', jsonb_build_object('ja', %L), 'https://example.org/') $$, pg_temp.s(201)),
+  '23514', 'new row for relation "operator_link" violates check constraint "operator_link_label_size"',
+  'a link label over 200 characters is refused'
+);
+select lives_ok(
+  format($$ insert into public.trip_instance (operator_id, service_date, kind, status, title)
+            values ('d0000000-0000-4000-8000-000000000001', current_date, 'live', 'planned', jsonb_build_object('ja', %L)) $$, pg_temp.s(200)),
+  'a live trip title of 200 characters is accepted'
+);
+select lives_ok(
+  format($$ insert into public.tag (operator_id, tag_uid) values ('d0000000-0000-4000-8000-000000000001', %L) $$,
+         'ibeacon:' || repeat('a', 192)),
+  'a tag uid of 200 characters is accepted'
+);
+select throws_ok(
+  format($$ insert into public.tag (operator_id, tag_uid) values ('d0000000-0000-4000-8000-000000000001', %L) $$,
+         'ibeacon:' || repeat('a', 193)),
+  '23514', 'new row for relation "tag" violates check constraint "tag_tag_uid_size"',
+  'a tag uid over 200 characters is refused'
+);
+select lives_ok(
+  format($$ insert into public.planned_shift (operator_id, service_date, starts_at, ends_at, note) values ('d0000000-0000-4000-8000-000000000001', current_date, now(), now() + interval '1 hour', %L) $$,
+         pg_temp.s(2000)),
+  'a planned shift note of 2000 characters is accepted'
+);
+select throws_ok(
+  format($$ insert into public.planned_shift (operator_id, service_date, starts_at, ends_at, note) values ('d0000000-0000-4000-8000-000000000001', current_date, now(), now() + interval '1 hour', %L) $$,
+         pg_temp.s(2001)),
+  '23514', 'new row for relation "planned_shift" violates check constraint "planned_shift_note_size"',
+  'a planned shift note over 2000 characters is refused'
+);
+
 -- Checklists: name, labels, help, choices, number of items.
 reset role;
 insert into public.checklist (id, operator_id, name, moment) values
@@ -122,6 +175,31 @@ select set_config('request.jwt.claims', '{"sub": "e9800000-0000-4000-8000-000000
 select throws_ok(
   format($$ update public.checklist set name = jsonb_build_object('ja', %L) where id = 'd0000000-0000-4000-8000-00000000c101' $$, pg_temp.s(201)),
   '23514', null, 'a checklist name over 200 characters is refused'
+);
+select lives_ok(
+  format($$ update public.checklist set name = jsonb_build_object('ja', %L) where id = 'd0000000-0000-4000-8000-00000000c101' $$, pg_temp.s(200)),
+  'a checklist name of 200 characters is accepted'
+);
+select lives_ok(
+  format($$ insert into public.checklist_item (operator_id, checklist_id, label, help, kind) values
+            ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000c101', jsonb_build_object('ja', %L), jsonb_build_object('ja', %L), 'yes_no') $$,
+         pg_temp.s(200), pg_temp.s(2000)),
+  'a checklist item label of 200 and help of 2000 characters are accepted'
+);
+select throws_ok(
+  format($$ insert into public.checklist_item (operator_id, checklist_id, label, kind) values
+            ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000c101', jsonb_build_object('ja', %L), 'yes_no') $$,
+         pg_temp.s(201)),
+  '23514', 'new row for relation "checklist_item" violates check constraint "checklist_item_label_size"',
+  'a checklist item label over 200 characters is refused'
+);
+select throws_ok(
+  format($$ insert into public.checklist_item (operator_id, checklist_id, label, kind, options) values
+            ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000c101', '{"en": "Pick"}', 'choice',
+             jsonb_build_array(jsonb_build_object('value', 'a', 'label', jsonb_build_object('ja', %L)))) $$,
+         pg_temp.s(201)),
+  '23514', 'new row for relation "checklist_item" violates check constraint "checklist_item_options_size"',
+  'a choice label over 200 characters is refused'
 );
 select throws_ok(
   format($$ insert into public.checklist_item (operator_id, checklist_id, label, help, kind) values
@@ -145,7 +223,7 @@ select throws_ok(
 select lives_ok(
   $$ insert into public.checklist_item (operator_id, checklist_id, label, kind, position)
      select 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000c101', jsonb_build_object('en', 'Q' || g), 'yes_no', g
-       from generate_series(2, 100) g $$,
+       from generate_series(3, 100) g $$,
   'a checklist of 100 items is accepted'
 );
 select throws_ok(
@@ -260,6 +338,89 @@ select throws_ok(
   '23514', null, 'a branding URL over 2048 characters is refused'
 );
 
+select lives_ok(
+  format($$ update public.operator set name = jsonb_build_object('ja', %L), timezone = 'Asia/Tokyo', plan = %L,
+              languages = array['ja','en','zh','ko','pt','es','vi','tl','fr','de'],
+              branding = jsonb_build_object('logo_url', %L)
+             where id = 'd0000000-0000-4000-8000-000000000001' $$,
+         pg_temp.s(500), repeat('p', 64), 'https://example.org/' || repeat('a', 2028)),
+  'an operator name of 500, a plan of 64, 10 languages and a branding URL of 2048 are accepted'
+);
+select throws_ok(
+  format($$ update public.operator set name = jsonb_build_object('ja', %L) where id = 'd0000000-0000-4000-8000-000000000001' $$, pg_temp.s(501)),
+  '23514', 'new row for relation "operator" violates check constraint "operator_name_size"',
+  'an operator name over 500 characters is refused'
+);
+select throws_ok(
+  format($$ update public.operator set plan = %L where id = 'd0000000-0000-4000-8000-000000000001' $$, repeat('p', 65)),
+  '23514', 'new row for relation "operator" violates check constraint "operator_plan_size"',
+  'an operator plan over 64 characters is refused'
+);
+select throws_ok(
+  format($$ update public.operator set timezone = %L where id = 'd0000000-0000-4000-8000-000000000001' $$, repeat('t', 65)),
+  '23514', null, 'an operator time zone over 64 characters is refused'
+);
+select lives_ok(
+  format($$ update public.stop set gtfs_id = %1$L where id = 'd0000000-0000-4000-8000-000000000201';
+            update public.route set gtfs_id = %1$L where id = 'd0000000-0000-4000-8000-000000000101' $$, repeat('x', 255)),
+  'GTFS ids of 255 characters are accepted'
+);
+select throws_ok(
+  format($$ update public.stop set gtfs_id = %L where id = 'd0000000-0000-4000-8000-000000000201' $$, repeat('x', 256)),
+  '23514', 'new row for relation "stop" violates check constraint "stop_gtfs_id_size"',
+  'a stop GTFS id over 255 characters is refused'
+);
+select throws_ok(
+  format($$ update public.trip set gtfs_id = %L where operator_id = 'd0000000-0000-4000-8000-000000000001' $$, repeat('x', 256)),
+  '23514', 'new row for relation "trip" violates check constraint "trip_gtfs_id_size"',
+  'a trip GTFS id over 255 characters is refused'
+);
+select throws_ok(
+  format($$ update public.service_calendar set gtfs_id = %L where operator_id = 'd0000000-0000-4000-8000-000000000001' $$, repeat('x', 256)),
+  '23514', 'new row for relation "service_calendar" violates check constraint "service_calendar_gtfs_id_size"',
+  'a calendar GTFS id over 255 characters is refused'
+);
+select throws_ok(
+  format($$ update public.shape set gtfs_id = %L where operator_id = 'd0000000-0000-4000-8000-000000000001' $$, repeat('x', 256)),
+  '23514', 'new row for relation "shape" violates check constraint "shape_gtfs_id_size"',
+  'a shape GTFS id over 255 characters is refused'
+);
+select throws_ok(
+  format($$ insert into public.vehicle_credential (operator_id, vehicle_id, label, token_hash)
+            select operator_id, id, %L, 'h' from public.vehicle where operator_id = 'd0000000-0000-4000-8000-000000000001' limit 1 $$, pg_temp.s(201)),
+  '23514', 'new row for relation "vehicle_credential" violates check constraint "vehicle_credential_label_size"',
+  'a credential label over 200 characters is refused'
+);
+select throws_ok(
+  format($$ insert into public.vehicle_credential (operator_id, vehicle_id, label, token_hash)
+            select operator_id, id, 'l', %L from public.vehicle where operator_id = 'd0000000-0000-4000-8000-000000000001' limit 1 $$, repeat('h', 201)),
+  '23514', 'new row for relation "vehicle_credential" violates check constraint "vehicle_credential_token_hash_size"',
+  'a credential token hash over 200 characters is refused'
+);
+select throws_ok(
+  $$ insert into public.checklist_item (operator_id, checklist_id, label, kind, options, expected, position) values
+       ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-00000000c101', '{"en": "Pick"}', 'choice',
+        (select jsonb_agg(jsonb_build_object('value', 'v' || g, 'label', jsonb_build_object('en', 'V' || g))) from generate_series(1, 50) g),
+        (select jsonb_agg('v' || g) || '["v1"]'::jsonb from generate_series(1, 50) g), 0) $$,
+  '23514', null, 'more than 50 expected choices are refused'
+);
+select lives_ok(
+  $$ insert into public.route_recording (operator_id, suggested_stops)
+     values ('d0000000-0000-4000-8000-000000000001', (select jsonb_agg(g) from generate_series(1, 500) g)) $$,
+  '500 suggested stops are accepted'
+);
+select throws_ok(
+  $$ insert into public.route_recording (operator_id, suggested_stops)
+     values ('d0000000-0000-4000-8000-000000000001', (select jsonb_agg(g) from generate_series(1, 501) g)) $$,
+  '23514', 'new row for relation "route_recording" violates check constraint "route_recording_suggested_stops_size"',
+  '501 suggested stops are refused'
+);
+select throws_ok(
+  $$ insert into public.route_recording (operator_id, suggested_stops)
+     values ('d0000000-0000-4000-8000-000000000001', jsonb_build_array(repeat('x', 262144))) $$,
+  '23514', null, 'suggested stops over 256 KiB are refused'
+);
+
 -- =============================================================================
 -- Rider device: push token, trigger value, follows
 -- =============================================================================
@@ -320,6 +481,21 @@ select lives_ok(
 select lives_ok(
   $$ select public.follow_stop('d0000000-0000-4000-8000-000000000204') $$,
   '... the device may follow again'
+);
+
+-- Two parallel writes can take a device over the limit; it can still change
+-- its follows then, only not add more.
+reset role;
+set local session_replication_role = replica;
+insert into public.subscription (operator_id, device_id, scope, stop_id)
+values ('d0000000-0000-4000-8000-000000000001', 'f9800000-0000-4000-8000-00000000000a', 'stop', 'd0000000-0000-4000-8000-000000000205');
+set local session_replication_role = origin;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "f9800000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);
+select is((select count(*) from public.subscription), 101::bigint, 'the device is at 101 follows (a race)');
+select lives_ok(
+  $$ update public.subscription set muted_until = now() + interval '1 day' $$,
+  'it can still pause its follows'
 );
 
 -- =============================================================================

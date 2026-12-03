@@ -370,7 +370,7 @@
       "parameter": "sizes of text, jsonb and arrays in writes (invite_code.label, live trip titles, device.push_token, pattern names, checklist answers)",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-INPUT-SIZE: text, names in each language, jsonb lists and the push token are capped; a write over a cap is refused (23514)",
+      "caller_must_enforce": "none — P-INPUT-SIZE: text, names in each language, jsonb lists and the push token are capped; a write over a cap is refused (23514; checklist answers 22023)",
       "provenance": "documented",
       "source": "supabase/migrations/20261223100000_input_limits.sql header"
     },

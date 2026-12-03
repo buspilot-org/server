@@ -25,7 +25,8 @@
 --   an RPC that writes a whole list (save_pattern_stops, save_live_trip,
 --   follow_stop) is refused as a whole and changes nothing. Two writes in
 --   parallel can together go a few rows over a count limit; that is fine
---   for a limit meant against abuse.
+--   for a limit meant against abuse. Updates only refuse parents that gain
+--   rows, so a parent over the limit can still be edited.
 --
 -- The limits (characters, not bytes; a name in several languages is
 -- checked per language, and at most 10 languages):
@@ -39,8 +40,8 @@
 --   stop notes, checklist item help                                   2000
 --   route short name, vehicle name                                     100
 --   calendar name, pattern name (the importer cuts it at 200)          200
---   invite code label, vehicle credential label, calendar exception
---     reason, tag uid                                                  200
+--   invite code label, vehicle credential label and token hash,
+--     calendar exception reason, tag uid                               200
 --   planned shift note                                                2000
 --   GTFS ids (route, stop, trip, calendar, shape)                      255
 --   operator timezone, plan                                             64
@@ -48,9 +49,9 @@
 --   branding urls                                                     2048
 --   operator languages                                                  10
 --   device.push_token                                                 1024
---   checklist choice options                                            50
+--   checklist choice options, expected choices                          50
 --   checklist text answer                                             1000
---   route recording: suggested stops                                   500
+--   route recording: suggested stops 500, at most 256 KiB in all
 --   subscription.trigger_value: minutes 1-120, stops 1-50
 --
 --   follows (subscription rows) per device                             100
@@ -128,7 +129,7 @@ $$;
 create function private.raise_limit(p_what text, p_key text, p_max integer)
 returns void
 language plpgsql
-immutable
+volatile
 set search_path = ''
 as $$
 begin
@@ -252,7 +253,8 @@ language plpgsql
 set search_path = ''
 as $$
 begin
-  if exists (
+  -- Not an array: left to checklist_record's own check.
+  if jsonb_typeof(new.answers) = 'array' and exists (
     select 1 from jsonb_array_elements(new.answers) a
      where jsonb_typeof(a -> 'value') = 'string'
        and char_length(a ->> 'value') > 1000
@@ -277,155 +279,85 @@ create trigger checklist_record_answers_size
 -- touched by the statement, so a GTFS import of thousands of pattern stops
 -- costs one grouped query, not one per row.
 
--- Follows per device.
-create function private.limit_follows_per_device()
+-- One function for all six limits; the trigger's arguments name the
+-- parent column, the limit, and the words and key of the error.
+-- Inserts: every parent that got rows must stay within the limit. Updates:
+-- only parents that gain rows (a moved row), so a parent that two parallel
+-- writes took over the limit can still be edited (pause a follow, change a
+-- time) and only refuses more rows.
+create function private.limit_rows_per_parent()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_parent text := tg_argv[0];
+  v_max integer := tg_argv[1]::integer;
+  v_over boolean;
 begin
-  if exists (
-    select 1
-      from (select distinct device_id from new_rows) n
-     where (select count(*) from public.subscription s where s.device_id = n.device_id) > 100
-  ) then
-    perform private.raise_limit('follows per device', 'follows_per_device', 100);
+  if tg_op = 'INSERT' then
+    execute format(
+      'select exists (select 1 from (select distinct %1$I as p from new_rows) n
+                       where (select count(*) from %2$I.%3$I t where t.%1$I = n.p) > $1)',
+      v_parent, tg_table_schema, tg_table_name)
+      into v_over using v_max;
+  else
+    execute format(
+      'select exists (select 1 from (select %1$I as p, count(*) as c from new_rows group by 1) n
+                       where n.c > (select count(*) from old_rows o where o.%1$I = n.p)
+                         and (select count(*) from %2$I.%3$I t where t.%1$I = n.p) > $1)',
+      v_parent, tg_table_schema, tg_table_name)
+      into v_over using v_max;
+  end if;
+  if v_over then
+    perform private.raise_limit(tg_argv[2], tg_argv[3], v_max);
   end if;
   return null;
 end;
 $$;
 
--- Routes per follow.
-create function private.limit_routes_per_follow()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1
-      from (select distinct subscription_id from new_rows) n
-     where (select count(*) from public.subscription_route r where r.subscription_id = n.subscription_id) > 50
-  ) then
-    perform private.raise_limit('routes per follow', 'routes_per_follow', 50);
-  end if;
-  return null;
-end;
-$$;
+revoke execute on function private.limit_rows_per_parent() from public;
 
--- Stops per pattern.
-create function private.limit_stops_per_pattern()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1
-      from (select distinct pattern_id from new_rows) n
-     where (select count(*) from public.pattern_stop p where p.pattern_id = n.pattern_id) > 500
-  ) then
-    perform private.raise_limit('stops per pattern', 'stops_per_pattern', 500);
-  end if;
-  return null;
-end;
-$$;
-
--- Planned stops per live trip.
-create function private.limit_stops_per_live_trip()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1
-      from (select distinct trip_instance_id from new_rows) n
-     where (select count(*) from public.trip_instance_stop s where s.trip_instance_id = n.trip_instance_id) > 200
-  ) then
-    perform private.raise_limit('stops per live trip', 'stops_per_live_trip', 200);
-  end if;
-  return null;
-end;
-$$;
-
--- Audiences per live trip.
-create function private.limit_audiences_per_live_trip()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1
-      from (select distinct trip_instance_id from new_rows) n
-     where (select count(*) from public.trip_instance_audience a where a.trip_instance_id = n.trip_instance_id) > 50
-  ) then
-    perform private.raise_limit('audiences per live trip', 'audiences_per_live_trip', 50);
-  end if;
-  return null;
-end;
-$$;
-
--- Items per checklist.
-create function private.limit_items_per_checklist()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1
-      from (select distinct checklist_id from new_rows) n
-     where (select count(*) from public.checklist_item i where i.checklist_id = n.checklist_id) > 100
-  ) then
-    perform private.raise_limit('items per checklist', 'items_per_checklist', 100);
-  end if;
-  return null;
-end;
-$$;
-
-revoke execute on function private.limit_follows_per_device() from public;
-revoke execute on function private.limit_routes_per_follow() from public;
-revoke execute on function private.limit_stops_per_pattern() from public;
-revoke execute on function private.limit_stops_per_live_trip() from public;
-revoke execute on function private.limit_audiences_per_live_trip() from public;
-revoke execute on function private.limit_items_per_checklist() from public;
-
--- Inserts and updates (an update could move rows to another parent); one
--- trigger per event, as transition tables require.
+-- One trigger per event, as transition tables require.
 create trigger subscription_limit_ins after insert on public.subscription
-  referencing new table as new_rows for each statement execute function private.limit_follows_per_device();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('device_id', '100', 'follows per device', 'follows_per_device');
 create trigger subscription_limit_upd after update on public.subscription
-  referencing new table as new_rows for each statement execute function private.limit_follows_per_device();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('device_id', '100', 'follows per device', 'follows_per_device');
 
 create trigger subscription_route_limit_ins after insert on public.subscription_route
-  referencing new table as new_rows for each statement execute function private.limit_routes_per_follow();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('subscription_id', '50', 'routes per follow', 'routes_per_follow');
 create trigger subscription_route_limit_upd after update on public.subscription_route
-  referencing new table as new_rows for each statement execute function private.limit_routes_per_follow();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('subscription_id', '50', 'routes per follow', 'routes_per_follow');
 
 create trigger pattern_stop_limit_ins after insert on public.pattern_stop
-  referencing new table as new_rows for each statement execute function private.limit_stops_per_pattern();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('pattern_id', '500', 'stops per pattern', 'stops_per_pattern');
 create trigger pattern_stop_limit_upd after update on public.pattern_stop
-  referencing new table as new_rows for each statement execute function private.limit_stops_per_pattern();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('pattern_id', '500', 'stops per pattern', 'stops_per_pattern');
 
 create trigger trip_instance_stop_limit_ins after insert on public.trip_instance_stop
-  referencing new table as new_rows for each statement execute function private.limit_stops_per_live_trip();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('trip_instance_id', '200', 'stops per live trip', 'stops_per_live_trip');
 create trigger trip_instance_stop_limit_upd after update on public.trip_instance_stop
-  referencing new table as new_rows for each statement execute function private.limit_stops_per_live_trip();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('trip_instance_id', '200', 'stops per live trip', 'stops_per_live_trip');
 
 create trigger trip_instance_audience_limit_ins after insert on public.trip_instance_audience
-  referencing new table as new_rows for each statement execute function private.limit_audiences_per_live_trip();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('trip_instance_id', '50', 'audiences per live trip', 'audiences_per_live_trip');
 create trigger trip_instance_audience_limit_upd after update on public.trip_instance_audience
-  referencing new table as new_rows for each statement execute function private.limit_audiences_per_live_trip();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('trip_instance_id', '50', 'audiences per live trip', 'audiences_per_live_trip');
 
 create trigger checklist_item_limit_ins after insert on public.checklist_item
-  referencing new table as new_rows for each statement execute function private.limit_items_per_checklist();
+  referencing new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('checklist_id', '100', 'items per checklist', 'items_per_checklist');
 create trigger checklist_item_limit_upd after update on public.checklist_item
-  referencing new table as new_rows for each statement execute function private.limit_items_per_checklist();
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.limit_rows_per_parent('checklist_id', '100', 'items per checklist', 'items_per_checklist');

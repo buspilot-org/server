@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:28255fea3d0a4f62f870a74237cfd326dc4ae0e74b5bda20cd5a75d4280eebd2
+prose_version: threat-model.md@sha256:eb1775644e30b09672938583d8706f5abd26b70b35d522e42bc9afb1bc55ebe2
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -391,11 +391,11 @@ entry_points:
     control_kinds:
     - size
     caller_must_enforce: 'none — P-INPUT-SIZE: text, names in each language, jsonb lists and the push token are capped;
-      a write over a cap is refused (23514)'
+      a write over a cap is refused (23514; checklist answers 22023)'
     provenance:
       kind: documented
       source: supabase/migrations/20261223100000_input_limits.sql header
-    obligation_id: ob-none-claimed-d-input-size
+    obligation_id: ob-none-p-input-size
 - id: Storage bucket operator-branding
   component: database
   parameters:
