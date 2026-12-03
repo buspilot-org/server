@@ -264,8 +264,9 @@ select is_empty(
   'riderL sees no vehicle position'
 );
 select is_empty(
-  $$ select 1 from public.trip_instance_audience $$,
-  'riders do not read per-trip audiences'
+  $$ select 1 from public.trip_instance_audience
+      where audience_id not in (select audience_id from public.membership where revoked_at is null) $$,
+  'riders read per-trip audiences of their own audiences only (server#127)'
 );
 select lives_ok(
   $$ insert into public.subscription (operator_id, device_id, trip_instance_id, stop_sequence)
