@@ -1,11 +1,11 @@
 -- Alert deliveries per run of a trip instance (server#9,
 -- 20261230100000_alert_delivery_run.sql): trip_instance.run is kept by the
 -- database (0 when created, +1 each time the instance goes from active back
--- to planned, whatever a writer sets), and alert_delivery is unique per
+-- to planned in a release, whatever a writer sets), and alert_delivery is unique per
 -- subscription, trip instance, run, stop and kind.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(25);
 
 -- =============================================================================
 -- Columns and keys
@@ -66,6 +66,12 @@ update public.trip_instance set status = 'planned', started_at = null where id =
 select is((select run from public.trip_instance where id = 'a9430000-0000-4000-8000-000000000a01'), 2,
   'each release counts');
 
+-- Staff set a running trip to planned by hand, keeping its progress: not a release.
+update public.trip_instance set status = 'active', started_at = now(), progress_m = 300 where id = 'a9430000-0000-4000-8000-000000000a01';
+update public.trip_instance set status = 'planned' where id = 'a9430000-0000-4000-8000-000000000a01';
+select is((select run from public.trip_instance where id = 'a9430000-0000-4000-8000-000000000a01'), 2,
+  'back to planned with its progress kept is no new run (no alerts again by hand)');
+
 update public.trip_instance set status = 'cancelled' where id = 'a9430000-0000-4000-8000-000000000a01';
 select is((select run from public.trip_instance where id = 'a9430000-0000-4000-8000-000000000a01'), 2,
   'other status changes (planned to cancelled) do not count');
@@ -73,8 +79,10 @@ select is((select run from public.trip_instance where id = 'a9430000-0000-4000-8
 -- Staff may update trip instances (RLS), but not their run.
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "a9430000-0000-4000-8000-0000000000c1", "role": "authenticated"}', true);
-update public.trip_instance set run = 9 where id = 'a9430000-0000-4000-8000-000000000a01';
+update public.trip_instance set run = 9, title = '{"ja": "変更"}' where id = 'a9430000-0000-4000-8000-000000000a01';
 reset role;
+select is((select title->>'ja' from public.trip_instance where id = 'a9430000-0000-4000-8000-000000000a01'), '変更',
+  'staff updated the row (RLS let the update through)');
 select is((select run from public.trip_instance where id = 'a9430000-0000-4000-8000-000000000a01'), 2,
   'staff cannot set the run (no alerts again by hand)');
 

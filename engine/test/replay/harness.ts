@@ -106,7 +106,7 @@ export class MemoryStore implements Store, AlertStore {
       const row = this.instance(w.release);
       if (row.kind === 'live' && row.status === 'active' && row.vehicleId === v
         && row.stopEvents.every((e) => e.state === 'upcoming' || e.state === 'approaching')) {
-        // run + 1: as the database's trip_instance_run trigger (server#9).
+        // run + 1: as the database's trip_instance_run trigger, which counts only this change (server#9).
         Object.assign(row, { status: 'planned', progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: row.run + 1 });
         for (const e of row.stopEvents) e.eta = null;
         releaseApplied = true;

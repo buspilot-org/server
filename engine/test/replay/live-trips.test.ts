@@ -255,6 +255,37 @@ describe('precedence on one vehicle', () => {
     assert.deepEqual(seen, ['active', 'planned', 'active']);
   });
 
+  it('a status flip by staff that keeps the progress is no new run; a run counted elsewhere is taken from the database (server#9)', async () => {
+    const STADIUM: XY = { x: 0, y: 10_000 };
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:30' }]), {}, {
+      subscriptions: [liveSub('A', 1, { tripInstanceId: 'L8', triggerValue: 60 })],
+    });
+    s.addLiveTrip({ id: 'L8', serviceDate: DATE, createdAt: local('06:00'), stops: [{ sequence: 1, at: STADIUM }, { sequence: 2, at: { x: 0, y: 12_000 } }] });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:30'), { intervalS: 60 }).dwell(120).fixes);
+    assert.equal(s.store.instance('L8').status, 'active');
+    assert.deepEqual(s.sender.kinds(), ['approaching@1']);
+
+    // Staff set the running trip to planned by hand, keeping its progress:
+    // the database counts no run (trip_instance_run), so nothing is alerted again.
+    const row = s.store.instance('L8');
+    Object.assign(row, { status: 'planned', progressM: Math.max(row.progressM, 100) });
+    await s.reload();
+    await s.feed(new Track(s.shape, s.clock.now(), { intervalS: 60 }).dwell(5).fixes);
+    assert.deepEqual(s.sender.kinds(), ['approaching@1'], 'no new run, no alert again');
+
+    // Another engine released it (the database counted run 1): this engine
+    // takes the row, and the trip's next start is the new run, alerted once.
+    Object.assign(row, { status: 'planned', progressM: 0, progressAt: null, startedAt: null, endedAt: null, lastConfirmedStopSequence: null, run: row.run + 1 });
+    for (const e of row.stopEvents) e.eta = null;
+    await s.reload();
+    assert.equal(s.engine.trips.get('L8')?.progress.run, 1, 'run taken from the database');
+    await s.feed(new Track(s.shape, s.clock.now(), { intervalS: 60 }).dwell(5).fixes);
+    assert.equal(s.store.instance('L8').status, 'active');
+    assert.deepEqual(s.sender.kinds(), ['approaching@1', 'approaching@1']);
+    assert.deepEqual(s.store.deliveries.map((d) => `${d.run ?? 0}:${d.kind}`), ['0:approaching', '1:approaching']);
+  });
+
   it('a reload whose snapshot was read before the release does not undo it', async () => {
     const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
     s.addLiveTrip({ id: 'L7', serviceDate: DATE, createdAt: local('06:00') });
@@ -368,6 +399,8 @@ describe('precedence on one vehicle', () => {
     const p = s.engine.trips.get('L7')?.progress;
     assert.equal(p?.vehicleId, VEHICLE_2);
     assert.equal(p.startedAt, null);
+    assert.equal(p.run, 0, 'not released in the database: the same run (server#9)');
+    assert.equal(s.store.instance('L7').run, 0);
     // Never linked to the live trip staff moved away: the school run ran meanwhile.
     assert.notEqual(s.store.vehicleState.get(VEHICLE)?.tripInstanceId, 'L7');
     await s.feed(run.fixes.slice(fed));

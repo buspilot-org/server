@@ -312,6 +312,11 @@ export class Engine {
       if (staleRelease) {
         // Read before the release committed: memory is newer.
         existing.progress = alignStops(mem, { ...row, status: 'planned', startedAt: null, progressM: 0 }, instance, before);
+      } else if (mem.status === 'active' && row.run > mem.run) {
+        // Released (and maybe started again) elsewhere, e.g. by another
+        // engine: this run is over, the database's is the trip (server#9).
+        existing.progress = progressFromRow(row, instance);
+        this.#log.warn('trip run taken over from the database', { tripInstanceId: instance.id, run: row.run });
       } else if (mem.status === 'planned' || mem.status === 'cancelled') {
         // Take the row only if it changed, so a trip start being written
         // right now is not discarded by a stale copy.
@@ -339,8 +344,10 @@ export class Engine {
         // A live trip's planned stops can change while it runs.
         existing.progress = alignStops(mem, row, instance, before);
       }
-      // Runs only go up (server#9): a run the database counted (released by
-      // staff or another engine) is taken; one counted here first is kept.
+      // Runs only go up here (server#9): a run the database counted is taken;
+      // one counted here first (a release the snapshot predates) is kept.
+      // (The #trustRow path above takes the row's run as it is: after a
+      // write that failed, the row says whether the release counted.)
       if (existing.progress.run < row.run) existing.progress = { ...existing.progress, run: row.run };
     }
     // Drop instances that left the snapshot (past service dates, inactive
@@ -1015,7 +1022,8 @@ export class Engine {
       } else if (row && row.vehicleId !== vehicle.id) {
         // Moved to another vehicle (or to "any vehicle"): nothing of this
         // vehicle's run stays; the next reload takes the row as it is.
-        released.progress = { ...releasedProgress(released.progress), status: row.status, vehicleId: row.vehicleId };
+        // Not a release in the database: the same run (server#9).
+        released.progress = { ...releasedProgress(released.progress), status: row.status, vehicleId: row.vehicleId, run: released.progress.run };
         this.#trustRow.add(id);
       } else {
         this.#releaseRefused.add(id);

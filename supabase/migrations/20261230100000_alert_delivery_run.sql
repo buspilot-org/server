@@ -8,9 +8,12 @@
 -- so the early start had used them up.
 --
 -- trip_instance.run counts the runs: 0 when the instance is created, one
--- more each time it goes from active back to planned (a released run). The
--- database keeps it, whoever writes the row: staff (who may update trip
--- instances) cannot set it, so they cannot make the engine alert a run again.
+-- more each time a live trip is released: from active back to planned with
+-- no progress, not started and no stop reached (exactly the change
+-- 20261128100000_live_trip_release.sql allows). The database keeps it,
+-- whoever writes the row: a value written is ignored, and a status change
+-- that keeps the trip's progress (staff may update trip instances) is not a
+-- new run, so nobody can make the engine alert a run again by hand.
 --
 -- alert_delivery stores the run it alerted (the engine sends the run it
 -- evaluated, never the database's current one, so a late claim of a released
@@ -27,7 +30,7 @@ alter table public.trip_instance
   add column run integer not null default 0 constraint trip_instance_run_check check (run >= 0);
 
 comment on column public.trip_instance.run is
-  'Runs of the instance: 0 when created, +1 each time it goes from active back to planned (a live trip released for a scheduled one). Kept by the database (server#9).';
+  'Runs of the instance: 0 when created, +1 each time a live trip is released (active back to planned, no progress, not started, no stop reached). Kept by the database (server#9).';
 
 create function private.trip_instance_run()
 returns trigger
@@ -37,7 +40,12 @@ as $$
 begin
   if tg_op = 'INSERT' then
     new.run := 0;
-  elsif old.status = 'active' and new.status = 'planned' then
+  elsif old.kind = 'live' and new.kind = 'live'
+        and old.status = 'active' and new.status = 'planned'
+        and new.progress_m = 0 and new.started_at is null
+        and not exists (select 1 from public.stop_event se
+                         where se.trip_instance_id = old.id and se.state not in ('upcoming', 'approaching')) then
+    -- A release (the engine's, or the same change by hand): a new run.
     new.run := old.run + 1;
   else
     new.run := old.run;
