@@ -33,6 +33,21 @@ describe('csv', () => {
     assert.throws(() => parseRecords('a,"unterminated\n'), CsvError);
   });
 
+  it('skips broken rows only when asked, and reports their lines', () => {
+    const text = 'a,b\n1,2\n"x"y,3\n4,"multi\nline"\n5,b"c\r\n6,7';
+    assert.throws(() => parseCsv(text), CsvError);
+    const t = parseCsv(text, { skipBadRows: true });
+    assert.deepEqual(t.rows.map((r) => ({ ...r })), [{ a: '1', b: '2' }, { a: '4', b: 'multi\nline' }, { a: '6', b: '7' }]);
+    assert.deepEqual(t.skippedLines, [3, 6]);
+    assert.deepEqual(parseCsv('a,b\n"x"y', { skipBadRows: true }).skippedLines, [2]);
+  });
+
+  it('still fails on a broken header or an unterminated quote when skipping rows', () => {
+    assert.throws(() => parseCsv('"a"x,b\n1,2\n', { skipBadRows: true }), CsvError);
+    assert.throws(() => parseCsv('\n"a"x,b\n1,2\n', { skipBadRows: true }), CsvError);
+    assert.throws(() => parseCsv('a,b\n1,"2\n3,4\n', { skipBadRows: true }), CsvError);
+  });
+
   it('rejects duplicate columns', () => {
     assert.throws(() => parseCsv('a,b,a\n1,2,3\n'), CsvError);
   });
@@ -44,6 +59,6 @@ describe('csv', () => {
   });
 
   it('handles an empty file', () => {
-    assert.deepEqual(parseCsv(''), { header: [], rows: [], notes: [] });
+    assert.deepEqual(parseCsv(''), { header: [], rows: [], notes: [], skippedLines: [] });
   });
 });
