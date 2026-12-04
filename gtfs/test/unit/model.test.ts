@@ -16,7 +16,7 @@ describe('mapping', () => {
     assert.deepEqual(m.fatal, []);
     assert.equal(m.routes.length, 1);
     assert.deepEqual(m.stops.map((s) => s.gtfsId), ['S1', 'S2']);
-    assert.deepEqual(m.calendars, [{ gtfsId: '平日', weekdays: 31, startDate: '2026-12-01', endDate: '2027-03-31' }]);
+    assert.deepEqual(m.calendars, [{ gtfsId: '平日', name: '平日', weekdays: 31, startDate: '2026-12-01', endDate: '2027-03-31' }]);
     const [p, ...more] = m.patterns;
     assert.ok(p && more.length === 0);
     assert.deepEqual(p.stops, [
@@ -86,7 +86,7 @@ describe('mapping', () => {
       'trips.txt': 'route_id,service_id,trip_id\nR1,臨時,T1\n',
       'calendar_dates.txt': 'service_id,date,exception_type\n臨時,20261229,1\n臨時,20261230,1\n臨時,20261231,1\n臨時,20270105,1\n平日,20261231,2\n',
     });
-    assert.deepEqual(m.calendars, [{ gtfsId: '臨時', weekdays: 0, startDate: '2026-12-29', endDate: '2027-01-05' }]);
+    assert.deepEqual(m.calendars, [{ gtfsId: '臨時', name: '臨時', weekdays: 0, startDate: '2026-12-29', endDate: '2027-01-05' }]);
     assert.deepEqual(m.exceptions.map((e) => [e.startDate, e.endDate, e.type]), [
       ['2026-12-29', '2026-12-31', 'added'],
       ['2027-01-05', '2027-01-05', 'added'],
@@ -159,31 +159,60 @@ describe('mapping', () => {
       'translations.txt': `table_name,field_name,language,translation,record_id\n${langs.map((l) => `stops,stop_name,${l},${l},S1`).join('\n')}\n`,
     });
     assert.deepEqual(Object.keys(m.stops[0]?.name ?? {}), ['ja', 'en', 'ja-Hrkt', 'ko', 'zh-Hans', 'zh-Hant', 'fr', 'de', 'es', 'it']);
-    assert.deepEqual(m.findings.find((f) => f.code === 'languages-cut')?.sample, ['stops.txt:S1:stop_name']);
+    assert.deepEqual(m.findings.find((f) => f.code === 'languages-cut')?.sample, ['stops.txt:stop_name:S1']);
   });
 
   it('skips records whose id is over 255 characters, and trips over 500 stops, instead of failing the feed', () => {
     const longId = 'あ'.repeat(256);
-    const okId = 'い'.repeat(255);
-    const many = Array.from({ length: 501 }, (_, i) => `S${String(i)}`);
+    // 255 code points, 510 UTF-16 units: within the limit.
+    const okId = '𠮷'.repeat(255);
+    const stopIds = (n: number) => Array.from({ length: n }, (_, i) => `S${String(i)}`);
     const time = (i: number) => `${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00`;
-    const trips = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', okId, longId, 'TB'];
+    const longTrip = (trip: string, n: number) => stopIds(n).map((id, i) => `${trip},${time(i)},${time(i)},${id},${String(i + 1)}`).join('\n');
+    const plain = [...Array.from({ length: 16 }, (_, i) => `T${String(i + 1)}`), okId, longId, 'TR', 'TC', 'TS'];
+    const tripRoute = (t: string) => (t === 'TR' ? longId : 'R1');
+    const tripService = (t: string) => (t === 'TC' ? longId : '平日');
     const m = model({
       'stops.txt': `stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS2,市役所,34.71000,135.21000\n${longId},長い,34.72,135.22\n`
-        + `${many.map((id) => `${id},多,34.73,135.23`).join('\n')}\n`,
-      'trips.txt': `route_id,service_id,trip_id\n${trips.map((t) => `R1,平日,${t}`).join('\n')}\n`,
+        + `SU,${'使'.repeat(501)},34.72,135.22\n${stopIds(501).map((id) => `${id},多,34.73,135.23`).join('\n')}\n`,
+      'routes.txt': `route_id,agency_id,route_long_name,route_type\nR1,A,循環線,3\n${longId},A,長い線,3\n`,
+      'calendar.txt': 'service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n'
+        + `平日,1,1,1,1,1,0,0,20261201,20270331\n${longId},1,1,1,1,1,0,0,20261201,20270331\n`,
+      'calendar_dates.txt': `service_id,date,exception_type\n${longId},20261229,2\n${longId},20261230,2\n`,
+      'shapes.txt': `shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n${[1, 2, 3].map((i) => `${longId},34.7${String(i)},135.2,${String(i)}`).join('\n')}\n`,
+      'trips.txt': `route_id,service_id,trip_id,shape_id\n${plain.map((t) => `${tripRoute(t)},${tripService(t)},${t},${t === 'TS' ? longId : ''}`).join('\n')}\n`
+        + 'R1,平日,TA,\nR1,平日,TB,\n',
       'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
-        + `${trips.filter((t) => t !== 'TB').map((t) => `${t},08:00:00,08:00:00,S1,1\n${t},08:10:00,08:10:00,S2,2`).join('\n')}\n`
-        + `${many.map((id, i) => `TB,${time(i)},${time(i)},${id},${String(i + 1)}`).join('\n')}\n`,
+        + `${plain.map((t) => `${t},08:00:00,08:00:00,S1,1\n${t},08:10:00,08:10:00,S2,2`).join('\n')}\n`
+        + `${longTrip('TA', 500)}\n${longTrip('TB', 501)}\n`,
     });
-    assert.deepEqual(m.trips.map((t) => t.gtfsId), ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', okId]);
+    const ids = m.trips.map((t) => t.gtfsId);
+    assert.ok(ids.includes(okId) && ids.includes('TA') && ids.includes('TS'));
+    assert.ok(!ids.includes(longId) && !ids.includes('TB') && !ids.includes('TR') && !ids.includes('TC'));
+    assert.equal(m.patterns.find((p) => p.stops.length === 500)?.stops.length, 500, 'exactly 500 stops: kept');
+    assert.equal(m.trips.find((t) => t.gtfsId === 'TS')?.patternKey, m.trips.find((t) => t.gtfsId === 'T1')?.patternKey, 'the too-long shape is ignored');
     assert.deepEqual(m.findings.filter((f) => f.code.endsWith('-too-long') || f.code === 'trip-too-many-stops').map((f) => [f.code, f.count]), [
       ['stop-id-too-long', 1],
+      ['route-id-too-long', 1],
+      ['shape-id-too-long', 1],
+      ['calendar-id-too-long', 1],
       ['trip-id-too-long', 1],
       ['trip-too-many-stops', 1],
     ]);
+    assert.deepEqual(m.cuts, [], 'the long name of a stop no trip uses is not reported');
     assert.ok(m.findings.every((f) => f.sample.every((x) => x.isWellFormed() && charLength(x) <= 100)));
-    assert.ok(decide(m).ok, 'two of ten trips dropped is within the policy');
+    assert.ok(decide(m).ok, 'five of 25 trips dropped is within the policy');
+  });
+
+  it('cuts a calendar name (its service_id) to 200 characters', () => {
+    const id = '平'.repeat(201);
+    const m = model({
+      'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n${id},1,1,1,1,1,0,0,20261201,20270331\n`,
+      'trips.txt': `route_id,service_id,trip_id\nR1,${id},T1\n`,
+    });
+    assert.equal(m.calendars[0]?.gtfsId, id);
+    assert.equal(m.calendars[0].name, `${'平'.repeat(199)}…`);
+    assert.deepEqual(m.cuts, [{ file: 'calendar.txt', id, field: 'service_id', lang: null, length: 201, max: 200 }]);
   });
 
   it('parses GTFS times past midnight and merges dates', () => {

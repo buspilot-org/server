@@ -15,8 +15,9 @@ export const limits = {
   /** operator, route and stop names, trip headsigns: per language. */
   name: 500,
   routeShortName: 100,
-  /** trip_pattern.name and service_calendar.name. */
   patternName: 200,
+  /** service_calendar.name: the service_id, cut. */
+  calendarName: 200,
   platformCode: 50,
   /** route, stop, trip, calendar and shape ids. Longer ones are skipped, not cut. */
   gtfsId: 255,

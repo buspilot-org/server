@@ -157,9 +157,9 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
 
       await tx`
         insert into public.service_calendar (operator_id, gtfs_id, name, weekdays, start_date, end_date, skip_national_holidays)
-        select ${op}, x.gtfs_id, left(x.gtfs_id, 200), x.weekdays, x.start_date, x.end_date, false
-          from json_to_recordset(${json(tx, model.calendars.map((c) => ({ gtfs_id: c.gtfsId, weekdays: c.weekdays, start_date: c.startDate, end_date: c.endDate })))}::json)
-            as x(gtfs_id text, weekdays smallint, start_date date, end_date date)
+        select ${op}, x.gtfs_id, x.name, x.weekdays, x.start_date, x.end_date, false
+          from json_to_recordset(${json(tx, model.calendars.map((c) => ({ gtfs_id: c.gtfsId, name: c.name, weekdays: c.weekdays, start_date: c.startDate, end_date: c.endDate })))}::json)
+            as x(gtfs_id text, name text, weekdays smallint, start_date date, end_date date)
         on conflict (operator_id, gtfs_id) do update
           set weekdays = excluded.weekdays, start_date = excluded.start_date, end_date = excluded.end_date, skip_national_holidays = false
           where (service_calendar.weekdays, service_calendar.start_date, service_calendar.end_date, service_calendar.skip_national_holidays)

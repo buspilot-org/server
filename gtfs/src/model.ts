@@ -53,7 +53,7 @@ export interface TextCut {
 export interface RouteRow { gtfsId: string; name: Texts; shortName: string | null; color: string | null; textColor: string | null; routeType: number }
 export interface StopRow { gtfsId: string; name: Texts; lat: number; lon: number; platformCode: string | null }
 export interface ShapeRow { gtfsId: string; points: [number, number][] }
-export interface CalendarRow { gtfsId: string; weekdays: number; startDate: string; endDate: string }
+export interface CalendarRow { gtfsId: string; name: string; weekdays: number; startDate: string; endDate: string }
 export interface ExceptionRow { calendarGtfsId: string; startDate: string; endDate: string; type: 'added' | 'removed' }
 export interface PatternStopRow { stopSequence: number; stopGtfsId: string; arrival: number; departure: number }
 export interface PatternRow { key: string; routeGtfsId: string; shapeGtfsId: string | null; direction: 0 | 1 | null; name: string; stops: PatternStopRow[] }
@@ -73,8 +73,9 @@ export interface ImportModel {
   /** Problems that make the feed unusable as a whole (policy.ts). */
   fatal: ModelFinding[];
   /**
-   * Each text cut to its limit (also counted in findings as text-cut),
-   * including texts of stops or routes later left out because no trip uses them.
+   * Each text cut to its limit (also counted in findings as text-cut), of
+   * the records that are written: stops, routes and calendars no trip uses
+   * are left out, and so are their cuts.
    */
   cuts: TextCut[];
   counts: { tripsInFeed: number; stopsInFeed: number };
@@ -155,27 +156,38 @@ function nonEmpty(s: string | undefined): string | null {
 export function buildModel(feed: FeedFiles): ImportModel {
   const findings = new Findings();
   const fatal = new Findings();
-  const cuts: TextCut[] = [];
+  // Cuts and dropped languages are reported at the end, only for records that are written.
+  const allCuts: TextCut[] = [];
+  const languageCuts: { file: string; id: string; field: string }[] = [];
 
   /** A plain text within `max` characters; a cut is recorded. */
   const fit = (file: string, field: string, id: string, s: string, max: number, lang: string | null = null): string => {
     const out = cutText(s, max);
-    if (out !== s) {
-      cuts.push({ file, id, field, lang, length: charLength(s), max });
-      findings.add('text-cut', `${file}:${id}:${field}`);
-    }
+    // The agency id is the only id not limited before: keep the report bounded.
+    if (out !== s) allCuts.push({ file, id: cutText(id, limits.gtfsId), field, lang, length: charLength(s), max });
     return out;
   };
   /** A multilingual name within the name limit and at most 10 languages. */
   const fitTexts = (file: string, field: string, id: string, texts: Texts, max: number = limits.name): Texts => {
     const { texts: kept, dropped } = limitLanguages(texts);
-    if (dropped.length) findings.add('languages-cut', `${file}:${id}:${field}`);
+    if (dropped.length) languageCuts.push({ file, id, field });
     const out: Texts = {};
     for (const [lang, v] of Object.entries(kept)) out[lang] = fit(file, field, id, v, max, lang);
     return out;
   };
-  /** An id the database can't store (over 255 characters): the record is skipped. */
-  const idTooLong = (id: string): boolean => charLength(id) > limits.gtfsId;
+  /**
+   * True for an id the database can't store (over 255 characters): the
+   * record is skipped, with one finding per id (not per row).
+   */
+  const longIds = new Set<string>();
+  const skipLongId = (code: string, id: string): boolean => {
+    if (charLength(id) <= limits.gtfsId) return false;
+    if (!longIds.has(`${code}\u0000${id}`)) {
+      longIds.add(`${code}\u0000${id}`);
+      findings.add(code, id);
+    }
+    return true;
+  };
 
   const table = (name: string, required: boolean): CsvTable | null => {
     const text = feed.text.get(name);
@@ -223,7 +235,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const id = r.stop_id ?? '';
     const name = r.stop_name ?? '';
     if (id === '' || name === '') { findings.add('stop-without-id-or-name', id); continue; }
-    if (idTooLong(id)) { findings.add('stop-id-too-long', id); continue; }
+    if (skipLongId('stop-id-too-long', id)) continue;
     if (stops.has(id)) { findings.add('duplicate-stop-id', id); continue; }
     const lat = Number(r.stop_lat);
     const lon = Number(r.stop_lon);
@@ -249,7 +261,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const long = nonEmpty(r.route_long_name);
     const short = nonEmpty(r.route_short_name);
     if (id === '' || (!long && !short)) { findings.add('route-without-id-or-name', id); continue; }
-    if (idTooLong(id)) { findings.add('route-id-too-long', id); continue; }
+    if (skipLongId('route-id-too-long', id)) continue;
     if (routes.has(id)) { findings.add('duplicate-route-id', id); continue; }
     let color = nonEmpty(r.route_color);
     let textColor = nonEmpty(r.route_text_color);
@@ -279,7 +291,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
       findings.add('bad-shape-point', id);
       continue;
     }
-    if (idTooLong(id)) { findings.add('shape-id-too-long', id); continue; }
+    if (skipLongId('shape-id-too-long', id)) continue;
     const list = points.get(id) ?? [];
     list.push({ seq, lat, lon });
     points.set(id, list);
@@ -303,11 +315,11 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const start = gtfsDate(r.start_date);
     const end = gtfsDate(r.end_date);
     if (id === '' || !start || !end || end < start) { findings.add('bad-calendar', id); continue; }
-    if (idTooLong(id)) { findings.add('calendar-id-too-long', id); continue; }
+    if (skipLongId('calendar-id-too-long', id)) continue;
     if (calendars.has(id)) { findings.add('duplicate-calendar', id); continue; }
     let weekdays = 0;
     WEEKDAYS.forEach((d, i) => { if (r[d] === '1') weekdays |= 1 << i; });
-    calendars.set(id, { gtfsId: id, weekdays, startDate: start, endDate: end });
+    calendars.set(id, { gtfsId: id, name: fit('calendar.txt', 'service_id', id, id, limits.calendarName), weekdays, startDate: start, endDate: end });
   }
   const dates = new Map<string, { added: string[]; removed: string[] }>();
   for (const r of datesT?.rows ?? []) {
@@ -315,7 +327,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const d = gtfsDate(r.date);
     const type = r.exception_type === '1' ? 'added' : r.exception_type === '2' ? 'removed' : null;
     if (id === '' || !d || !type) { findings.add('bad-calendar-date', id); continue; }
-    if (idTooLong(id)) { findings.add('calendar-id-too-long', id); continue; }
+    if (skipLongId('calendar-id-too-long', id)) continue;
     const e = dates.get(id) ?? { added: [], removed: [] };
     e[type].push(d);
     dates.set(id, e);
@@ -328,7 +340,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
       const first = all[0];
       const last = all[all.length - 1];
       if (!first || !last) continue;
-      calendars.set(id, { gtfsId: id, weekdays: 0, startDate: first, endDate: last });
+      calendars.set(id, { gtfsId: id, name: fit('calendar_dates.txt', 'service_id', id, id, limits.calendarName), weekdays: 0, startDate: first, endDate: last });
     }
     // A date both added and removed: added wins, as in private.calendar_runs_on.
     for (const r of toRanges(e.added)) exceptions.push({ calendarGtfsId: id, startDate: r.start, endDate: r.end, type: 'added' });
@@ -357,7 +369,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const id = t.trip_id ?? '';
     if (id === '' || seenTrips.has(id)) { findings.add('duplicate-or-empty-trip-id', id); continue; }
     seenTrips.add(id);
-    if (idTooLong(id)) { findings.add('trip-id-too-long', id); continue; }
+    if (skipLongId('trip-id-too-long', id)) continue;
     const routeId = t.route_id ?? '';
     const serviceId = t.service_id ?? '';
     if (!routes.has(routeId)) { findings.add('trip-unknown-route', id); continue; }
@@ -417,6 +429,16 @@ export function buildModel(feed: FeedFiles): ImportModel {
     if (shapeId) usedShapes.add(shapeId);
   }
   if (trips.length === 0) fatal.add('no-trips');
+
+  // Only what is written: a stop, route or calendar no trip uses is left out below.
+  const written = (file: string, id: string): boolean =>
+    file === 'stops.txt' ? usedStops.has(id)
+      : file === 'routes.txt' ? usedRoutes.has(id)
+        : file === 'calendar.txt' || file === 'calendar_dates.txt' ? usedCalendars.has(id)
+          : true;
+  const cuts = allCuts.filter((c) => written(c.file, c.id));
+  for (const c of cuts) findings.add('text-cut', `${c.file}:${c.field}:${c.id}`);
+  for (const c of languageCuts) if (written(c.file, c.id)) findings.add('languages-cut', `${c.file}:${c.field}:${c.id}`);
 
   return {
     agencyName,
