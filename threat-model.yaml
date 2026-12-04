@@ -2446,12 +2446,13 @@ downstream_responsibilities:
     date: 2026-12
 - id: R-MIN-BUILD
   component: database
-  statement: raise min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's
-    SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it .
+  statement: raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role
+    or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads
+    it .
   enforces: []
   provenance:
     kind: documented
-    source: 'README "Minimum app build": "Raise it only once the new build is live in the store"'
+    source: 'README "Minimum app build": "Raise either only once the new build is live in the store"'
 known_misuses:
 - id: mu-school-route-public
   components:
