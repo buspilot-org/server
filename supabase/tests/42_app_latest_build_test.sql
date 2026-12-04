@@ -3,7 +3,7 @@
 -- written by nobody but the operator, and never below min_build.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(19);
+select plan(21);
 
 -- =============================================================================
 -- Column and seed
@@ -15,6 +15,14 @@ select results_eq(
   $$ select app, platform, latest_build from public.app_version_policy order by app, platform $$,
   $$ values ('crew', 'android', 0), ('crew', 'ios', 0), ('rider', 'android', 0), ('rider', 'ios', 0) $$,
   'every app and platform is seeded with latest_build 0'
+);
+select ok(
+  not has_column_privilege('anon', 'public.app_version_policy', 'latest_build', 'insert,update'),
+  'anon holds no write privilege on latest_build'
+);
+select ok(
+  not has_column_privilege('authenticated', 'public.app_version_policy', 'latest_build', 'insert,update'),
+  'authenticated holds no write privilege on latest_build'
 );
 
 -- =============================================================================

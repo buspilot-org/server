@@ -34,4 +34,4 @@ comment on column public.app_version_policy.latest_build is
   'Newest build live in the store (Android versionCode, iOS CFBundleVersion). Builds below it show a dismissible "new version available" notice; 0 shows none. Never below min_build.';
 
 comment on table public.app_version_policy is
-  'Latest and lowest app build each app and platform supports (server#149, server#151). Readable by everyone, also before sign-in; written only by the service role, migrations or the operator''s SQL. Raise latest_build and min_build only once the new build is live in the store.';
+  'Newest store build and lowest supported build per app and platform (server#149, server#151). Readable by everyone, also before sign-in; written only by the service role, migrations or the operator''s SQL. Raise latest_build and min_build only once the new build is live in the store.';

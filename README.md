@@ -117,7 +117,7 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 
 A failed read (offline, server error, no row) never shows either. `latest_build` is never below `min_build` (check `app_version_policy_latest_at_least_min`): a build the server no longer supports is also out of date. Only the service role, a migration or SQL in the SQL editor can change them; the apps only read them. **Raise either only once the new build is live in the store** (and, for Android, rolled out to everyone), or riders and crews are told to install an update they cannot get yet.
 
-Release step, by hand (the upload script does not do it): once a build is live on Play, raise `latest_build` for that app and platform.
+Release step, by hand (the apps' store upload script does not do it): once a build is live in the store (Google Play or the App Store; on Android, rolled out to everyone), raise `latest_build` for that app and platform.
 
 ```sql
 update public.app_version_policy
