@@ -100,6 +100,8 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     const ops = await sql<{ operator_id: string }[]>`select operator_id from public.gtfs_source where organization_id = 'test-import' and operator_id is not null`;
     await sql`delete from public.gtfs_source where organization_id = 'test-import'`;
     for (const o of ops) await sql`delete from public.operator where id = ${o.operator_id}`;
+    // Deleting an operator keeps its slug reserved for good: free the test's slug again, or a second run gets a salted one.
+    await sql`delete from public.operator_slug_history where slug like 'gtfs-test-import-loop%'`;
     await sql`delete from auth.users where id = ${device}`;
   }
 

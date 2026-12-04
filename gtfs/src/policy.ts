@@ -21,7 +21,7 @@ import type { ImportModel, ModelFinding } from './model.ts';
 /** Most of the trips or stops in a feed that may be dropped as faulty. */
 export const maxDroppedShare = 0.2;
 
-const stopDrops = new Set(['stop-without-id-or-name', 'duplicate-stop-id', 'stop-outside-japan']);
+const stopDrops = new Set(['stop-without-id-or-name', 'stop-id-too-long', 'duplicate-stop-id', 'stop-outside-japan']);
 
 export interface Decision {
   ok: boolean;
