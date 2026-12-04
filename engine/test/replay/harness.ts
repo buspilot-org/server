@@ -493,6 +493,7 @@ export class Scenario {
   #newDispatcher(): AlertDispatcher {
     return new AlertDispatcher({
       store: this.store, sender: this.sender, clock: this.clock, log: silentLogger, config: this.alertConfig,
+      atStartStop: (id) => this.engine.atStartStop(id),
       sleep: (ms) => {
         this.sleeps.push(ms);
         return Promise.resolve();

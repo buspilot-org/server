@@ -30,6 +30,14 @@
  *   timetable which followed passes are due (timetable.ts) and sends
  *   "approaching" labelled as from the timetable, claimed by subscription,
  *   trip, service date, stop_sequence and kind. No database reads.
+ * - The first stop of a trip that has not started (server#133): the trip
+ *   stays planned until the bus pulls away, so `evaluatePlannedStarts`
+ *   (same timer) sends at the rider's lead time before the planned
+ *   departure "the bus is at <stop>, leaves at 08:05" when a bus waits
+ *   there (Engine.atStartStop), else "planned to leave <stop> in 5 min".
+ *   A bus that comes after the lead time with nothing sent yet: "the bus is
+ *   at <stop>" when it comes (`atStartStopChanged`). Both are claimed as
+ *   `approaching`: one per follow, trip and pass.
  *
  * Never blocks or fails position processing: all database and FCM work runs
  * in the background, errors are logged. Logs contain IDs and results, never
@@ -44,7 +52,7 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
 import type { DueConfig } from './due.ts';
-import { dueAlert, isFirstStop, isMuted } from './due.ts';
+import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPayload } from './messages.ts';
@@ -106,6 +114,8 @@ interface Pending {
   departure: Date | null;
   /** `passed`: the bus stopped at the stop before it left (server#26). */
   stopped: boolean;
+  /** The first stop of a trip that has not started (server#133): from the plan, until the departure. */
+  planned?: boolean;
 }
 
 /** Runs at most `n` tasks at a time, in FIFO order. */
@@ -154,6 +164,10 @@ export class AlertDispatcher implements TripObserver {
   readonly #indexes = new WeakMap<ImportedTimetable, TimetableIndex>();
   /** `trip_id:service_date` of the trip instances the engine has: those trips get live alerts, not timetable ones. */
   #instanceTrips = new Set<string>();
+  /** Trips that have not started (planned), from the last cache reload until they start (server#133). */
+  #planned = new Map<string, TripInstance>();
+  /** The bus waiting at a planned trip's first stop, if any (Engine.atStartStop). */
+  readonly #atStartStop: (tripInstanceId: string) => { sequence: number } | undefined;
   /** Latest state per trip instance, to drop retries of alerts that are no longer useful. */
   readonly #latest = new Map<string, { status: TripProgress['status']; stops: readonly StopProgress[] }>();
   /** Push targets FCM rejected, by device, until the next subscription reload. */
@@ -182,6 +196,8 @@ export class AlertDispatcher implements TripObserver {
     sleep?: (ms: number) => Promise<void>;
     /** Told about each device FCM accepted an alert for (delivered alerts count as activity, server#99). */
     activity?: { record(deviceId: string): void };
+    /** The bus waiting at the first stop of a planned trip (Engine.atStartStop); without it, planned trips only get "planned to leave". */
+    atStartStop?: (tripInstanceId: string) => { sequence: number } | undefined;
   }) {
     this.#store = opts.store;
     this.#sender = opts.sender;
@@ -191,6 +207,7 @@ export class AlertDispatcher implements TripObserver {
     this.#sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#limiter = new Limiter(opts.config.maxConcurrentSends);
     this.#activity = opts.activity ?? null;
+    this.#atStartStop = opts.atStartStop ?? (() => undefined);
   }
 
   async reloadSubscriptions(): Promise<void> {
@@ -244,6 +261,9 @@ export class AlertDispatcher implements TripObserver {
   tripUpdated(u: TripUpdate): void {
     try {
       this.#latest.set(u.instance.id, { status: u.progress.status, stops: u.progress.stops });
+      // A live trip a scheduled one took over goes back to planned (takeover): alerted from the plan again.
+      if (u.progress.status === 'planned') this.#planned.set(u.instance.id, u.instance);
+      else this.#planned.delete(u.instance.id);
       const targets = this.#targetsOf(u.instance);
       const now = this.#clock.now();
       if (targets.length === 0 || hidden(u.instance, now)) return;
@@ -287,9 +307,11 @@ export class AlertDispatcher implements TripObserver {
     try {
       const seen = new Set<string>();
       const instanceTrips = new Set<string>();
+      const planned = new Map<string, TripInstance>();
       const now = this.#clock.now();
       for (const tr of trips) {
         seen.add(tr.instance.id);
+        if (tr.progress.status === 'planned') planned.set(tr.instance.id, tr.instance);
         if (tr.instance.tripId !== null) instanceTrips.add(tripDateKey(tr.instance.tripId, tr.instance.serviceDate));
         // Trips completed by the tick or taken over from the database: retries see it.
         if (this.#latest.has(tr.instance.id)) this.#latest.set(tr.instance.id, { status: tr.progress.status, stops: tr.progress.stops });
@@ -298,6 +320,7 @@ export class AlertDispatcher implements TripObserver {
       for (const id of [...this.#claimed.keys()]) if (!seen.has(id)) this.#claimed.delete(id);
       for (const id of [...this.#latest.keys()]) if (!seen.has(id)) this.#latest.delete(id);
       this.#instanceTrips = instanceTrips;
+      this.#planned = planned;
     } catch (err) {
       this.#log.error('alert evaluation failed', { error: errorMessage(err) });
     }
@@ -343,6 +366,46 @@ export class AlertDispatcher implements TripObserver {
       }
     } catch (err) {
       this.#log.error('timetable alert evaluation failed', { error: errorMessage(err) });
+    }
+  }
+
+  /**
+   * The first stop of trips that have not started (server#133): every
+   * TIMETABLE_EVAL_SECONDS, the follows whose lead time before the planned
+   * departure is reached. In memory only.
+   */
+  evaluatePlannedStarts(): void {
+    try {
+      const now = this.#clock.now();
+      for (const instance of this.#planned.values()) this.#plannedStart(instance, now);
+    } catch (err) {
+      this.#log.error('first stop alert evaluation failed', { error: errorMessage(err) });
+    }
+  }
+
+  /** A bus came to (or left) a planned trip's first stop: one that comes after the lead time is told at once. */
+  atStartStopChanged(instance: TripInstance): void {
+    try {
+      const current = this.#planned.get(instance.id);
+      if (current !== undefined) this.#plannedStart(current, this.#clock.now());
+    } catch (err) {
+      this.#log.error('first stop alert evaluation failed', { tripInstanceId: instance.id, error: errorMessage(err) });
+    }
+  }
+
+  #plannedStart(instance: TripInstance, now: Date): void {
+    if (hidden(instance, now)) return;
+    const sequences = stopSequences(instance);
+    for (const { sub, sequence } of this.#targetsOf(instance)) {
+      if (!isFirstStop(sequences, sequence) || isMuted(sub, now)) continue;
+      const departure = scheduledDeparture(instance, sequence);
+      if (departure === null || departure <= now) continue;
+      if (departure.getTime() - now.getTime() > firstStopLeadS(sub) * 1000) continue;
+      const here = this.#atStartStop(instance.id)?.sequence === sequence;
+      this.#dispatch({
+        variant: here ? 'arrived' : 'approaching', sub, sequence, instance, pass: null, eta: here ? null : departure, delayS: null,
+        expiresAt: departure, firstStop: true, departure, stopped: false, planned: true,
+      });
     }
   }
 
@@ -467,6 +530,16 @@ export class AlertDispatcher implements TripObserver {
     if (p.instance === null || !stillApplies(sub, p.instance, p.sequence)) return null;
     if (isMuted(sub, now) || (p.variant === 'passed' && !sub.notifyPassed)) return null;
     if (hidden(p.instance, now)) return null;
+    if (p.planned === true) {
+      // Still planned (the bus has not left) and before the departure; the bus there or not decides the text.
+      // The departure as now loaded (a reload may have changed the plan).
+      const instance = this.#planned.get(p.instance.id);
+      const departure = instance === undefined ? null : scheduledDeparture(instance, p.sequence);
+      if (instance === undefined || departure === null || departure <= now) return null;
+      const here = this.#atStartStop(instance.id)?.sequence === p.sequence;
+      const current = { ...p, sub, instance, departure, expiresAt: departure };
+      return here ? { ...current, variant: 'arrived', eta: null } : { ...current, variant: 'approaching', eta: departure };
+    }
     if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub, instance: p.instance };
     const trip = this.#latest.get(p.instance.id);
     if (trip?.status !== 'active') return null;
@@ -540,7 +613,7 @@ export class AlertDispatcher implements TripObserver {
     const ttlS = (p.expiresAt.getTime() - now.getTime()) / 1000;
     const common = {
       variant: p.variant, sub: p.sub, sequence: p.sequence, eta: p.eta, delayS: p.delayS, deliveryId, now, ttlS,
-      firstStop: p.firstStop, departure: p.departure, stopped: p.stopped,
+      firstStop: p.firstStop, departure: p.departure, stopped: p.stopped, planned: p.planned === true,
     };
     if (p.pass !== null) {
       return buildPayload({
