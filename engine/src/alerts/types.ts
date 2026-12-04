@@ -223,7 +223,8 @@ export interface NewsStore {
 }
 
 export interface AlertStore {
-  loadSubscriptions(): Promise<FollowSet>;
+  /** Follows of devices with a push target; `withoutPushTarget`: also those without (dry run, push target ''). */
+  loadSubscriptions(opts?: { withoutPushTarget?: boolean }): Promise<FollowSet>;
   /** Notices not pushed yet, recent ones of devices with a push target. */
   loadNotices(): Promise<FollowNotice[]>;
   /** Sets `follow_notice.pushed_at` if still null. Only a caller that got true may push. */

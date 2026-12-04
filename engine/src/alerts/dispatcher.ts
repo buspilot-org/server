@@ -39,6 +39,14 @@
  *   at <stop>" when it comes (`atStartStopChanged`). Both are claimed as
  *   `approaching`: one per follow, trip and pass.
  *
+ * - Dry run (ALERTS_DRY_RUN, server#15): no sender. Everything above runs
+ *   (claims, checks before each attempt, the text), but instead of sending,
+ *   each alert is logged ("alert dry run, not sent") and stored with result
+ *   `dry_run` and no `sent_at`; follow notices are claimed and logged the
+ *   same way. Follows of devices without a push target are included. It
+ *   uses up the alerts in the database like real sends: never run a dry-run
+ *   engine against a database that another engine sends real alerts from.
+ *
  * Never blocks or fails position processing: all database and FCM work runs
  * in the background, errors are logged. Logs contain IDs and results, never
  * push targets or positions.
@@ -83,11 +91,15 @@ export interface AlertMetrics {
   alertsClaimed: number;
   alertsSent: number;
   alertsFailed: number;
+  /** Dry run (ALERTS_DRY_RUN): claimed and logged, not sent. Not in alertsSent. */
+  alertsDryRun: number;
   /** Not sent because they were no longer useful when an attempt came up (bus left, muted, unsubscribed, trip ended). */
   alertsExpired: number;
   pushTokensCleared: number;
   noticesSent: number;
   noticesFailed: number;
+  /** Dry run: follow notices claimed and logged, not sent. */
+  noticesDryRun: number;
   lastSubscriptionReloadAt: string | null;
   /** Alerts claimed from the timetable (routes without realtime), also counted in alertsClaimed. */
   timetableAlertsClaimed: number;
@@ -143,7 +155,8 @@ export class Limiter {
 
 export class AlertDispatcher implements TripObserver {
   readonly #store: AlertStore;
-  readonly #sender: PushSender;
+  /** null: dry run, nothing is sent. */
+  readonly #sender: PushSender | null;
   readonly #clock: Clock;
   readonly #log: Logger;
   readonly #cfg: AlertConfig;
@@ -178,10 +191,12 @@ export class AlertDispatcher implements TripObserver {
     alertsClaimed: 0,
     alertsSent: 0,
     alertsFailed: 0,
+    alertsDryRun: 0,
     alertsExpired: 0,
     pushTokensCleared: 0,
     noticesSent: 0,
     noticesFailed: 0,
+    noticesDryRun: 0,
     lastSubscriptionReloadAt: null,
     timetableAlertsClaimed: 0,
     timetableOperators: 0,
@@ -189,7 +204,8 @@ export class AlertDispatcher implements TripObserver {
 
   constructor(opts: {
     store: AlertStore;
-    sender: PushSender;
+    /** null: dry run (ALERTS_DRY_RUN): claims and logs each alert, never sends. */
+    sender: PushSender | null;
     clock: Clock;
     log: Logger;
     config: AlertConfig;
@@ -210,8 +226,13 @@ export class AlertDispatcher implements TripObserver {
     this.#atStartStop = opts.atStartStop ?? (() => undefined);
   }
 
+  /** Dry run: alerts are claimed and logged, never sent. */
+  get dryRun(): boolean {
+    return this.#sender === null;
+  }
+
   async reloadSubscriptions(): Promise<void> {
-    const { subscriptions: subs, routes } = await this.#store.loadSubscriptions();
+    const { subscriptions: subs, routes } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
     this.#index = indexFollows(subs);
     this.#byId = new Map(subs.map((s) => [s.id, s]));
     this.#routes = new Map(routes.map((r) => [r.id, r]));
@@ -235,7 +256,14 @@ export class AlertDispatcher implements TripObserver {
         this.#track((async () => {
           try {
             if (!(await this.#store.claimNotice(n.id))) return;
-            const res = await this.#limiter.run(() => this.#sender.send({ target: n.pushToken, payload: buildNoticePayload(n) }));
+            const sender = this.#sender;
+            if (sender === null) {
+              this.metrics.noticesDryRun++;
+              const { title, body } = buildNoticePayload(n).notification;
+              this.#log.info('follow notice dry run, not sent', { noticeId: n.id, reason: n.reason, title, body });
+              return;
+            }
+            const res = await this.#limiter.run(() => sender.send({ target: n.pushToken, payload: buildNoticePayload(n) }));
             if (res.ok) {
               this.metrics.noticesSent++;
               this.#log.info('follow notice sent', { noticeId: n.id, reason: n.reason });
@@ -555,16 +583,28 @@ export class AlertDispatcher implements TripObserver {
     let p = first;
     const fields = { alertId: id, ...this.#fields(p), kind: p.variant };
     for (let attempt = 0; ; attempt++) {
-      const res = await this.#limiter.run(async (): Promise<SendResult | 'expired' | 'invalid_token'> => {
+      const res = await this.#limiter.run(async (): Promise<SendResult | 'expired' | 'invalid_token' | 'dry_run'> => {
         const now = this.#clock.now();
         const current = this.#check(p, now);
         if (current === null) return 'expired';
         p = current;
+        // Never set in a dry run (nothing is sent).
         if (this.#invalidTargets.get(p.sub.deviceId) === p.sub.pushToken) return 'invalid_token';
         const payload = this.#payload(p, id, now);
         if (payload === null) return 'expired';
+        if (this.#sender === null) {
+          // The text the rider would have got; never the push target.
+          const { title, body } = payload.notification;
+          this.#log.info('alert dry run, not sent', { ...fields, kind: p.variant, subscriptionId: p.sub.id, stopSequence: p.sequence, title, body });
+          return 'dry_run';
+        }
         return this.#sender.send({ target: p.sub.pushToken, payload });
       });
+      if (res === 'dry_run') {
+        this.metrics.alertsDryRun++;
+        await this.#finish(id, null, 'dry_run');
+        return;
+      }
       if (res === 'expired') {
         this.metrics.alertsExpired++;
         await this.#finish(id, null, 'expired');

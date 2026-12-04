@@ -10,6 +10,7 @@ import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { AreaFiles } from './areas/service.ts';
 import { FcmSender } from './alerts/fcm.ts';
 import { NewsPusher } from './alerts/news.ts';
+import { pushMode } from './alerts/push-mode.ts';
 import { RetentionWarner } from './alerts/retention.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
@@ -33,9 +34,12 @@ const sender = config.push === null ? null : new FcmSender({ serviceAccount: con
 const activity = new ActivityRecorder({ store, clock: systemClock, log });
 // The engine is built after its observers (the dispatcher, the live hub); they reach it through this.
 let engineRef: Engine | null = null;
-const alerts = sender === null ? null : new AlertDispatcher({
+// Dry run (ALERTS_DRY_RUN, server#15): alerts are claimed and logged, never sent; no other pushes either.
+const push = pushMode(sender, config.alertsDryRun);
+const pushSender = push.other;
+const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
   store,
-  sender,
+  sender: push.alerts === 'dry_run' ? null : push.alerts,
   clock: systemClock,
   log,
   config: config.alerts,
@@ -44,10 +48,14 @@ const alerts = sender === null ? null : new AlertDispatcher({
   atStartStop: (id) => engineRef?.atStartStop(id),
 });
 // One push about 7 days before the 90-day purge removes an unused rider device (server#99).
-const retention = sender === null ? null : new RetentionWarner({ store, sender, clock: systemClock, log });
+const retention = pushSender === null ? null : new RetentionWarner({ store, sender: pushSender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
-const news = sender === null ? null : new NewsPusher({ store, sender, clock: systemClock, log });
-if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off');
+const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
+if (config.alertsDryRun) {
+  log.warn('ALERTS_DRY_RUN: arrival alerts are claimed and logged, NOT SENT; news pushes and retention warnings are off', { fcmConfigured: sender !== null });
+} else if (alerts === null) {
+  log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
+}
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and every
 // LIVE_RELOAD_SECONDS.
@@ -114,10 +122,10 @@ async function start(): Promise<void> {
 }
 
 const app = createApp({
-  engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics } : {}),
+  engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   areas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
-  staff: { store, pushConfigured: alerts !== null },
+  staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info('listening', { port: info.port });

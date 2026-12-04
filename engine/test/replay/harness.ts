@@ -11,7 +11,7 @@ import { serviceTime } from '../../src/core/time.ts';
 import type { I18nText, RecentPositionWrite, StopState, TripStatus, VehicleStateWrite, Writes } from '../../src/core/types.ts';
 import { offDutyState, phaseHasPosition, stopStateRank } from '../../src/core/types.ts';
 import { LocalPlane, Polyline, distance, type XY } from '../../src/geo/plane.ts';
-import { silentLogger } from '../../src/log.ts';
+import { silentLogger, type LogFields, type Logger } from '../../src/log.ts';
 import type { InstanceRow, PersistResult, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from '../../src/store/store.ts';
 
 export const TZ = 'Asia/Tokyo';
@@ -217,9 +217,14 @@ export class MemoryStore implements Store, AlertStore {
     return Promise.resolve(releaseApplied ? { tripApplied, releaseApplied } : { tripApplied, releaseApplied, releasedRow });
   }
 
-  loadSubscriptions(): Promise<FollowSet> {
+  /** The options of the last loadSubscriptions call. */
+  lastLoadOptions: { withoutPushTarget?: boolean } = {};
+
+  loadSubscriptions(opts: { withoutPushTarget?: boolean } = {}): Promise<FollowSet> {
+    this.lastLoadOptions = opts;
     return Promise.resolve({
-      subscriptions: structuredClone(this.subscriptions),
+      // As in the database: devices without a push target only in a dry run.
+      subscriptions: structuredClone(this.subscriptions.filter((x) => opts.withoutPushTarget === true || x.pushToken !== '')),
       routes: [{ id: ROUTE, name: { ja: '朝便A', en: 'Morning route A' }, shortName: null }],
     });
   }
@@ -430,6 +435,16 @@ export class Scenario {
   readonly sender: FakeSender;
   /** Waits between send retries the dispatcher asked for (ms). */
   readonly sleeps: number[] = [];
+  /** Alert dry run (ALERTS_DRY_RUN): the dispatcher gets no sender. Set by create(). */
+  dryRun = false;
+  /** What the dispatcher logged. */
+  readonly logs: { level: string; msg: string; fields: LogFields }[] = [];
+  readonly #log: Logger = {
+    debug: (msg, fields = {}) => { this.logs.push({ level: 'debug', msg, fields }); },
+    info: (msg, fields = {}) => { this.logs.push({ level: 'info', msg, fields }); },
+    warn: (msg, fields = {}) => { this.logs.push({ level: 'warn', msg, fields }); },
+    error: (msg, fields = {}) => { this.logs.push({ level: 'error', msg, fields }); },
+  };
   alerts: AlertDispatcher;
   engine: Engine;
   /** More observers of the engine (e.g. the live hub); take effect at the next restart(). */
@@ -480,9 +495,14 @@ export class Scenario {
   static async create(
     def: RouteDef,
     thresholds: Partial<Thresholds> = {},
-    opts: { subscriptions?: Subscription[]; alerts?: Partial<AlertConfig> } = {},
+    opts: { subscriptions?: Subscription[]; alerts?: Partial<AlertConfig>; dryRun?: boolean } = {},
   ): Promise<Scenario> {
     const s = new Scenario(def, { ...defaultThresholds, ...thresholds }, opts.alerts ?? {});
+    if (opts.dryRun === true) {
+      s.dryRun = true;
+      s.alerts = s.#newDispatcher();
+      s.engine = s.#newEngine();
+    }
     s.store.subscriptions = opts.subscriptions ?? [];
     await s.alerts.reloadSubscriptions();
     await s.engine.reload();
@@ -492,7 +512,7 @@ export class Scenario {
 
   #newDispatcher(): AlertDispatcher {
     return new AlertDispatcher({
-      store: this.store, sender: this.sender, clock: this.clock, log: silentLogger, config: this.alertConfig,
+      store: this.store, sender: this.dryRun ? null : this.sender, clock: this.clock, log: this.#log, config: this.alertConfig,
       atStartStop: (id) => this.engine.atStartStop(id),
       sleep: (ms) => {
         this.sleeps.push(ms);

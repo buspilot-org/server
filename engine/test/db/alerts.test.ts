@@ -117,6 +117,11 @@ describe('alerts against the seeded database', () => {
     const route = set.routes.find((r) => r.id === ROUTE);
     assert.ok(route);
     assert.equal(route.shortName, 'A');
+
+    // Dry run (server#15): also devices without a push target, with '' as their target; route access still applies.
+    const dry = (await store.loadSubscriptions({ withoutPushTarget: true })).subscriptions.filter((x) => Object.values(SUB).includes(x.id as never));
+    assert.deepEqual(dry.map((x) => x.id).sort(), [SUB.member, SUB.memberLoop, SUB.noToken].sort());
+    assert.equal(dry.find((x) => x.id === SUB.noToken)?.pushToken, '');
     assert.equal(route.name.ja, '朝便A');
 
     // The route made public: everyone with a push target.

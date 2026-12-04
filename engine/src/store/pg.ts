@@ -459,8 +459,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
    *   `private.device_can_see_trip_instance` decides. visible_until is
    *   checked when an alert is due.
    * Schedule and muting are checked when an alert is due.
+   *
+   * Only devices with a push target, unless `withoutPushTarget` (alert dry
+   * run, ALERTS_DRY_RUN: nothing is sent, so a device that cannot get push,
+   * such as the iOS simulator, is alerted too; its push target is '').
    */
-  async loadSubscriptions(): Promise<FollowSet> {
+  async loadSubscriptions(opts: { withoutPushTarget?: boolean } = {}): Promise<FollowSet> {
+    const anyTarget = opts.withoutPushTarget === true;
     type Row = {
       id: string; operator_id: string; device_id: string; scope: FollowScope; stop_id: string; trip_id: string | null;
       trip_instance_id: string | null; stop_sequence: number | null; route_ids: string[] | null;
@@ -506,13 +511,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                  end as route_ids,
                  s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                  s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-                 d.push_token, d.language, o.timezone, st.name as stop_name
+                 coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
             from public.subscription s
             join public.device d on d.id = s.device_id
             join public.operator o on o.id = s.operator_id
             join public.stop st on st.id = s.stop_id
            where s.scope in ('stop', 'routes', 'trip')
-             and d.push_token is not null and d.push_token <> ''
+             and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))
         ) x
         where x.route_ids is not null`,
       sql<Row[]>`
@@ -521,7 +526,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                null::uuid as audience_id, '{}'::uuid[] as live_trip_ids,
                s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               d.push_token, d.language, o.timezone, st.name as stop_name
+               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
           from public.subscription s
           join public.device d on d.id = s.device_id
           join public.trip_instance ti on ti.id = s.trip_instance_id
@@ -530,7 +535,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
           join public.stop st on st.id = tis.stop_id
           left join public.route r on r.id = ti.route_id
          where s.scope = 'live_trip'
-           and d.push_token is not null and d.push_token <> ''
+           and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))
            and ti.kind = 'live'
            and ((r.active
                  and (coalesce(r.visibility, o.default_visibility) = 'public'
@@ -563,13 +568,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                             and (ti.visible_until is null or ti.visible_until > now())), '{}') as live_trip_ids,
                s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               d.push_token, d.language, o.timezone, st.name as stop_name
+               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
           from public.subscription s
           join public.device d on d.id = s.device_id
           join public.operator o on o.id = s.operator_id
           join public.stop st on st.id = s.stop_id
          where s.scope = 'audience'
-           and d.push_token is not null and d.push_token <> ''
+           and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))
            and exists (select 1
                          from public.membership m
                         where m.audience_id = s.audience_id

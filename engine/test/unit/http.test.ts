@@ -26,6 +26,21 @@ describe('HTTP API', () => {
     assert.equal(body.status, 'ok');
   });
 
+  it('healthz says when alerts are a dry run (server#15)', async () => {
+    const s = await Scenario.create({
+      shape: [{ x: 0, y: 0 }, { x: 1000, y: 0 }],
+      stops: [{ sequence: 1, at: { x: 0, y: 0 }, arrivalOffsetS: 0, departureOffsetS: 0 }, { sequence: 2, at: { x: 1000, y: 0 }, arrivalOffsetS: 300, departureOffsetS: 300 }],
+      trips: [{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }],
+    }, {}, { dryRun: true });
+    const alerts = (dryRun: boolean | undefined) => async () => {
+      const app = createApp({ engine: s.engine, log: silentLogger, alertMetrics: () => s.alerts.metrics, ...(dryRun === undefined ? {} : { alertsDryRun: dryRun }) });
+      return ((await (await app.request('/healthz')).json()) as { alerts: Record<string, unknown> }).alerts;
+    };
+    assert.equal((await alerts(true)())['mode'], 'dry_run');
+    assert.equal((await alerts(true)())['dryRun'], 0);
+    assert.equal((await alerts(undefined)())['mode'], 'push');
+  });
+
   it('404 elsewhere', async () => {
     const app = await setup();
     assert.equal((await app.request('/nothing')).status, 404);
