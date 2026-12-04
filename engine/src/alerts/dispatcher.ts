@@ -261,7 +261,9 @@ export class AlertDispatcher implements TripObserver {
   tripUpdated(u: TripUpdate): void {
     try {
       this.#latest.set(u.instance.id, { status: u.progress.status, stops: u.progress.stops });
-      if (u.progress.status !== 'planned') this.#planned.delete(u.instance.id);
+      // A live trip a scheduled one took over goes back to planned (takeover): alerted from the plan again.
+      if (u.progress.status === 'planned') this.#planned.set(u.instance.id, u.instance);
+      else this.#planned.delete(u.instance.id);
       const targets = this.#targetsOf(u.instance);
       const now = this.#clock.now();
       if (targets.length === 0 || hidden(u.instance, now)) return;
@@ -530,9 +532,13 @@ export class AlertDispatcher implements TripObserver {
     if (hidden(p.instance, now)) return null;
     if (p.planned === true) {
       // Still planned (the bus has not left) and before the departure; the bus there or not decides the text.
-      if (!this.#planned.has(p.instance.id) || p.departure === null || p.departure <= now) return null;
-      const here = this.#atStartStop(p.instance.id)?.sequence === p.sequence;
-      return here ? { ...p, sub, variant: 'arrived', eta: null } : { ...p, sub, variant: 'approaching', eta: p.departure };
+      // The departure as now loaded (a reload may have changed the plan).
+      const instance = this.#planned.get(p.instance.id);
+      const departure = instance === undefined ? null : scheduledDeparture(instance, p.sequence);
+      if (instance === undefined || departure === null || departure <= now) return null;
+      const here = this.#atStartStop(instance.id)?.sequence === p.sequence;
+      const current = { ...p, sub, instance, departure, expiresAt: departure };
+      return here ? { ...current, variant: 'arrived', eta: null } : { ...current, variant: 'approaching', eta: departure };
     }
     if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub, instance: p.instance };
     const trip = this.#latest.get(p.instance.id);

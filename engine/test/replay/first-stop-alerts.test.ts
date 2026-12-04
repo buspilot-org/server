@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { serviceTime } from '../../src/core/time.ts';
-import { Scenario, TZ, Track, subscription, type Fix } from './harness.ts';
+import { Scenario, TZ, Track, liveFollow, subscription, type Fix } from './harness.ts';
 import { STOP_M, germanSchool } from './routes.ts';
 
 const DATE = '2026-12-07';
@@ -138,6 +138,20 @@ describe('a scheduled trip\'s first stop before departure (server#133)', () => {
     await s.restart();
     await evaluateAt(s, local('07:27'));
     assert.equal(s.sender.sent.length, 1);
+  });
+
+  it('a live trip with planned stops that has not started: the plan text at the lead time', async () => {
+    const s = await Scenario.create(germanSchool([]), {}, { subscriptions: [liveFollow('A', 'L1', 1, { language: 'ja' })] });
+    s.addLiveTrip({
+      id: 'L1', serviceDate: DATE, vehicleId: null,
+      stops: [{ sequence: 1, at: { x: 0, y: 2000 }, plannedDeparture: local('09:00') }, { sequence: 2, at: { x: 2000, y: 2000 }, plannedArrival: local('09:20') }],
+    });
+    s.clock.set(local('08:30'));
+    await s.reload();
+    await evaluateAt(s, local('08:54', 50));
+    assert.deepEqual(s.sender.sent, []);
+    await evaluateAt(s, local('08:55'));
+    assert.deepEqual(sentTo(s, 'A').map((m) => m.payload.notification.body), ['予定では5分後（09:00）に停留所1を出発します。']);
   });
 
   it('a cancelled trip gets the cancellation, not a departure alert', async () => {
