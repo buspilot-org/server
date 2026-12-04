@@ -5,7 +5,9 @@
 -- user). Supabase has no cleanup for it, so rows stayed after a device was
 -- deleted ("delete my data", the 90-day purge), against the privacy policy.
 -- The daily purge now deletes rows older than 30 days. The same on
--- self-hosted Supabase. The rest of the function is unchanged.
+-- self-hosted Supabase. The table has no index on created_at (Supabase owns it), so
+-- the delete scans it once a day: fine at our size (about 24 token
+-- refreshes per active device and day). The rest of the function is unchanged.
 
 create or replace function private.purge_expired_data()
 returns void
