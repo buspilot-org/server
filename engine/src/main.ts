@@ -10,6 +10,7 @@ import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { AreaFiles } from './areas/service.ts';
 import { FcmSender } from './alerts/fcm.ts';
 import { NewsPusher } from './alerts/news.ts';
+import { pushMode } from './alerts/push-mode.ts';
 import { RetentionWarner } from './alerts/retention.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
@@ -34,10 +35,11 @@ const activity = new ActivityRecorder({ store, clock: systemClock, log });
 // The engine is built after its observers (the dispatcher, the live hub); they reach it through this.
 let engineRef: Engine | null = null;
 // Dry run (ALERTS_DRY_RUN, server#15): alerts are claimed and logged, never sent; no other pushes either.
-const pushSender = config.alertsDryRun ? null : sender;
-const alerts = pushSender === null && !config.alertsDryRun ? null : new AlertDispatcher({
+const push = pushMode(sender, config.alertsDryRun);
+const pushSender = push.other;
+const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
   store,
-  sender: pushSender,
+  sender: push.alerts === 'dry_run' ? null : push.alerts,
   clock: systemClock,
   log,
   config: config.alerts,

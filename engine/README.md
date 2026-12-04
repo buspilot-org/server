@@ -336,7 +336,7 @@ Before each attempt (also after waiting for a send slot or a retry) the alert is
 
 Known limits: an alert is at most once, not at least once (the engine stopping between claim and send, or after the 10 s shutdown grace, leaves it `pending`); after a restart, a `delayed` alert can follow an approaching alert sent before the restart (the engine only remembers its own claims); a subscription reload that started before an invalid token was cleared can bring that token back for one more attempt.
 
-Logs carry the alert ID, trip instance, kind and FCM error code; never push targets, access tokens or positions.
+Logs carry the alert ID, trip instance, kind and FCM error code; never push targets, access tokens or positions. A dry run also logs the subscription, the stop sequence and the alert's title and text ([Dry run](#dry-run-without-push-server15)); a follow notice in a dry run its title and text.
 
 ### Dry run without push (server#15)
 
@@ -347,7 +347,7 @@ INFO alert dry run, not sent {"alertId":"…","tripInstanceId":"…","kind":"app
 ```
 
 - Each alert is claimed once, as with push, and stored with result `dry_run` and no `sent_at`; follow notices are claimed (`pushed_at`) and logged (`follow notice dry run, not sent`).
-- Follows of devices without a push target are included (their target is empty), so a rider app that cannot register for push still gets "its" alerts in the log.
+- Follows of devices without a push target are included (their target is empty), so a rider app that cannot register for push still gets "its" alerts in the log. Follow notices are not: they stay with devices that have a push target, as without a dry run, so those of other devices are not used up.
 - It is obvious that nothing is sent: a warning at start (`ALERTS_DRY_RUN: … NOT SENT`), `alerts.mode: "dry_run"` and the `dryRun` count in `/healthz` (`sent` stays 0), and `push: "dry_run"` in the system check (Office shows push as not working).
 - News pushes and retention warnings are off in a dry run (they would be used up the same way).
 - Never set it on an engine that shares its database with an engine that sends real alerts: a dry-run engine uses up the alerts it claims, and riders get none for them. For the same reason it is off by default, also without FCM.

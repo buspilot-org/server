@@ -382,6 +382,7 @@ describe('alerts: dry run (ALERTS_DRY_RUN, server#15)', () => {
     let i = 0;
     for (; i < fixes.length && s.store.deliveries.length < 2; i++) await s.feed([fixes[i] as Fix]);
     await s.alerts.idle();
+    assert.equal(s.alerts.metrics.alertsDryRun, 2, 'both logged before the restart');
     await s.restart();
     await s.feed(fixes.slice(Math.max(0, i - 3), i));
     await s.feed(fixes.slice(i));
@@ -419,6 +420,8 @@ describe('alerts: dry run (ALERTS_DRY_RUN, server#15)', () => {
     assert.deepEqual(s.sender.attempts, []);
     assert.ok(s.store.notices[0]?.pushedAt, 'claimed');
     assert.equal(s.logs.filter((l) => l.msg === 'follow notice dry run, not sent').length, 1);
+    assert.equal(s.alerts.metrics.noticesDryRun, 1);
+    assert.equal(s.alerts.metrics.noticesSent, 0);
   });
 });
 

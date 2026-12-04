@@ -98,6 +98,8 @@ export interface AlertMetrics {
   pushTokensCleared: number;
   noticesSent: number;
   noticesFailed: number;
+  /** Dry run: follow notices claimed and logged, not sent. */
+  noticesDryRun: number;
   lastSubscriptionReloadAt: string | null;
   /** Alerts claimed from the timetable (routes without realtime), also counted in alertsClaimed. */
   timetableAlertsClaimed: number;
@@ -194,6 +196,7 @@ export class AlertDispatcher implements TripObserver {
     pushTokensCleared: 0,
     noticesSent: 0,
     noticesFailed: 0,
+    noticesDryRun: 0,
     lastSubscriptionReloadAt: null,
     timetableAlertsClaimed: 0,
     timetableOperators: 0,
@@ -255,6 +258,7 @@ export class AlertDispatcher implements TripObserver {
             if (!(await this.#store.claimNotice(n.id))) return;
             const sender = this.#sender;
             if (sender === null) {
+              this.metrics.noticesDryRun++;
               const { title, body } = buildNoticePayload(n).notification;
               this.#log.info('follow notice dry run, not sent', { noticeId: n.id, reason: n.reason, title, body });
               return;
