@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 284,
+    "documented": 285,
     "inferred": 0
   },
   "components": [
@@ -1129,7 +1129,8 @@
     "keep the review account's password only in the password manager and Play Console; rotate it by deleting the user .",
     "clients send the access token in the Authorization header, never in the URL, and refresh it .",
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
-    "clients escape staff-written names, titles and posts before rendering them ."
+    "clients escape staff-written names, titles and posts before rendering them .",
+    "raise min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it ."
   ],
   "known_misuse": [
     {

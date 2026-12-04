@@ -5,7 +5,7 @@ prose_version: threat-model.md@sha256:eb1775644e30b09672938583d8706f5abd26b70b35
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 232
+  documented: 233
   maintainer: 52
   inferred: 0
   assumption: 0
@@ -2444,6 +2444,14 @@ downstream_responsibilities:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: R-MIN-BUILD
+  component: database
+  statement: raise min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's
+    SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it .
+  enforces: []
+  provenance:
+    kind: documented
+    source: 'README "Minimum app build": "Raise it only once the new build is live in the store"'
 known_misuses:
 - id: mu-school-route-public
   components:

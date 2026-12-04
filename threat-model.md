@@ -58,7 +58,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 232 documented / 52 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 233 documented / 52 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -817,6 +817,11 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   *(documented, README "Route visibility")*.
 - **`R-ESCAPE-STAFF-TEXT`** — clients escape staff-written names, titles
   and posts before rendering them *(maintainer, 2026-12)*.
+- **`R-MIN-BUILD`** — raise `min_build` in `public.app_version_policy`
+  (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it)
+  only once the new build is live in the store, and keep `note` free of
+  anything private, since `anon` reads it *(documented, README "Minimum app
+  build": "Raise it only once the new build is live in the store")*.
 
 ## 1.14 Known misuse patterns
 
