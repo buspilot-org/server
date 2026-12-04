@@ -136,7 +136,7 @@ There are two ways; use one at a time.
 
 Database migrations are not part of either: merging to `main` deploys them to the hosted project through the Supabase GitHub integration (see the [main README](../README.md#hosted-project-demo)). A manual update after the merge always comes after the migration; automatic updates wait for it (below).
 
-**Base images** are pinned: `node:26.x.y-alpine3.z` in `engine/Dockerfile` (both `FROM` lines) and `cloudflare/cloudflared:YYYY.M.P` in `compose.yaml` and in the `cfd` helper above. Update them in a pull request, then deploy as below. For Node, stay on major version 26 unless the engine's `package.json` changes.
+**Base images** are pinned: `node:26.x.y-alpine3.z` in `engine/Dockerfile` (both `FROM` lines) and `cloudflare/cloudflared:YYYY.M.P` in `compose.yaml` and in the `cfd` helper above. Dependabot opens the pull requests for the Dockerfiles and `compose.yaml`; it does not read this README, so set the `cfd` helper to the same cloudflared release in that pull request. Then deploy as below. For Node, stay on major version 26 unless the engine's `package.json` changes.
 
 ### Manual
 
