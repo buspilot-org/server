@@ -23,6 +23,7 @@
  */
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
+import { cutText, limits } from './limits.ts';
 import type { ImportModel } from './model.ts';
 
 export const brakeShare = 0.3;
@@ -84,7 +85,8 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
       const [locked] = await tx<{ operator_id: string | null }[]>`
         select operator_id from public.gtfs_source where id = ${feed.sourceId} for update`;
       let op = locked?.operator_id ?? null;
-      const name = model.agencyName ?? { ja: feed.feedName ?? `${feed.organizationId}/${feed.feedId}` };
+      // The fallback comes from the repository's listing, not the feed: cut quietly to the name limit.
+      const name = model.agencyName ?? { ja: cutText(feed.feedName ?? `${feed.organizationId}/${feed.feedId}`, limits.name) };
       if (op === null) {
         let slug = operatorSlug(feed.organizationId, feed.feedId);
         for (let salt = 1; ; salt++) {

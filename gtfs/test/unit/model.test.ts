@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { openFeed } from '../../src/feed.ts';
+import { charLength } from '../../src/limits.ts';
 import { buildModel, parseTime, toRanges } from '../../src/model.ts';
 import { decide } from '../../src/policy.ts';
 import { planVersions, todayJst } from '../../src/versions.ts';
@@ -115,6 +116,74 @@ describe('mapping', () => {
       ['trip-without-times', ['T2']],
       ['trip-bad-stop-sequence', ['T3']],
     ]);
+  });
+
+  it('cuts names over the database limits instead of failing the feed, with a warning per cut (server#134)', () => {
+    const stopAt = '停'.repeat(500);
+    const stopOver = '𠮷'.repeat(501);
+    const head = 'ゆき'.repeat(300);
+    const m = model({
+      'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\nA,${'バ'.repeat(600)},https://example.org,Asia/Tokyo\n`,
+      'stops.txt': `stop_id,stop_name,stop_lat,stop_lon,platform_code\nS1,${stopAt},34.70000,135.20000,${'1'.repeat(51)}\nS2,${stopOver},34.71000,135.21000,\n`,
+      'routes.txt': `route_id,agency_id,route_short_name,route_long_name,route_type\nR1,A,${'系'.repeat(101)},${'線'.repeat(501)},3\n`,
+      'trips.txt': `route_id,service_id,trip_id,trip_headsign\nR1,平日,T1,${head}\n`,
+      'translations.txt': `table_name,field_name,language,translation,record_id\nstops,stop_name,en,${'x'.repeat(700)},S2\n`,
+    });
+    assert.ok(decide(m).ok);
+    const [s1, s2] = m.stops;
+    assert.equal(s1?.name.ja, stopAt, 'at the limit: unchanged');
+    assert.equal(s2?.name.ja, `${'𠮷'.repeat(499)}…`);
+    assert.equal(s2.name.en, `${'x'.repeat(499)}…`);
+    assert.equal(s1.platformCode, `${'1'.repeat(49)}…`);
+    assert.equal(m.routes[0]?.name.ja, `${'線'.repeat(499)}…`);
+    assert.equal(m.routes[0].shortName, `${'系'.repeat(99)}…`);
+    assert.equal(m.trips[0]?.headsign?.ja, `${head.slice(0, 499)}…`);
+    assert.equal(m.agencyName?.ja, `${'バ'.repeat(499)}…`);
+    assert.ok(charLength(m.patterns[0]?.name ?? '') <= 200);
+    assert.deepEqual(m.cuts.map((c) => [c.file, c.id, c.field, c.lang, c.length, c.max]), [
+      ['agency.txt', 'A', 'agency_name', 'ja', 600, 500],
+      ['stops.txt', 'S1', 'platform_code', null, 51, 50],
+      ['stops.txt', 'S2', 'stop_name', 'ja', 501, 500],
+      ['stops.txt', 'S2', 'stop_name', 'en', 700, 500],
+      ['routes.txt', 'R1', 'route_long_name', 'ja', 501, 500],
+      ['routes.txt', 'R1', 'route_short_name', null, 101, 100],
+      ['trips.txt', 'T1', 'trip_headsign', 'ja', 600, 500],
+    ]);
+    assert.equal(m.findings.find((f) => f.code === 'text-cut')?.count, 7);
+    assert.deepEqual(m.fatal, []);
+  });
+
+  it('keeps at most 10 languages of a name, with a finding', () => {
+    const langs = ['en', 'ja-Hrkt', 'ko', 'zh-Hans', 'zh-Hant', 'fr', 'de', 'es', 'it', 'pt', 'th'];
+    const m = model({
+      'translations.txt': `table_name,field_name,language,translation,record_id\n${langs.map((l) => `stops,stop_name,${l},${l},S1`).join('\n')}\n`,
+    });
+    assert.deepEqual(Object.keys(m.stops[0]?.name ?? {}), ['ja', 'en', 'ja-Hrkt', 'ko', 'zh-Hans', 'zh-Hant', 'fr', 'de', 'es', 'it']);
+    assert.deepEqual(m.findings.find((f) => f.code === 'languages-cut')?.sample, ['stops.txt:S1:stop_name']);
+  });
+
+  it('skips records whose id is over 255 characters, and trips over 500 stops, instead of failing the feed', () => {
+    const longId = 'あ'.repeat(256);
+    const okId = 'い'.repeat(255);
+    const many = Array.from({ length: 501 }, (_, i) => `S${String(i)}`);
+    const time = (i: number) => `${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00`;
+    const trips = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', okId, longId, 'TB'];
+    const m = model({
+      'stops.txt': `stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS2,市役所,34.71000,135.21000\n${longId},長い,34.72,135.22\n`
+        + `${many.map((id) => `${id},多,34.73,135.23`).join('\n')}\n`,
+      'trips.txt': `route_id,service_id,trip_id\n${trips.map((t) => `R1,平日,${t}`).join('\n')}\n`,
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+        + `${trips.filter((t) => t !== 'TB').map((t) => `${t},08:00:00,08:00:00,S1,1\n${t},08:10:00,08:10:00,S2,2`).join('\n')}\n`
+        + `${many.map((id, i) => `TB,${time(i)},${time(i)},${id},${String(i + 1)}`).join('\n')}\n`,
+    });
+    assert.deepEqual(m.trips.map((t) => t.gtfsId), ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', okId]);
+    assert.deepEqual(m.findings.filter((f) => f.code.endsWith('-too-long') || f.code === 'trip-too-many-stops').map((f) => [f.code, f.count]), [
+      ['stop-id-too-long', 1],
+      ['trip-id-too-long', 1],
+      ['trip-too-many-stops', 1],
+    ]);
+    assert.ok(m.findings.every((f) => f.sample.every((x) => x.isWellFormed() && charLength(x) <= 100)));
+    assert.ok(decide(m).ok, 'two of ten trips dropped is within the policy');
   });
 
   it('parses GTFS times past midnight and merges dates', () => {

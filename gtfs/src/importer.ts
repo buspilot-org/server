@@ -19,6 +19,13 @@ export interface Importer {
   deactivate(sourceId: string): Promise<void>;
 }
 
+/**
+ * Cut texts logged and stored in the version's validation per import, so a
+ * feed with very many long names doesn't flood either; the text-cut finding
+ * still counts all of them.
+ */
+const maxCutsReported = 100;
+
 const json = (sql: Pick<postgres.Sql, 'json'>, v: unknown) => sql.json(JSON.parse(JSON.stringify(v)) as postgres.JSONValue);
 
 export class PgImporter implements Importer {
@@ -76,10 +83,15 @@ export class PgImporter implements Importer {
     if (!zip) throw new Error(`our copy ${version.storage_key} is missing`);
     const model = buildModel(openFeed(zip));
     const decision = decide(model);
+    // Texts cut to the database's limits (server#134): a warning each, not an error.
+    const cuts = model.cuts.slice(0, maxCutsReported);
+    for (const c of cuts) this.log.warn('text cut to the database limit', { feed: name, uid: version.file_uid, file: c.file, id: c.id, field: c.field, lang: c.lang ?? undefined, length: c.length, max: c.max });
+    if (model.cuts.length > cuts.length) this.log.warn('more texts cut to the database limit', { feed: name, uid: version.file_uid, more: model.cuts.length - cuts.length });
     const summary = {
       ok: decision.ok,
       blocking: decision.blocking,
       findings: model.findings,
+      cuts,
       counts: { ...model.counts, trips: model.trips.length, stops: model.stops.length, routes: model.routes.length, patterns: model.patterns.length },
     };
     if (!decision.ok) {
