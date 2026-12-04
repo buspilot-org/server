@@ -60,6 +60,12 @@ export interface MessageInput {
   firstStop?: boolean;
   /** At the first stop: the scheduled (or planned) departure, if known. */
   departure?: Date | null;
+  /**
+   * The first stop of a trip that has not started (server#133): `eta` is
+   * the planned departure, and "approaching" says it is the plan, not a bus
+   * on its way. Payload `source` is `plan`.
+   */
+  planned?: boolean;
   /** `passed`: the bus stopped at the stop before it left (server#26), not drove past. */
   stopped?: boolean;
   /** alert_delivery.id */
@@ -118,7 +124,10 @@ export function notificationText(m: MessageInput): { title: string; body: string
   let body: string;
   switch (m.variant) {
     case 'approaching':
-      if (first) {
+      if (first && m.planned === true && min !== null) {
+        // No bus there yet: the plan, never a promise.
+        body = { ja: `予定では${min}分後（${at ?? ''}）に${stop}を出発します。`, en: `The bus is planned to leave ${stop} in ${min} min (${at ?? ''}).` }[lang];
+      } else if (first) {
         body = min === null
           ? { ja: `バスはまもなく${stop}を出発します。`, en: `The bus leaves ${stop} soon.` }[lang]
           : { ja: `バスはあと約${min}分で${stop}を出発します。`, en: `The bus leaves ${stop} in about ${min} min.` }[lang];
@@ -201,7 +210,7 @@ export function buildPayload(m: MessageInput): PushPayload {
       // Timetable alerts: no ETA; the scheduled arrival is in `scheduled_arrival`.
       // At a trip's first stop the ETA is when the bus leaves.
       eta: m.fromTimetable ? '' : m.eta?.toISOString() ?? '',
-      source: m.fromTimetable ? 'timetable' : 'live',
+      source: m.fromTimetable ? 'timetable' : m.planned === true && m.variant === 'approaching' ? 'plan' : 'live',
       scheduled_arrival: m.fromTimetable ? (m.scheduledArrival ?? m.eta)?.toISOString() ?? '' : '',
       // The trip's first stop: the scheduled (or planned) departure there; else "" (server#123).
       scheduled_departure: m.firstStop === true ? m.departure?.toISOString() ?? '' : '',

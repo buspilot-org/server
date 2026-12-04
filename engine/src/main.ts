@@ -22,7 +22,7 @@ import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
 
 const config = loadConfig();
-/** How often timetable-based alerts are worked out (s). */
+/** How often timetable-based alerts and first-stop alerts of trips not started yet are worked out (s). */
 const TIMETABLE_EVAL_SECONDS = 30;
 /** How often news posts with "send notification" are looked for and pushed (s). */
 const NEWS_POLL_SECONDS = 30;
@@ -31,6 +31,8 @@ const store = new PgStore(config.databaseUrl);
 const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
 // Delivered alerts count as rider activity (server#99), written once a minute.
 const activity = new ActivityRecorder({ store, clock: systemClock, log });
+// The engine is built after its observers (the dispatcher, the live hub); they reach it through this.
+let engineRef: Engine | null = null;
 const alerts = sender === null ? null : new AlertDispatcher({
   store,
   sender,
@@ -38,6 +40,8 @@ const alerts = sender === null ? null : new AlertDispatcher({
   log,
   config: config.alerts,
   activity,
+  // A bus waiting at a planned trip's first stop (server#133).
+  atStartStop: (id) => engineRef?.atStartStop(id),
 });
 // One push about 7 days before the 90-day purge removes an unused rider device (server#99).
 const retention = sender === null ? null : new RetentionWarner({ store, sender, clock: systemClock, log });
@@ -47,7 +51,6 @@ if (alerts === null) log.warn('no FCM service account configured (FCM_SERVICE_AC
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and every
 // LIVE_RELOAD_SECONDS.
-let engineRef: Engine | null = null;
 const liveHub = new LiveHub({
   store,
   clock: systemClock,
@@ -202,8 +205,13 @@ void start().then(async () => {
   );
   if (alerts) {
     timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
-    // Timetable-based alerts for routes without realtime (server#94): in memory, no database reads until one is due.
-    timers.push(every('timetable alerts', TIMETABLE_EVAL_SECONDS, () => { alerts.evaluateTimetables(); return Promise.resolve(); }));
+    // Timetable-based alerts for routes without realtime (server#94), and the first stop of trips not
+    // started yet (server#133): in memory, no database reads until one is due.
+    timers.push(every('timetable alerts', TIMETABLE_EVAL_SECONDS, () => {
+      alerts.evaluateTimetables();
+      alerts.evaluatePlannedStarts();
+      return Promise.resolve();
+    }));
   }
   timers.push(every('device activity flush', 60, () => activity.flush()));
   if (retention) {
