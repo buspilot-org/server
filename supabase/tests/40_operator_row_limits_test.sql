@@ -1,14 +1,15 @@
 -- Limits on rows per operator (server#135, 20261227100000_operator_row_limits.sql):
 -- under, at and over a per-operator limit (routes) and a per-day limit
 -- (posts), isolation between operators, the service role and direct
--- connections not limited, the error the apps recognise, the advisory
+-- connections not limited, an update moving rows, the error the apps recognise, the advisory
 -- locks app writes take, and trips per planned shift. The tests lower a
 -- limit in private.operator_row_limit inside the transaction, so they do
 -- not need thousands of rows. Uses the demo operator from seed.sql (one
--- route) and a second operator made here.
+-- route) and a second operator made here. Two writers at the same moment
+-- cannot be tested in one session: the tests check that the locks are taken.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(41);
 
 -- The hint of the error a statement raises, or null.
 create function pg_temp.hint_of(p_sql text) returns text language plpgsql as $$
@@ -37,23 +38,28 @@ insert into auth.users (id) values
 insert into public.staff_role (operator_id, user_id, role) values
   ('d0000000-0000-4000-8000-000000000001', 'e1350000-0000-4000-8000-0000000000e1', 'editor'),
   ('e1350000-0000-4000-8000-000000000001', 'e1350000-0000-4000-8000-0000000000e2', 'editor');
+-- e3 edits both operators (to move rows between them).
+insert into auth.users (id) values ('e1350000-0000-4000-8000-0000000000e3');
+insert into public.staff_role (operator_id, user_id, role) values
+  ('d0000000-0000-4000-8000-000000000001', 'e1350000-0000-4000-8000-0000000000e3', 'editor'),
+  ('e1350000-0000-4000-8000-000000000001', 'e1350000-0000-4000-8000-0000000000e3', 'editor');
 
 -- =============================================================================
 -- The limits table and the triggers
 -- =============================================================================
 
-select is((select count(*)::integer from private.operator_row_limit), 23, '23 tables have a per-operator limit');
+select is((select count(*)::integer from private.operator_row_limit), 22, '22 tables have a per-operator limit');
 select is(
   (select count(*)::integer from private.operator_row_limit l
      join pg_trigger t on t.tgrelid = ('public.' || l.table_name)::regclass
                       and t.tgname in (l.table_name || '_operator_limit_ins', l.table_name || '_operator_limit_upd',
                                        l.table_name || '_operator_day_limit_ins')),
-  18 * 2 + 5,
+  17 * 2 + 5,
   'every limited table has its triggers (insert and update per operator, insert per day)'
 );
 select is(
-  (select max_rows from private.operator_row_limit where table_name = 'stop'), 50000,
-  'stops: 50000 per operator'
+  (select max_rows from private.operator_row_limit where table_name = 'stop'), 10000,
+  'stops: 10000 per operator'
 );
 select is(
   (select max_rows from private.operator_row_limit where table_name = 'post'), 500,
@@ -144,6 +150,14 @@ select throws_ok(
   'and no more'
 );
 
+-- An update that moves a row to an operator at the limit is refused.
+select set_config('request.jwt.claims', '{"sub": "e1350000-0000-4000-8000-0000000000e3", "role": "authenticated"}', true);
+select throws_ok(
+  $$ update public.route set operator_id = 'e1350000-0000-4000-8000-000000000001' where slug = 'limits-r2' $$,
+  '54000', 'limit exceeded: routes per operator (at most 3)',
+  'moving a route to an operator at the limit is refused'
+);
+
 select set_config('request.jwt.claims', '{"sub": "e1350000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 
 -- The service role and direct connections are not limited.
@@ -215,11 +229,16 @@ select lives_ok(
   $$ insert into public.post (operator_id, title, body) values ('d0000000-0000-4000-8000-000000000001', '{"en": "S"}', '{"en": "x"}') $$,
   'the service role can post over the day limit'
 );
+select set_config('request.jwt.claims', '', true);
+select lives_ok(
+  $$ insert into public.post (operator_id, title, body) values ('d0000000-0000-4000-8000-000000000001', '{"en": "D"}', '{"en": "x"}') $$,
+  'a direct connection can post over the day limit'
+);
 select is(
   (select created from private.operator_daily_rows
     where operator_id = 'd0000000-0000-4000-8000-000000000001' and table_name = 'post'),
   2,
-  'the day counter holds the two posts from the app, not the refused ones or the service role''s'
+  'the day counter holds the two posts from the app, not the refused ones, the service role''s or the direct connection''s'
 );
 select is(
   (select day from private.operator_daily_rows
@@ -291,6 +310,25 @@ insert into public.checklist_item (operator_id, checklist_id, label, kind) value
 select is(
   pg_temp.advisory_locks(), (select n from locks_before) + 2,
   'an app write with a per-parent limit takes advisory locks too'
+);
+
+
+-- A statement over more than 20 parents takes one lock for the whole table.
+reset role;
+insert into public.checklist (id, operator_id, name, moment)
+select ('e1350000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'd0000000-0000-4000-8000-000000000001',
+       jsonb_build_object('en', 'C' || g), 'before_trip'
+  from generate_series(2001, 2021) g;
+set local role authenticated;
+insert into public.checklist_item (operator_id, checklist_id, label, kind)
+select 'd0000000-0000-4000-8000-000000000001', ('e1350000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
+       '{"en": "i"}', 'yes_no'
+  from generate_series(2001, 2021) g;
+select ok(
+  exists (select 1 from pg_locks
+           where locktype = 'advisory' and pid = pg_backend_pid() and mode = 'ExclusiveLock' and objsubid = 1
+             and ((classid::bigint << 32) | objid::bigint) = hashtextextended('row_limit:checklist_item', 0)),
+  'an app write over 21 parents takes the table lock instead of one lock per parent'
 );
 
 select * from finish();

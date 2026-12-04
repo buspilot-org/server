@@ -25,17 +25,21 @@
 -- role, the engine and the GTFS importer (direct database connections)
 -- are not limited, so an import of a large feed is never refused.
 --
--- The limits are far above what a real operator needs (the largest GTFS-JP
--- feeds have a few thousand stops and tens of thousands of trips):
+-- The limits are sized to what staff enter by hand in the apps, well above
+-- a large operator's needs. Large GTFS feeds come in through the importer,
+-- which is not limited; an imported operator above a limit can still edit
+-- and delete, only not add. They bound how fast one operator can grow the
+-- database, and the size of its catalogue; data that piles up (per-day
+-- limits) still grows over months.
 --
 --   per operator                              per operator and day
 --     routes                        2000        posts                  500
---     stops                        50000        invite codes          1000
---     patterns                     20000        live trips (started  20000
---     trips                       500000          from the apps)
+--     stops                        10000        invite codes          1000
+--     patterns                      5000        live trips (started   5000
+--     trips                       100000          from the apps)
 --     calendars                     5000        route recordings       500
---     calendar exceptions         100000        planned shifts       20000
---     shapes                       20000
+--     calendar exceptions          20000        planned shifts        2000
+--     shapes                        5000
 --     audiences                     1000      per parent (input_limits.sql
 --     audience routes             100000        style)
 --     checklists                     500        trips per planned
@@ -46,18 +50,20 @@
 --     tags                         20000
 --     operator links                 100
 --     print sheets                 20000
---     staff                         5000
 --
 -- Error, as for the per-parent limits: 54000 (program_limit_exceeded),
 -- message 'limit exceeded: <what> (at most <n>)', hint
--- 'limit:<key>:<n>', for example hint 'limit:stops_per_operator:50000' or
+-- 'limit:<key>:<n>', for example hint 'limit:stops_per_operator:10000' or
 -- 'limit:posts_per_day:500'. The statement changes nothing.
 --
 -- Concurrent writes: app writes now take a transaction-level advisory lock
 -- per table and parent before they count, for these limits and for the
--- per-parent limits of input_limits.sql, so two writes at the same moment
--- can no longer together go over a limit. The per-day counters are exact by
--- their row lock.
+-- per-parent limits of input_limits.sql, so two app writes at the same
+-- moment can no longer together go over a limit. This relies on read
+-- committed (the PostgREST and server default): each count takes a fresh
+-- snapshot after the lock. The service role and direct connections take no
+-- lock, so their writes can still race with app writes on a per-parent
+-- limit. The per-day counters are exact by their row lock.
 
 -- -----------------------------------------------------------------------------
 -- The limits
@@ -76,12 +82,12 @@ comment on table private.operator_row_limit is
 
 insert into private.operator_row_limit (table_name, max_rows, per_day, what, key) values
   ('route',              2000,   false, 'routes per operator',              'routes_per_operator'),
-  ('stop',               50000,  false, 'stops per operator',               'stops_per_operator'),
-  ('trip_pattern',       20000,  false, 'patterns per operator',            'patterns_per_operator'),
-  ('trip',               500000, false, 'trips per operator',               'trips_per_operator'),
+  ('stop',               10000,  false, 'stops per operator',               'stops_per_operator'),
+  ('trip_pattern',       5000,   false, 'patterns per operator',            'patterns_per_operator'),
+  ('trip',               100000, false, 'trips per operator',               'trips_per_operator'),
   ('service_calendar',   5000,   false, 'calendars per operator',           'calendars_per_operator'),
-  ('calendar_exception', 100000, false, 'calendar exceptions per operator', 'calendar_exceptions_per_operator'),
-  ('shape',              20000,  false, 'shapes per operator',              'shapes_per_operator'),
+  ('calendar_exception', 20000,  false, 'calendar exceptions per operator', 'calendar_exceptions_per_operator'),
+  ('shape',              5000,   false, 'shapes per operator',              'shapes_per_operator'),
   ('audience',           1000,   false, 'audiences per operator',           'audiences_per_operator'),
   ('audience_route',     100000, false, 'audience routes per operator',     'audience_routes_per_operator'),
   ('checklist',          500,    false, 'checklists per operator',          'checklists_per_operator'),
@@ -92,12 +98,11 @@ insert into private.operator_row_limit (table_name, max_rows, per_day, what, key
   ('tag',                20000,  false, 'tags per operator',                'tags_per_operator'),
   ('operator_link',      100,    false, 'links per operator',               'links_per_operator'),
   ('print_sheet',        20000,  false, 'print sheets per operator',        'print_sheets_per_operator'),
-  ('staff_role',         5000,   false, 'staff per operator',               'staff_per_operator'),
   ('post',               500,    true,  'posts per day',                    'posts_per_day'),
   ('invite_code',        1000,   true,  'invite codes per day',             'invite_codes_per_day'),
-  ('trip_instance',      20000,  true,  'live trips per day',               'live_trips_per_day'),
+  ('trip_instance',      5000,   true,  'live trips per day',               'live_trips_per_day'),
   ('route_recording',    500,    true,  'route recordings per day',         'route_recordings_per_day'),
-  ('planned_shift',      20000,   true,  'planned shifts per day',           'planned_shifts_per_day');
+  ('planned_shift',      2000,   true,  'planned shifts per day',           'planned_shifts_per_day');
 
 -- Rows created from the apps per operator, table and local day.
 create table private.operator_daily_rows (
@@ -139,7 +144,11 @@ $$;
 -- transaction, so two writes at the same moment cannot both pass a limit.
 -- A statement that touches many parents takes one lock for the whole table
 -- instead of one per parent (which a shared table lock lets the others
--- take), so a bulk write cannot use up the lock table.
+-- take), so a bulk write cannot use up the lock table. That table lock
+-- holds app writes of every operator to the table until it commits; the
+-- apps write one parent at a time, so it is rare.
+-- Locks are held to the end of the transaction: an RPC must not insert
+-- parent by parent in a loop (one lock each), but in one statement.
 create function private.lock_row_limit(p_table text, p_parents text[])
 returns void
 language plpgsql

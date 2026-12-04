@@ -2026,7 +2026,7 @@ properties_claimed:
   - x-resource-exhaustion
   provenance:
     kind: documented
-    source: supabase/migrations/20261223100000_input_limits.sql header
+    source: supabase/migrations/20261223100000_input_limits.sql and 20261227100000_operator_row_limits.sql headers
 - id: P-ALERT-AT-MOST-ONCE
   kind: correctness
   components:
@@ -2169,7 +2169,8 @@ properties_disclaimed:
   components:
   - database
   statement: 'limits on rows the service role, the engine and GTFS imports write, on columns only the service role writes,
-    and on the total of data that piles up over months (posts, live trips: limited per day only)'
+    and on the total of data that piles up over months (posts, live trips: limited per day only); a count limit is exact
+    under concurrent writes from the apps, not under the service role''s'
   conditions: 'database; the Data API, Supabase''s request limits and the free plan''s database size are the outer bounds;
     a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped
     fields moved to P-INPUT-SIZE (buspilot-org/server#98), the rows per operator too (buspilot-org/server#135)'
@@ -2177,7 +2178,7 @@ properties_disclaimed:
   false_friend: false
   provenance:
     kind: documented
-    source: supabase/migrations/20261223100000_input_limits.sql header; maintainer, 2026-12
+    source: supabase/migrations/20261223100000_input_limits.sql and 20261227100000_operator_row_limits.sql headers; maintainer, 2026-12
 - id: D-HEALTHZ-PUBLIC
   components:
   - engine-live
