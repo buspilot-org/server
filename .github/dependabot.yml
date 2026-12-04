@@ -2,6 +2,7 @@
 # - github-actions: the SHA-pinned actions in .github/workflows
 # - npm: the Supabase CLI (root), the engine and the gtfs service
 # - docker: the Node base images of the engine and gtfs Dockerfiles
+# - docker-compose: the pinned images in deploy/compose.yaml (cloudflared)
 #
 # Patch and minor updates come as one grouped PR per ecosystem and directory;
 # major updates come as separate PRs. New releases wait 7 days (cooldown).
@@ -89,6 +90,19 @@ updates:
     ignore:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Tokyo
+    groups:
+      compose:
+        update-types: [minor, patch]
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
