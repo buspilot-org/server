@@ -228,6 +228,7 @@ export function progressFromRow(row: InstanceRow, instance: TripInstance): TripP
     offRouteSince: row.offRouteSince,
     pendingJump: null,
     reachedFinalStop: instance.pattern !== null && lastEvent?.state === 'arrived',
+    run: row.run,
     finalLeaveCount: 0,
     // Stop events are created with the trip instance (scheduled trips,
     // planned stops); fall back to `upcoming` for any that are missing (a

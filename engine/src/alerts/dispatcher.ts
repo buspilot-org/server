@@ -8,7 +8,9 @@
  *   routes, schedule: follows.ts), and the planned stop of a followed live
  *   trip (due.ts), and, for each due alert, claims it in `alert_delivery`
  *   (`INSERT … ON CONFLICT DO NOTHING`, keyed by subscription, trip
- *   instance, stop_sequence and kind: a loop alerts at each pass). Only the caller that inserted the
+ *   instance, run, stop_sequence and kind: a loop alerts at each pass; a
+ *   live trip released for a scheduled one and started again later is a new
+ *   run and is alerted again, server#9). Only the caller that inserted the
  *   row sends; the result is stored on the row. This makes every alert
  *   exactly-once across positions, retries, restarts and several engine
  *   processes. (At most once: if the engine dies between the claim and the
@@ -114,6 +116,8 @@ interface Pending {
   sequence: number;
   /** Live alerts: the trip instance; null for timetable alerts. */
   instance: TripInstance | null;
+  /** Live alerts: the run of the trip instance they are for (server#9); 0 for timetable alerts. */
+  run: number;
   /** Timetable alerts: the scheduled pass; null for live alerts. */
   pass: TimetablePass | null;
   eta: Date | null;
@@ -168,7 +172,7 @@ export class AlertDispatcher implements TripObserver {
   #routes = new Map<string, RouteInfo>();
   /** Notices being pushed by this process. */
   readonly #noticesInflight = new Set<string>();
-  /** Keys claimed (or being claimed) by this process, per trip instance: `subscription:stop_sequence:kind`. */
+  /** Keys claimed (or being claimed) by this process, per trip instance: `run:subscription:stop_sequence:kind`. */
   readonly #claimed = new Map<string, Set<string>>();
   /** Timetable alerts claimed (or being claimed) by this process: `subscription:trip:service_date:stop_sequence:kind` → forget after. */
   readonly #timetableClaimed = new Map<string, Date>();
@@ -178,11 +182,11 @@ export class AlertDispatcher implements TripObserver {
   /** `trip_id:service_date` of the trip instances the engine has: those trips get live alerts, not timetable ones. */
   #instanceTrips = new Set<string>();
   /** Trips that have not started (planned), from the last cache reload until they start (server#133). */
-  #planned = new Map<string, TripInstance>();
+  #planned = new Map<string, { instance: TripInstance; run: number }>();
   /** The bus waiting at a planned trip's first stop, if any (Engine.atStartStop). */
   readonly #atStartStop: (tripInstanceId: string) => { sequence: number } | undefined;
   /** Latest state per trip instance, to drop retries of alerts that are no longer useful. */
-  readonly #latest = new Map<string, { status: TripProgress['status']; stops: readonly StopProgress[] }>();
+  readonly #latest = new Map<string, { status: TripProgress['status']; run: number; stops: readonly StopProgress[] }>();
   /** Push targets FCM rejected, by device, until the next subscription reload. */
   readonly #invalidTargets = new Map<string, string>();
   readonly #inflight = new Set<Promise<void>>();
@@ -288,9 +292,10 @@ export class AlertDispatcher implements TripObserver {
 
   tripUpdated(u: TripUpdate): void {
     try {
-      this.#latest.set(u.instance.id, { status: u.progress.status, stops: u.progress.stops });
-      // A live trip a scheduled one took over goes back to planned (takeover): alerted from the plan again.
-      if (u.progress.status === 'planned') this.#planned.set(u.instance.id, u.instance);
+      const run = u.progress.run;
+      this.#latest.set(u.instance.id, { status: u.progress.status, run, stops: u.progress.stops });
+      // A live trip a scheduled one took over goes back to planned (takeover), as a new run: alerted from the plan again.
+      if (u.progress.status === 'planned') this.#planned.set(u.instance.id, { instance: u.instance, run });
       else this.#planned.delete(u.instance.id);
       const targets = this.#targetsOf(u.instance);
       const now = this.#clock.now();
@@ -313,7 +318,7 @@ export class AlertDispatcher implements TripObserver {
           offRoute: u.progress.offRouteSince !== null,
           fixAt: u.fixAt,
           now,
-          approachingClaimed: this.#isClaimed(u.instance.id, sub, sequence, 'approaching'),
+          approachingClaimed: this.#isClaimed(u.instance.id, run, sub, sequence, 'approaching'),
         }, this.#cfg);
         if (due === null) continue;
         const expiresAt = due.variant === 'passed'
@@ -321,7 +326,7 @@ export class AlertDispatcher implements TripObserver {
           // Approaching, arrived, delayed: useful until the bus leaves the stop (checked before each attempt), at most 30 min.
           : addSeconds(now, 30 * 60);
         this.#dispatch({
-          variant: due.variant, sub, sequence, instance: u.instance, pass: null, eta: due.eta, delayS: due.delayS, expiresAt,
+          variant: due.variant, sub, sequence, instance: u.instance, run, pass: null, eta: due.eta, delayS: due.delayS, expiresAt,
           firstStop, departure, stopped: due.stopped ?? false,
         });
       }
@@ -335,14 +340,14 @@ export class AlertDispatcher implements TripObserver {
     try {
       const seen = new Set<string>();
       const instanceTrips = new Set<string>();
-      const planned = new Map<string, TripInstance>();
+      const planned = new Map<string, { instance: TripInstance; run: number }>();
       const now = this.#clock.now();
       for (const tr of trips) {
         seen.add(tr.instance.id);
-        if (tr.progress.status === 'planned') planned.set(tr.instance.id, tr.instance);
+        if (tr.progress.status === 'planned') planned.set(tr.instance.id, { instance: tr.instance, run: tr.progress.run });
         if (tr.instance.tripId !== null) instanceTrips.add(tripDateKey(tr.instance.tripId, tr.instance.serviceDate));
         // Trips completed by the tick or taken over from the database: retries see it.
-        if (this.#latest.has(tr.instance.id)) this.#latest.set(tr.instance.id, { status: tr.progress.status, stops: tr.progress.stops });
+        if (this.#latest.has(tr.instance.id)) this.#latest.set(tr.instance.id, { status: tr.progress.status, run: tr.progress.run, stops: tr.progress.stops });
         if (tr.progress.status === 'cancelled') this.#cancelled(tr.instance, tr.progress, now);
       }
       for (const id of [...this.#claimed.keys()]) if (!seen.has(id)) this.#claimed.delete(id);
@@ -386,7 +391,7 @@ export class AlertDispatcher implements TripObserver {
         if (idx === undefined) continue;
         for (const pass of duePasses(sub, idx, now, this.#instanceTrips)) {
           this.#dispatch({
-            variant: 'approaching', sub, sequence: pass.sequence, instance: null, pass,
+            variant: 'approaching', sub, sequence: pass.sequence, instance: null, run: 0, pass,
             eta: pass.at, delayS: null, expiresAt: pass.at,
             firstStop: pass.departure !== null, departure: pass.departure, stopped: false,
           });
@@ -405,7 +410,7 @@ export class AlertDispatcher implements TripObserver {
   evaluatePlannedStarts(): void {
     try {
       const now = this.#clock.now();
-      for (const instance of this.#planned.values()) this.#plannedStart(instance, now);
+      for (const planned of this.#planned.values()) this.#plannedStart(planned.instance, planned.run, now);
     } catch (err) {
       this.#log.error('first stop alert evaluation failed', { error: errorMessage(err) });
     }
@@ -415,13 +420,13 @@ export class AlertDispatcher implements TripObserver {
   atStartStopChanged(instance: TripInstance): void {
     try {
       const current = this.#planned.get(instance.id);
-      if (current !== undefined) this.#plannedStart(current, this.#clock.now());
+      if (current !== undefined) this.#plannedStart(current.instance, current.run, this.#clock.now());
     } catch (err) {
       this.#log.error('first stop alert evaluation failed', { tripInstanceId: instance.id, error: errorMessage(err) });
     }
   }
 
-  #plannedStart(instance: TripInstance, now: Date): void {
+  #plannedStart(instance: TripInstance, run: number, now: Date): void {
     if (hidden(instance, now)) return;
     const sequences = stopSequences(instance);
     for (const { sub, sequence } of this.#targetsOf(instance)) {
@@ -431,7 +436,7 @@ export class AlertDispatcher implements TripObserver {
       if (departure.getTime() - now.getTime() > firstStopLeadS(sub) * 1000) continue;
       const here = this.#atStartStop(instance.id)?.sequence === sequence;
       this.#dispatch({
-        variant: here ? 'arrived' : 'approaching', sub, sequence, instance, pass: null, eta: here ? null : departure, delayS: null,
+        variant: here ? 'arrived' : 'approaching', sub, sequence, instance, run, pass: null, eta: here ? null : departure, delayS: null,
         expiresAt: departure, firstStop: true, departure, stopped: false, planned: true,
       });
     }
@@ -443,7 +448,7 @@ export class AlertDispatcher implements TripObserver {
 
   #cancelled(instance: TripInstance, progress: TripProgress, now: Date): void {
     if ((instance.startAt.getTime() - now.getTime()) / 1000 > this.#cfg.cancelLookaheadS || hidden(instance, now)) return;
-    this.#latest.set(instance.id, { status: progress.status, stops: progress.stops });
+    this.#latest.set(instance.id, { status: progress.status, run: progress.run, stops: progress.stops });
     // One cancelled alert per follow and trip: on a loop, only the first pass not yet served.
     const told = new Set<string>();
     for (const { sub, sequence } of this.#targetsOf(instance)) {
@@ -459,18 +464,18 @@ export class AlertDispatcher implements TripObserver {
       let expiresAt = started && scheduled < addSeconds(now, 30 * 60) ? addSeconds(now, 30 * 60) : scheduled;
       if (instance.visibleUntil !== null && instance.visibleUntil < expiresAt) expiresAt = instance.visibleUntil;
       this.#dispatch({
-        variant: 'cancelled', sub, sequence, instance, pass: null, eta: null, delayS: null, expiresAt,
+        variant: 'cancelled', sub, sequence, instance, run: progress.run, pass: null, eta: null, delayS: null, expiresAt,
         firstStop: false, departure: null, stopped: false,
       });
     }
   }
 
-  #key(sub: Subscription, sequence: number, kind: string): string {
-    return `${sub.id}:${sequence}:${kind}`;
+  #key(run: number, sub: Subscription, sequence: number, kind: string): string {
+    return `${run}:${sub.id}:${sequence}:${kind}`;
   }
 
-  #isClaimed(tripInstanceId: string, sub: Subscription, sequence: number, kind: string): boolean {
-    return this.#claimed.get(tripInstanceId)?.has(this.#key(sub, sequence, kind)) ?? false;
+  #isClaimed(tripInstanceId: string, run: number, sub: Subscription, sequence: number, kind: string): boolean {
+    return this.#claimed.get(tripInstanceId)?.has(this.#key(run, sub, sequence, kind)) ?? false;
   }
 
   #dispatch(p: Pending): void {
@@ -487,7 +492,7 @@ export class AlertDispatcher implements TripObserver {
       };
     } else if (p.instance !== null) {
       const tripId = p.instance.id;
-      const key = this.#key(p.sub, p.sequence, kind);
+      const key = this.#key(p.run, p.sub, p.sequence, kind);
       let set = this.#claimed.get(tripId);
       if (!set) {
         set = new Set();
@@ -505,7 +510,7 @@ export class AlertDispatcher implements TripObserver {
       let id: string | null;
       try {
         id = await this.#store.claimDelivery({
-          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: p.instance?.id ?? null,
+          operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: p.instance?.id ?? null, run: p.run,
           ...(pass ? { timetable: { tripId: pass.tripId, serviceDate: pass.serviceDate } } : {}),
           stopSequence: p.sequence, kind,
         });
@@ -561,7 +566,9 @@ export class AlertDispatcher implements TripObserver {
     if (p.planned === true) {
       // Still planned (the bus has not left) and before the departure; the bus there or not decides the text.
       // The departure as now loaded (a reload may have changed the plan).
-      const instance = this.#planned.get(p.instance.id);
+      // The same run: one that started (and was released again) meanwhile has its own alerts.
+      const planned = this.#planned.get(p.instance.id);
+      const instance = planned?.run === p.run ? planned.instance : undefined;
       const departure = instance === undefined ? null : scheduledDeparture(instance, p.sequence);
       if (instance === undefined || departure === null || departure <= now) return null;
       const here = this.#atStartStop(instance.id)?.sequence === p.sequence;
@@ -570,7 +577,8 @@ export class AlertDispatcher implements TripObserver {
     }
     if (p.variant === 'passed' || p.variant === 'cancelled') return { ...p, sub, instance: p.instance };
     const trip = this.#latest.get(p.instance.id);
-    if (trip?.status !== 'active') return null;
+    // Not for a released run: the trip running now (if it runs) is another run (server#9).
+    if (trip?.status !== 'active' || trip.run !== p.run) return null;
     const state = trip.stops.find((s) => s.sequence === p.sequence)?.state;
     if (state === 'upcoming' || state === 'approaching') return p.variant === 'arrived' ? null : { ...p, sub };
     if (state !== 'arrived') return null;

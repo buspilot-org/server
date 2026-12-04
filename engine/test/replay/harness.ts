@@ -106,11 +106,13 @@ export class MemoryStore implements Store, AlertStore {
       const row = this.instance(w.release);
       if (row.kind === 'live' && row.status === 'active' && row.vehicleId === v
         && row.stopEvents.every((e) => e.state === 'upcoming' || e.state === 'approaching')) {
-        Object.assign(row, { status: 'planned', progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null });
+        // run + 1: as the database's trip_instance_run trigger, which counts only this change (server#9).
+        Object.assign(row, { status: 'planned', progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: row.run + 1 });
         for (const e of row.stopEvents) e.eta = null;
         releaseApplied = true;
         this.releases.push(w.release);
-      } else if (row.status === 'planned' && row.vehicleId === v && row.startedAt === null) {
+      } else if (row.status === 'planned' && row.vehicleId === v && row.startedAt === null && row.progressM === 0
+        && row.stopEvents.every((e) => e.state === 'upcoming' || e.state === 'approaching')) {
         releaseApplied = true;
       } else {
         releasedRow = { status: row.status, vehicleId: row.vehicleId };
@@ -253,7 +255,8 @@ export class MemoryStore implements Store, AlertStore {
       return i?.tripId ? `${i.tripId}:${i.serviceDate}` : null;
     };
     const key = tripKey(c);
-    const same = (d: DeliveryClaim): boolean => (c.tripInstanceId !== null && d.tripInstanceId === c.tripInstanceId)
+    // Live alerts once per run of the trip instance (server#9); the trip and service date key has no run.
+    const same = (d: DeliveryClaim): boolean => (c.tripInstanceId !== null && d.tripInstanceId === c.tripInstanceId && (d.run ?? 0) === (c.run ?? 0))
       || (key !== null && tripKey(d) === key);
     const exists = this.deliveries.some((d) => d.subscriptionId === c.subscriptionId && same(d)
       && d.stopSequence === c.stopSequence && d.kind === c.kind);
@@ -481,7 +484,7 @@ export class Scenario {
         routeId: ROUTE, title: null, visibleUntil: null, createdAt: new Date(0), notBefore: null, plannedStops: [],
         startTimeS: hhmm(t.start), vehicleId: null, defaultVehicleId: t.vehicleId === undefined ? VEHICLE : t.vehicleId,
         status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null, lastConfirmedStopSequence: null,
-        offRouteSince: null, startedAt: null, endedAt: null,
+        offRouteSince: null, startedAt: null, endedAt: null, run: 0,
         stopEvents: def.stops.map((s) => ({ sequence: s.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null })),
       })),
     });
@@ -550,7 +553,7 @@ export class Scenario {
       id: def.id, operatorId: OPERATOR, serviceDate: def.serviceDate, kind: 'live', tripId: null,
       patternId: def.onPattern ? PATTERN : null, routeId: def.onPattern ? ROUTE : (def.routeId ?? null), startTimeS: null,
       vehicleId: def.vehicleId === undefined ? VEHICLE : def.vehicleId, defaultVehicleId: null, status: 'planned', startedBy: 'driver',
-      progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null,
+      progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0,
       stopEvents: stops.map((p) => ({ sequence: p.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null })),
       title: def.title ?? { ja: 'アウェー戦', en: 'Away game' }, visibleUntil: def.visibleUntil ?? null, createdAt: def.createdAt ?? new Date(0),
       notBefore: def.notBefore ?? null,

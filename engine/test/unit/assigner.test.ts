@@ -32,7 +32,7 @@ function trip(id: string, over: Partial<TripInstance>, progress: Partial<TripPro
   const base = progressFromRow({
     id, operatorId: 'op', serviceDate: '2026-11-24', kind: instance.kind, tripId: instance.tripId, patternId: 'p', routeId: 'r',
     startTimeS: null, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
-    lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, stopEvents: [], title: null, visibleUntil: null,
+    lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: null, visibleUntil: null,
     createdAt: START, notBefore: null, plannedStops: [],
   }, instance);
   return { instance, scheduledVehicleId: null, progress: { ...base, ...progress } };

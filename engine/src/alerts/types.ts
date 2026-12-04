@@ -157,6 +157,8 @@ export interface DeliveryClaim {
   operatorId: string;
   subscriptionId: string;
   tripInstanceId: string | null;
+  /** The run of the trip instance (trip_instance.run, server#9); absent: 0 (timetable alerts). */
+  run?: number;
   /** Timetable alerts: the trip and its service date. */
   timetable?: { tripId: string; serviceDate: string };
   stopSequence: number;

@@ -199,12 +199,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         id: string; operator_id: string; service_date: string; trip_id: string; pattern_id: string; route_id: string;
         start_time: number; vehicle_id: string | null; default_vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
         progress_m: number; progress_at: Date | null; last_confirmed_stop_sequence: number | null;
-        off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date;
+        off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date; run: number;
       }[]>`
         select ti.id, ti.operator_id, ti.service_date::text as service_date, ti.trip_id, t.pattern_id, ti.route_id,
                t.start_time, ti.vehicle_id, t.vehicle_id as default_vehicle_id, ti.status, ti.started_by,
                ti.progress_m, ti.progress_at, ti.last_confirmed_stop_sequence, ti.off_route_since,
-               ti.started_at, ti.ended_at, ti.created_at
+               ti.started_at, ti.ended_at, ti.created_at, ti.run
           from public.trip_instance ti
           join public.trip t on t.id = ti.trip_id
           join public.route r on r.id = ti.route_id
@@ -217,13 +217,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         id: string; operator_id: string; service_date: string; pattern_id: string | null; route_id: string | null;
         vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
         progress_m: number; progress_at: Date | null; last_confirmed_stop_sequence: number | null;
-        off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date;
+        off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date; run: number;
         title: I18nText | null; visible_until: Date | null; not_before: Date | null;
       }[]>`
         select ti.id, ti.operator_id, ti.service_date::text as service_date, ti.pattern_id, ti.route_id,
                ti.vehicle_id, ti.status, ti.started_by,
                ti.progress_m, ti.progress_at, ti.last_confirmed_stop_sequence, ti.off_route_since,
-               ti.started_at, ti.ended_at, ti.created_at, ti.title, ti.visible_until, ti.not_before
+               ti.started_at, ti.ended_at, ti.created_at, ti.run, ti.title, ti.visible_until, ti.not_before
           from public.trip_instance ti
           left join public.route r on r.id = ti.route_id
          where ti.kind = 'live'
@@ -287,7 +287,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
           id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'scheduled', tripId: i.trip_id, patternId: i.pattern_id,
           routeId: i.route_id, startTimeS: i.start_time, vehicleId: i.vehicle_id, defaultVehicleId: i.default_vehicle_id, status: i.status,
           startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at,
+          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
           stopEvents: eventsByInstance.get(i.id) ?? [],
           title: null, visibleUntil: null, createdAt: i.created_at, notBefore: null, plannedStops: [],
         })),
@@ -295,7 +295,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
           id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'live', tripId: null, patternId: i.pattern_id,
           routeId: i.route_id, startTimeS: null, vehicleId: i.vehicle_id, defaultVehicleId: null, status: i.status,
           startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at,
+          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
           stopEvents: eventsByInstance.get(i.id) ?? [],
           title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at, notBefore: i.not_before,
           plannedStops: (plannedByInstance.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
@@ -326,11 +326,17 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         if (releaseApplied) {
           await sql`update public.stop_event set eta = null where trip_instance_id = ${w.release} and eta is not null`;
         } else {
-          const [row] = await sql<{ status: TripStatus; vehicle_id: string | null; started_at: Date | null }[]>`
-            select status, vehicle_id, started_at from public.trip_instance where id = ${w.release}`;
-          if (row?.status === 'planned' && row.vehicle_id === v && row.started_at === null) {
+          const [row] = await sql<{ status: TripStatus; vehicle_id: string | null; started_at: Date | null; progress_m: number; reached: boolean }[]>`
+            select ti.status, ti.vehicle_id, ti.started_at, ti.progress_m,
+                   exists (select 1 from public.stop_event se
+                            where se.trip_instance_id = ti.id and se.state not in ('upcoming', 'approaching')) as reached
+              from public.trip_instance ti where ti.id = ${w.release}`;
+          if (row?.status === 'planned' && row.vehicle_id === v && row.started_at === null && row.progress_m === 0 && !row.reached) {
             // Already released by an earlier attempt of this position (its
             // commit was not acknowledged and the phone resent it): it holds.
+            // Only a row exactly as a release leaves it: the database counted
+            // that as a new run (server#9). Set to planned by hand with its
+            // progress kept is not a release (no new run): refused below.
             releaseApplied = true;
           } else {
             // Not released (cancelled, moved to another vehicle, or it reached
@@ -637,9 +643,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       // sets them for a trip instance that runs a timetable trip): a pass
       // alerted from the timetable is not alerted again by live alerts, or
       // the other way round (server#94). Either key conflicting: not claimed.
+      // Live alerts are once per run of the trip instance (server#9): the run
+      // the alert was worked out for, not the database's current one.
       const rows = await this.sql<{ id: string }[]>`
-        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, trip_id, service_date, stop_sequence, kind, result)
-        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.timetable?.tripId ?? null},
+        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, run, trip_id, service_date, stop_sequence, kind, result)
+        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.run ?? 0}, ${c.timetable?.tripId ?? null},
                 ${c.timetable?.serviceDate ?? null}::date, ${c.stopSequence}, ${c.kind}::public.alert_kind, 'pending')
         on conflict do nothing
         returning id`;

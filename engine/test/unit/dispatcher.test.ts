@@ -98,6 +98,31 @@ describe('alert dispatcher: retries', () => {
   });
 });
 
+describe('alert dispatcher: runs of a trip instance (server#9)', () => {
+  it('a new run is alerted again; a retry of the released run is dropped', async () => {
+    const { s, d, clock, sender, releases, update, settle } = await setup();
+    // Runs matter for live trips: a scheduled trip's alerts are also keyed by
+    // trip and service date (one run). Its row as a live trip's, without a timetable trip.
+    const row = s.store.rows.instances.find((x) => x.id === 'T1');
+    assert.ok(row);
+    row.tripId = null;
+    sender.script = [unavailable];
+    const eta = new Date(clock.now().getTime() + 240_000);
+    d.tripUpdated(update('upcoming', eta));
+    await settle();
+    assert.equal(releases.length, 1, 'run 0 waiting to retry');
+    // Released and started again: run 1.
+    const again = update('upcoming', eta);
+    d.tripUpdated({ ...again, progress: { ...again.progress, run: 1 } });
+    d.tripUpdated({ ...again, progress: { ...again.progress, run: 1 } });
+    await settle();
+    releases.shift()?.();
+    await d.idle();
+    assert.deepEqual(sender.kinds(), ['approaching@4'], 'run 1 sent once; run 0 not after its release');
+    assert.deepEqual(s.store.deliveries.map((x) => `${x.run ?? 0}:${x.kind}:${x.result}`), ['0:approaching:expired', '1:approaching:sent']);
+  });
+});
+
 describe('send limiter', () => {
   it('never runs more than n tasks at once, in order', async () => {
     const limiter = new Limiter(2);

@@ -56,7 +56,7 @@ describe('live trips in the cache', () => {
   const live = (id: string, planned: { lon: number; lat: number; arr: Date | null; dep: Date | null }[]): SnapshotRows['instances'][number] => ({
     id, operatorId: 'o', serviceDate: '2026-11-24', kind: 'live', tripId: null, patternId: null, routeId: null, startTimeS: null,
     vehicleId: 'v', defaultVehicleId: null, status: 'planned', startedBy: 'driver', progressM: 0, progressAt: null,
-    lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, stopEvents: [], title: { en: 'Tour' },
+    lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: { en: 'Tour' },
     visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null,
     plannedStops: planned.map((p, i) => ({ sequence: i + 1, lon: p.lon, lat: p.lat, plannedArrival: p.arr, plannedDeparture: p.dep })),
   });

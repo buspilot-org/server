@@ -193,6 +193,12 @@ export interface TripProgress {
   pendingJump: PendingJump | null;
   /** The bus came within arrivedRadiusM of the final stop. */
   reachedFinalStop: boolean;
+  /**
+   * The run of the trip instance (`trip_instance.run`, server#9): 0, one more
+   * each time a live trip goes back to planned (released). Alerts are once
+   * per run. The database keeps it; the engine only follows it.
+   */
+  run: number;
   /** Consecutive fixes away from the final stop after reaching it (itinerary: from the stop the bus is at). */
   finalLeaveCount: number;
   stops: StopProgress[];
