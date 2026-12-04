@@ -104,6 +104,8 @@ export interface InstanceRow {
   offRouteSince: Date | null;
   startedAt: Date | null;
   endedAt: Date | null;
+  /** `trip_instance.run`: runs of the instance (server#9). */
+  run: number;
   stopEvents: StopEventRow[];
   /** Live trips: title, visible_until, created_at, not_before and planned stops (sorted by sequence; empty for scheduled trips). */
   title: I18nText | null;

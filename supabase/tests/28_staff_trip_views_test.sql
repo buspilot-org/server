@@ -211,11 +211,11 @@ reset role;
 select results_eq(
   $$select column_name::text from information_schema.columns
      where table_schema = 'public' and table_name = 'trip_instance'
-       and column_name not in ('progress_m', 'vehicle_id') order by 1$$,
+       and column_name not in ('progress_m', 'vehicle_id', 'run') order by 1$$,
   $$select column_name::text from information_schema.column_privileges
      where table_schema = 'public' and table_name = 'trip_instance'
        and grantee = 'authenticated' and privilege_type = 'SELECT' order by 1$$,
-  'authenticated selects every trip_instance column but progress_m and vehicle_id');
+  'authenticated selects every trip_instance column but progress_m, vehicle_id and run (server#9: staff only)');
 select results_eq(
   $$select column_name::text from information_schema.column_privileges
      where table_schema = 'public' and table_name = 'trip_instance'

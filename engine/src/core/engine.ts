@@ -339,6 +339,9 @@ export class Engine {
         // A live trip's planned stops can change while it runs.
         existing.progress = alignStops(mem, row, instance, before);
       }
+      // Runs only go up (server#9): a run the database counted (released by
+      // staff or another engine) is taken; one counted here first is kept.
+      if (existing.progress.run < row.run) existing.progress = { ...existing.progress, run: row.run };
     }
     // Drop instances that left the snapshot (past service dates, inactive
     // routes), except trips still running in memory.

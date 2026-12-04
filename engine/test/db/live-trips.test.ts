@@ -215,6 +215,17 @@ describe('live trips against the seeded database', () => {
     assert.deepEqual(ev, { state: 'upcoming', eta: null });
     assert.equal((await release(L_EARLY)).releaseApplied, true, 'idempotent: a retried position finds it released');
 
+    // A new run (server#9), counted once: the retried release does not count again; the engine loads it.
+    const [run] = await sql<{ run: number }[]>`select run from public.trip_instance where id = ${L_EARLY}`;
+    assert.equal(run?.run, 1);
+    assert.equal((await store.loadSnapshot(START)).instances.find((i) => i.id === L_EARLY)?.run, 1);
+    // Alerts once per run: the early start's claim does not use up the real run's.
+    const claim = (r: number) => store.claimDelivery({ operatorId: OPERATOR, subscriptionId: SUB.member, tripInstanceId: L_EARLY, run: r, stopSequence: 1, kind: 'approaching' });
+    assert.ok(await claim(0), 'run 0 claimed');
+    assert.equal(await claim(0), null, 'run 0 once');
+    assert.ok(await claim(1), 'run 1 claimed');
+    assert.equal(await claim(1), null, 'run 1 once');
+
     // Refused (it reached a stop): no trip start in the same write.
     const res = await store.persist({
       vehicleId: VEHICLE, release: L_REACHED, vehicleState: null,
