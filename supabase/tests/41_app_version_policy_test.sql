@@ -3,7 +3,7 @@
 -- refuse values outside the contract.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(22);
+select plan(25);
 
 -- =============================================================================
 -- Seed
@@ -12,6 +12,17 @@ select results_eq(
   $$ select app, platform, min_build from public.app_version_policy order by app, platform $$,
   $$ values ('crew', 'android', 0), ('crew', 'ios', 0), ('rider', 'android', 0), ('rider', 'ios', 0) $$,
   'every app and platform is seeded with min_build 0'
+);
+
+-- The insert tests below would also fail from RLS (no insert policy), so
+-- check the grants themselves.
+select ok(
+  not has_table_privilege('anon', 'public.app_version_policy', 'insert,update,delete'),
+  'anon holds no write privilege'
+);
+select ok(
+  not has_table_privilege('authenticated', 'public.app_version_policy', 'insert,update,delete'),
+  'authenticated holds no write privilege'
 );
 
 -- =============================================================================
@@ -92,10 +103,16 @@ select is(
 -- =============================================================================
 -- Checks (as the operator, who may write)
 -- =============================================================================
+set local role service_role;
+select lives_ok(
+  $$ update public.app_version_policy set min_build = 7 where app = 'crew' and platform = 'android' $$,
+  'the service role raises min_build'
+);
+reset role;
 select lives_ok(
   $$ update public.app_version_policy set min_build = 42, note = 'captcha needs a site key'
       where app = 'rider' and platform = 'android' $$,
-  'the operator raises min_build'
+  'the operator raises min_build with SQL'
 );
 select throws_ok(
   $$ insert into public.app_version_policy (app, platform, min_build) values ('office', 'android', 0) $$,

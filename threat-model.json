@@ -1130,7 +1130,7 @@
     "clients send the access token in the Authorization header, never in the URL, and refresh it .",
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
     "clients escape staff-written names, titles and posts before rendering them .",
-    "raise min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it ."
+    "raise min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it ."
   ],
   "known_misuse": [
     {

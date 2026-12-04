@@ -818,7 +818,7 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **`R-ESCAPE-STAFF-TEXT`** — clients escape staff-written names, titles
   and posts before rendering them *(maintainer, 2026-12)*.
 - **`R-MIN-BUILD`** — raise `min_build` in `public.app_version_policy`
-  (readable by anyone, also before sign-in; only the service role writes it)
+  (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it)
   only once the new build is live in the store, and keep `note` free of
   anything private, since `anon` reads it *(documented, README "Minimum app
   build": "Raise it only once the new build is live in the store")*.
