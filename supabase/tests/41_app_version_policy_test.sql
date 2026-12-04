@@ -1,6 +1,7 @@
 -- Minimum supported app build (server#149, 20261228100000_app_version_policy.sql):
 -- everyone reads it, also before sign-in; the apps never write it; the checks
--- refuse values outside the contract.
+-- refuse values outside the contract. Since server#151 raising min_build also
+-- needs latest_build at least as high (42_app_latest_build_test.sql).
 begin;
 create extension if not exists pgtap with schema extensions;
 select plan(25);
@@ -105,12 +106,12 @@ select is(
 -- =============================================================================
 set local role service_role;
 select lives_ok(
-  $$ update public.app_version_policy set min_build = 7 where app = 'crew' and platform = 'android' $$,
+  $$ update public.app_version_policy set latest_build = 7, min_build = 7 where app = 'crew' and platform = 'android' $$,
   'the service role raises min_build'
 );
 reset role;
 select lives_ok(
-  $$ update public.app_version_policy set min_build = 42, note = 'captcha needs a site key'
+  $$ update public.app_version_policy set latest_build = 42, min_build = 42, note = 'captcha needs a site key'
       where app = 'rider' and platform = 'android' $$,
   'the operator raises min_build with SQL'
 );
@@ -131,7 +132,7 @@ select throws_ok(
   '23502', null, 'min_build cannot be null'
 );
 select throws_ok(
-  $$ insert into public.app_version_policy (app, platform, min_build) values ('rider', 'ios', 5) $$,
+  $$ insert into public.app_version_policy (app, platform, min_build) values ('rider', 'ios', 0) $$,
   '23505', null, 'one row per app and platform'
 );
 select throws_ok(

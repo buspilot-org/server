@@ -108,13 +108,28 @@ The script replaces the listed years and stops on a holiday name it has no Engli
 
 ### Minimum app build
 
-`public.app_version_policy` holds, per app (`rider`, `crew`) and platform (`android`, `ios`), the lowest build the server still supports (`min_build`). The apps read it before they sign in and compare it with their own build number (Android `versionCode`, iOS `CFBundleVersion`: the `+N` in `pubspec.yaml`). A build below `min_build` shows the app's "please update" screen instead of signing in. A failed read (offline, server error, no row) never blocks. `0`, the value every row starts with, blocks nobody.
+`public.app_version_policy` holds, per app (`rider`, `crew`) and platform (`android`, `ios`), two build numbers. The apps read them before they sign in and compare them with their own build number (Android `versionCode`, iOS `CFBundleVersion`: the `+N` in `pubspec.yaml`):
 
-Raise it before a server change that old builds cannot follow (turning on the sign-in CAPTCHA was one). Only the service role, a migration or SQL in the SQL editor can change it; the apps only read it. **Raise it only once the new build is live in the store** (and, for Android, rolled out to everyone), or riders and crews are told to install an update they cannot get yet.
+| Column | A build below it | `0` (the starting value) |
+| --- | --- | --- |
+| `latest_build` | shows a dismissible "a new version is available" notice and keeps working | shows no notice |
+| `min_build` | shows the blocking "please update" screen instead of signing in | blocks nobody |
+
+A failed read (offline, server error, no row) never shows either. `latest_build` is never below `min_build` (check `app_version_policy_latest_at_least_min`): a build the server no longer supports is also out of date. Only the service role, a migration or SQL in the SQL editor can change them; the apps only read them. **Raise either only once the new build is live in the store** (and, for Android, rolled out to everyone), or riders and crews are told to install an update they cannot get yet.
+
+Release step, by hand (the upload script does not do it): once a build is live on Play, raise `latest_build` for that app and platform.
 
 ```sql
 update public.app_version_policy
-   set min_build = 42, note = 'sign-in CAPTCHA needs a site key'
+   set latest_build = 43
+ where app = 'rider' and platform = 'android';
+```
+
+Raise `min_build` before a server change that old builds cannot follow (turning on the sign-in CAPTCHA was one). Raise `latest_build` in the same statement if it is lower, or the check refuses the update:
+
+```sql
+update public.app_version_policy
+   set latest_build = greatest(latest_build, 42), min_build = 42, note = 'sign-in CAPTCHA needs a site key'
  where app = 'rider' and platform = 'android';
 ```
 
