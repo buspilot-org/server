@@ -35,8 +35,8 @@ export interface StaffDeps {
   verifier: TokenVerifier | null;
   /** The live API's access data (rider reach); absent: riders `unknown`. */
   hub?: LiveHub;
-  /** Push is configured (FCM service account). */
-  pushConfigured: boolean;
+  /** Arrival alerts: sent, off (no FCM), or claimed and logged only (ALERTS_DRY_RUN). */
+  push: ServiceCheck['push'];
   checkDatabase?: () => Promise<void>;
   log: Logger;
   /** Requests per user (default 2/s, burst 30). */
@@ -58,8 +58,8 @@ export interface ServiceCheck {
   database: 'ok' | 'unreachable';
   /** The live API's names and access data. */
   riderData: 'fresh' | 'stale' | 'not_loaded';
-  /** Arrival alerts (push notifications). */
-  push: 'available' | 'off';
+  /** Arrival alerts (push notifications); dry_run: logged, not sent (ALERTS_DRY_RUN). */
+  push: 'available' | 'off' | 'dry_run';
 }
 
 function iso(d: Date | null): string | null {
@@ -151,7 +151,7 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     }
     const positions = engine.loaded ? 'ok' : 'not_ready';
     const riderData = !hub?.loaded ? 'not_loaded' : hub.fresh ? 'fresh' : 'stale';
-    const push = deps.pushConfigured ? 'available' : 'off';
+    const push = deps.push;
     const ok = positions === 'ok' && database === 'ok' && riderData === 'fresh' && push === 'available';
     return { status: ok ? 'ok' : 'degraded', positions, database, riderData, push };
   };

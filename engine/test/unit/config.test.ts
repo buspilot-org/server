@@ -52,6 +52,15 @@ describe('config', () => {
     assert.equal(loadConfig(base).push, null, 'no service account: alerts off');
   });
 
+  it('ALERTS_DRY_RUN: off by default (also without FCM), 1/0 and true/false', () => {
+    assert.equal(loadConfig(base).alertsDryRun, false);
+    assert.equal(loadConfig({ ...base, ALERTS_DRY_RUN: '' }).alertsDryRun, false);
+    assert.equal(loadConfig({ ...base, ALERTS_DRY_RUN: '1' }).alertsDryRun, true);
+    assert.equal(loadConfig({ ...base, ALERTS_DRY_RUN: 'TRUE' }).alertsDryRun, true);
+    assert.equal(loadConfig({ ...base, ALERTS_DRY_RUN: '0' }).alertsDryRun, false);
+    assert.throws(() => loadConfig({ ...base, ALERTS_DRY_RUN: 'maybe' }), /ALERTS_DRY_RUN/);
+  });
+
   it('OsmAnd limits are configurable', () => {
     const c = loadConfig(base);
     assert.equal(c.positions.perDevice.perSecond, 5);

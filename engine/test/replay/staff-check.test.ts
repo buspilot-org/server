@@ -54,7 +54,7 @@ async function setup(extras: Partial<LiveExtras> = {}, push = true, tripVehicle?
   const app = createApp({
     engine: s.engine, log: silentLogger, checkDatabase: () => Promise.resolve(),
     live: { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger },
-    staff: { store: new FakeStaffStore(), pushConfigured: push, nowMs: () => s.clock.now().getTime() },
+    staff: { store: new FakeStaffStore(), push: push ? 'available' : 'off', nowMs: () => s.clock.now().getTime() },
   });
   const get = (path: string, uid: string | null, anonymous = false): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: uid ? { Authorization: `Bearer ${signer.token(uid, { is_anonymous: anonymous })}` } : {} }));

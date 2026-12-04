@@ -185,6 +185,13 @@ export interface AppConfig {
   thresholds: Thresholds;
   /** Push (FCM HTTP v1); null when no service account is configured: alerts are off. */
   push: { serviceAccount: ServiceAccount; projectId: string; targetField: 'fid' | 'token' } | null;
+  /**
+   * ALERTS_DRY_RUN (server#15): arrival alerts are claimed and logged, never
+   * sent, even with FCM configured; news pushes and retention warnings are
+   * off. Off by default, also without FCM: a dry run uses up alerts in the
+   * database, so it is only switched on on purpose.
+   */
+  alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
   live: {
@@ -208,6 +215,15 @@ function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number):
   if (raw === undefined || raw === '') return fallback;
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a whole number ≥ 0`);
   return Number(raw);
+}
+
+/** 1/true/yes/on or 0/false/no/off (any case); unset or empty: the fallback. */
+function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const raw = (env[name] ?? '').trim().toLowerCase();
+  if (raw === '') return fallback;
+  if (['1', 'true', 'yes', 'on'].includes(raw)) return true;
+  if (['0', 'false', 'no', 'off'].includes(raw)) return false;
+  throw new Error(`${name} must be 1 or 0 (true or false)`);
 }
 
 function int(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -308,6 +324,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       projectId: env.FCM_PROJECT_ID || serviceAccount.projectId,
       targetField: target,
     },
+    alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
     live: {

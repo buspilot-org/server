@@ -371,6 +371,57 @@ describe('alerts: follows (server#73)', () => {
   });
 });
 
+describe('alerts: dry run (ALERTS_DRY_RUN, server#15)', () => {
+  it('claims each alert once, logs it and sends nothing, also for a device without a push target, across a restart', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, {
+      subscriptions: [subscription('A', 4), subscription('B', 4, { pushToken: '' })], dryRun: true,
+    });
+    assert.equal(s.store.lastLoadOptions.withoutPushTarget, true);
+    assert.equal(s.alerts.dryRun, true);
+    const fixes = exampleRun(s, 'T1').fixes;
+    let i = 0;
+    for (; i < fixes.length && s.store.deliveries.length < 2; i++) await s.feed([fixes[i] as Fix]);
+    await s.alerts.idle();
+    await s.restart();
+    await s.feed(fixes.slice(Math.max(0, i - 3), i));
+    await s.feed(fixes.slice(i));
+    assert.deepEqual(s.sender.attempts, [], 'nothing sent');
+    assert.deepEqual(s.store.deliveries.map((d) => `${d.subscriptionId}:${d.kind}:${d.result}:${String(d.sentAt)}`).sort(),
+      ['A:approaching:dry_run:null', 'B:approaching:dry_run:null']);
+    const logged = s.logs.filter((l) => l.msg === 'alert dry run, not sent');
+    assert.deepEqual(logged.map((l) => `${String(l.fields['subscriptionId'])}:${String(l.fields['kind'])}:${String(l.fields['stopSequence'])}`).sort(),
+      ['A:approaching:4', 'B:approaching:4']);
+    for (const l of logged) {
+      assert.ok(typeof l.fields['title'] === 'string' && l.fields['title'] !== '', 'the text the rider would have got');
+      assert.ok(!JSON.stringify(l.fields).includes('fid-'), 'never the push target');
+    }
+    assert.equal(s.alerts.metrics.alertsSent, 0);
+    assert.equal(s.alerts.metrics.alertsDryRun, 0, 'the dispatcher after the restart claimed none: the database had them');
+  });
+
+  it('without a dry run, follows of devices without a push target are not loaded', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, { subscriptions: [subscription('B', 4, { pushToken: '' })] });
+    await s.feed(exampleRun(s, 'T1').fixes);
+    assert.equal(s.store.lastLoadOptions.withoutPushTarget, false);
+    assert.deepEqual(s.store.deliveries, []);
+  });
+
+  it('a follow notice is claimed once and logged, not sent', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, { dryRun: true });
+    s.store.notices.push({
+      id: 'n1', operatorId: 'op', deviceId: 'dev', subscriptionId: 'A', kind: 'narrowed', reason: 'route_removed', scope: 'routes',
+      stopId: 'stop-4', stopName: { ja: '元町', en: 'Motomachi' }, tripId: null, tripInstanceId: null, routeIds: ['r2'], nearbyStopId: null, audienceName: null,
+      createdAt: new Date(0), pushToken: 'fid-dev', language: 'ja', pushedAt: null,
+    });
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.idle();
+    assert.deepEqual(s.sender.attempts, []);
+    assert.ok(s.store.notices[0]?.pushedAt, 'claimed');
+    assert.equal(s.logs.filter((l) => l.msg === 'follow notice dry run, not sent').length, 1);
+  });
+});
+
 describe('alerts: exactly once', () => {
   it('an engine restart and retried positions do not send again', async () => {
     const s = await Scenario.create(exampleRoute(T1), {}, { subscriptions: [subscription('A', 4)] });

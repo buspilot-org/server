@@ -35,6 +35,8 @@ export interface AppDeps {
   checkDatabase?: () => Promise<void>;
   /** Alert counters for /healthz (absent when push is not configured). */
   alertMetrics?: () => AlertMetrics;
+  /** Alerts are claimed and logged, not sent (ALERTS_DRY_RUN). */
+  alertsDryRun?: boolean;
   /** The live API (absent: no /v1/live and /v1/public routes). */
   live?: LiveDeps;
   /** Area files (absent: no /v1/public/areas routes). */
@@ -44,8 +46,12 @@ export interface AppDeps {
 }
 
 /** Health counters only (no subscription count: not public). */
-function alertCounters(m: AlertMetrics): Record<string, number> {
-  return { sent: m.alertsSent, failed: m.alertsFailed, expired: m.alertsExpired, pushTokensCleared: m.pushTokensCleared };
+function alertCounters(m: AlertMetrics, dryRun: boolean): Record<string, number | string> {
+  return {
+    // dry_run: claimed and logged, not sent (ALERTS_DRY_RUN).
+    mode: dryRun ? 'dry_run' : 'push',
+    sent: m.alertsSent, dryRun: m.alertsDryRun, failed: m.alertsFailed, expired: m.alertsExpired, pushTokensCleared: m.pushTokensCleared,
+  };
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -82,8 +88,8 @@ export function createApp(deps: AppDeps): Hono {
         positionsFailed: m.positionsFailed,
         lastReloadAt: m.lastReloadAt,
       },
-      // null: no FCM service account configured, alerts are off.
-      alerts: deps.alertMetrics ? alertCounters(deps.alertMetrics()) : null,
+      // null: no FCM service account configured and no dry run, alerts are off.
+      alerts: deps.alertMetrics ? alertCounters(deps.alertMetrics(), deps.alertsDryRun === true) : null,
       live: deps.live ? {
         loaded: deps.live.hub.loaded,
         fresh: deps.live.hub.fresh,
