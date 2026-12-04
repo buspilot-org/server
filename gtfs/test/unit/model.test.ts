@@ -54,13 +54,13 @@ describe('mapping', () => {
 
   it('skips a broken translations row and keeps the others (server#162)', () => {
     const m = model({
-      'translations.txt': 'trans_id,lang,translation\n駅前,en,"Station" front\n市役所,en,City Hall\n',
+      'translations.txt': 'trans_id,lang,translation\n駅前,en,"Station" front\n市役所,en,City Hall\n駅前,ja-Hrkt,え"き\n',
     });
     assert.ok(decide(m).ok);
     assert.deepEqual(m.stops[0]?.name, { ja: '駅前' });
     assert.deepEqual(m.stops[1]?.name, { ja: '市役所', en: 'City Hall' });
     const f = m.findings.find((x) => x.code === 'csv-row-skipped');
-    assert.deepEqual(f && { count: f.count, sample: f.sample }, { count: 1, sample: ['translations.txt:2'] });
+    assert.deepEqual(f && { count: f.count, sample: f.sample }, { count: 2, sample: ['translations.txt:2', 'translations.txt:4'] });
     assert.ok(!m.findings.some((x) => x.code === 'unreadable-file-ignored'));
   });
 

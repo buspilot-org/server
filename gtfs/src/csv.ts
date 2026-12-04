@@ -34,22 +34,33 @@ export interface CsvTable {
 export interface CsvOptions {
   /**
    * Skip a row with a stray quote (and report its line) instead of failing
-   * the file. Only for files whose rows don't depend on each other. An
-   * unterminated quote or a broken header still fails: there is no safe
-   * place to start again.
+   * the file. Only for files whose rows don't depend on each other. Reading
+   * starts again after the end of that line, so the file still fails where
+   * that isn't safe: an unterminated quote, a broken header, or an odd
+   * number of quotes in the rest of the line (it may open a field that runs
+   * on, and the next "row" would be made up).
    */
   skipBadRows?: boolean;
 }
 
+interface RawRecord {
+  fields: string[];
+  /** Line the record starts on. */
+  line: number;
+}
+
 interface Records {
-  records: { fields: string[]; line: number }[];
+  records: RawRecord[];
   skippedLines: number[];
+  /** Why the first skipped row was skipped. */
+  firstSkipReason: string | null;
 }
 
 /** Splits CSV text into records of raw fields, with the line each starts on. */
 function readRecords(text: string, skipBadRows: boolean): Records {
-  const records: { fields: string[]; line: number }[] = [];
+  const records: RawRecord[] = [];
   const skippedLines: number[] = [];
+  let firstSkipReason: string | null = null;
   let record: string[] = [];
   let field = '';
   let i = 0;
@@ -58,11 +69,22 @@ function readRecords(text: string, skipBadRows: boolean): Records {
   let quoted = false;
   let fieldStarted = false;
   const n = text.length;
-  /** Drops the record being read and goes on after the end of this line. */
-  const skipRow = (message: string): void => {
+  /**
+   * Drops the record being read and goes on after the end of this line.
+   * `from`: where the rest of the line starts (after a stray quote itself).
+   */
+  const skipRow = (message: string, from = i): void => {
     if (!skipBadRows) throw new CsvError(line, message);
+    let end = from;
+    let quotes = 0;
+    while (end < n && text.charAt(end) !== '\n' && text.charAt(end) !== '\r') {
+      if (text.charAt(end) === '"') quotes++;
+      end++;
+    }
+    if (quotes % 2 !== 0) throw new CsvError(line, `${message}, and the rest of the line leaves a quote open`);
     skippedLines.push(recordLine);
-    while (i < n && text.charAt(i) !== '\n' && text.charAt(i) !== '\r') i++;
+    firstSkipReason ??= message;
+    i = end;
     if (text.charAt(i) === '\r' && text.charAt(i + 1) === '\n') i++;
     i++;
     line++;
@@ -80,19 +102,19 @@ function readRecords(text: string, skipBadRows: boolean): Records {
         i++;
         const next = text.charAt(i);
         if (next !== '' && next !== ',' && next !== '\n' && next !== '\r') {
-          skipRow('unexpected character after a closing quote');
+          skipRow('unexpected character after a closing quote'); // returns only when skipping
         }
         continue;
       }
-      if (c === '\n') line++;
+      if (c === '\n' || (c === '\r' && text.charAt(i + 1) !== '\n')) line++;
       field += c;
       i++;
       continue;
     }
     if (c === '"') {
       if (fieldStarted && field.trim() !== '') {
-        skipRow('quote inside an unquoted field');
-        continue;
+        skipRow('quote inside an unquoted field', i + 1);
+        continue; // skipRow returns only when skipping; it has moved past the line.
       }
       quoted = true;
       fieldStarted = true;
@@ -129,7 +151,7 @@ function readRecords(text: string, skipBadRows: boolean): Records {
     records.push({ fields: record, line: recordLine });
   }
   // Blank lines (a record with one empty field) carry nothing.
-  return { records: records.filter((r) => !(r.fields.length === 1 && r.fields[0] === '')), skippedLines };
+  return { records: records.filter((r) => !(r.fields.length === 1 && r.fields[0] === '')), skippedLines, firstSkipReason };
 }
 
 /** Splits CSV text into records of raw fields. */
@@ -138,13 +160,13 @@ export function parseRecords(text: string): string[][] {
 }
 
 export function parseCsv(text: string, options: CsvOptions = {}): CsvTable {
-  const { records: all, skippedLines } = readRecords(text, options.skipBadRows ?? false);
+  const { records: all, skippedLines, firstSkipReason } = readRecords(text, options.skipBadRows ?? false);
   const records = all.map((r) => r.fields);
   const notes: string[] = [];
   // A skipped row before the first kept one was the header: no columns to map rows to.
   const firstSkipped = skippedLines[0];
   if (firstSkipped !== undefined && firstSkipped < (all[0]?.line ?? Infinity)) {
-    throw new CsvError(firstSkipped, 'the header row is broken');
+    throw new CsvError(firstSkipped, `the header row is broken: ${firstSkipReason ?? ''}`);
   }
   const first = records[0];
   if (!first) return { header: [], rows: [], notes, skippedLines };

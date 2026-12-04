@@ -46,6 +46,22 @@ describe('csv', () => {
     assert.throws(() => parseCsv('"a"x,b\n1,2\n', { skipBadRows: true }), CsvError);
     assert.throws(() => parseCsv('\n"a"x,b\n1,2\n', { skipBadRows: true }), CsvError);
     assert.throws(() => parseCsv('a,b\n1,"2\n3,4\n', { skipBadRows: true }), CsvError);
+    assert.throws(() => parseCsv('"a"x,b\n1,2\n', { skipBadRows: true }), /closing quote/);
+  });
+
+  it('fails instead of skipping when the rest of the bad line leaves a quote open', () => {
+    // Starting again after this line would read the open field's end as a row.
+    assert.throws(() => parseCsv('a,b,c\n1,"x"y,"\n"",P,Q\n2,3,4\n', { skipBadRows: true }), CsvError);
+    assert.throws(() => parseCsv('a,b\n1,"x"y,"\n",z\n2,3\n', { skipBadRows: true }), CsvError);
+    // Balanced quotes on the rest of the line are fine.
+    assert.deepEqual(parseCsv('a,b\n"x"y,"z"\n2,3\n', { skipBadRows: true }).skippedLines, [2]);
+  });
+
+  it('reports the start line of a skipped row that spans lines, with any line ends', () => {
+    assert.deepEqual(parseCsv('a,b\n"m\nl","x"y\n2,3\n', { skipBadRows: true }).skippedLines, [2]);
+    const cr = parseCsv('a,b\r"m\rl",1\r"x"y,2\r3,4', { skipBadRows: true });
+    assert.deepEqual(cr.skippedLines, [4]);
+    assert.deepEqual(cr.rows.map((r) => ({ ...r })), [{ a: 'm\rl', b: '1' }, { a: '3', b: '4' }]);
   });
 
   it('rejects duplicate columns', () => {
