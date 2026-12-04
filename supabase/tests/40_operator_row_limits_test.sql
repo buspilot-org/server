@@ -48,13 +48,13 @@ insert into public.staff_role (operator_id, user_id, role) values
 -- The limits table and the triggers
 -- =============================================================================
 
-select is((select count(*)::integer from private.operator_row_limit), 22, '22 tables have a per-operator limit');
+select is((select count(*)::integer from private.operator_row_limit), 23, '23 tables have a per-operator limit');
 select is(
   (select count(*)::integer from private.operator_row_limit l
      join pg_trigger t on t.tgrelid = ('public.' || l.table_name)::regclass
                       and t.tgname in (l.table_name || '_operator_limit_ins', l.table_name || '_operator_limit_upd',
                                        l.table_name || '_operator_day_limit_ins')),
-  17 * 2 + 5,
+  17 * 2 + 6,
   'every limited table has its triggers (insert and update per operator, insert per day)'
 );
 select is(

@@ -26,6 +26,7 @@
         "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
         "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
         "issue_vehicle_phone_id(vehicle, replace)",
+        "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
         "save_pattern_stops(…), trip_pattern.archived_at",
         "revoke_public_code(code)",
@@ -481,6 +482,15 @@
       "caller_must_enforce": "none — owners and editors of the vehicle's operator",
       "provenance": "documented",
       "source": "README \"Bus phones\""
+    },
+    {
+      "entry_point": "vehicle_booking (Data API), log_vehicle_booking(…)",
+      "parameter": "vehicle, time span, purpose, driver, contact, trip log",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — reads: staff of the operator; writes: owners, editors and staff with staff_role.can_book (RLS; delete owners and editors only), vehicle and driver of the same operator, no two active bookings of a vehicle overlap (23P01); the trip log also by the booking's driver",
+      "provenance": "documented",
+      "source": "README \"Vehicle bookings\"; supabase/migrations/20261231100000_vehicle_booking.sql header"
     },
     {
       "entry_point": "save_live_trip(…)",
