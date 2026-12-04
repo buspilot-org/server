@@ -225,6 +225,12 @@ describe('live trips against the seeded database', () => {
     assert.equal(await claim(0), null, 'run 0 once');
     assert.ok(await claim(1), 'run 1 claimed');
     assert.equal(await claim(1), null, 'run 1 once');
+    // Set to planned by hand with its progress kept: no new run, and the engine's release is refused (not "already released").
+    await sql`update public.trip_instance set status = 'active', started_at = ${started}, progress_m = 300 where id = ${L_EARLY}`;
+    await sql`update public.trip_instance set status = 'planned', started_at = null where id = ${L_EARLY}`;
+    assert.equal((await release(L_EARLY)).releaseApplied, false);
+    const [kept] = await sql<{ run: number }[]>`select run from public.trip_instance where id = ${L_EARLY}`;
+    assert.equal(kept?.run, 1);
 
     // Refused (it reached a stop): no trip start in the same write.
     const res = await store.persist({

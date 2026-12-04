@@ -111,7 +111,8 @@ export class MemoryStore implements Store, AlertStore {
         for (const e of row.stopEvents) e.eta = null;
         releaseApplied = true;
         this.releases.push(w.release);
-      } else if (row.status === 'planned' && row.vehicleId === v && row.startedAt === null) {
+      } else if (row.status === 'planned' && row.vehicleId === v && row.startedAt === null && row.progressM === 0
+        && row.stopEvents.every((e) => e.state === 'upcoming' || e.state === 'approaching')) {
         releaseApplied = true;
       } else {
         releasedRow = { status: row.status, vehicleId: row.vehicleId };

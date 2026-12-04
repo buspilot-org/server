@@ -13,7 +13,13 @@
 -- 20261128100000_live_trip_release.sql allows). The database keeps it,
 -- whoever writes the row: a value written is ignored, and a status change
 -- that keeps the trip's progress (staff may update trip instances) is not a
--- new run, so nobody can make the engine alert a run again by hand.
+-- new run. Only the release itself counts, also when made by hand: a live trip
+-- that reached no stop and is put back exactly as the engine releases it
+-- starts again as a new run, with its alerts (by design). Known limit: the
+-- stop check runs in the trigger's own snapshot, so a stop reached and
+-- committed by another writer between the statement's start and the trigger
+-- (two writers on one trip at once) leaves the release uncounted; the
+-- engine's persist writes the release first, alone for that trip.
 --
 -- alert_delivery stores the run it alerted (the engine sends the run it
 -- evaluated, never the database's current one, so a late claim of a released

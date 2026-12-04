@@ -284,6 +284,33 @@ describe('precedence on one vehicle', () => {
     assert.equal(s.store.instance('L8').status, 'active');
     assert.deepEqual(s.sender.kinds(), ['approaching@1', 'approaching@1']);
     assert.deepEqual(s.store.deliveries.map((d) => `${d.run ?? 0}:${d.kind}`), ['0:approaching', '1:approaching']);
+
+    // Released and started again elsewhere while this engine has it running: the database's run is taken.
+    Object.assign(row, { run: row.run + 1, progressM: 0, progressAt: null });
+    await s.reload();
+    assert.equal(s.engine.trips.get('L8')?.progress.run, 2);
+    assert.equal(s.engine.trips.get('L8')?.progress.status, 'active');
+  });
+
+  it('set to planned by hand (not started, progress kept), then the school run takes over: no new run, no alert again (server#9)', async () => {
+    const STADIUM: XY = { x: 0, y: 10_000 };
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '07:30' }]), {}, {
+      subscriptions: [liveSub('A', 1, { tripInstanceId: 'L9', triggerValue: 60 })],
+    });
+    s.addLiveTrip({ id: 'L9', serviceDate: DATE, createdAt: local('06:00'), stops: [{ sequence: 1, at: STADIUM }, { sequence: 2, at: { x: 0, y: 12_000 } }] });
+    await s.reload();
+    await s.feed(new Track(s.shape, local('06:30'), { intervalS: 60 }).dwell(120).fixes);
+    assert.deepEqual(s.sender.kinds(), ['approaching@1']);
+    // Staff: planned and not started, but with its progress: not a release (the database counts no run).
+    const row = s.store.instance('L9');
+    Object.assign(row, { status: 'planned', startedAt: null, progressM: Math.max(row.progressM, 100) });
+    await s.reload();
+    // The school run: the engine's release finds the row planned, but not as a release leaves it.
+    await s.feed(exampleRun(s, 'T1').fixes);
+    assert.equal(s.store.instance('L9').run, 0);
+    assert.notEqual(s.engine.trips.get('L9')?.progress.run, 1, 'memory never counts a run the database did not');
+    assert.ok(s.store.deliveries.every((d) => (d.run ?? 0) === 0), 'no alert claimed for a run that does not exist');
+    assert.deepEqual(s.sender.kinds(), ['approaching@1']);
   });
 
   it('a reload whose snapshot was read before the release does not undo it', async () => {

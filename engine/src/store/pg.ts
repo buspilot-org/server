@@ -326,11 +326,17 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         if (releaseApplied) {
           await sql`update public.stop_event set eta = null where trip_instance_id = ${w.release} and eta is not null`;
         } else {
-          const [row] = await sql<{ status: TripStatus; vehicle_id: string | null; started_at: Date | null }[]>`
-            select status, vehicle_id, started_at from public.trip_instance where id = ${w.release}`;
-          if (row?.status === 'planned' && row.vehicle_id === v && row.started_at === null) {
+          const [row] = await sql<{ status: TripStatus; vehicle_id: string | null; started_at: Date | null; progress_m: number; reached: boolean }[]>`
+            select ti.status, ti.vehicle_id, ti.started_at, ti.progress_m,
+                   exists (select 1 from public.stop_event se
+                            where se.trip_instance_id = ti.id and se.state not in ('upcoming', 'approaching')) as reached
+              from public.trip_instance ti where ti.id = ${w.release}`;
+          if (row?.status === 'planned' && row.vehicle_id === v && row.started_at === null && row.progress_m === 0 && !row.reached) {
             // Already released by an earlier attempt of this position (its
             // commit was not acknowledged and the phone resent it): it holds.
+            // Only a row exactly as a release leaves it: the database counted
+            // that as a new run (server#9). Set to planned by hand with its
+            // progress kept is not a release (no new run): refused below.
             releaseApplied = true;
           } else {
             // Not released (cancelled, moved to another vehicle, or it reached
