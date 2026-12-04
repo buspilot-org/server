@@ -770,7 +770,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: text and jsonb sizes, follows per device, routes per follow and the lists RPCs save are capped; the number
-    of rows staff create is not (D-INPUT-SIZE)
+    of rows the apps create per operator is capped in total or per day; what the service role writes is not (D-INPUT-SIZE)
   property_id: P-INPUT-SIZE
   provenance:
     kind: documented
@@ -2020,7 +2020,8 @@ properties_claimed:
   - engine-alerts
   tier: correctness-only
   conditions: text, multilingual names, jsonb lists, the push token, follows per device, routes per follow, stops per pattern
-    and live trip, audiences per live trip, items per checklist and trigger_value are capped in the database (23514 or 54000)
+    and live trip, audiences per live trip, items per checklist, rows the apps create per operator (in total or per day)
+    and trigger_value are capped in the database (23514 or 54000)
   violation_symptoms:
   - x-resource-exhaustion
   provenance:
@@ -2167,11 +2168,11 @@ properties_disclaimed:
 - id: D-INPUT-SIZE
   components:
   - database
-  statement: 'limits on the number of rows staff create per operator (routes, stops, posts, audiences, invite codes), on
-    columns only the service role writes, and an exact count limit under concurrent writes'
+  statement: 'limits on rows the service role, the engine and GTFS imports write, on columns only the service role writes,
+    and on the total of data that piles up over months (posts, live trips: limited per day only)'
   conditions: 'database; the Data API, Supabase''s request limits and the free plan''s database size are the outer bounds;
     a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped
-    fields moved to P-INPUT-SIZE (buspilot-org/server#98)'
+    fields moved to P-INPUT-SIZE (buspilot-org/server#98), the rows per operator too (buspilot-org/server#135)'
   tier: security-critical
   false_friend: false
   provenance:
