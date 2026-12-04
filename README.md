@@ -106,6 +106,20 @@ node supabase/scripts/national-holidays.mjs 2027 2028 > supabase/migrations/<new
 
 The script replaces the listed years and stops on a holiday name it has no English translation for (add it to `NAMES` in the script).
 
+### Minimum app build
+
+`public.app_version_policy` holds, per app (`rider`, `crew`) and platform (`android`, `ios`), the lowest build the server still supports (`min_build`). The apps read it before they sign in and compare it with their own build number (Android `versionCode`, iOS `CFBundleVersion`: the `+N` in `pubspec.yaml`). A build below `min_build` shows the app's "please update" screen instead of signing in. A failed read (offline, server error, no row) never blocks. `0`, the value every row starts with, blocks nobody.
+
+Raise it before a server change that old builds cannot follow (turning on the sign-in CAPTCHA was one). Only the service role, a migration or SQL in the SQL editor can change it; the apps only read it. **Raise it only once the new build is live in the store** (and, for Android, rolled out to everyone), or riders and crews are told to install an update they cannot get yet.
+
+```sql
+update public.app_version_policy
+   set min_build = 42, note = 'sign-in CAPTCHA needs a site key'
+ where app = 'rider' and platform = 'android';
+```
+
+`note` is for staff of the service and never shown in the apps, but anyone with the anon key can read it: write nothing private there. A self-hosted backend sets its own values.
+
 ### Staff sign-in email
 
 Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `バスパイロットへの招待 / Invitation to Buspilot`; it tells drivers to open Buspilot Crew and office staff to open Buspilot Office) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
