@@ -27,15 +27,16 @@
 -- - Booking role: owners and editors, and staff whose staff_role.can_book
 --   is set (a coach or teacher with the driver role who books the team
 --   bus). Owners set can_book in Office, like the role itself. They create,
---   edit, cancel (cancelled_at) and delete bookings and blocks, and may
---   write the trip log.
+--   edit and cancel (cancelled_at) bookings and blocks, and may write the
+--   trip log. Deleting (a mistake; it removes the history and the log) is
+--   for owners and editors only. The app review account never books.
 -- - Every staff member of the operator reads the operator's calendar
 --   (drivers see when a vehicle is booked or blocked).
 -- - A driver writes the trip log of their own booking through
 --   log_vehicle_booking(); they cannot change anything else.
 -- - Riders and anon see nothing.
--- - created_by, cancelled_by and logged_by are set by the server from the
---   caller, never taken from the app.
+-- - created_by, cancelled_at, cancelled_by, logged_at and logged_by are
+--   set by the server on app writes, never taken from the app.
 --
 -- Not in this migration (server#156 "Later"): turning a booking into a live
 -- trip, an iCal feed, requests by members.
@@ -70,8 +71,31 @@ as $$
      where sr.operator_id = p_operator_id
        and sr.user_id = (select auth.uid())
        and (sr.role in ('owner', 'editor') or sr.can_book)
+       and not exists (select 1 from private.review_account ra where ra.user_id = sr.user_id)
   )
 $$;
+
+-- The app review account (app_review_sign_in.sql) is only ever a driver:
+-- it never gets the booking role either.
+create function private.staff_role_review_account_can_book()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.can_book and exists (select 1 from private.review_account ra where ra.user_id = new.user_id) then
+    raise exception 'an app review account cannot book vehicles' using errcode = '42501';
+  end if;
+  return new;
+end
+$$;
+
+revoke execute on function private.staff_role_review_account_can_book() from public;
+
+create trigger staff_role_review_account_can_book
+  before insert or update of user_id, can_book on public.staff_role
+  for each row execute function private.staff_role_review_account_can_book();
 
 revoke execute on function private.can_book(uuid) from public;
 grant execute on function private.can_book(uuid) to authenticated;
@@ -164,7 +188,10 @@ begin
     new.created_at := now();
     new.updated_at := now();
     if new.cancelled_at is not null then
-      new.cancelled_by := case when v_app then v_uid else new.cancelled_by end;
+      if v_app then
+        new.cancelled_at := now();
+        new.cancelled_by := v_uid;
+      end if;
     else
       new.cancelled_by := null;
     end if;
@@ -178,19 +205,26 @@ begin
     return new;
   end if;
 
-  if new.operator_id is distinct from old.operator_id or new.id is distinct from old.id then
+  if new.operator_id is distinct from old.operator_id then
     raise exception 'a booking cannot move to another operator' using errcode = 'check_violation';
+  end if;
+  if new.id is distinct from old.id then
+    raise exception 'a booking keeps its id' using errcode = 'check_violation';
   end if;
   new.created_by := old.created_by;
   new.created_at := old.created_at;
   new.updated_at := now();
-  if new.cancelled_at is distinct from old.cancelled_at then
-    new.cancelled_by := case
-      when new.cancelled_at is null then null
-      when v_app then v_uid
-      else new.cancelled_by
-    end;
+  if new.cancelled_at is null then
+    new.cancelled_by := null;
+  elsif old.cancelled_at is null then
+    -- Cancelled now.
+    if v_app then
+      new.cancelled_at := now();
+      new.cancelled_by := v_uid;
+    end if;
   elsif v_app then
+    -- Stays cancelled: the time and person stay too.
+    new.cancelled_at := old.cancelled_at;
     new.cancelled_by := old.cancelled_by;
   end if;
   if (new.log_km, new.log_fuel_litres, new.log_notes)
@@ -233,9 +267,10 @@ create policy "bookers change vehicle bookings" on public.vehicle_booking
   using (private.can_book(operator_id))
   with check (private.can_book(operator_id));
 
-create policy "bookers delete vehicle bookings" on public.vehicle_booking
+-- Cancel is the normal way; deleting removes the history and the trip log.
+create policy "editors delete vehicle bookings" on public.vehicle_booking
   for delete to authenticated
-  using (private.can_book(operator_id));
+  using (private.can_edit(operator_id));
 
 -- -----------------------------------------------------------------------------
 -- Trip log by the driver
@@ -264,9 +299,10 @@ begin
   end if;
 
   select * into v_booking from public.vehicle_booking b where b.id = p_booking_id for update;
+  -- coalesce: a booking without a driver gives null, which must refuse.
   if not found
-     or not (private.can_book(v_booking.operator_id)
-             or (v_booking.driver_id = auth.uid() and private.is_staff(v_booking.operator_id))) then
+     or not coalesce(private.can_book(v_booking.operator_id)
+                     or (v_booking.driver_id = auth.uid() and private.is_staff(v_booking.operator_id)), false) then
     raise exception 'booking not found or not allowed' using errcode = 'insufficient_privilege';
   end if;
   if v_booking.kind <> 'booking' then

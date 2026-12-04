@@ -5,7 +5,7 @@
 -- other operators see nothing.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(58);
+select plan(67);
 
 -- =============================================================================
 -- Setup
@@ -137,7 +137,11 @@ select throws_ok(
 );
 
 -- Cancel: the slot is free again, the booking stays.
-update public.vehicle_booking set cancelled_at = now() where id = 'e1560000-0000-4000-8000-0000000001b1';
+update public.vehicle_booking set cancelled_at = '2020-01-01 00:00+09' where id = 'e1560000-0000-4000-8000-0000000001b1';
+select is(
+  (select cancelled_at from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b1'),
+  now(), 'cancelled_at is the server''s time, not what the app sent'
+);
 select is(
   (select cancelled_by from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b1'),
   'e1560000-0000-4000-8000-000000000001'::uuid,
@@ -193,8 +197,27 @@ select throws_ok(
   '23514', null, 'a booking cannot move to another operator'
 );
 
+update public.vehicle_booking
+   set created_by = 'e1560000-0000-4000-8000-000000000006',
+       logged_by = 'e1560000-0000-4000-8000-000000000006',
+       logged_at = '2020-01-01 00:00+09',
+       cancelled_by = 'e1560000-0000-4000-8000-000000000006'
+ where id = 'e1560000-0000-4000-8000-0000000001b2';
+select results_eq(
+  $$ select created_by, logged_by, logged_at, cancelled_by from public.vehicle_booking
+      where id = 'e1560000-0000-4000-8000-0000000001b2' $$,
+  $$ values ('e1560000-0000-4000-8000-000000000001'::uuid, null::uuid, null::timestamptz, null::uuid) $$,
+  'an update cannot set created_by, logged_by, logged_at or cancelled_by'
+);
+update public.vehicle_booking set cancelled_at = '2030-01-01 00:00+09'
+ where id = 'e1560000-0000-4000-8000-0000000001b1';
+select is(
+  (select cancelled_at from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b1'),
+  now(), 'a cancelled booking keeps its cancel time'
+);
+
 -- =============================================================================
--- Editor and a driver with can_book: book, edit, delete
+-- Editor and a driver with can_book: book, edit, cancel; delete is the editor's
 -- =============================================================================
 select set_config('request.jwt.claims', '{"sub": "e1560000-0000-4000-8000-000000000002", "role": "authenticated"}', true);
 select lives_ok(
@@ -222,7 +245,13 @@ select is(
 delete from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b5';
 select is(
   (select count(*)::int from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b5'),
-  0, 'a driver with can_book deletes a booking'
+  1, 'a driver with can_book cannot delete (cancel instead)'
+);
+select set_config('request.jwt.claims', '{"sub": "e1560000-0000-4000-8000-000000000002", "role": "authenticated"}', true);
+delete from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b5';
+select is(
+  (select count(*)::int from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001b5'),
+  0, 'an editor deletes a booking'
 );
 
 -- =============================================================================
@@ -267,8 +296,11 @@ select is(
 -- =============================================================================
 -- Trip log by the driver
 -- =============================================================================
--- Past bookings (inserted as the service side, so the times may be past).
+-- Past bookings, inserted as the service side (no JWT): what it sends is kept.
+select set_config('request.jwt.claims', '', true);
 insert into public.vehicle_booking (id, operator_id, vehicle_id, starts_at, ends_at, purpose, driver_id) values
+  ('e1560000-0000-4000-8000-0000000001c5', 'd0000000-0000-4000-8000-000000000001',
+   'd0000000-0000-4000-8000-000000000701', '2026-01-14 08:00+09', '2026-01-14 18:00+09', 'No driver yet', null),
   ('e1560000-0000-4000-8000-0000000001c1', 'd0000000-0000-4000-8000-000000000001',
    'd0000000-0000-4000-8000-000000000701', '2026-01-10 08:00+09', '2026-01-10 18:00+09', 'Away game',
    'e1560000-0000-4000-8000-000000000004'),
@@ -284,6 +316,20 @@ insert into public.vehicle_booking (id, operator_id, vehicle_id, kind, starts_at
    'd0000000-0000-4000-8000-000000000701', 'block', '2026-01-13 08:00+09', '2026-01-13 18:00+09', 'Tyre change');
 update public.vehicle_booking set driver_id = 'e1560000-0000-4000-8000-000000000004'
  where id = 'e1560000-0000-4000-8000-0000000001b2';
+insert into public.vehicle_booking (id, operator_id, vehicle_id, starts_at, ends_at, purpose, created_by) values
+  ('e1560000-0000-4000-8000-0000000001c6', 'd0000000-0000-4000-8000-000000000001',
+   'e1560000-0000-4000-8000-000000000702', '2026-01-15 08:00+09', '2026-01-15 18:00+09', 'Imported',
+   'e1560000-0000-4000-8000-000000000002');
+select is(
+  (select created_by from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001c6'),
+  'e1560000-0000-4000-8000-000000000002'::uuid,
+  'the service side keeps the created_by it sends'
+);
+select is(
+  (select cancelled_at from public.vehicle_booking where id = 'e1560000-0000-4000-8000-0000000001c3'),
+  '2026-01-05 10:00+09'::timestamptz,
+  'the service side keeps the cancelled_at it sends'
+);
 
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "e1560000-0000-4000-8000-000000000004", "role": "authenticated"}', true);
@@ -306,6 +352,14 @@ select is(
 select throws_ok(
   $$ select public.log_vehicle_booking('e1560000-0000-4000-8000-0000000001c2', 10, null, null) $$,
   '42501', 'booking not found or not allowed', 'a driver cannot log another driver''s trip'
+);
+select throws_ok(
+  $$ select public.log_vehicle_booking('e1560000-0000-4000-8000-0000000001c5', 10, null, null) $$,
+  '42501', 'booking not found or not allowed', 'a driver cannot log a booking without a driver'
+);
+select throws_ok(
+  $$ select public.log_vehicle_booking('e1560000-0000-4000-8000-0000000001c4', 10, null, null) $$,
+  '42501', 'booking not found or not allowed', 'a driver without the booking role gets 42501 for a block'
 );
 select throws_ok(
   $$ select public.log_vehicle_booking('e1560000-0000-4000-8000-0000000001ff', 10, null, null) $$,
@@ -365,6 +419,20 @@ select lives_ok(
              '2030-09-01 08:00+09', '2030-09-01 18:00+09', 'Club outing') $$,
   'once granted, the driver books'
 );
+
+-- The app review account never gets the booking role.
+reset role;
+insert into auth.users (id) values ('e1560000-0000-4000-8000-000000000007');
+insert into public.staff_role (operator_id, user_id, role) values
+  ('d0000000-0000-4000-8000-000000000001', 'e1560000-0000-4000-8000-000000000007', 'driver');
+insert into private.review_account (user_id, operator_id) values
+  ('e1560000-0000-4000-8000-000000000007', 'd0000000-0000-4000-8000-000000000001');
+select throws_ok(
+  $$ update public.staff_role set can_book = true
+      where operator_id = 'd0000000-0000-4000-8000-000000000001' and user_id = 'e1560000-0000-4000-8000-000000000007' $$,
+  '42501', 'an app review account cannot book vehicles', 'the app review account cannot get can_book'
+);
+set local role authenticated;
 
 -- =============================================================================
 -- Another operator's staff, riders, anon
