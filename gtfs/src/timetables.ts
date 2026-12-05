@@ -29,7 +29,7 @@ import type { Codes } from './merge.ts';
 import { mergeFeedFiles } from './merge.ts';
 import { buildModel } from './model.ts';
 import type { ImportModel } from './model.ts';
-import type { PgIds } from './sqlite.ts';
+import type { PgIds, PgSlugs } from './sqlite.ts';
 import { SCHEMA_VERSION, countRows, writeFeedFile } from './sqlite.ts';
 import type { Storage } from './storage.ts';
 import { checkKey, sha256Hex } from './storage.ts';
@@ -257,7 +257,7 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
     fileUid: f.file_uid, name: operatorName(model, { feedName: f.feed_name, organizationId: f.organization_id, feedId: f.feed_id }),
     timezone: IMPORT_TIMEZONE,
     operatorPgId: f.operator_id,
-  }, model, pg.ids);
+  }, model, pg.ids, pg.slugs);
   const body = await readFile(path);
   await rm(path, { force: true });
   const sha256 = sha256Hex(body);
@@ -273,10 +273,10 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
 }
 
 /** Postgres ids of an imported operator's rows, by GTFS id (pattern: import key). */
-export async function readPgIds(sql: postgres.Sql, operatorId: string): Promise<{ ids: PgIds; counts: Record<keyof PgIds, number> }> {
+export async function readPgIds(sql: postgres.Sql, operatorId: string): Promise<{ ids: PgIds; slugs: PgSlugs; counts: Record<keyof PgIds, number> }> {
   const [routes, stops, shapes, calendars, patterns, trips] = await Promise.all([
     sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.route where operator_id = ${operatorId} and gtfs_id is not null`,
-    sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.stop where operator_id = ${operatorId} and gtfs_id is not null`,
+    sql<{ k: string; id: string; slug: string }[]>`select gtfs_id as k, id, slug from public.stop where operator_id = ${operatorId} and gtfs_id is not null`,
     sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.shape where operator_id = ${operatorId} and gtfs_id is not null`,
     sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.service_calendar where operator_id = ${operatorId} and gtfs_id is not null`,
     sql<{ k: string; id: string }[]>`select import_key as k, id from public.trip_pattern where operator_id = ${operatorId} and import_key is not null`,
@@ -288,12 +288,13 @@ export async function readPgIds(sql: postgres.Sql, operatorId: string): Promise<
   };
   return {
     ids,
+    slugs: { stops: new Map(stops.map((s) => [s.k, s.slug])) },
     counts: { routes: routes.length, stops: stops.length, shapes: shapes.length, calendars: calendars.length, patterns: patterns.length, trips: trips.length },
   };
 }
 
 /** Rows of the model without a Postgres row, and Postgres rows not in the model. */
-export function compare(model: ImportModel, pg: Awaited<ReturnType<typeof readPgIds>>): { missing: number; extra: number } {
+export function compare(model: ImportModel, pg: Pick<Awaited<ReturnType<typeof readPgIds>>, 'ids' | 'counts'>): { missing: number; extra: number } {
   const lists: [keyof PgIds, string[]][] = [
     ['routes', model.routes.map((r) => r.gtfsId)],
     ['stops', model.stops.map((s) => s.gtfsId)],

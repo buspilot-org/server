@@ -37,7 +37,7 @@ async function cleanup(): Promise<void> {
 async function timetable(op: string, prefix: string, source: 'import' | 'office'): Promise<void> {
   await sql`insert into public.operator (id, slug, name, default_visibility, source)
             values (${op}, ${`e104-${source}`}, ${sql.json({ ja: source })}, 'public', ${source})`;
-  await sql`insert into public.route (id, operator_id, name) values (${id(prefix, '101')}, ${op}, ${sql.json({ ja: '線' })})`;
+  await sql`insert into public.route (id, operator_id, name, short_name) values (${id(prefix, '101')}, ${op}, ${sql.json({ ja: '線' })}, '300')`;
   await sql`insert into public.stop (id, operator_id, name, location) values
               (${id(prefix, '201')}, ${op}, ${sql.json({ ja: 'A' })}, 'SRID=4326;POINT(135.20 34.70)'),
               (${id(prefix, '202')}, ${op}, ${sql.json({ ja: 'B' })}, 'SRID=4326;POINT(135.21 34.70)')`;
@@ -55,18 +55,20 @@ async function timetable(op: string, prefix: string, source: 'import' | 'office'
 }
 
 /**
- * The last stop's arrival offset as the core snapshot (office operators only:
- * imported ones are in the timetable file, server#173) and the live
- * directory have it (undefined: not loaded).
+ * A marker (setOffset) as the core snapshot and the live directory have it
+ * (undefined: not loaded): core, the last stop's arrival offset (office
+ * operators only: imported ones are in the timetable file, server#173);
+ * live, the route's short name (imported operators' pattern stops are in
+ * the file too, their routes are not).
  */
 async function lastOffsets(prefix: string): Promise<{ core: number | undefined; live: number | undefined }> {
   const rows = await store.loadSnapshot(NOW);
   const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
   const p = pattern(prefix);
-  const coreStops = rows.patternStops;
+  const shortName = snap.routes.find((r) => r.id === id(prefix, '101'))?.shortName;
   return {
-    core: coreStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
-    live: snap.patternStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
+    core: rows.patternStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
+    live: shortName == null ? undefined : Number(shortName),
   };
 }
 
@@ -75,6 +77,7 @@ const loads = (): { live: number } => ({ live: store.liveImports.stats.operatorL
 async function setOffset(prefix: string, seconds: number): Promise<void> {
   await sql`update public.pattern_stop set arrival_offset = ${seconds}, departure_offset = ${seconds}
              where pattern_id = ${pattern(prefix)} and stop_sequence = 2`;
+  await sql`update public.route set short_name = ${String(seconds)} where id = ${id(prefix, '101')}`;
 }
 
 /** The gtfs service applying a new file: the old version superseded, a new one active. */
@@ -111,8 +114,12 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.deepEqual(loads(), before, 'no imported operator loaded again');
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     assert.ok(snap.operators.some((o) => o.id === OP_IMPORT), 'the imported operator stays in the snapshot');
-    assert.ok(snap.trips.some((t) => t.id === id(IMP, '801')));
-    assert.ok(snap.stops.some((s) => s.id === id(IMP, '201')));
+    assert.ok(snap.routes.some((r) => r.id === id(IMP, '101')), 'its routes too');
+    assert.ok(snap.operators.find((o) => o.id === OP_IMPORT)?.imported, 'marked imported');
+    // Its stops, patterns and trips are looked up in the timetable file (server#173).
+    assert.ok(!snap.trips.some((t) => t.id === id(IMP, '801')));
+    assert.ok(!snap.stops.some((s) => s.id === id(IMP, '201')));
+    assert.ok(!snap.patternStops.some((x) => x.patternId === pattern(IMP)));
     assert.ok(snap.publicCodes.some((c) => c.operatorId === OP_IMPORT), 'its short codes too');
     const rows = await store.loadSnapshot(NOW);
     // Nothing imported in the vehicle-tracking snapshot (server#167); alerts read the timetable file (server#173).
@@ -160,8 +167,9 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.equal(rows.patternStops.filter((s) => s.patternId === pattern(IMP)).length, 2);
     assert.equal(rows.operators.filter((o) => o.id === OP_IMPORT).length, 1);
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
-    assert.equal(snap.patternStops.filter((s) => s.patternId === pattern(IMP)).length, 2);
+    assert.equal(snap.patternStops.filter((s) => s.patternId === pattern(IMP)).length, 2, 'an office operator\'s pattern stops are in the snapshot');
     assert.equal(snap.operators.filter((o) => o.id === OP_IMPORT).length, 1);
+    assert.equal(snap.operators.find((o) => o.id === OP_IMPORT)?.imported, undefined);
     await sql`update public.operator set source = 'import' where id = ${OP_IMPORT}`;
     const before = loads();
     assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 480 });

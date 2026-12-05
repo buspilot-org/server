@@ -20,7 +20,7 @@ import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { ImportModel } from './model.ts';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 create table build (
@@ -61,6 +61,7 @@ create table stop (
   feed integer not null references feed (id),
   gtfs_id text not null,
   pg_id text,
+  slug text,
   code text,
   name text not null,
   lat real not null,
@@ -138,6 +139,8 @@ create index trip_pattern on trip (pattern);
 -- Lookups by Postgres id while follows and trip instances use them (until server#175).
 create index route_pg_id on route (pg_id) where pg_id is not null;
 create index stop_pg_id on stop (pg_id) where pg_id is not null;
+-- Public links (/o/<operator>/s/<slug>) of the live API (server#173).
+create index stop_slug on stop (slug) where slug is not null;
 create index pattern_pg_id on pattern (pg_id) where pg_id is not null;
 create index trip_pg_id on trip (pg_id) where pg_id is not null;
 `;
@@ -191,8 +194,13 @@ export interface PgIds {
 
 const json = (v: unknown): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
 
+/** Slugs in Postgres (the live API's public links, server#173), by GTFS id. */
+export interface PgSlugs {
+  stops: Map<string, string>;
+}
+
 /** Writes one feed version's timetable into a new file at `path` (replacing one there). */
-export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, pg: PgIds): void {
+export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, pg: PgIds, slugs?: PgSlugs): void {
   rmSync(path, { force: true });
   const db = new DatabaseSync(path);
   try {
@@ -211,10 +219,10 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
     }
 
     const stopId = new Map<string, number>();
-    const insStop = db.prepare(`insert into stop (feed, gtfs_id, pg_id, name, lat, lon, platform_code) values (1, ?, ?, ?, ?, ?, ?)`);
+    const insStop = db.prepare(`insert into stop (feed, gtfs_id, pg_id, slug, name, lat, lon, platform_code) values (1, ?, ?, ?, ?, ?, ?, ?)`);
     const insTree = db.prepare('insert into stop_rtree (id, min_lon, max_lon, min_lat, max_lat) values (?, ?, ?, ?, ?)');
     for (const s of model.stops) {
-      const id = Number(insStop.run(s.gtfsId, pg.stops.get(s.gtfsId) ?? null, JSON.stringify(s.name), s.lat, s.lon, s.platformCode).lastInsertRowid);
+      const id = Number(insStop.run(s.gtfsId, pg.stops.get(s.gtfsId) ?? null, slugs?.stops.get(s.gtfsId) ?? null, JSON.stringify(s.name), s.lat, s.lon, s.platformCode).lastInsertRowid);
       insTree.run(id, s.lon, s.lon, s.lat, s.lat);
       stopId.set(s.gtfsId, id);
     }

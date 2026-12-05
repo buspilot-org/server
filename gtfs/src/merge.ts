@@ -46,7 +46,7 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
           .run(input.prefId, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
         db.exec(`
           insert into route select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;
-          insert into stop select id + ${String(o.stop)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, lat, lon, platform_code from f.stop;
+          insert into stop select id + ${String(o.stop)}, feed + ${String(o.feed)}, gtfs_id, pg_id, slug, code, name, lat, lon, platform_code from f.stop;
           insert into stop_rtree select id + ${String(o.stop)}, min_lon, max_lon, min_lat, max_lat from f.stop_rtree;
           insert into shape select id + ${String(o.shape)}, feed + ${String(o.feed)}, gtfs_id, pg_id, points from f.shape;
           insert into calendar select id + ${String(o.calendar)}, feed + ${String(o.feed)}, gtfs_id, pg_id, weekdays, start_date, end_date from f.calendar;

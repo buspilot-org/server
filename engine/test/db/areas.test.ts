@@ -149,7 +149,8 @@ describe('area files from the database (server#95)', () => {
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     assert.equal(snap.operators.find((o) => o.id === OP)?.feedKey, '7000020284467-e095-bus');
     assert.equal(snap.routes.find((r) => r.id === id('1101'))?.ref, '7000020284467-e095-bus:R1');
-    assert.equal(snap.stops.find((x) => x.id === id('1201'))?.ref, '7000020284467-e095-bus:S1');
+    // Imported stops are looked up in the timetable file, refs and all (server#173, test/unit/live-imported.test.ts).
+    assert.ok(!snap.stops.some((x) => x.id === id('1201')));
     assert.equal(snap.operators.find((o) => o.id === OFFICE)?.feedKey, undefined, 'office operators have none');
     assert.equal(snap.routes.find((r) => r.id === id('2101'))?.ref, undefined, 'nor their routes, even with a GTFS id');
   });

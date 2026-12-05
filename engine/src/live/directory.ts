@@ -1,7 +1,12 @@
 /**
  * Lookup tables over one LiveSnapshot, built once per reload. Immutable:
  * a reload builds a new Directory and swaps it in.
+ *
+ * Imported operators' stops, patterns and trips are not in the snapshot:
+ * they are looked up in the timetable file (`imported`, server#173).
+ * Their operators, routes, codes and slug history are.
  */
+import type { ImportedLookup, ImportedScope } from '../timetables/directory.ts';
 import { AccessIndex } from './access.ts';
 import type {
   LiveInstanceRow,
@@ -39,15 +44,17 @@ export class Directory {
   readonly access: AccessIndex;
   readonly operators: Map<string, LiveOperatorRow>;
   readonly routes: Map<string, LiveRouteRow>;
-  readonly stops: Map<string, LiveStopRow>;
-  readonly trips: Map<string, LiveTripRow>;
+  readonly #stops: Map<string, LiveStopRow>;
+  readonly #trips: Map<string, LiveTripRow>;
+  readonly #imported: ImportedScope | null;
   readonly instances: Map<string, LiveInstanceRow>;
   readonly #operatorBySlug: Map<string, LiveOperatorRow>;
   readonly #routeBySlug = new Map<string, LiveRouteRow>();
   readonly #stopBySlug = new Map<string, LiveStopRow>();
   readonly #operatorByOldSlug = new Map<string, LiveOperatorRow>();
   readonly #routeByOldSlug = new Map<string, LiveRouteRow>();
-  readonly #stopByOldSlug = new Map<string, LiveStopRow>();
+  /** "operatorId/old slug" → stop ID (resolved per request: imported stops are in the file). */
+  readonly #stopByOldSlug = new Map<string, string>();
   /** Operators with at least one active public route. */
   readonly #publicOperators = new Set<string>();
   /** Printed sheet ID → operator. */
@@ -59,13 +66,15 @@ export class Directory {
   readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
   readonly #instancesByStop = new Map<string, Set<LiveInstanceRow>>();
 
-  constructor(s: LiveSnapshot) {
-    this.access = new AccessIndex(s);
+  constructor(s: LiveSnapshot, imported: ImportedLookup | null = null) {
+    const importedIds = new Set(s.operators.filter((o) => o.imported).map((o) => o.id));
+    this.#imported = imported?.scoped((id) => importedIds.has(id)) ?? null;
+    this.access = new AccessIndex(s, this.#imported);
     this.operators = new Map(s.operators.map((o) => [o.id, o]));
     this.#operatorBySlug = new Map(s.operators.map((o) => [o.slug, o]));
     this.routes = new Map(s.routes.map((r) => [r.id, r]));
-    this.stops = new Map(s.stops.map((st) => [st.id, st]));
-    this.trips = new Map(s.trips.map((t) => [t.id, t]));
+    this.#stops = new Map(s.stops.map((st) => [st.id, st]));
+    this.#trips = new Map(s.trips.map((t) => [t.id, t]));
     this.instances = new Map(s.instances.map((i) => [i.id, i]));
     this.#patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
     for (const r of s.routes) this.#routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
@@ -78,10 +87,7 @@ export class Directory {
       const r = this.routes.get(h.routeId);
       if (r) this.#routeByOldSlug.set(`${h.operatorId}/${h.slug}`, r);
     }
-    for (const h of s.stopSlugHistory) {
-      const st = this.stops.get(h.stopId);
-      if (st) this.#stopByOldSlug.set(`${h.operatorId}/${h.slug}`, st);
-    }
+    for (const h of s.stopSlugHistory) this.#stopByOldSlug.set(`${h.operatorId}/${h.slug}`, h.stopId);
     for (const r of s.routes) {
       if (r.active && (r.visibility ?? this.operators.get(r.operatorId)?.defaultVisibility) === 'public') this.#publicOperators.add(r.operatorId);
     }
@@ -111,6 +117,16 @@ export class Directory {
     }
   }
 
+  /** A stop by ID: an Office operator's from the snapshot, an imported one's from the timetable file. */
+  stop(id: string): LiveStopRow | undefined {
+    return this.#stops.get(id) ?? this.#imported?.stop(id);
+  }
+
+  /** A trip by ID, like stop(). */
+  trip(id: string): LiveTripRow | undefined {
+    return this.#trips.get(id) ?? this.#imported?.trip(id);
+  }
+
   /** The operator for a current slug, else an earlier one (operator_slug_history). */
   #operator(slug: string): LiveOperatorRow | undefined {
     return this.#operatorBySlug.get(slug) ?? this.#operatorByOldSlug.get(slug);
@@ -137,7 +153,7 @@ export class Directory {
   byCode(kind: 'route' | 'stop', code: string): LiveRouteRow | LiveStopRow | undefined {
     const c = this.#codes.get(code);
     if (!c || c.revoked || c.kind !== kind || c.targetId === null) return undefined;
-    return kind === 'route' ? this.routes.get(c.targetId) : this.stops.get(c.targetId);
+    return kind === 'route' ? this.routes.get(c.targetId) : this.stop(c.targetId);
   }
 
   /**
@@ -168,12 +184,13 @@ export class Directory {
     const op = this.#operator(operatorSlug);
     if (!op) return undefined;
     const key = `${op.id}/${stopSlug}`;
-    const row = this.#stopBySlug.get(key) ?? this.#stopByOldSlug.get(key);
+    const oldId = this.#stopByOldSlug.get(key);
+    const row = this.#stopBySlug.get(key) ?? this.#imported?.stopBySlug(op.id, stopSlug) ?? (oldId === undefined ? undefined : this.stop(oldId));
     return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== stopSlug } : undefined;
   }
 
   routeOfPattern(patternId: string): string | undefined {
-    return this.#patternRoute.get(patternId);
+    return this.#patternRoute.get(patternId) ?? this.#imported?.patternRoute(patternId);
   }
 
   instancesOfRoute(routeId: string): readonly LiveInstanceRow[] {
@@ -187,7 +204,7 @@ export class Directory {
   /** The stops of a trip instance in order: its pattern's, or a live trip's planned stops. */
   visits(i: LiveInstanceRow): PlannedVisit[] {
     if (i.patternId !== null) {
-      return (this.#patternStops.get(i.patternId) ?? []).map((ps) => ({
+      return (this.#patternStops.get(i.patternId) ?? this.#imported?.patternStops(i.patternId) ?? []).map((ps) => ({
         sequence: ps.sequence,
         stopId: ps.stopId,
         arrivalOffsetS: ps.arrivalOffsetS,

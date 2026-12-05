@@ -62,12 +62,23 @@ export const emptyLiveSchedule = (): LiveSchedule => ({
   operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], routeSlugHistory: [], stopSlugHistory: [], publicCodes: [],
 });
 
-/** The schedule rows of the operators in `scope`, by operator. */
+type StopDbRow = { id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null };
+type PatternDbRow = { id: string; operator_id: string; route_id: string; archived: boolean };
+type PatternStopDbRow = { pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number };
+type TripDbRow = { id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null };
+const none = <T>(): Promise<T[]> => Promise.resolve([]);
+
+/**
+ * The schedule rows of the operators in `scope`, by operator. Imported
+ * operators' stops, patterns, pattern stops and trips are not loaded: the
+ * live API looks them up in the timetable file (server#173).
+ */
 async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, LiveSchedule>> {
   const where = (column: string): postgres.Fragment => inScope(tx, scope, column);
+  const office = scope === 'office';
   const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes] = await Promise.all([
-    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null; feed_key: string | null }[]>`
-      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution,
+    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null; feed_key: string | null; imported: boolean }[]>`
+      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution, o.source = 'import' as imported,
              -- Imported operators: the feed's stable key (server#171), in the version token (imported.ts).
              (select s.feed_key from public.gtfs_source s
                where s.operator_id = o.id and o.source = 'import' order by s.feed_key nulls last, s.id limit 1) as feed_key
@@ -80,21 +91,21 @@ async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, 
       select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, r.gtfs_id
         from public.route r
        where ${where('r.operator_id')}`,
-    tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null }[]>`
+    !office ? none<StopDbRow>() : tx<StopDbRow[]>`
       select s.id, s.operator_id, s.slug, s.name, s.gtfs_id,
              extensions.st_x(s.location::extensions.geometry) as lon,
              extensions.st_y(s.location::extensions.geometry) as lat
         from public.stop s
        where ${where('s.operator_id')}`,
-    tx<{ id: string; operator_id: string; route_id: string; archived: boolean }[]>`
+    !office ? none<PatternDbRow>() : tx<PatternDbRow[]>`
       select p.id, p.operator_id, p.route_id, p.archived_at is not null as archived
         from public.trip_pattern p
        where ${where('p.operator_id')}`,
-    tx<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
+    !office ? none<PatternStopDbRow>() : tx<PatternStopDbRow[]>`
       select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
         from public.pattern_stop ps
        where ${where('ps.operator_id')}`,
-    tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
+    !office ? none<TripDbRow>() : tx<TripDbRow[]>`
       select t.id, t.pattern_id, t.start_time, t.headsign, t.vehicle_id
         from public.trip t
        where ${where('t.operator_id')}`,
@@ -123,6 +134,7 @@ async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, 
       row.feedKey = o.feed_key;
       feedKeys.set(o.id, o.feed_key);
     }
+    if (o.imported) row.imported = true;
     t.operators.push(row);
   });
   groupInto(by, e, routes, (r) => r.operator_id, (t, r) => {
