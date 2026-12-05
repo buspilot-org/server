@@ -29,9 +29,10 @@ select set_eq(
   array['demo', 'free', 'small', 'medium', 'large', 'public_transport', 'import'],
   'the six plans of the pricing proposal exist, and import for imported operators'
 );
-select is(
-  (select entitlements from public.plan where key = 'import'), private.unlimited_entitlements(),
-  'imported operators'' plan allows everything, as on the hosted database (server#176)'
+select lives_ok(
+  $$ insert into public.operator (id, slug, name, source, plan)
+     values ('e1650000-0000-4000-8000-000000000002', 'entitlements-import', '{"ja": "取り込み"}', 'import', 'import') $$,
+  'the gtfs service can create an imported operator on plan import, also on a fresh database (server#176)'
 );
 select ok(
   (select bool_and(private.entitlements_valid(entitlements)) from public.plan),
