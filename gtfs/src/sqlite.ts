@@ -10,9 +10,11 @@
  *
  * `pg_id` (and `operator_pg_id`) are the rows' Postgres ids, kept while
  * follows, trip instances and area files still use them: they go with the
- * Postgres rows in server#175. `code` is the row's public code, filled in
- * when files are merged (codes change without a new feed version), so it is
- * null in a per-feed file.
+ * Postgres rows in server#175. What can change without a new feed version
+ * is filled in from Postgres when files are merged (merge.ts, extras.ts),
+ * so it is null or empty in a per-feed file: `code`, the operator's slug,
+ * name and default visibility, the routes' slug, visibility, active flag and
+ * sort order, `slug_history` and `public_code`.
  *
  * Read-only once written; the schema version is `PRAGMA user_version`.
  */
@@ -20,7 +22,7 @@ import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { ImportModel } from './model.ts';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 create table build (
@@ -39,7 +41,10 @@ create table feed (
   name text not null,
   timezone text not null,
   operator_pg_id text,
-  attribution text
+  attribution text,
+  operator_slug text,
+  operator_name text,
+  default_visibility text
 );
 
 create table route (
@@ -53,6 +58,10 @@ create table route (
   color text,
   text_color text,
   route_type integer not null,
+  slug text,
+  visibility text,
+  active integer,
+  sort_order integer,
   unique (feed, gtfs_id)
 );
 
@@ -136,6 +145,24 @@ create table trip (
 );
 create index trip_pattern on trip (pattern);
 
+-- Earlier slugs of routes and stops (old public links), merged file only.
+create table slug_history (
+  kind text not null check (kind in ('route', 'stop')),
+  target integer not null,
+  slug text not null
+);
+create index slug_history_slug on slug_history (slug);
+
+-- Every public code of the feeds' operators, merged file only: also revoked
+-- ones and tombstones (target null) of deleted routes and stops.
+create table public_code (
+  code text primary key,
+  kind text not null check (kind in ('route', 'stop')),
+  feed integer not null references feed (id),
+  target integer,
+  revoked integer not null
+) without rowid;
+
 -- Lookups by Postgres id while follows and trip instances use them (until server#175).
 create index route_pg_id on route (pg_id) where pg_id is not null;
 create index stop_pg_id on stop (pg_id) where pg_id is not null;
@@ -146,7 +173,7 @@ create index trip_pg_id on trip (pg_id) where pg_id is not null;
 `;
 
 /** Tables in the order they are filled (each points only at earlier ones). */
-export const TABLES = ['feed', 'route', 'stop', 'shape', 'calendar', 'calendar_exception', 'pattern', 'pattern_stop', 'trip'] as const;
+export const TABLES = ['feed', 'route', 'stop', 'shape', 'calendar', 'calendar_exception', 'pattern', 'pattern_stop', 'trip', 'slug_history', 'public_code'] as const;
 
 export function createSchema(db: DatabaseSync): void {
   db.exec('pragma journal_mode = off; pragma synchronous = off;');

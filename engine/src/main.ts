@@ -76,7 +76,7 @@ if (alerts && timetableFile) {
   timetableFile.onChange(() => { alerts.refreshTimetables(true); });
 }
 // The live API looks imported operators' stops, patterns and trips up in the same file.
-const importedLookup = new ImportedLookup(() => timetableFile?.db ?? null);
+const importedLookup = new ImportedLookup(() => timetableFile?.db ?? null, log);
 if (config.alertsDryRun) {
   log.warn('ALERTS_DRY_RUN: arrival alerts are claimed and logged, NOT SENT; news pushes and retention warnings are off', { fcmConfigured: sender !== null });
 } else if (alerts === null) {

@@ -1,8 +1,9 @@
 /**
  * Attribution of imported timetables (server#46, view public.gtfs_attribution,
- * migration 20261216120000): the live snapshot carries it for an imported
- * operator, office operators have none, and riders can read the view but not
- * the tables behind it.
+ * migration 20261216120000): riders can read the view but not the tables
+ * behind it. The engine takes an imported operator's attribution from the
+ * timetable file (server#173, test/unit/live-imported.test.ts), not from the
+ * view.
  *
  * Needs `supabase start` (or DATABASE_URL). Creates its own rows with IDs
  * e6600000-… and deletes them afterwards.
@@ -10,7 +11,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
-import { Directory } from '../../src/live/directory.ts';
 import type { LiveSnapshot } from '../../src/live/types.ts';
 import { PgStore } from '../../src/store/pg.ts';
 
@@ -53,24 +53,12 @@ describe('attribution of imported timetables', () => {
     await sql.end();
   });
 
-  it('is in the live snapshot for the imported operator, from the active file', async () => {
-    const snap = await store.loadLiveSnapshot(['schedule', 'access', 'trips', 'follows']) as LiveSnapshot;
-    const dir = new Directory(snap);
-    assert.deepEqual(dir.operators.get(OP)?.attribution, {
-      publisherName: 'テスト町',
-      publisherUrl: 'https://example.org/',
-      feedName: '循環バス',
-      feedPageUrl: 'https://gtfs-data.jp/search?target_feed=e66-town*loop',
-      licenceId: 'CC BY 4.0',
-      licenceUrl: 'https://creativecommons.org/licenses/by/4.0/deed.ja',
-      asOf: '2026-10-04T06:16:46.000Z',
-      timetableStartsOn: '2026-12-01',
-      timetableEndsOn: '2027-03-31',
-      provider: { name: { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' }, url: 'https://gtfs-data.jp/', licenceId: 'CC BY 4.0' },
-    });
-    const office = dir.operators.get(OFFICE);
+  it('is not in the live snapshot: the imported operator comes from the timetable file', async () => {
+    const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
+    assert.equal(snap.operators.find((o) => o.id === OP), undefined);
+    const office = snap.operators.find((o) => o.id === OFFICE);
     assert.ok(office);
-    assert.equal(office.attribution, null, 'office operators have none');
+    assert.equal(office.attribution, undefined, 'office operators have none');
   });
 
   it('is readable by riders, unlike the tables behind it', async () => {

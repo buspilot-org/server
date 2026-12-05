@@ -167,7 +167,7 @@ export class MemoryLiveStore implements LiveStore {
       routeSlugHistory: e.routeSlugHistory,
       stopSlugHistory: e.stopSlugHistory,
       operatorSlugHistory: e.operatorSlugHistory,
-      printSheets: e.printSheets,
+      printSheets: e.printSheets, importedOperatorIds: [],
       publicCodes: e.publicCodes,
     } satisfies LiveSnapshot));
   }

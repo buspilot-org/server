@@ -11,101 +11,50 @@
 import type postgres from 'postgres';
 import type { I18nText } from '../alerts/types.ts';
 import type { StopState, TripStatus } from '../core/types.ts';
-import type { Attribution, LiveInstanceRow, LiveOperatorRow, LivePart, LiveRouteRow, LiveSnapshot, LiveSnapshotPart, LiveStopRow, StaffRole, Visibility } from '../live/types.ts';
-import { stableRef } from '../ref.ts';
-import type { ImportedRows } from './imported.ts';
-import type { OperatorScope } from './imported.ts';
-import { groupInto, inScope } from './imported.ts';
+import type { LiveInstanceRow, LiveOperatorRow, LivePart, LiveRouteRow, LiveSnapshotPart, LiveStopRow, StaffRole, Visibility } from '../live/types.ts';
+import { office } from './scope.ts';
 
 export const LIVE_CHANNEL = 'buspilot_live';
 
 type Tx = postgres.TransactionSql;
 
-/** A row of public.gtfs_attribution, as to_jsonb gives it. */
-export interface AttributionRow {
-  publisher_name: string | null;
-  publisher_url: string | null;
-  feed_name: string | null;
-  feed_page_url: string | null;
-  licence_id: string | null;
-  licence_url: string | null;
-  as_of: string | null;
-  timetable_starts_on: string | null;
-  timetable_ends_on: string | null;
-  provider_name: I18nText;
-  provider_url: string;
-  provider_licence_id: string;
-}
-
-export function attributionOf(a: AttributionRow): Attribution {
-  return {
-    publisherName: a.publisher_name,
-    publisherUrl: a.publisher_url,
-    feedName: a.feed_name,
-    feedPageUrl: a.feed_page_url,
-    licenceId: a.licence_id,
-    licenceUrl: a.licence_url,
-    // jsonb gives timestamptz as text with an offset; keep it ISO 8601 in UTC.
-    asOf: a.as_of ? new Date(a.as_of).toISOString() : null,
-    timetableStartsOn: a.timetable_starts_on,
-    timetableEndsOn: a.timetable_ends_on,
-    provider: { name: a.provider_name, url: a.provider_url, licenceId: a.provider_licence_id },
-  };
-}
-
-/** The schedule rows of the live snapshot that belong to one operator. */
-export type LiveSchedule = Pick<
-  LiveSnapshot, 'operators' | 'routes' | 'stops' | 'patterns' | 'patternStops' | 'trips' | 'routeSlugHistory' | 'stopSlugHistory' | 'publicCodes'
->;
-
-export const emptyLiveSchedule = (): LiveSchedule => ({
-  operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], routeSlugHistory: [], stopSlugHistory: [], publicCodes: [],
-});
-
-type StopDbRow = { id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null };
-type PatternDbRow = { id: string; operator_id: string; route_id: string; archived: boolean };
-type PatternStopDbRow = { pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number };
-type TripDbRow = { id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null };
-const none = <T>(): Promise<T[]> => Promise.resolve([]);
-
 /**
- * The schedule rows of the operators in `scope`, by operator. Imported
- * operators' stops, patterns, pattern stops and trips are not loaded: the
- * live API looks them up in the timetable file (server#173).
+ * Office operators' schedules, on every load. Imported operators are not
+ * read from Postgres: the live directory takes them from the timetable file
+ * (server#173, timetables/directory.ts); only their ids are read, so an
+ * operator deleted or claimed since the file was built drops out at the next
+ * reload. Slug history of every operator and
+ * printed sheets: all of them (small, made in Office); short codes of
+ * deleted operators (tombstones) too.
  */
-async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, LiveSchedule>> {
-  const where = (column: string): postgres.Fragment => inScope(tx, scope, column);
-  const office = scope === 'office';
-  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes] = await Promise.all([
-    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null; feed_key: string | null; imported: boolean }[]>`
-      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution, o.source = 'import' as imported,
-             -- Imported operators: the feed's stable key (server#171), in the version token (imported.ts).
-             (select s.feed_key from public.gtfs_source s
-               where s.operator_id = o.id and o.source = 'import' order by s.feed_key nulls last, s.id limit 1) as feed_key
-        from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id
-       where ${where('o.id')}`,
+async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+  const where = (column: string): postgres.Fragment => office(tx, column);
+  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, operatorHistory, sheets, imported] = await Promise.all([
+    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
+      select o.id, o.slug, o.name, o.timezone, o.default_visibility from public.operator o
+       where o.source = 'office'`,
     tx<{
       id: string; operator_id: string; slug: string; name: I18nText; short_name: string | null;
-      color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean; gtfs_id: string | null;
+      color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean;
     }[]>`
-      select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, r.gtfs_id
+      select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active
         from public.route r
        where ${where('r.operator_id')}`,
-    !office ? none<StopDbRow>() : tx<StopDbRow[]>`
-      select s.id, s.operator_id, s.slug, s.name, s.gtfs_id,
+    tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number }[]>`
+      select s.id, s.operator_id, s.slug, s.name,
              extensions.st_x(s.location::extensions.geometry) as lon,
              extensions.st_y(s.location::extensions.geometry) as lat
         from public.stop s
        where ${where('s.operator_id')}`,
-    !office ? none<PatternDbRow>() : tx<PatternDbRow[]>`
+    tx<{ id: string; operator_id: string; route_id: string; archived: boolean }[]>`
       select p.id, p.operator_id, p.route_id, p.archived_at is not null as archived
         from public.trip_pattern p
        where ${where('p.operator_id')}`,
-    !office ? none<PatternStopDbRow>() : tx<PatternStopDbRow[]>`
+    tx<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
       select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
         from public.pattern_stop ps
        where ${where('ps.operator_id')}`,
-    !office ? none<TripDbRow>() : tx<TripDbRow[]>`
+    tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
       select t.id, t.pattern_id, t.start_time, t.headsign, t.vehicle_id
         from public.trip t
        where ${where('t.operator_id')}`,
@@ -117,100 +66,37 @@ async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, 
       select h.operator_id, h.slug, h.stop_id
         from public.stop_slug_history h
        where ${where('h.operator_id')}`,
-    tx<{ code: string; kind: 'route' | 'stop'; operator_id: string; target_id: string | null; revoked: boolean }[]>`
+    tx<{ code: string; kind: 'route' | 'stop'; operator_id: string | null; target_id: string | null; revoked: boolean }[]>`
       select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
         from public.public_code c
-       where ${where('c.operator_id')}`,
-  ]);
-  const by = new Map<string, LiveSchedule>();
-  const e = emptyLiveSchedule;
-  const feedKeys = new Map<string, string>();
-  groupInto(by, e, operators, (o) => o.id, (t, o) => {
-    const row: LiveOperatorRow = {
-      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
-      attribution: o.attribution ? attributionOf(o.attribution) : null,
-    };
-    if (o.feed_key !== null) {
-      row.feedKey = o.feed_key;
-      feedKeys.set(o.id, o.feed_key);
-    }
-    if (o.imported) row.imported = true;
-    t.operators.push(row);
-  });
-  groupInto(by, e, routes, (r) => r.operator_id, (t, r) => {
-    const row: LiveRouteRow = {
-      id: r.id, operatorId: r.operator_id, slug: r.slug, name: r.name, shortName: r.short_name,
-      color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
-    };
-    const ref = stableRef(feedKeys.get(r.operator_id), r.gtfs_id);
-    if (ref !== undefined) row.ref = ref;
-    t.routes.push(row);
-  });
-  groupInto(by, e, stops, (s) => s.operator_id, (t, s) => {
-    const row: LiveStopRow = { id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat };
-    const ref = stableRef(feedKeys.get(s.operator_id), s.gtfs_id);
-    if (ref !== undefined) row.ref = ref;
-    t.stops.push(row);
-  });
-  groupInto(by, e, patterns, (p) => p.operator_id, (t, p) => t.patterns.push({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, archived: p.archived }));
-  // Pattern stops and trips by their pattern's operator (an operator_id column would add megabytes per load of all imports).
-  const patternOperator = new Map(patterns.map((p) => [p.id, p.operator_id]));
-  groupInto(by, e, patternStops, (p) => patternOperator.get(p.pattern_id), (t, p) => t.patternStops.push({
-    patternId: p.pattern_id, sequence: p.stop_sequence, stopId: p.stop_id, arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
-  }));
-  groupInto(by, e, trips, (r) => patternOperator.get(r.pattern_id), (t, r) => t.trips.push({
-    id: r.id, patternId: r.pattern_id, startTimeS: r.start_time, headsign: r.headsign, vehicleId: r.vehicle_id,
-  }));
-  groupInto(by, e, routeHistory, (h) => h.operator_id, (t, h) => t.routeSlugHistory.push({ operatorId: h.operator_id, slug: h.slug, routeId: h.route_id }));
-  groupInto(by, e, stopHistory, (h) => h.operator_id, (t, h) => t.stopSlugHistory.push({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id }));
-  groupInto(by, e, codes, (c) => c.operator_id, (t, c) => t.publicCodes.push({
-    code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked,
-  }));
-  return by;
-}
-
-/** Imported operators' schedule rows (ImportedRows loader). */
-export function loadImportedSchedules(tx: Tx, operatorIds: string[]): Promise<Map<string, LiveSchedule>> {
-  return loadSchedules(tx, operatorIds);
-}
-
-/**
- * Office operators' schedules on every load; imported operators' from
- * `imported`, which loads one again only when its version changed
- * (server#104). Slug history of deleted operators and printed sheets: all of
- * them (small, made in Office); short codes of deleted operators too.
- */
-async function loadSchedule(tx: Tx, imported: ImportedRows<LiveSchedule>): Promise<Partial<LiveSnapshotPart>> {
-  const [office, importedRows, operatorHistory, sheets, orphanCodes] = await Promise.all([
-    loadSchedules(tx, 'office'),
-    imported.refresh(tx),
+       where c.operator_id is null or ${where('c.operator_id')}`,
     tx<{ slug: string; operator_id: string | null }[]>`
       select slug, operator_id from public.operator_slug_history`,
     tx<{ id: string; operator_id: string }[]>`
       select id, operator_id from public.print_sheet`,
-    tx<{ code: string; kind: 'route' | 'stop'; operator_id: string | null; target_id: string | null; revoked: boolean }[]>`
-      select code, kind, operator_id, coalesce(route_id, stop_id) as target_id, revoked_at is not null as revoked
-        from public.public_code where operator_id is null`,
+    tx<{ id: string }[]>`
+      select id from public.operator where source = 'import'`,
   ]);
-  const out = emptyLiveSchedule();
-  const add = (s: LiveSchedule): void => {
-    // Loops, not push(...rows): an imported feed has tens of thousands of pattern stops.
-    for (const k of Object.keys(out) as (keyof LiveSchedule)[]) {
-      const into = out[k] as unknown[];
-      for (const r of s[k]) into.push(r);
-    }
-  };
-  for (const s of office.values()) add(s);
-  // An operator in both (claimed meanwhile; in theory only, same transaction) counts as office.
-  for (const [id, s] of importedRows) if (!office.has(id)) add(s);
   return {
-    ...out,
+    operators: operators.map((o): LiveOperatorRow => ({
+      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
+    })),
+    routes: routes.map((r): LiveRouteRow => ({
+      id: r.id, operatorId: r.operator_id, slug: r.slug, name: r.name, shortName: r.short_name,
+      color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
+    })),
+    stops: stops.map((s): LiveStopRow => ({ id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat })),
+    patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, archived: p.archived })),
+    patternStops: patternStops.map((p) => ({
+      patternId: p.pattern_id, sequence: p.stop_sequence, stopId: p.stop_id, arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
+    })),
+    trips: trips.map((t) => ({ id: t.id, patternId: t.pattern_id, startTimeS: t.start_time, headsign: t.headsign, vehicleId: t.vehicle_id })),
+    routeSlugHistory: routeHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, routeId: h.route_id })),
+    stopSlugHistory: stopHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id })),
+    publicCodes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
     operatorSlugHistory: operatorHistory.map((h) => ({ slug: h.slug, operatorId: h.operator_id })),
     printSheets: sheets.map((p) => ({ id: p.id, operatorId: p.operator_id })),
-    publicCodes: [
-      ...out.publicCodes,
-      ...orphanCodes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
-    ],
+    importedOperatorIds: imported.map((o) => o.id),
   };
 }
 
@@ -338,7 +224,7 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   };
 }
 
-const LOADERS: Record<LivePart, (tx: Tx, imported: ImportedRows<LiveSchedule>) => Promise<Partial<LiveSnapshotPart>>> = {
+const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> = {
   schedule: loadSchedule,
   access: loadAccess,
   trips: loadTrips,
@@ -347,15 +233,14 @@ const LOADERS: Record<LivePart, (tx: Tx, imported: ImportedRows<LiveSchedule>) =
 
 /**
  * Loads the given parts (default: all) in one repeatable-read transaction, so
- * they are from the same moment. Imported operators' schedules are kept in
- * `imported` and loaded only when their version changed (server#104).
+ * they are from the same moment.
  */
-export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePart[], imported: ImportedRows<LiveSchedule>): Promise<LiveSnapshotPart> {
+export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePart[]): Promise<LiveSnapshotPart> {
   return sql.begin('isolation level repeatable read read only', async (tx) => {
     // A hung load must not block every later reload.
     await tx`set local statement_timeout = '30s'`;
     const [clock] = await tx<{ now: Date }[]>`select now() as now`;
-    const loaded = await Promise.all([...new Set(parts)].map((p) => LOADERS[p](tx, imported)));
+    const loaded = await Promise.all([...new Set(parts)].map((p) => LOADERS[p](tx)));
     return Object.assign({ loadedAt: clock?.now ?? new Date() }, ...loaded) as LiveSnapshotPart;
   });
 }

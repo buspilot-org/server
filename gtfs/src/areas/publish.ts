@@ -17,7 +17,7 @@ import type { Storage } from '../storage.ts';
 import { checkKey, sha256Hex } from '../storage.ts';
 import type { BuiltArea } from './build.ts';
 import { AREA_FORMAT, buildAreas, catalogueJson } from './build.ts';
-import type { AreaExtras, Attribution } from './rows.ts';
+import type { Attribution } from './rows.ts';
 import { areaPrefectures, readAreaRows } from './rows.ts';
 
 const gzip = promisify(gzipCb);
@@ -41,7 +41,7 @@ export function areaKeys(a: ManifestAreas | undefined): string[] {
 }
 
 /** Builds the area files from the merged file at `path` and uploads them. */
-export async function publishAreas(o: { path: string; extras: AreaExtras; storage: Storage; log: Logger }): Promise<ManifestAreas> {
+export async function publishAreas(o: { path: string; storage: Storage; log: Logger }): Promise<ManifestAreas> {
   const started = Date.now();
   const db = new DatabaseSync(o.path, { readOnly: true, allowExtension: false });
   const areas: (BuiltArea & { bytes: number })[] = [];
@@ -51,7 +51,7 @@ export async function publishAreas(o: { path: string; extras: AreaExtras; storag
   try {
     // One prefecture at a time: only one area's rows are in memory.
     for (const pref of areaPrefectures(db)) {
-      const built = buildAreas(readAreaRows(db, o.extras, pref).values());
+      const built = buildAreas(readAreaRows(db, pref).values());
       skipped += built.skipped.length;
       for (const s of built.skipped) o.log.debug('operator not in the area files', { operatorId: s.operatorId, reason: s.reason });
       provider ??= built.provider;

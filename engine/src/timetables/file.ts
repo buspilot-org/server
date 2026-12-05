@@ -30,7 +30,7 @@ import type { Written } from './source.ts';
 import { checkKey } from './source.ts';
 
 /** The schema version this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION). */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const MANIFEST_KEY = 'timetables/manifest.json';
 const CURRENT = 'current.json';
 

@@ -1,16 +1,13 @@
 /**
  * What the area files (server#95, docs/area-files.md) are built from, read
- * from the merged timetable file (server#173) and, for what can change
- * without a new feed version, from Postgres: the operator's slug and name,
- * and whether a route is shown (active, public) and its sort order. Those
- * Postgres values are part of the build id (timetables.ts), so a change to
- * them builds the files again.
+ * from the merged timetable file (server#173), including what the merge took
+ * from Postgres (extras.ts): the operator's slug and name, and whether a
+ * route is shown (active, public) and its sort order.
  *
  * Row ids are the Postgres ids (`pg_id`), which follows and the live API use
  * until server#175; a row without one is left out.
  */
 import type { DatabaseSync } from 'node:sqlite';
-import type postgres from 'postgres';
 
 export type I18nText = Record<string, string>;
 
@@ -164,37 +161,6 @@ export const emptyAreaRows = (): AreaOperatorRows => ({
   operator: null, routes: [], stops: [], patterns: [], patternStops: [], calendars: [], exceptions: [], trips: [],
 });
 
-/** What the area files take from Postgres: can change without a new feed version. */
-export interface AreaExtras {
-  /** By operator id. */
-  operators: ReadonlyMap<string, { slug: string; name: I18nText }>;
-  /** By route id. */
-  routes: ReadonlyMap<string, { shown: boolean; sortOrder: number }>;
-}
-
-/** The area extras of these imported operators. */
-export async function readAreaExtras(sql: postgres.Sql, operatorIds: string[]): Promise<AreaExtras> {
-  const [operators, routes] = await Promise.all([
-    sql<{ id: string; slug: string; name: I18nText }[]>`
-      select o.id, o.slug, o.name from public.operator o
-       where o.id = any(${operatorIds}::uuid[]) and o.source = 'import' order by o.id`,
-    sql<{ id: string; shown: boolean; sort_order: number }[]>`
-      select r.id, r.active and coalesce(r.visibility, o.default_visibility) = 'public' as shown, r.sort_order
-        from public.route r join public.operator o on o.id = r.operator_id
-       where r.operator_id = any(${operatorIds}::uuid[]) order by r.id`,
-  ]);
-  return {
-    operators: new Map(operators.map((o) => [o.id, { slug: o.slug, name: o.name }])),
-    routes: new Map(routes.map((r) => [r.id, { shown: r.shown, sortOrder: r.sort_order }])),
-  };
-}
-
-/** The extras in a fixed order, for the build id. */
-export function extrasKey(extras: AreaExtras): unknown {
-  const sorted = <T>(m: ReadonlyMap<string, T>): [string, T][] => [...m].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return { operators: sorted(extras.operators), routes: sorted(extras.routes) };
-}
-
 interface FeedRow {
   id: number;
   key: string;
@@ -202,6 +168,9 @@ interface FeedRow {
   timezone: string;
   operator_pg_id: string;
   attribution: string | null;
+  operator_slug: string;
+  operator_name: string;
+  default_visibility: string | null;
 }
 
 const parse = (json: string | null): unknown => (json === null ? null : JSON.parse(json));
@@ -215,14 +184,14 @@ export function areaPrefectures(db: DatabaseSync): (number | null)[] {
 
 /**
  * The area rows of the feeds filed under `prefId` (null: those without a
- * prefecture), by operator. An operator without Postgres extras (claimed or
- * deleted since) is left out.
+ * prefecture), by operator. An operator Postgres had no row for at the
+ * merge (claimed or deleted since) is left out.
  */
-export function readAreaRows(db: DatabaseSync, extras: AreaExtras, prefId: number | null): Map<string, AreaOperatorRows> {
-  const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, attribution from feed
-                             where operator_pg_id is not null and pref_id is ? order by id`).all(prefId) as unknown as FeedRow[];
+export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<string, AreaOperatorRows> {
+  const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, attribution, operator_slug, operator_name, default_visibility from feed
+                             where operator_pg_id is not null and operator_slug is not null and pref_id is ? order by id`).all(prefId) as unknown as FeedRow[];
   const q = {
-    routes: db.prepare(`select pg_id, gtfs_id, name, short_name, color, text_color, route_type from route
+    routes: db.prepare(`select pg_id, gtfs_id, name, short_name, color, text_color, route_type, visibility, active, sort_order from route
                          where feed = ? and pg_id is not null`),
     stops: db.prepare('select pg_id, gtfs_id, name, lon, lat, platform_code from stop where feed = ? and pg_id is not null'),
     patterns: db.prepare(`select p.id, p.pg_id, r.pg_id as route_pg_id, p.direction from pattern p join route r on r.id = p.route
@@ -238,23 +207,25 @@ export function readAreaRows(db: DatabaseSync, extras: AreaExtras, prefId: numbe
   };
   const by = new Map<string, AreaOperatorRows>();
   for (const f of feeds) {
-    const op = extras.operators.get(f.operator_pg_id);
-    if (!op) continue;
     let rows = by.get(f.operator_pg_id);
     if (!rows) by.set(f.operator_pg_id, rows = emptyAreaRows());
     const a = parse(f.attribution) as AttributionRow | null;
     rows.operator ??= {
-      id: f.operator_pg_id, slug: op.slug, name: op.name, timezone: f.timezone, prefId: f.pref_id, feedKey: f.key,
+      id: f.operator_pg_id, slug: f.operator_slug, name: text(f.operator_name) ?? {}, timezone: f.timezone, prefId: f.pref_id, feedKey: f.key,
       attribution: a ? attributionOf(a) : null, publisherHasRealtime: a?.publisher_has_realtime === true,
     };
     // Patterns and calendars by their id in the file (a pattern without a Postgres id still groups its trips).
     const patternId = (id: number, pgId: string | null): string => pgId ?? `file:${String(id)}`;
     const patternIds = new Map<number, string>();
-    for (const r of q.routes.all(f.id) as { pg_id: string; gtfs_id: string; name: string; short_name: string | null; color: string | null; text_color: string | null; route_type: number }[]) {
-      const x = extras.routes.get(r.pg_id);
+    for (const r of q.routes.all(f.id) as {
+      pg_id: string; gtfs_id: string; name: string; short_name: string | null; color: string | null; text_color: string | null; route_type: number;
+      visibility: string | null; active: number | null; sort_order: number | null;
+    }[]) {
+      // Shown: active and public (the route's own visibility, else the operator's default). Unknown to Postgres: hidden.
+      const shown = r.active === 1 && (r.visibility ?? f.default_visibility) === 'public';
       rows.routes.push({
         id: r.pg_id, gtfsId: r.gtfs_id, name: text(r.name) ?? {}, shortName: r.short_name, color: r.color, textColor: r.text_color,
-        type: r.route_type, sortOrder: x?.sortOrder ?? 0, shown: x?.shown ?? false,
+        type: r.route_type, sortOrder: r.sort_order ?? 0, shown,
       });
     }
     for (const s of q.stops.all(f.id) as { pg_id: string; gtfs_id: string; name: string; lon: number; lat: number; platform_code: string | null }[]) {
