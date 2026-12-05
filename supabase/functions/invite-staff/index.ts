@@ -48,8 +48,9 @@ const deps: Deps = {
     return res.user.id;
   },
 
-  async clearInviteData(userId) {
+  async finishInvite(userId) {
     const { error } = await admin.auth.admin.updateUserById(userId, {
+      email_confirm: true,
       user_metadata: { invited_to_ja: null, invited_to_en: null },
     });
     if (error) throw new DepError(error.message, error.code, error.status);

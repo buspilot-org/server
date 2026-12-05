@@ -3,7 +3,7 @@
 -- accounts, and a review account is only ever a driver of its operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(34);
 
 -- e1: review account, driver of A. s1: ordinary staff (owner of A).
 -- f1: anonymous rider. c1: not staff yet.
@@ -55,6 +55,12 @@ select ok(pg_temp.refused(pg_temp.event(null, 'password', '{password}')), 'passw
 select ok(pg_temp.refused(jsonb_build_object(
   'user_id', 'b2200000-0000-4000-8000-0000000000a1', 'authentication_method', 'token_refresh',
   'claims', jsonb_build_object('amr', '["password"]'::jsonb))), 'staff: amr in plain string form refused too');
+
+-- An unconfirmed invitee has no password. Auth's sign-up path still issues a
+-- "password" token for it, and POST /signup returns that token to whoever
+-- asks; refusing it is what keeps the account safe (server#194). invite-staff
+-- confirms invitees at once, so the email-code path never reaches this.
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000c1', 'password', '{password}')), 'user without a password: password token refused');
 
 -- Everything else passes unchanged ---------------------------------------------
 select is(
