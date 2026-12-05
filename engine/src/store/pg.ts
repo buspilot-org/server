@@ -29,7 +29,7 @@ import { emptyAreaRows, loadAreaRows } from './areas.ts';
 import type { OperatorScope } from './imported.ts';
 import { ImportedRows, groupInto, inScope } from './imported.ts';
 import type {
-  CalendarRow, ImportedTimetable, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
+  CalendarRow, ImportedTimetable, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, TimetablePatternRow, TimetableStopRow, VehicleAccess,
   TimetableTripRow, VehicleDeviceRow,
 } from './store.ts';
 
@@ -838,7 +838,10 @@ export interface CoreTimetable {
   shapes: ShapeRow[];
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
-  /** Imported operators only: what timetable-based alerts need (server#94). The same object while the version is unchanged. */
+  /**
+   * Imported operators only: what timetable-based alerts need (server#94). The same object while the version is unchanged.
+   * Their shapes, patterns and pattern stops stay empty: the vehicle-tracking cache doesn't need them (server#167).
+   */
   timetable?: ImportedTimetable;
 }
 
@@ -881,7 +884,7 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
   groupInto(by, emptyCoreTimetable, patterns, (p) => p.operator_id, (t, p) => t.patterns.push({
     id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id,
   }));
-  // Pattern stops by their pattern's operator (an operator_id column would add megabytes per load of all imports).
+  // Pattern stops by their pattern's operator (an operator_id column would add bytes per row on every office reload).
   const patternOperator = new Map(patterns.map((p) => [p.id, p.operator_id]));
   groupInto(by, emptyCoreTimetable, patternStops, (s) => patternOperator.get(s.pattern_id), (t, s) => t.patternStops.push({
     patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, lon: s.lon, lat: s.lat,
@@ -890,10 +893,32 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
   return by;
 }
 
-/** Imported operators' core timetables, with trips and service calendars for timetable-based alerts (ImportedRows loader). */
+/**
+ * Imported operators' core rows (ImportedRows loader): the operator and what
+ * timetable-based alerts need (patterns, pattern stops, trips, calendars).
+ * No shapes, stop coordinates or distances along shapes, and nothing for the
+ * vehicle-tracking cache (server#167): a trip instance's pattern belongs to
+ * its own operator, and imported operators have no instances (no planned
+ * ones, no vehicles or staff for live ones). A claimed operator is an office
+ * operator and loaded as such. Matching imported trips to GTFS-RT later
+ * (server#47) needs their patterns in the cache again: the scheduled-instance
+ * query doesn't exclude imported operators, and an instance whose pattern
+ * isn't cached is dropped without a log line.
+ */
 async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operatorIds: string[]): Promise<Map<string, CoreTimetable>> {
-  const [core, trips, calendars, exceptions, holidays] = await Promise.all([
-    loadCoreTimetables(sql, operatorIds),
+  const [operators, patterns, patternStops, trips, calendars, exceptions, holidays] = await Promise.all([
+    sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
+      select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes
+        from public.operator o
+       where o.id = any(${operatorIds}::uuid[])`,
+    sql<{ id: string; operator_id: string; route_id: string }[]>`
+      select p.id, p.operator_id, p.route_id
+        from public.trip_pattern p
+       where p.operator_id = any(${operatorIds}::uuid[])`,
+    sql<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
+      select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
+        from public.pattern_stop ps
+       where ps.operator_id = any(${operatorIds}::uuid[])`,
     sql<{ id: string; operator_id: string; pattern_id: string; start_time: number; service_calendar_id: string }[]>`
       select t.id, t.operator_id, t.pattern_id, t.start_time, t.service_calendar_id
         from public.trip t
@@ -914,6 +939,30 @@ async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operator
                       where c.operator_id = any(${operatorIds}::uuid[]) and c.skip_national_holidays
                         and h.date between c.start_date and c.end_date)`,
   ]);
+  const core = new Map<string, CoreTimetable>();
+  groupInto(core, emptyCoreTimetable, operators, (o) => o.id, (t, o) => t.operators.push({
+    id: o.id, timezone: o.timezone, shiftEndMarginS: o.shift_end_margin_minutes * 60, shiftIdleEndS: o.shift_idle_end_minutes * 60,
+  }));
+  const patternsBy = new Map<string, TimetablePatternRow[]>();
+  const patternOperator = new Map<string, string>();
+  for (const p of patterns) {
+    patternOperator.set(p.id, p.operator_id);
+    const list = patternsBy.get(p.operator_id);
+    const row: TimetablePatternRow = { id: p.id, routeId: p.route_id };
+    if (list) list.push(row);
+    else patternsBy.set(p.operator_id, [row]);
+  }
+  const stopsBy = new Map<string, TimetableStopRow[]>();
+  for (const s of patternStops) {
+    const operatorId = patternOperator.get(s.pattern_id);
+    if (operatorId === undefined) continue;
+    const row: TimetableStopRow = {
+      patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
+    };
+    const list = stopsBy.get(operatorId);
+    if (list) list.push(row);
+    else stopsBy.set(operatorId, [row]);
+  }
   const byCalendar = new Map<string, CalendarRow>();
   const calendarsBy = new Map<string, CalendarRow[]>();
   for (const c of calendars) {
@@ -938,7 +987,7 @@ async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operator
     const op = t.operators[0];
     if (!op) continue;
     t.timetable = {
-      operatorId: id, timezone: op.timezone, patterns: t.patterns, patternStops: t.patternStops,
+      operatorId: id, timezone: op.timezone, patterns: patternsBy.get(id) ?? [], patternStops: stopsBy.get(id) ?? [],
       trips: tripsBy.get(id) ?? [], calendars: calendarsBy.get(id) ?? [], holidays: holidayDates,
     };
   }
@@ -953,7 +1002,7 @@ async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operator
 function mergeTimetables(office: ReadonlyMap<string, CoreTimetable>, imported: ReadonlyMap<string, CoreTimetable>): CoreTimetable {
   const out = emptyCoreTimetable();
   const add = (t: CoreTimetable): void => {
-    // Loops, not push(...rows): an imported feed has tens of thousands of pattern stops.
+    // Loops, not push(...rows): an operator can have tens of thousands of pattern stops.
     for (const r of t.operators) out.operators.push(r);
     for (const r of t.shapes) out.shapes.push(r);
     for (const r of t.patterns) out.patterns.push(r);

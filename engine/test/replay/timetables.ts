@@ -11,7 +11,7 @@ export const daily: CalendarRow = { id: 'daily', weekdays: 127, startDate: '2026
 export const holidaysOff: CalendarRow = { ...daily, id: 'holidays-off', skipNationalHolidays: true };
 
 export const stop = (patternId: string, sequence: number, n: number, arr: number, dep = arr) => ({
-  patternId, sequence, stopId: `stop-${n}`, lon: 135, lat: 35, distAlongShape: null, arrivalOffsetS: arr, departureOffsetS: dep,
+  patternId, sequence, stopId: `stop-${n}`, arrivalOffsetS: arr, departureOffsetS: dep,
 });
 
 /** Stops 1–4, 5 min apart; a loop that serves stop 2 twice; a route the follows cannot see. */
@@ -20,9 +20,9 @@ export function timetable(over: Partial<ImportedTimetable> = {}): ImportedTimeta
     operatorId: OPERATOR,
     timezone: TZ,
     patterns: [
-      { id: 'P1', operatorId: OPERATOR, routeId: ROUTE, shapeId: null },
-      { id: 'LOOP', operatorId: OPERATOR, routeId: ROUTE, shapeId: null },
-      { id: 'OTHER', operatorId: OPERATOR, routeId: 'route-other', shapeId: null },
+      { id: 'P1', routeId: ROUTE },
+      { id: 'LOOP', routeId: ROUTE },
+      { id: 'OTHER', routeId: 'route-other' },
     ],
     patternStops: [
       // Out of order on purpose: sorted by sequence when indexed.

@@ -60,6 +60,12 @@ export interface PatternStopRow {
   departureOffsetS: number;
 }
 
+/** A pattern as timetable-based alerts need it: no shape (server#167). */
+export type TimetablePatternRow = Pick<PatternRow, 'id' | 'routeId'>;
+
+/** A pattern stop as timetable-based alerts need it: no coordinates or distance along a shape (server#167). */
+export type TimetableStopRow = Pick<PatternStopRow, 'patternId' | 'sequence' | 'stopId' | 'arrivalOffsetS' | 'departureOffsetS'>;
+
 export interface StopEventRow {
   sequence: number;
   state: StopState;
@@ -173,8 +179,8 @@ export interface TimetableTripRow {
 export interface ImportedTimetable {
   operatorId: string;
   timezone: string;
-  patterns: readonly PatternRow[];
-  patternStops: readonly PatternStopRow[];
+  patterns: readonly TimetablePatternRow[];
+  patternStops: readonly TimetableStopRow[];
   trips: readonly TimetableTripRow[];
   calendars: readonly CalendarRow[];
   /** National holidays (YYYY-MM-DD) in the range of the calendars that skip them (imports never do: their files list holidays). */

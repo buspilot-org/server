@@ -34,7 +34,7 @@
  *   timetable is not alerted again when live alerts take over.
  */
 import { localDate, serviceDayStart, serviceTime } from '../core/time.ts';
-import type { CalendarRow, ImportedTimetable, PatternStopRow } from '../store/store.ts';
+import type { CalendarRow, ImportedTimetable, TimetableStopRow } from '../store/store.ts';
 import { isMuted } from './due.ts';
 import { onSchedule, weekdayBit } from './follows.ts';
 import type { Subscription } from './types.ts';
@@ -63,7 +63,7 @@ export function addDays(date: string, days: number): string {
 interface PatternInfo {
   routeId: string;
   /** Sorted by sequence. */
-  stops: readonly PatternStopRow[];
+  stops: readonly TimetableStopRow[];
   trips: { id: string; startTimeS: number; calendarId: string }[];
 }
 
@@ -83,7 +83,7 @@ export interface TimetableIndex {
 export function indexTimetable(t: ImportedTimetable): TimetableIndex {
   const patterns = new Map<string, PatternInfo>();
   for (const p of t.patterns) patterns.set(p.id, { routeId: p.routeId, stops: [], trips: [] });
-  const stopsOf = new Map<string, PatternStopRow[]>();
+  const stopsOf = new Map<string, TimetableStopRow[]>();
   for (const ps of t.patternStops) {
     if (!patterns.has(ps.patternId)) continue;
     const list = stopsOf.get(ps.patternId);
@@ -147,12 +147,12 @@ export function tripDateKey(tripId: string, serviceDate: string): string {
 }
 
 /** The offset the alert counts to: the departure at the trip's first stop (index 0), else the arrival. */
-function targetOffsetS(stop: PatternStopRow, index: number): number {
+function targetOffsetS(stop: TimetableStopRow, index: number): number {
   return index === 0 ? stop.departureOffsetS : stop.arrivalOffsetS;
 }
 
 /** When the alert for this pass is due (see the module comment). */
-export function triggerAt(sub: Subscription, stops: readonly PatternStopRow[], index: number, dayStart: (s: number) => Date, startTimeS: number): Date {
+export function triggerAt(sub: Subscription, stops: readonly TimetableStopRow[], index: number, dayStart: (s: number) => Date, startTimeS: number): Date {
   const stop = stops[index];
   if (stop === undefined) throw new Error('pattern stop out of range');
   const targetS = startTimeS + targetOffsetS(stop, index);

@@ -81,7 +81,7 @@ describe('timetable alerts: which passes are due', () => {
     const t = timetable();
     const wait = indexTimetable({
       ...t,
-      patterns: [...t.patterns, { id: 'WAIT', operatorId: t.operatorId, routeId: ROUTE, shapeId: null }],
+      patterns: [...t.patterns, { id: 'WAIT', routeId: ROUTE }],
       patternStops: [...t.patternStops, stop('WAIT', 1, 1, 0, 300), stop('WAIT', 2, 2, 600)],
       trips: [{ id: 'W0700', patternId: 'WAIT', startTimeS: hhmm('07:00'), calendarId: 'daily' }],
     });
@@ -97,7 +97,7 @@ describe('timetable alerts: which passes are due', () => {
     assert.equal(stillDue(p, subscription('A', 1), wait, at('2026-12-02T07:03:00')), true);
     const later = indexTimetable({
       ...t,
-      patterns: [...t.patterns, { id: 'WAIT', operatorId: t.operatorId, routeId: ROUTE, shapeId: null }],
+      patterns: [...t.patterns, { id: 'WAIT', routeId: ROUTE }],
       patternStops: [...t.patternStops, stop('WAIT', 1, 1, 0, 360), stop('WAIT', 2, 2, 600)],
       trips: [{ id: 'W0700', patternId: 'WAIT', startTimeS: hhmm('07:00'), calendarId: 'daily' }],
     });
