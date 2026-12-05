@@ -4,6 +4,7 @@
  * the repository.
  */
 import { readFileSync } from 'node:fs';
+import { isFeedKey } from './feedkey.ts';
 import type { LogLevel } from './log.ts';
 import { addSecrets } from './log.ts';
 import type { S3Config } from './storage.ts';
@@ -13,6 +14,13 @@ export interface SourceList {
   provider: 'gtfs-data.jp';
   prefectures: number[];
   exclude: { organization_id: string; feed_id: string; reason: string }[];
+  /** Feed keys set by hand where the feed's agency ids don't give one (server#171). */
+  feed_keys: { organization_id: string; feed_id: string; feed_key: string; reason: string }[];
+}
+
+/** The feed key sources.json sets for a feed, if any. */
+export function mappedFeedKey(sources: SourceList, organizationId: string, feedId: string): string | undefined {
+  return sources.feed_keys.find((k) => k.organization_id === organizationId && k.feed_id === feedId)?.feed_key;
 }
 
 export interface Config {
@@ -40,7 +48,20 @@ export function parseSources(json: string): SourceList {
       throw new Error('sources: exclude entries need organization_id, feed_id and reason');
     }
   }
-  return { provider: 'gtfs-data.jp', prefectures, exclude };
+  const feedKeys = Array.isArray(data.feed_keys) ? data.feed_keys : [];
+  const seen = new Set<string>();
+  const feeds = new Set<string>();
+  for (const k of feedKeys) {
+    if (typeof k.organization_id !== 'string' || typeof k.feed_id !== 'string' || typeof k.reason !== 'string' || k.reason === '' || typeof k.feed_key !== 'string') {
+      throw new Error('sources: feed_keys entries need organization_id, feed_id, feed_key and reason');
+    }
+    if (!isFeedKey(k.feed_key)) throw new Error(`sources: ${k.organization_id}/${k.feed_id}: feed_key must be <corporate number>-<name> (lowercase a-z, 0-9, . _ ~ -)`);
+    if (seen.has(k.feed_key)) throw new Error(`sources: feed_key ${k.feed_key} is used twice`);
+    if (feeds.has(`${k.organization_id}/${k.feed_id}`)) throw new Error(`sources: ${k.organization_id}/${k.feed_id} has two feed_keys`);
+    seen.add(k.feed_key);
+    feeds.add(`${k.organization_id}/${k.feed_id}`);
+  }
+  return { provider: 'gtfs-data.jp', prefectures, exclude, feed_keys: feedKeys };
 }
 
 function int(env: NodeJS.ProcessEnv, name: string, def: number, min: number, max: number): number {

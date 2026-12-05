@@ -14,7 +14,7 @@
 import { parseArgs } from 'node:util';
 import { runCheck } from './check.ts';
 import type { Config } from './config.ts';
-import { loadConfig } from './config.ts';
+import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
@@ -37,7 +37,7 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
       storage,
       tools: config.tools,
       log,
-      importer: new PgImporter(store.sql, storage, log),
+      importer: new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)),
     }, config.sources, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
     return summary.failed === 0;
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
         select id from public.gtfs_source where provider = ${config.sources.provider} and organization_id = ${org} and feed_id = ${feed}`;
       if (!src) throw new Error(`no feed ${org}/${feed}`);
       if (values.force) await store.sql`update public.gtfs_source set status = 'ok' where id = ${src.id} and status = 'held'`;
-      await new PgImporter(store.sql, storageFor(config), log).settle(src.id, null, { force: values.force ?? false });
+      await new PgImporter(store.sql, storageFor(config), log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null, { force: values.force ?? false });
     } finally {
       await store.close();
     }

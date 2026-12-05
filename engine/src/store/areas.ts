@@ -27,6 +27,8 @@ export interface AreaOperator {
   timezone: string;
   /** JIS prefecture code the provider files the feed under (null: unknown). */
   prefId: number | null;
+  /** The feed's stable key (server#171); null until the gtfs service has set it. */
+  feedKey: string | null;
   /** Null while the feed is excluded or gone, or has no active version: not shown. */
   attribution: Attribution | null;
   publisherHasRealtime: boolean;
@@ -115,7 +117,7 @@ export async function loadAreaRows(tx: Tx, operatorIds: string[]): Promise<Map<s
   const ids = operatorIds;
   const [operators, routes, stops, patterns, patternStops, calendars, exceptions, trips] = await Promise.all([
     tx<{
-      id: string; slug: string; name: I18nText; timezone: string; pref_id: number | null;
+      id: string; slug: string; name: I18nText; timezone: string; pref_id: number | null; feed_key: string | null;
       attribution: (AttributionRow & { publisher_has_realtime: boolean | null }) | null;
     }[]>`
       select o.id, o.slug, o.name, o.timezone,
@@ -123,6 +125,9 @@ export async function loadAreaRows(tx: Tx, operatorIds: string[]): Promise<Map<s
              -- version token: a feed re-filed under another prefecture moves with its next version.
              (select s.pref_id from public.gtfs_source s
                where s.operator_id = o.id and s.status not in ('excluded', 'gone') order by s.id limit 1) as pref_id,
+             -- In the version token (imported.ts): a key set after the import reloads the rows.
+             (select s.feed_key from public.gtfs_source s
+               where s.operator_id = o.id order by s.feed_key nulls last, s.id limit 1) as feed_key,
              to_jsonb(a) as attribution
         from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id
        where o.id = any(${ids}::uuid[]) and o.source = 'import'`,
@@ -165,7 +170,7 @@ export async function loadAreaRows(tx: Tx, operatorIds: string[]): Promise<Map<s
   const e = emptyAreaRows;
   groupInto(by, e, operators, (o) => o.id, (t, o) => {
     t.operator = {
-      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, prefId: o.pref_id,
+      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, prefId: o.pref_id, feedKey: o.feed_key,
       attribution: o.attribution ? attributionOf(o.attribution) : null,
       publisherHasRealtime: o.attribution?.publisher_has_realtime === true,
     };

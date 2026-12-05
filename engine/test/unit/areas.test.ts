@@ -20,11 +20,11 @@ const attribution = (startsOn: string, endsOn: string): Attribution => ({
 });
 
 /** An imported operator with one public route (two poles named 駅前, one other stop), plus things that must not appear. */
-function operator(n: number, prefId: number | null, opts: { attribution?: boolean } = {}): AreaOperatorRows {
+function operator(n: number, prefId: number | null, opts: { attribution?: boolean; feedKey?: string } = {}): AreaOperatorRows {
   const id = (k: string): string => `0000000${n}-0000-4000-8000-${k.padStart(12, '0')}`;
   const r = emptyAreaRows();
   r.operator = {
-    id: id('1'), slug: `gtfs-op-${n}`, name: { ja: `町${n}`, en: `Town ${n}`, de: 'Stadt' }, timezone: 'Asia/Tokyo', prefId,
+    id: id('1'), slug: `gtfs-op-${n}`, name: { ja: `町${n}`, en: `Town ${n}`, de: 'Stadt' }, timezone: 'Asia/Tokyo', prefId, feedKey: opts.feedKey ?? null,
     attribution: opts.attribution === false ? null : attribution(`2026-0${n}-01`, `2027-0${n}-28`), publisherHasRealtime: n === 2,
   };
   const route = { gtfsId: null, shortName: null, color: null, textColor: null, type: 3, sortOrder: 0 };
@@ -124,6 +124,19 @@ describe('area files: build', () => {
       op: 0, weekdays: 31, start: '2026-04-01', end: '2027-03-31',
       added: [['2026-11-03', '2026-11-03']], removed: [['2026-12-29', '2026-12-31'], ['2027-01-01', '2027-01-03']],
     }]);
+  });
+
+  it('stable refs next to the uuids, once the feed has a key (server#171)', () => {
+    const without = parse(buildAreas([operator(1, 28)]).areas[0]?.json ?? '');
+    assert.ok(!('feedKey' in (without.operators[0] ?? {})));
+    assert.ok(without.routes.every((r) => !('ref' in r)) && without.stops.every((x) => !('ref' in x)) && without.trips.every((t) => !('ref' in t)));
+    const f = parse(buildAreas([operator(1, 28, { feedKey: '8000020282049-loop' })]).areas[0]?.json ?? '');
+    assert.equal(f.operators[0]?.feedKey, '8000020282049-loop');
+    assert.deepEqual(Object.keys(f.operators[0]).slice(0, 3), ['id', 'feedKey', 'slug']);
+    assert.deepEqual(f.routes.map((r) => r.ref), ['8000020282049-loop:R1']);
+    assert.deepEqual(f.stops.map((x) => x.ref), ['8000020282049-loop:S1_1', '8000020282049-loop:S1_2', '8000020282049-loop:S2']);
+    assert.deepEqual(f.trips.map((t) => t.ref), ['8000020282049-loop:T1', '8000020282049-loop:T2', undefined], 'no ref for a trip without a GTFS id');
+    assert.deepEqual(Object.keys(f.stops[0] ?? {}).slice(0, 2), ['id', 'ref']);
   });
 
   it('the same data gives the same file, in any order', () => {
