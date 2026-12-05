@@ -40,7 +40,7 @@ function pgIdsOf(m: ImportModel, prefix: string): PgIds {
 }
 
 const meta = (key: string): FeedMeta => ({
-  key, organizationId: 'org', feedId: key.split('-')[1] ?? 'f', prefId: 28, versionId: `v-${key}`, fileUid: 'uid', name: { ja: 'Test Bus' }, operatorPgId: `op-${key}`,
+  key, organizationId: 'org', feedId: key.split('-')[1] ?? 'f', prefId: 28, versionId: `v-${key}`, fileUid: 'uid', name: { ja: 'Test Bus' }, timezone: 'Asia/Tokyo', operatorPgId: `op-${key}`,
 });
 
 function write(key: string): string {

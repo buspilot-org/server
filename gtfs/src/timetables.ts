@@ -21,7 +21,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
-import { operatorName } from './apply.ts';
+import { IMPORT_TIMEZONE, operatorName } from './apply.ts';
 import { openFeed } from './feed.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
@@ -255,6 +255,7 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   writeFeedFile(path, {
     key: feedKey, organizationId: f.organization_id, feedId: f.feed_id, prefId: f.pref_id, versionId: f.version_id,
     fileUid: f.file_uid, name: operatorName(model, { feedName: f.feed_name, organizationId: f.organization_id, feedId: f.feed_id }),
+    timezone: IMPORT_TIMEZONE,
     operatorPgId: f.operator_id,
   }, model, pg.ids);
   const body = await readFile(path);

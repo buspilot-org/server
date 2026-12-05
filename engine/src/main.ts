@@ -21,6 +21,9 @@ import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
+import { timetablesForStops } from './timetables/alerts.ts';
+import { TimetableFile } from './timetables/file.ts';
+import { FsSource, S3Source } from './timetables/source.ts';
 
 const config = loadConfig();
 /** How often timetable-based alerts and first-stop alerts of trips not started yet are worked out (s). */
@@ -51,6 +54,16 @@ const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
 const retention = pushSender === null ? null : new RetentionWarner({ store, sender: pushSender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
+// Imported timetables from the gtfs service's file (server#173): alerts read the
+// followed stops' timetables from it. Off without TIMETABLES_SOURCE.
+const timetableSource = config.timetables.source === null ? null
+  : config.timetables.source.kind === 's3' ? new S3Source(config.timetables.source.s3) : new FsSource(config.timetables.source.dir);
+const timetableFile = timetableSource === null ? null : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log });
+if (timetableFile === null) log.warn('TIMETABLES_SOURCE is off: no timetable alerts for imported operators');
+if (alerts && timetableFile) {
+  alerts.useTimetables((stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()));
+  timetableFile.onChange(() => { alerts.refreshTimetables(true); });
+}
 if (config.alertsDryRun) {
   log.warn('ALERTS_DRY_RUN: arrival alerts are claimed and logged, NOT SENT; news pushes and retention warnings are off', { fcmConfigured: sender !== null });
 } else if (alerts === null) {
@@ -106,6 +119,12 @@ function every(name: string, seconds: number, job: () => Promise<void>): NodeJS.
 }
 
 async function start(): Promise<void> {
+  // The last good timetable file at once, then the bucket in the background (a restart doesn't wait for it).
+  if (timetableFile) {
+    await timetableFile.open();
+    alerts?.refreshTimetables(true);
+    void timetableFile.sync();
+  }
   // Retry until the database is reachable; /healthz reports "degraded" meanwhile.
   for (;;) {
     try {
@@ -227,6 +246,7 @@ void start().then(async () => {
     void retention.run().catch((err: unknown) => { log.warn('retention warnings failed', { error: errorMessage(err) }); });
   }
   if (news) timers.push(every('news pushes', NEWS_POLL_SECONDS, () => news.run()));
+  if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
 
 function shutdown(signal: string): void {
@@ -247,6 +267,7 @@ function shutdown(signal: string): void {
         .then(() => scans.flush())
         .then(() => activity.flush())
         .then(() => store.close())
+        .then(() => { timetableFile?.close(); })
         .finally(() => process.exit(0));
     });
   });

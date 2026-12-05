@@ -55,22 +55,22 @@ async function timetable(op: string, prefix: string, source: 'import' | 'office'
 }
 
 /**
- * The last stop's arrival offset as the core snapshot (office operators) or
- * the alert timetable (imported ones, server#167) and the live directory
- * have it (undefined: not loaded).
+ * The last stop's arrival offset as the core snapshot (office operators only:
+ * imported ones are in the timetable file, server#173) and the live
+ * directory have it (undefined: not loaded).
  */
 async function lastOffsets(prefix: string): Promise<{ core: number | undefined; live: number | undefined }> {
   const rows = await store.loadSnapshot(NOW);
   const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
   const p = pattern(prefix);
-  const coreStops = [...rows.patternStops, ...[...(rows.importedTimetables?.values() ?? [])].flatMap((t) => t.patternStops)];
+  const coreStops = rows.patternStops;
   return {
     core: coreStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
     live: snap.patternStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
   };
 }
 
-const loads = (): { core: number; live: number } => ({ core: store.coreImports.stats.operatorLoads, live: store.liveImports.stats.operatorLoads });
+const loads = (): { live: number } => ({ live: store.liveImports.stats.operatorLoads });
 
 async function setOffset(prefix: string, seconds: number): Promise<void> {
   await sql`update public.pattern_stop set arrival_offset = ${seconds}, departure_offset = ${seconds}
@@ -103,12 +103,11 @@ describe('imported timetables load only when their version changes (server#104)'
   });
 
   it('loads an imported operator once on start, not again on later reloads', async () => {
-    assert.deepEqual(await lastOffsets(IMP), { core: 300, live: 300 });
-    assert.ok(store.coreImports.stats.lastLoaded.includes(OP_IMPORT));
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 300 });
     assert.ok(store.liveImports.stats.lastLoaded.includes(OP_IMPORT));
     const before = loads();
-    assert.deepEqual(await lastOffsets(IMP), { core: 300, live: 300 });
-    assert.deepEqual(await lastOffsets(IMP), { core: 300, live: 300 });
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 300 });
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 300 });
     assert.deepEqual(loads(), before, 'no imported operator loaded again');
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     assert.ok(snap.operators.some((o) => o.id === OP_IMPORT), 'the imported operator stays in the snapshot');
@@ -116,31 +115,21 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.ok(snap.stops.some((s) => s.id === id(IMP, '201')));
     assert.ok(snap.publicCodes.some((c) => c.operatorId === OP_IMPORT), 'its short codes too');
     const rows = await store.loadSnapshot(NOW);
-    assert.ok(rows.operators.some((o) => o.id === OP_IMPORT));
-    // Only the alert timetable: nothing for the vehicle-tracking cache (server#167).
+    // Nothing imported in the vehicle-tracking snapshot (server#167); alerts read the timetable file (server#173).
+    assert.ok(!rows.operators.some((o) => o.id === OP_IMPORT), 'no imported operator');
     assert.ok(!rows.shapes.some((s) => s.id === id(IMP, '401')), 'no imported shapes');
     assert.ok(!rows.patterns.some((x) => x.id === pattern(IMP)), 'no imported patterns');
     assert.ok(!rows.patternStops.some((x) => x.patternId === pattern(IMP)), 'no imported pattern stops');
-    const t = rows.importedTimetables?.get(OP_IMPORT);
-    assert.ok(t, 'the alert timetable');
-    assert.deepEqual(t.patterns, [{ id: pattern(IMP), routeId: id(IMP, '101') }]);
-    assert.deepEqual(t.trips.map((x) => x.id), [id(IMP, '801')]);
-    // Exactly what alerts read: no coordinates or distances along shapes come back (server#167).
-    assert.deepEqual(t.patternStops.map((x) => ({ ...x })).sort((a, b) => a.sequence - b.sequence), [
-      { patternId: pattern(IMP), sequence: 1, stopId: id(IMP, '201'), arrivalOffsetS: 0, departureOffsetS: 0 },
-      { patternId: pattern(IMP), sequence: 2, stopId: id(IMP, '202'), arrivalOffsetS: 300, departureOffsetS: 300 },
-    ]);
   });
 
   it('ignores writes to an imported operator until its version changes, then loads it again', async () => {
     await setOffset(IMP, 360);
     const before = loads();
-    assert.deepEqual(await lastOffsets(IMP), { core: 300, live: 300 }, 'the cached rows stay until the version changes');
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 300 }, 'the cached rows stay until the version changes');
     assert.deepEqual(loads(), before);
     await newVersion('v2');
-    assert.deepEqual(await lastOffsets(IMP), { core: 360, live: 360 });
-    assert.deepEqual(loads(), { core: before.core + 1, live: before.live + 1 }, 'one load of that operator');
-    assert.deepEqual(store.coreImports.stats.lastLoaded, [OP_IMPORT]);
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 360 });
+    assert.deepEqual(loads(), { live: before.live + 1 }, 'one load of that operator');
     assert.deepEqual(store.liveImports.stats.lastLoaded, [OP_IMPORT]);
   });
 
@@ -166,7 +155,7 @@ describe('imported timetables load only when their version changes (server#104)'
   it('moves an operator that becomes an office operator to the office reloads, without duplicates', async () => {
     await sql`update public.operator set source = 'office' where id = ${OP_IMPORT}`;
     await setOffset(IMP, 480);
-    assert.deepEqual(await lastOffsets(IMP), { core: 480, live: 480 });
+    assert.deepEqual(await lastOffsets(IMP), { core: 480, live: 480 }, 'an office operator is in the vehicle-tracking snapshot');
     const rows = await store.loadSnapshot(NOW);
     assert.equal(rows.patternStops.filter((s) => s.patternId === pattern(IMP)).length, 2);
     assert.equal(rows.operators.filter((o) => o.id === OP_IMPORT).length, 1);
@@ -175,8 +164,8 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.equal(snap.operators.filter((o) => o.id === OP_IMPORT).length, 1);
     await sql`update public.operator set source = 'import' where id = ${OP_IMPORT}`;
     const before = loads();
-    assert.deepEqual(await lastOffsets(IMP), { core: 480, live: 480 });
-    assert.deepEqual(loads(), { core: before.core + 1, live: before.live + 1 }, 'imported again: loaded again');
+    assert.deepEqual(await lastOffsets(IMP), { core: undefined, live: 480 });
+    assert.deepEqual(loads(), { live: before.live + 1 }, 'imported again: loaded again');
   });
 
   it('drops the rows of an imported operator that is gone', async () => {

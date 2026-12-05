@@ -72,7 +72,7 @@ Builds are written in `GTFS_WORK_DIR` (default the system temp folder): it needs
 
 | Table | Columns | Indexes |
 |---|---|---|
-| `feed` | `key`, `organization_id`, `feed_id`, `pref_id`, `version_id`, `file_uid`, `name`, `operator_pg_id`, `attribution` (JSON, merged file only) | `key` |
+| `feed` | `key`, `organization_id`, `feed_id`, `pref_id`, `version_id`, `file_uid`, `name`, `timezone`, `operator_pg_id`, `attribution` (JSON, merged file only) | `key` |
 | `route` | `feed`, `gtfs_id`, `pg_id`, `code`, `name`, `short_name`, `color`, `text_color`, `route_type` | `(feed, gtfs_id)` |
 | `stop` | `feed`, `gtfs_id`, `pg_id`, `code`, `name`, `lat`, `lon`, `platform_code` | `(feed, gtfs_id)`; R-tree `stop_rtree` (same id) for stops near a point |
 | `shape` | `feed`, `gtfs_id`, `pg_id`, `points` (lon, lat pairs as little-endian float64) | `(feed, gtfs_id)` |

@@ -1,0 +1,50 @@
+/**
+ * Builds a timetable file (server#172/#173) for tests with the gtfs
+ * service's own writer (gtfs/src/sqlite.ts, which needs only node:sqlite),
+ * so the engine is tested against exactly what the service writes.
+ */
+import { writeFeedFile } from '../../gtfs/src/sqlite.ts';
+import type { ImportModel } from '../../gtfs/src/model.ts';
+
+export interface FeedSpec {
+  key: string;
+  operatorId: string;
+  stops: { gtfsId: string; pgId: string; name: Record<string, string>; lat: number; lon: number }[];
+  route: { gtfsId: string; pgId: string; name: Record<string, string>; shortName: string | null };
+  calendar: { gtfsId: string; pgId: string; weekdays: number; startDate: string; endDate: string; added?: [string, string][]; removed?: [string, string][] };
+  pattern: { key: string; pgId: string; stops: { seq: number; stop: string; arrival: number; departure: number }[] };
+  trips: { gtfsId: string; pgId: string; startTime: number }[];
+}
+
+/** One feed's file at `path`, its rows carrying the given Postgres ids. */
+export function writeTimetableFile(path: string, f: FeedSpec): void {
+  const exceptions = [
+    ...(f.calendar.added ?? []).map(([startDate, endDate]) => ({ calendarGtfsId: f.calendar.gtfsId, startDate, endDate, type: 'added' as const })),
+    ...(f.calendar.removed ?? []).map(([startDate, endDate]) => ({ calendarGtfsId: f.calendar.gtfsId, startDate, endDate, type: 'removed' as const })),
+  ];
+  const model: ImportModel = {
+    agencyName: null,
+    routes: [{ gtfsId: f.route.gtfsId, name: f.route.name, shortName: f.route.shortName, color: null, textColor: null, routeType: 3 }],
+    stops: f.stops.map((s) => ({ gtfsId: s.gtfsId, name: s.name, lat: s.lat, lon: s.lon, platformCode: null })),
+    shapes: [],
+    calendars: [{ gtfsId: f.calendar.gtfsId, name: f.calendar.gtfsId, weekdays: f.calendar.weekdays, startDate: f.calendar.startDate, endDate: f.calendar.endDate }],
+    exceptions,
+    patterns: [{
+      key: f.pattern.key, routeGtfsId: f.route.gtfsId, shapeGtfsId: null, direction: null, name: 'p',
+      stops: f.pattern.stops.map((s) => ({ stopSequence: s.seq, stopGtfsId: s.stop, arrival: s.arrival, departure: s.departure })),
+    }],
+    trips: f.trips.map((t) => ({ gtfsId: t.gtfsId, patternKey: f.pattern.key, calendarGtfsId: f.calendar.gtfsId, startTime: t.startTime, headsign: null })),
+    findings: [], fatal: [], cuts: [], counts: { tripsInFeed: f.trips.length, stopsInFeed: f.stops.length },
+  };
+  writeFeedFile(path, {
+    key: f.key, organizationId: 'test', feedId: 'feed', prefId: 28, versionId: 'v1', fileUid: 'uid', name: { ja: 'test' },
+    timezone: 'Asia/Tokyo', operatorPgId: f.operatorId,
+  }, model, {
+    routes: new Map([[f.route.gtfsId, f.route.pgId]]),
+    stops: new Map(f.stops.map((s) => [s.gtfsId, s.pgId])),
+    shapes: new Map(),
+    calendars: new Map([[f.calendar.gtfsId, f.calendar.pgId]]),
+    patterns: new Map([[f.pattern.key, f.pattern.pgId]]),
+    trips: new Map(f.trips.map((t) => [t.gtfsId, t.pgId])),
+  });
+}

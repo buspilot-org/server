@@ -4,7 +4,6 @@
  */
 import type { I18nText, TripInstance, TripProgress, TripRuntime } from '../core/types.ts';
 import type { VehicleFix } from '../live/types.ts';
-import type { ImportedTimetable } from '../store/store.ts';
 
 /** `alert_kind` in the database: part of the exactly-once key. */
 export type AlertKind = 'approaching' | 'passed' | 'delayed' | 'cancelled';
@@ -143,8 +142,6 @@ export interface TripObserver {
   vehicleCleared?(vehicleId: string): void;
   /** A vehicle started or stopped waiting at the first stop of this planned trip (Engine.atStartStop). Optional. */
   atStartStopChanged?(instance: TripInstance): void;
-  /** After each cache reload: imported operators' timetables (the same objects while unchanged). Optional. */
-  timetablesReloaded?(timetables: ReadonlyMap<string, ImportedTimetable>): void;
 }
 
 /**

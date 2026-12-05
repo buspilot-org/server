@@ -28,6 +28,8 @@ import type { ImportModel } from './model.ts';
 import type { Texts } from './translations.ts';
 
 export const brakeShare = 0.3;
+/** Every imported operator's time zone (GTFS-JP feeds are all in Japan). */
+export const IMPORT_TIMEZONE = 'Asia/Tokyo';
 /** The brake only applies to operators with at least this many stops or trips. */
 const brakeMinimum = 10;
 
@@ -105,7 +107,7 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
         }
         const [row] = await tx<{ id: string }[]>`
           insert into public.operator (slug, name, timezone, languages, default_visibility, source, plan)
-          values (${slug}, ${json(tx, name)}, 'Asia/Tokyo', '{ja,en}', 'public', 'import', 'import')
+          values (${slug}, ${json(tx, name)}, ${IMPORT_TIMEZONE}, '{ja,en}', 'public', 'import', 'import')
           returning id`;
         if (!row) throw new Error('operator insert returned no row');
         op = row.id;

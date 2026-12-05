@@ -29,8 +29,8 @@ import { emptyAreaRows, loadAreaRows } from './areas.ts';
 import type { OperatorScope } from './imported.ts';
 import { ImportedRows, groupInto, inScope } from './imported.ts';
 import type {
-  CalendarRow, ImportedTimetable, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, TimetablePatternRow, TimetableStopRow, VehicleAccess,
-  TimetableTripRow, VehicleDeviceRow,
+  InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
+  VehicleDeviceRow,
 } from './store.ts';
 
 type Sql = postgres.Sql;
@@ -39,8 +39,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
-  /** Imported operators' timetables for the core cache and the live directory, loaded when their version changes (server#104). */
-  readonly coreImports = new ImportedRows<CoreTimetable>(loadImportedCoreTimetables, emptyCoreTimetable);
+  /**
+   * Imported operators' rows for the live directory, loaded when their version changes (server#104).
+   * Timetable-based alerts read imported timetables from the timetable file (server#173).
+   */
   readonly liveImports = new ImportedRows<LiveSchedule>(loadImportedSchedules, emptyLiveSchedule);
   /** Imported operators' rows for the area files (server#95), loaded when their version changes. */
   readonly areaImports = new ImportedRows<AreaOperatorRows>(loadAreaRows, emptyAreaRows);
@@ -172,10 +174,10 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   }
 
   async #loadSnapshot(sql: postgres.TransactionSql, now: Date, shifts: ShiftRow[]): Promise<SnapshotRows> {
-    // Office operators on every reload; imported ones only when their version changed (server#104).
-    const [office, imported, vehicles, instances, live] = await Promise.all([
+    // Office operators only: imported operators have no vehicles or trip instances (server#167),
+    // and alerts read their timetables from the timetable file (server#173).
+    const [office, vehicles, instances, live] = await Promise.all([
       loadCoreTimetables(sql, 'office'),
-      this.coreImports.refresh(sql),
       // Every active vehicle: a vehicle without its own device runs through
       // the phone of an open shift.
       sql<{
@@ -266,11 +268,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
-    const timetable = mergeTimetables(office, imported);
-    const importedTimetables = new Map<string, ImportedTimetable>();
-    for (const [id, t] of imported) if (!office.has(id) && t.timetable) importedTimetables.set(id, t.timetable);
+    const timetable = mergeTimetables(office);
     return {
-      importedTimetables,
       operators: timetable.operators,
       vehicles: vehicles.map((v) => ({
         id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
@@ -838,11 +837,6 @@ export interface CoreTimetable {
   shapes: ShapeRow[];
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
-  /**
-   * Imported operators only: what timetable-based alerts need (server#94). The same object while the version is unchanged.
-   * Their shapes, patterns and pattern stops stay empty: the vehicle-tracking cache doesn't need them (server#167).
-   */
-  timetable?: ImportedTimetable;
 }
 
 const emptyCoreTimetable = (): CoreTimetable => ({ operators: [], shapes: [], patterns: [], patternStops: [] });
@@ -893,122 +887,14 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
   return by;
 }
 
-/**
- * Imported operators' core rows (ImportedRows loader): the operator and what
- * timetable-based alerts need (patterns, pattern stops, trips, calendars).
- * No shapes, stop coordinates or distances along shapes, and nothing for the
- * vehicle-tracking cache (server#167): a trip instance's pattern belongs to
- * its own operator, and imported operators have no instances (no planned
- * ones, no vehicles or staff for live ones). A claimed operator is an office
- * operator and loaded as such. Matching imported trips to GTFS-RT later
- * (server#47) needs their patterns in the cache again: the scheduled-instance
- * query doesn't exclude imported operators, and an instance whose pattern
- * isn't cached is dropped without a log line.
- */
-async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operatorIds: string[]): Promise<Map<string, CoreTimetable>> {
-  const [operators, patterns, patternStops, trips, calendars, exceptions, holidays] = await Promise.all([
-    sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
-      select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes
-        from public.operator o
-       where o.id = any(${operatorIds}::uuid[])`,
-    sql<{ id: string; operator_id: string; route_id: string }[]>`
-      select p.id, p.operator_id, p.route_id
-        from public.trip_pattern p
-       where p.operator_id = any(${operatorIds}::uuid[])`,
-    sql<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
-      select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
-        from public.pattern_stop ps
-       where ps.operator_id = any(${operatorIds}::uuid[])`,
-    sql<{ id: string; operator_id: string; pattern_id: string; start_time: number; service_calendar_id: string }[]>`
-      select t.id, t.operator_id, t.pattern_id, t.start_time, t.service_calendar_id
-        from public.trip t
-       where t.operator_id = any(${operatorIds}::uuid[])`,
-    sql<{ id: string; operator_id: string; weekdays: number; start_date: string; end_date: string; skip_national_holidays: boolean }[]>`
-      select c.id, c.operator_id, c.weekdays, c.start_date::text as start_date, c.end_date::text as end_date, c.skip_national_holidays
-        from public.service_calendar c
-       where c.operator_id = any(${operatorIds}::uuid[])`,
-    sql<{ calendar_id: string; start_date: string; end_date: string; type: 'added' | 'removed' }[]>`
-      select e.calendar_id, e.start_date::text as start_date, e.end_date::text as end_date, e.type::text as type
-        from public.calendar_exception e
-       where e.operator_id = any(${operatorIds}::uuid[])`,
-    // Imports never skip national holidays (their files list them): usually no rows.
-    sql<{ date: string }[]>`
-      select h.date::text as date
-        from public.national_holiday h
-       where exists (select 1 from public.service_calendar c
-                      where c.operator_id = any(${operatorIds}::uuid[]) and c.skip_national_holidays
-                        and h.date between c.start_date and c.end_date)`,
-  ]);
-  const core = new Map<string, CoreTimetable>();
-  groupInto(core, emptyCoreTimetable, operators, (o) => o.id, (t, o) => t.operators.push({
-    id: o.id, timezone: o.timezone, shiftEndMarginS: o.shift_end_margin_minutes * 60, shiftIdleEndS: o.shift_idle_end_minutes * 60,
-  }));
-  const patternsBy = new Map<string, TimetablePatternRow[]>();
-  const patternOperator = new Map<string, string>();
-  for (const p of patterns) {
-    patternOperator.set(p.id, p.operator_id);
-    const list = patternsBy.get(p.operator_id);
-    const row: TimetablePatternRow = { id: p.id, routeId: p.route_id };
-    if (list) list.push(row);
-    else patternsBy.set(p.operator_id, [row]);
-  }
-  const stopsBy = new Map<string, TimetableStopRow[]>();
-  for (const s of patternStops) {
-    const operatorId = patternOperator.get(s.pattern_id);
-    if (operatorId === undefined) continue;
-    const row: TimetableStopRow = {
-      patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, arrivalOffsetS: s.arrival_offset, departureOffsetS: s.departure_offset,
-    };
-    const list = stopsBy.get(operatorId);
-    if (list) list.push(row);
-    else stopsBy.set(operatorId, [row]);
-  }
-  const byCalendar = new Map<string, CalendarRow>();
-  const calendarsBy = new Map<string, CalendarRow[]>();
-  for (const c of calendars) {
-    const row: CalendarRow = {
-      id: c.id, weekdays: c.weekdays, startDate: c.start_date, endDate: c.end_date, skipNationalHolidays: c.skip_national_holidays, added: [], removed: [],
-    };
-    byCalendar.set(c.id, row);
-    const list = calendarsBy.get(c.operator_id);
-    if (list) list.push(row);
-    else calendarsBy.set(c.operator_id, [row]);
-  }
-  for (const e of exceptions) byCalendar.get(e.calendar_id)?.[e.type].push({ start: e.start_date, end: e.end_date });
-  const tripsBy = new Map<string, TimetableTripRow[]>();
-  for (const t of trips) {
-    const row: TimetableTripRow = { id: t.id, patternId: t.pattern_id, startTimeS: t.start_time, calendarId: t.service_calendar_id };
-    const list = tripsBy.get(t.operator_id);
-    if (list) list.push(row);
-    else tripsBy.set(t.operator_id, [row]);
-  }
-  const holidayDates = holidays.map((h) => h.date);
-  for (const [id, t] of core) {
-    const op = t.operators[0];
-    if (!op) continue;
-    t.timetable = {
-      operatorId: id, timezone: op.timezone, patterns: patternsBy.get(id) ?? [], patternStops: stopsBy.get(id) ?? [],
-      trips: tripsBy.get(id) ?? [], calendars: calendarsBy.get(id) ?? [], holidays: holidayDates,
-    };
-  }
-  return core;
-}
-
-/**
- * Office and imported timetables as one. An operator in both (it was
- * claimed between the two reads, which run in the same transaction, so
- * only in theory) counts as office.
- */
-function mergeTimetables(office: ReadonlyMap<string, CoreTimetable>, imported: ReadonlyMap<string, CoreTimetable>): CoreTimetable {
+/** The office operators' timetables as one (loops, not push(...rows): an operator can have tens of thousands of pattern stops). */
+function mergeTimetables(office: ReadonlyMap<string, CoreTimetable>): CoreTimetable {
   const out = emptyCoreTimetable();
-  const add = (t: CoreTimetable): void => {
-    // Loops, not push(...rows): an operator can have tens of thousands of pattern stops.
+  for (const t of office.values()) {
     for (const r of t.operators) out.operators.push(r);
     for (const r of t.shapes) out.shapes.push(r);
     for (const r of t.patterns) out.patterns.push(r);
     for (const r of t.patternStops) out.patternStops.push(r);
-  };
-  for (const t of office.values()) add(t);
-  for (const [id, t] of imported) if (!office.has(id)) add(t);
+  }
   return out;
 }

@@ -37,6 +37,7 @@ create table feed (
   version_id text not null,
   file_uid text not null,
   name text not null,
+  timezone text not null,
   operator_pg_id text,
   attribution text
 );
@@ -174,6 +175,7 @@ export interface FeedMeta {
   fileUid: string;
   /** The operator's name (I18n JSON), as written to Postgres. */
   name: Record<string, string>;
+  timezone: string;
   operatorPgId: string | null;
 }
 
@@ -196,9 +198,9 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
   try {
     createSchema(db);
     db.exec('begin');
-    db.prepare(`insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, operator_pg_id)
-                values (1, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.operatorPgId);
+    db.prepare(`insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id)
+                values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.timezone, meta.operatorPgId);
 
     const routeId = new Map<string, number>();
     const insRoute = db.prepare(`insert into route (feed, gtfs_id, pg_id, name, short_name, color, text_color, route_type)

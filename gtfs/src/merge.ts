@@ -41,8 +41,8 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
         const o = Object.fromEntries(KEYED.map((t) => [t, max(t)])) as Offsets;
         db.exec('begin');
         db.prepare(`
-          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, operator_pg_id, attribution)
-          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, operator_pg_id, ? from f.feed`)
+          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, attribution)
+          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, ? from f.feed`)
           .run(input.prefId, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
         db.exec(`
           insert into route select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;

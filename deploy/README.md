@@ -258,6 +258,8 @@ The gtfs service (`../gtfs`, server#46) imports open GTFS-JP feeds. It is in `co
 
 It runs as `node` on a read-only file system with no capabilities, `/tmp` as a 512 MB tmpfs, and a 2 GB memory limit (Node plus one validator at a time). It publishes no port.
 
+**The engine reads the timetables from the same bucket** (server#173): the gtfs service writes `timetables/manifest.json` and the timetable file, the engine downloads it into the volume `engine-timetables` and answers timetable alerts for imported operators from it. Give the engine a second R2 token, scoped to the bucket with **Object Read only**, and set the `TIMETABLES_*` lines in `.env` (see `.env.example`), then `docker compose up -d engine`. Without them the engine runs, logs a warning at start, and imported operators get no timetable alerts. Engines from before server#173 read the imported timetables from Postgres: once one with the timetable file is deployed, set these lines in the same update.
+
 ## Logs and status
 
 ```bash
