@@ -37,7 +37,7 @@ import { localDate, serviceDayStart, serviceTime } from '../core/time.ts';
 import type { CalendarRow, ImportedTimetable, TimetableStopRow } from '../store/store.ts';
 import { isMuted } from './due.ts';
 import { onSchedule, weekdayBit } from './follows.ts';
-import type { Subscription } from './types.ts';
+import type { I18nText, RouteInfo, Subscription } from './types.ts';
 
 /** Trigger "N stops before" at the trip's first stop: this long before it leaves (s). */
 export const FIRST_STOP_LEAD_S = 5 * 60;
@@ -79,6 +79,14 @@ export interface TimetableIndex {
   /** Trip → pattern. */
   tripPattern: ReadonlyMap<string, string>;
   holidays: ReadonlySet<string>;
+  /** A feed without rows (server#174): names of the followed stops and of the routes, by ref. */
+  stopNames: ReadonlyMap<string, I18nText>;
+  routes: ReadonlyMap<string, RouteInfo>;
+}
+
+/** The follow may alert for the route. */
+export function mayAlertRoute(sub: Subscription, routeId: string): boolean {
+  return sub.allRoutes === true || sub.routeIds.has(routeId);
 }
 
 export function indexTimetable(t: ImportedTimetable): TimetableIndex {
@@ -118,6 +126,8 @@ export function indexTimetable(t: ImportedTimetable): TimetableIndex {
     calendars: new Map(t.calendars.map((c) => [c.id, c])),
     tripPattern,
     holidays: new Set(t.holidays),
+    stopNames: new Map(t.stopNames ?? []),
+    routes: new Map((t.routes ?? []).map((r) => [r.id, r])),
   };
 }
 
@@ -191,7 +201,7 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
   for (const { patternId, index } of at) {
     const pattern = idx.patterns.get(patternId);
     const stop = pattern?.stops[index];
-    if (pattern === undefined || stop === undefined || !sub.routeIds.has(pattern.routeId)) continue;
+    if (pattern === undefined || stop === undefined || !mayAlertRoute(sub, pattern.routeId)) continue;
     for (const trip of pattern.trips) {
       if (sub.scope === 'trip' && sub.tripId !== trip.id) continue;
       const cal = idx.calendars.get(trip.calendarId);
@@ -230,7 +240,7 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
  */
 export function stillDue(p: TimetablePass, sub: Subscription, idx: TimetableIndex | undefined, now: Date): boolean {
   if (idx === undefined || p.at <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
-  if (sub.stopId !== p.sub.stopId || !sub.routeIds.has(p.routeId) || (sub.scope === 'trip' && sub.tripId !== p.tripId)) return false;
+  if (sub.stopId !== p.sub.stopId || !mayAlertRoute(sub, p.routeId) || (sub.scope === 'trip' && sub.tripId !== p.tripId)) return false;
   if (!onSchedule(sub, p.serviceDate)) return false;
   if (idx.tripPattern.get(p.tripId) !== p.patternId) return false;
   const pattern = idx.patterns.get(p.patternId);

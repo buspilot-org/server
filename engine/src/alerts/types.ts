@@ -58,6 +58,14 @@ export interface Subscription {
   feedKey?: string;
   stopRef?: string;
   /**
+   * A follow by ref (server#174: the feed's rows are gone): `stopId` and
+   * `tripId` are refs, `routeIds` route refs, and the stop's name comes from
+   * the timetable file.
+   */
+  byRef?: boolean;
+  /** Every route may alert (a follow by ref of scope stop or trip: imported timetables are public); `routeIds` is empty. */
+  allRoutes?: boolean;
+  /**
    * Scope audience: the audience's current live trips (its own audiences,
    * `trip_instance_audience`; running or from yesterday on, until
    * `visible_until`),
@@ -161,8 +169,8 @@ export interface DeliveryClaim {
   tripInstanceId: string | null;
   /** The run of the trip instance (trip_instance.run, server#9); absent: 0 (timetable alerts). */
   run?: number;
-  /** Timetable alerts: the trip and its service date. */
-  timetable?: { tripId: string; serviceDate: string };
+  /** Timetable alerts: the trip and its service date; `tripRef` for a pass by ref (no trip row, server#174). */
+  timetable?: { tripId: string; serviceDate: string; tripRef?: string };
   stopSequence: number;
   kind: AlertKind;
 }
