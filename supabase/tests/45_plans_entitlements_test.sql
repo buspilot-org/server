@@ -7,7 +7,7 @@
 -- and a second operator on plan free made here.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(44);
+select plan(45);
 
 -- An operator on plan free, its owner and driver, and someone else.
 insert into public.operator (id, slug, name, plan) values
@@ -26,8 +26,13 @@ insert into public.staff_role (operator_id, user_id, role) values
 
 select set_eq(
   $$ select key from public.plan $$,
-  array['demo', 'free', 'small', 'medium', 'large', 'public_transport'],
-  'the six plans of the pricing proposal exist'
+  array['demo', 'free', 'small', 'medium', 'large', 'public_transport', 'import'],
+  'the six plans of the pricing proposal exist, and import for imported operators'
+);
+select lives_ok(
+  $$ insert into public.operator (id, slug, name, source, plan)
+     values ('e1650000-0000-4000-8000-000000000002', 'entitlements-import', '{"ja": "取り込み"}', 'import', 'import') $$,
+  'the gtfs service can create an imported operator on plan import, also on a fresh database (server#176)'
 );
 select ok(
   (select bool_and(private.entitlements_valid(entitlements)) from public.plan),
@@ -192,7 +197,7 @@ select throws_ok(
 
 select set_config('request.jwt.claims', '{"sub": "e1650000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select is(
-  (select count(*)::integer from public.plan), 6,
+  (select count(*)::integer from public.plan), 7,
   'signed-in users read the plans'
 );
 select throws_ok(
@@ -231,7 +236,7 @@ select throws_ok(
   'riders without an account (anon) may not ask'
 );
 select is(
-  (select count(*)::integer from public.plan), 6,
+  (select count(*)::integer from public.plan), 7,
   'riders without an account (anon) read the plans'
 );
 
