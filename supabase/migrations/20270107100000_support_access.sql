@@ -8,8 +8,13 @@
 --   Only owners grant and end it; a new grant ends the open one. Support
 --   cannot grant, extend or widen its own access (no direct writes).
 -- * While a grant is open, private.has_role() counts the support account as
---   an editor of that operator (so can_edit and is_staff), never as owner or
---   driver: no staff, plan/billing, pauses or deleting the operator.
+--   an editor of that operator (so can_edit and is_staff), never as owner:
+--   no staff, plan/billing, pauses or deleting the operator. Editors may also
+--   drive; support may not: it is never crew of a shift, never starts one and
+--   records no crew checks (support_crew_guard triggers). The staff list
+--   (list_staff, names and emails) stays closed to support.
+-- * What support creates during a grant stays when it ends, like any edit
+--   (for example an invite code or a bus phone ID); the log shows it.
 -- * Every write by a support account to the operator's data is logged in
 --   public.support_change (table, action, row, changed columns; not the
 --   contents). Owners read it. Engine and rider tables are left out.
@@ -117,6 +122,37 @@ $$;
 create policy support_access_select on public.support_access
   for select to authenticated
   using (private.is_staff(operator_id));
+
+-- Support is never crew: refuse a shift, crew row, crew check or checklist
+-- record for a support account that is not staff of the operator. Covers
+-- every path (start_shift, join_shift, record_shift_check, submit_checklist,
+-- direct writes). TG_ARGV[0]: the user column.
+create function private.support_crew_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := (to_jsonb(new) ->> tg_argv[0])::uuid;
+begin
+  if v_user is not null
+     and exists (select 1 from private.support_agent sa where sa.user_id = v_user)
+     and not exists (select 1 from public.staff_role sr where sr.operator_id = new.operator_id and sr.user_id = v_user) then
+    raise exception 'Buspilot support cannot drive or be crew' using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger support_crew_guard before insert or update of user_id on public.shift_crew
+  for each row execute function private.support_crew_guard('user_id');
+create trigger support_crew_guard before insert or update of started_by on public.shift
+  for each row execute function private.support_crew_guard('started_by');
+create trigger support_crew_guard before insert or update of checked_by on public.shift_check
+  for each row execute function private.support_crew_guard('checked_by');
+create trigger support_crew_guard before insert or update of user_id on public.checklist_record
+  for each row execute function private.support_crew_guard('user_id');
 
 -- -----------------------------------------------------------------------------
 -- Granting and ending (owners only)
@@ -310,6 +346,7 @@ grant all on table public.support_change to service_role;
 revoke execute on function private.is_support_agent() from public;
 revoke execute on function private.support_access_open(uuid) from public;
 revoke execute on function private.log_support_change() from public;
+revoke execute on function private.support_crew_guard() from public;
 
 revoke execute on function public.grant_support_access(uuid, integer) from public, anon;
 grant execute on function public.grant_support_access(uuid, integer) to authenticated;
