@@ -10,11 +10,15 @@
  * 2. The files are merged into one build (merge.ts), named by a hash of what
  *    went in, so a run without changes builds nothing.
  *    Public codes are filled in here, from Postgres, and are part of that hash.
- * 3. `timetables/manifest.json` names the build. Replaced builds stay for
- *    KEEP_BUILDS_MS, so a reader that has just read the manifest still finds
- *    its file, then they are deleted.
+ * 3. The area files of the rider app's search are built from the merged
+ *    file (areas/publish.ts, server#173). What they take from Postgres
+ *    (operator slugs and names, which routes are shown) is part of the
+ *    build's hash too.
+ * 4. `timetables/manifest.json` names the build and its area files. Replaced
+ *    builds and their area files stay for KEEP_BUILDS_MS, so a reader that
+ *    has just read the manifest still finds them, then they are deleted.
  *
- * Nothing reads the files yet (the engine does from server#173).
+ * The engine reads the build and serves the area files (server#173).
  */
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -23,6 +27,10 @@ import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
 import { IMPORT_TIMEZONE, operatorName } from './apply.ts';
 import { openFeed } from './feed.ts';
+import { AREA_FORMAT } from './areas/build.ts';
+import type { ManifestAreas } from './areas/publish.ts';
+import { areaKeys, publishAreas } from './areas/publish.ts';
+import { extrasKey, readAreaExtras } from './areas/rows.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import type { Codes } from './merge.ts';
@@ -56,7 +64,10 @@ export interface Manifest {
   sha256: string;
   builtAt: string;
   feeds: { key: string; version: string; fileUid: string; prefId: number | null; file: string }[];
-  previous: { build: string; file: string; replacedAt: string }[];
+  /** The build's area files (server#173). */
+  areas?: ManifestAreas;
+  /** `areas`: the bucket keys of the replaced build's area files, deleted with it unless still named. */
+  previous: { build: string; file: string; replacedAt: string; areas?: string[] }[];
 }
 
 export interface TimetableDeps {
@@ -149,11 +160,14 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     // A merged build without a feed that has a file would drop its timetable: keep the current one.
     if (summary.feedFilesFailed > 0) return summary;
 
-    const codes = await readCodes(sql, ready.map((f) => f.operator_id));
+    const operatorIds = ready.map((f) => f.operator_id);
+    const codes = await readCodes(sql, operatorIds);
+    const extras = await readAreaExtras(sql, operatorIds);
     const buildId = (): string => hex16(JSON.stringify([
       SCHEMA_VERSION,
       ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, attribution: f.attribution })),
       [...codes.routes].sort(), [...codes.stops].sort(),
+      AREA_FORMAT, extrasKey(extras),
     ]));
     const manifest = await readManifest(deps.storage);
     if (manifest?.build === buildId()) {
@@ -191,9 +205,11 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const file = checkKey(`timetables/builds/${build}.sqlite`);
     const sha = sha256Hex(merged);
     await deps.storage.put(file, merged, sha);
+    const areas = await publishAreas({ path: mergedPath, extras, storage: deps.storage, log });
     const next: Manifest = {
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: merged.length, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
+      areas,
       previous: replacedBuilds(manifest, file, builtAt),
     };
     await writeManifest(deps.storage, next);
@@ -221,7 +237,9 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
 export function replacedBuilds(manifest: Manifest | null, file: string, at: string): Manifest['previous'] {
   if (!manifest) return [];
   const out: Manifest['previous'] = [];
-  for (const p of [{ build: manifest.build, file: manifest.file, replacedAt: at }, ...manifest.previous]) {
+  const replaced: Manifest['previous'][number] = { build: manifest.build, file: manifest.file, replacedAt: at };
+  if (manifest.areas) replaced.areas = areaKeys(manifest.areas);
+  for (const p of [replaced, ...manifest.previous]) {
     if (p.file !== file && !out.some((q) => q.file === p.file)) out.push(p);
   }
   return out;
@@ -340,8 +358,15 @@ async function dropOldBuilds(deps: TimetableDeps, m: Manifest, now: Date): Promi
 async function dropOld(deps: TimetableDeps, m: Manifest, now: Date): Promise<void> {
   const old = m.previous.filter((p) => now.getTime() - Date.parse(p.replacedAt) > KEEP_BUILDS_MS && p.file !== m.file);
   if (old.length === 0) return;
-  for (const p of old) await deps.storage.delete(p.file);
   const kept = m.previous.filter((p) => !old.includes(p));
+  // Area files are content-addressed: one the current or a kept build still names stays.
+  const named = new Set([...areaKeys(m.areas), ...kept.flatMap((p) => p.areas ?? [])]);
+  for (const p of old) {
+    await deps.storage.delete(p.file);
+    for (const key of p.areas ?? []) {
+      if (!named.has(key)) await deps.storage.delete(key);
+    }
+  }
   await writeManifest(deps.storage, { ...m, previous: kept });
   deps.log.info('old timetable builds deleted', { count: old.length });
 }

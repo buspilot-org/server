@@ -12,6 +12,10 @@
  *   (imported timetables are then missing) and says so in the log.
  *
  * A file that fails a check is never opened; the current one stays.
+ *
+ * The manifest also names the build's area files (server#173), which
+ * `areas` downloads and serves (areas.ts); they are synced on every check,
+ * also when the build is the same, so a failed area download is retried.
  */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -20,6 +24,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import type { AreaFiles } from './areas.ts';
 import type { TimetableSource } from './source.ts';
 import type { Written } from './source.ts';
 import { checkKey } from './source.ts';
@@ -36,6 +41,7 @@ interface ManifestHead {
   file: string;
   bytes: number;
   sha256: string;
+  areas?: unknown;
 }
 
 interface Current {
@@ -59,6 +65,7 @@ export class TimetableFile {
   readonly #source: TimetableSource;
   readonly #dir: string;
   readonly #log: Logger;
+  readonly #areas: AreaFiles | null;
   #db: DatabaseSync | null = null;
   #current: Current | null = null;
   #syncing: Promise<boolean> | null = null;
@@ -66,10 +73,11 @@ export class TimetableFile {
   readonly #listeners = new Set<() => void>();
   readonly metrics: TimetableFileMetrics = { build: null, bytes: 0, syncs: 0, downloads: 0, failures: 0, lastSyncAt: null };
 
-  constructor(o: { source: TimetableSource; dataDir: string; log: Logger }) {
+  constructor(o: { source: TimetableSource; dataDir: string; log: Logger; areas?: AreaFiles }) {
     this.#source = o.source;
     this.#dir = o.dataDir;
     this.#log = o.log;
+    this.#areas = o.areas ?? null;
   }
 
   /** The open file, or null before the first good one. Don't keep it across awaits: it may be replaced. */
@@ -91,6 +99,7 @@ export class TimetableFile {
   async open(): Promise<void> {
     await mkdir(this.#dir, { recursive: true });
     await this.#dropTemp();
+    await this.#areas?.open();
     let current: Current;
     try {
       current = JSON.parse(await readFile(join(this.#dir, CURRENT), 'utf8')) as Current;
@@ -130,6 +139,8 @@ export class TimetableFile {
       if (m.v !== 1 || typeof m.build !== 'string' || !BUILD.test(m.build) || typeof m.file !== 'string' || typeof m.sha256 !== 'string') {
         throw new Error('manifest not readable');
       }
+      // The area files don't depend on the file's schema (they have their own format version).
+      await this.#areas?.sync(m.areas);
       if (m.schema !== SCHEMA_VERSION) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;

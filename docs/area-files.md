@@ -24,7 +24,7 @@ The rider app finds buses without sending the rider's position or search terms a
 2. For each area the app keeps (the rider's choice, or all of them while there are few), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed. Never derive the area from the phone's position.
 3. Search and plan on the stored files. Show the attribution of the operator wherever its data is shown (below).
 
-An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. Replaced versions are held in memory only, so after an engine restart only current versions answer (an edge-cached catalogue may then point to a missing file for up to 5 minutes, if the data changed meanwhile; retry later).
+An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. The engine keeps the files on disk, so this holds across an engine restart too (files from before a restart that the catalogue no longer names count as replaced at the restart).
 
 ## Catalogue
 
@@ -156,17 +156,20 @@ For example 「時刻表: 富山市（CC0 1.0）、2026年10月4日時点。GTFS
 | Catalogue | `200`, gzipped when the request accepts it, `Cache-Control: public, max-age=300, s-maxage=300`, `ETag`; `304` with `If-None-Match` |
 | Area file, current or previous version | `200`, `Content-Encoding: gzip` (plain JSON for a request without `Accept-Encoding: gzip`), `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
 | Area file, unknown area or version | `404`, `Cache-Control: public, max-age=60, s-maxage=60` |
-| Engine starting, files not built yet | `503`, `Retry-After: 5`, `no-store` |
+| Engine without area files yet (first start, before the first sync) | `503`, `Retry-After: 5`, `no-store` |
 
 CORS is open (`*`, `GET`, no cookies), like the other public endpoints.
 
 ## How the server builds them
 
-- The **engine** builds the files in memory and serves them from memory. A request never reads the database.
-- The data comes from the same import version tokens as the engine's other caches (server#104): the engine checks them at its regular cache reload (`CACHE_RELOAD_SECONDS`, 5 minutes) and loads an imported operator's area rows only on its first load and when its version changed. While nothing changed, the check is one short row (131 bytes). When something changed, all areas are rebuilt in memory (about 30 ms for Hyogo and Toyama); an area whose data did not change gets the same version, so phones download nothing.
-- A new timetable becomes the active version at 04:00 JST on its start date (server#46); its area file follows within about 5 minutes.
-- Nothing is stored in a bucket and no Supabase feature beyond Postgres is used.
-- **Edge caching** (optional, host setting): Cloudflare does not cache JSON by default. A cache rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads. Without it the engine answers every download from memory, which is cheap too.
+Since server#173:
+
+- The **gtfs service** builds the files with each timetable build (`gtfs/src/areas/`, `gtfs/README.md`, "Timetable files"), from the merged SQLite file, one prefecture at a time. What can change without a new feed version comes from Postgres: operator slugs and names, and whether a route is shown (active, public) and its sort order. These are part of the build's hash, so a change to them gives a new build.
+- It uploads them to the bucket next to the build, gzipped and content-addressed (`timetables/areas/<id>/<version>.json.gz`, the catalogue as `timetables/areas/catalogue-<hash>.json`), and the manifest names them. Replaced area files are deleted with their build (3 days after it was replaced), unless a newer build still names them.
+- The **engine** checks the manifest every `TIMETABLES_SYNC_SECONDS` (5 minutes), downloads the catalogue and the area files it doesn't have yet, checks their size and sha256, keeps them in `TIMETABLES_DATA_DIR` and serves them from there; only the catalogue is in memory. A failed download keeps the current files. After a restart it serves the last files at once. A request never reads the database or the bucket.
+- A new timetable becomes the active version at 04:00 JST on its start date (server#46); its area file is built at the end of that run and served within about 5 minutes of it.
+- An area whose data did not change keeps its version, so phones download nothing.
+- **Edge caching** (optional, host setting): Cloudflare does not cache JSON by default. A cache rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads. Without it the engine answers every download from its disk, which is cheap too.
 
 ## Sizes
 
@@ -179,7 +182,7 @@ Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama fe
 | Catalogue | | | | | | | 30 KB | 6.6 KB |
 
 - **Row ids** (UUIDs of stops and trips) are about 45 % of the gzipped size: without them Toyama would be 188 KB and Hyogo 209 KB. They stay, because follows (server#73) and the live API refer to rows. Leaving out the trips' feed ids would save only 3 %.
-- **Database egress:** the engine's first load of the area rows after a start is 8.2 MB (once per engine start, on top of the cache and live directory loads of server#104); a check while nothing changed is 131 bytes, every `CACHE_RELOAD_SECONDS`; a new timetable of one feed loads only that feed again.
+- **Database egress:** none from the engine since server#173. The gtfs service reads the operators' slugs and their routes' visibility once per run.
 
 ## Decisions (maintainer, 2026-12-02)
 

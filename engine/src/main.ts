@@ -7,7 +7,6 @@
 import { serve } from '@hono/node-server';
 import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
-import { AreaFiles } from './areas/service.ts';
 import { FcmSender } from './alerts/fcm.ts';
 import { NewsPusher } from './alerts/news.ts';
 import { pushMode } from './alerts/push-mode.ts';
@@ -23,6 +22,7 @@ import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
 import { timetablesForStops } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
+import { AreaFiles } from './timetables/areas.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
 
@@ -59,8 +59,14 @@ const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSe
 // followed stops' timetables from it. Off without TIMETABLES_SOURCE.
 const timetableSource = config.timetables.source === null ? null
   : config.timetables.source.kind === 's3' ? new S3Source(config.timetables.source.s3) : new FsSource(config.timetables.source.dir);
-const timetableFile = timetableSource === null ? null : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log });
-if (timetableFile === null) log.warn('TIMETABLES_SOURCE is off: imported operators have no timetable alerts, and their stops and trips are not found in the live API');
+// Area files for the rider app's search (server#95), built by the gtfs service with
+// each timetable build and served from the data folder (server#173).
+const areas = timetableSource === null ? null : new AreaFiles({ source: timetableSource, dataDir: config.timetables.dataDir, log });
+const timetableFile = timetableSource === null || areas === null ? null
+  : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log, areas });
+if (timetableFile === null) {
+  log.warn('TIMETABLES_SOURCE is off: imported operators have no timetable alerts, their stops and trips are not found in the live API, and there are no area files');
+}
 if (alerts && timetableFile) {
   alerts.useTimetables(
     (stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()),
@@ -103,9 +109,6 @@ if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for membe
 const streams = new StreamRegistry(config.live.streams);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
-// Area files for the rider app's search (server#95), built from imported
-// timetables when their version changes and served from memory.
-const areas = new AreaFiles({ load: () => store.loadAreaRows(), log });
 const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
 engineRef = engine;
 
@@ -151,7 +154,7 @@ async function start(): Promise<void> {
 
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
-  areas,
+  ...(areas ? { areas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
 });
@@ -206,25 +209,7 @@ async function listenShifts(): Promise<void> {
   );
 }
 
-// Area files (server#95): the first build once the engine has loaded (not
-// competing with its first load), retried every 10 s until it succeeds
-// (until then /v1/public/areas answers 503); then a version check at the
-// cache reload interval.
-async function buildAreasFirst(): Promise<void> {
-  while (!stopping && !areas.loaded) {
-    try {
-      await areas.refresh();
-    } catch (err) {
-      log.warn('area files not built yet, retrying in 10 s', { error: errorMessage(err) });
-      await new Promise((r) => setTimeout(r, 10_000));
-    }
-  }
-}
-
 void start().then(async () => {
-  void buildAreasFirst().then(() => {
-    if (!stopping) timers.push(every('area files', config.cacheReloadS, () => areas.refresh()));
-  });
   await listenShifts().catch((err: unknown) => {
     log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
   });

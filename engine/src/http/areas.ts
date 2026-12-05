@@ -6,14 +6,15 @@
  *   immutable (current and previous version; others answer 404)
  *
  * Anyone, no token, no query parameters: nothing in a request depends on the
- * rider. Answered from memory (src/areas/service.ts).
+ * rider. The catalogue is answered from memory, files from the data folder
+ * (src/timetables/areas.ts; built by the gtfs service, server#173).
  */
 import { promisify } from 'node:util';
 import { gunzip as gunzipCb } from 'node:zlib';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { AreaFiles } from '../areas/service.ts';
+import type { AreaFiles } from '../timetables/areas.ts';
 
 export const CACHE_CATALOGUE = 'public, max-age=300, s-maxage=300';
 export const CACHE_AREA_FILE = 'public, max-age=31536000, s-maxage=31536000, immutable';
@@ -66,7 +67,7 @@ export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
     if (!areas.loaded) return notReady(c);
     const id = c.req.param('id');
     const version = FILE.exec(c.req.param('file'))?.[1];
-    const file = AREA_ID.test(id) && version ? areas.file(id, version) : null;
+    const file = AREA_ID.test(id) && version ? await areas.file(id, version) : null;
     if (!file) {
       c.header('Cache-Control', CACHE_AREA_MISS);
       return c.json({ error: 'not found' }, 404);

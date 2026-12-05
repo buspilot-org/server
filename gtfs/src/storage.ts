@@ -33,6 +33,8 @@ export interface Storage {
 export function contentType(key: string): string {
   if (key.endsWith('.json')) return 'application/json';
   if (key.endsWith('.sqlite')) return 'application/vnd.sqlite3';
+  // Area files (server#173): stored gzipped as they are served, no Content-Encoding.
+  if (key.endsWith('.gz')) return 'application/gzip';
   return 'application/zip';
 }
 
