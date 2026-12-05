@@ -9,7 +9,7 @@
 --   rider and other: anonymous devices.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(42);
+select plan(53);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a4900000-0000-4000-8000-00000000000a', 'ref-follows-a', '{"ja": "甲町"}', 'import', 'public'),
@@ -111,6 +111,8 @@ select throws_ok($$ update public.subscription set stop_ref = '1234567890123-kb:
   '23514', 'what a follow targets cannot change; make a new follow', 'its stop ref does not change');
 select throws_ok($$ update public.subscription set feed_key = '1234567890123-ka' where stop_ref = '1234567890123-kb:S%201' $$,
   '23514', 'what a follow targets cannot change; make a new follow', 'nor its feed');
+select throws_ok($$ update public.subscription set trip_ref = '1234567890123-kb:T2' where stop_ref = '1234567890123-kb:S3' $$,
+  '23514', 'what a follow targets cannot change; make a new follow', 'nor its trip ref');
 
 -- Refreshing refs (a feed's key or operator changes) keeps follows by ref.
 select lives_ok($$ select private.refresh_import_refs(null) $$, 'refs are refreshed');
@@ -138,6 +140,20 @@ select throws_ok($$
   insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref)
   values ('a4900000-0000-4000-8000-00000000000b', 'f4900000-0000-4000-8000-00000000000b', 'stop', '1234567890123-kb', '1234567890123-kb:S6')
 $$, '42501', null, 'nor for another device');
+select throws_ok($$
+  insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref)
+  values ('a4900000-0000-4000-8000-00000000000a', 'f4900000-0000-4000-8000-00000000000a', 'stop', '1234567890123-ka', '1234567890123-ka:S9')
+$$, '23514', null, 'nor by ref for a feed that still has rows');
+select throws_ok($$
+  insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref, trip_ref, trip_id)
+  values ('a4900000-0000-4000-8000-00000000000b', 'f4900000-0000-4000-8000-00000000000a', 'trip', '1234567890123-kb',
+          '1234567890123-kb:S7', '1234567890123-kb:T7', gen_random_uuid())
+$$, '23514', null, 'nor by ref with a trip row id');
+select throws_ok($$
+  insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref, stop_sequence)
+  values ('a4900000-0000-4000-8000-00000000000b', 'f4900000-0000-4000-8000-00000000000a', 'stop', '1234567890123-kb',
+          '1234567890123-kb:S8', 1)
+$$, '23514', null, 'nor by ref with a stop sequence');
 select throws_ok($$
   insert into public.subscription_route (operator_id, subscription_id, route_ref)
   select operator_id, id, '1234567890123-ka:R' from public.subscription where stop_ref = '1234567890123-kb:S2'
@@ -170,15 +186,25 @@ select is(
 
 reset role;
 update public.operator set default_visibility = 'invited_eta' where id = 'a4900000-0000-4000-8000-00000000000b';
+select is((select count(*)::int from public.public_route_member where route_ref = '1234567890123-kb:R%201'), 0,
+  'a member by ref goes when the operator stops being public');
 set local role authenticated;
 select pg_temp.as_rider('f4900000-0000-4000-8000-00000000000a');
 select is(
   (select j.status from public.join_public_route_ref('1234567890123-kb:R2') j),
-  'not_found', 'not while the operator is not public');
+  'not_found', 'no join while the operator is not public');
+select throws_ok($$ select public.follow_stop_ref('1234567890123-kb:S9') $$, 'P0002', 'stop not found',
+  'nor a follow by ref');
+select throws_ok($$
+  insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref)
+  values ('a4900000-0000-4000-8000-00000000000b', 'f4900000-0000-4000-8000-00000000000a', 'stop', '1234567890123-kb', '1234567890123-kb:S9')
+$$, '42501', null, 'nor one inserted directly');
 reset role;
 update public.operator set default_visibility = 'public' where id = 'a4900000-0000-4000-8000-00000000000b';
 set local role authenticated;
 select pg_temp.as_rider('f4900000-0000-4000-8000-00000000000a');
+select is((select j.status from public.join_public_route_ref('1234567890123-kb:R%201') j), 'joined',
+  'public again: joined again');
 
 select lives_ok($$ delete from public.public_route_member where route_ref = '1234567890123-kb:R%201' $$,
   'the rider leaves the route by ref');
@@ -208,6 +234,26 @@ select throws_ok($$
   values ('f4900000-0000-4000-8000-00000000000a', 'a4900000-0000-4000-8000-00000000000b', gen_random_uuid(), 'ended',
           'stop_removed', 'stop', '{}', '[]')
 $$, '23514', null, 'a notice needs a stop or a stop ref');
+
+-- Ending a follow by ref writes its notice with its refs.
+select set_config('request.jwt.claims', '', true);
+select lives_ok($$
+  select private.write_follow_notice(
+    (select id from public.subscription where stop_ref = '1234567890123-kb:S3'), 'ended', 'stop_removed', null)
+$$, 'a notice about a follow by ref is written');
+select is(
+  (select array[feed_key, stop_ref, trip_ref] from public.follow_notice
+    where subscription_id = (select id from public.subscription where stop_ref = '1234567890123-kb:S3')),
+  array['1234567890123-kb', '1234567890123-kb:S3', '1234567890123-kb:T%2F1'], 'with the follow''s refs');
+
+-- A follow by ref does not keep a logged stop from being released.
+insert into private.followed_stop_log (device_id, operator_id, stop_id)
+values ('f4900000-0000-4000-8000-00000000000a', 'a4900000-0000-4000-8000-00000000000b', gen_random_uuid());
+delete from public.subscription where stop_ref = '1234567890123-kb:S4';
+select isnt(
+  (select released_at from private.followed_stop_log
+    where device_id = 'f4900000-0000-4000-8000-00000000000a' and operator_id = 'a4900000-0000-4000-8000-00000000000b'),
+  null, 'a logged stop no follow names is released');
 
 -- Anonymous callers cannot follow.
 set local role anon;

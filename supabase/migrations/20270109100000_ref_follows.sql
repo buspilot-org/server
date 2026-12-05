@@ -53,7 +53,8 @@ as $$
 $$;
 
 -- Whether the imported operator's routes, stops and trips are still rows in
--- Postgres (until server#175). While they are, follows and joins go by row.
+-- Postgres (until server#175). While they are, follows and joins go by row
+-- only: a follow or join by ref is refused, so the two never mix.
 create function private.import_has_rows(p_operator_id uuid)
 returns boolean
 language sql
@@ -64,13 +65,26 @@ as $$
   select exists (select 1 from public.stop s where s.operator_id = p_operator_id)
 $$;
 
+-- Whether the operator's timetables are public (default_visibility).
+create function private.import_is_public(p_operator_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (select 1 from public.operator o where o.id = p_operator_id and o.default_visibility = 'public')
+$$;
+
 revoke execute on function private.import_feed_operator(text) from public;
+revoke execute on function private.import_is_public(uuid) from public;
 revoke execute on function private.is_ref_of(text, text) from public;
 revoke execute on function private.import_has_rows(uuid) from public;
 -- In the riders' policies and follow_stop_ref (security invoker).
 grant execute on function private.import_feed_operator(text) to authenticated;
 grant execute on function private.is_ref_of(text, text) to authenticated;
 grant execute on function private.import_has_rows(uuid) to authenticated;
+grant execute on function private.import_is_public(uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Columns and keys
@@ -82,7 +96,7 @@ alter table public.subscription
   add constraint subscription_stop_or_ref check (
     stop_id is not null
     or (feed_key is not null and stop_ref is not null and scope in ('stop', 'routes', 'trip')
-        and trip_instance_id is null and audience_id is null)
+        and trip_id is null and trip_instance_id is null and stop_sequence is null and audience_id is null)
   ),
   drop constraint subscription_check,
   add constraint subscription_trip_scope check ((scope = 'trip') = (trip_id is not null or trip_ref is not null));
@@ -154,6 +168,7 @@ begin
   if new.stop_id is null and new.trip_instance_id is null then
     if tg_op = 'INSERT' and (
          new.feed_key is null or private.import_feed_operator(new.feed_key) is distinct from new.operator_id
+         or private.import_has_rows(new.operator_id)
          or not private.is_ref_of(new.stop_ref, new.feed_key)
          or (new.trip_ref is not null and not private.is_ref_of(new.trip_ref, new.feed_key))) then
       raise exception 'a follow by ref needs the feed key of its operator and refs of that feed'
@@ -227,6 +242,7 @@ begin
   if new.route_id is null then
     if tg_op = 'INSERT' and (
          private.import_feed_operator(new.feed_key) is distinct from new.operator_id
+         or private.import_has_rows(new.operator_id)
          or not private.is_ref_of(new.route_ref, new.feed_key)) then
       raise exception 'a public route by ref needs the feed key of its operator and a ref of that feed'
         using errcode = 'check_violation';
@@ -239,8 +255,8 @@ begin
 end;
 $$;
 
--- As in 20261209100000_public_links.sql; a route joined by ref has no row to
--- check (imported routes are public).
+-- As in 20261209100000_public_links.sql. A route joined by ref has no row:
+-- it goes when its operator stops being public.
 create or replace function private.drop_non_public_route_members()
 returns trigger
 language plpgsql
@@ -253,7 +269,9 @@ begin
      where m.route_id = new.id and not private.route_is_public(new.id);
   else
     delete from public.public_route_member m
-     where m.operator_id = new.id and m.route_id is not null and not private.route_is_public(m.route_id);
+     where m.operator_id = new.id
+       and case when m.route_id is null then new.default_visibility <> 'public'
+                else not private.route_is_public(m.route_id) end;
   end if;
   return null;
 end;
@@ -263,8 +281,9 @@ $$;
 -- Policies: a follow by ref
 -- -----------------------------------------------------------------------------
 
--- Anyone may follow an imported feed's stop (its timetable is public):
--- scopes stop, routes and trip, refs of the operator's feed.
+-- Anyone may follow a stop of a public imported feed whose rows are gone:
+-- scopes stop, routes and trip, refs of the operator's feed. The same
+-- visibility rule as join_public_route_ref.
 create function private.can_follow_ref(
   p_operator_id uuid, p_scope public.follow_scope, p_feed_key text, p_stop_ref text, p_trip_ref text
 )
@@ -276,6 +295,8 @@ set search_path = ''
 as $$
   select p_scope in ('stop', 'routes', 'trip')
      and private.import_feed_operator(p_feed_key) = p_operator_id
+     and private.import_is_public(p_operator_id)
+     and not private.import_has_rows(p_operator_id)
      and private.is_ref_of(p_stop_ref, p_feed_key)
      and (p_scope = 'trip') = (p_trip_ref is not null)
      and (p_trip_ref is null or private.is_ref_of(p_trip_ref, p_feed_key))
@@ -382,6 +403,9 @@ begin
   end if;
 
   -- By ref: the same rules as follow_stop.
+  if not private.import_is_public(v_operator_id) then
+    raise exception 'stop not found' using errcode = 'no_data_found';
+  end if;
   if (p_scope = 'routes') <> (coalesce(cardinality(p_route_refs), 0) > 0) then
     raise exception 'route refs go with scope routes, and only with it' using errcode = 'invalid_parameter_value';
   end if;
@@ -442,9 +466,11 @@ begin
     raise exception 'sign in (anonymously) first' using errcode = 'insufficient_privilege';
   end if;
   perform pg_advisory_xact_lock(hashtextextended('join_public_route:' || v_uid::text, 0));
+  -- Against a concurrent change of visibility (drop_non_public_route_members).
+  perform 1 from public.operator o where o.id = v_operator_id for share;
 
   if not private.is_ref_of(p_route_ref, v_feed_key)
-     or not exists (select 1 from public.operator o where o.id = v_operator_id and o.default_visibility = 'public') then
+     or not private.import_is_public(v_operator_id) then
     return query select 'not_found'::text, null::text, null::text;
     return;
   end if;
@@ -472,3 +498,90 @@ $$;
 
 comment on function public.join_public_route_ref(text) is
   'join_public_route for an imported route by ref (server#174). By row while the feed''s rows are in Postgres; afterwards by ref, with the same limits. Leave it by deleting the public_route_member row (route_ref).';
+
+-- -----------------------------------------------------------------------------
+-- Readers of stop_id that a follow by ref reaches
+-- -----------------------------------------------------------------------------
+
+-- As in 20261221100100_audience_follows.sql, plus the follow's refs: a notice
+-- about a follow by ref keeps them (follow_notice_set_refs), so it can be
+-- written. Notices of follows by row get their refs from the ids as before.
+create or replace function private.write_follow_notice(
+  p_id uuid, p_kind public.follow_notice_kind, p_reason public.follow_notice_reason, p_route_ids uuid[]
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.follow_notice (
+    device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name, trip_id, trip_start_time,
+    trip_stop_time, trip_instance_id, route_ids, route_names, nearby_stop_id, nearby_stop_name, audience_id, audience_name,
+    feed_key, stop_ref, trip_ref
+  )
+  select s.device_id, s.operator_id, s.id, p_kind, p_reason, s.scope, s.stop_id, st.name, s.trip_id, t.start_time,
+         t.start_time + (select min(ps.arrival_offset) from public.pattern_stop ps
+                           where ps.pattern_id = t.pattern_id and ps.stop_id = s.stop_id),
+         s.trip_instance_id, coalesce(p_route_ids, '{}'),
+         coalesce((select jsonb_agg(rt.name order by u.ord)
+                     from unnest(p_route_ids) with ordinality as u (route_id, ord)
+                     left join public.route rt on rt.id = u.route_id), '[]'),
+         nb.id, nb.name, s.audience_id, au.name,
+         s.feed_key, s.stop_ref, s.trip_ref
+    from public.subscription s
+    left join public.stop st on st.id = s.stop_id
+    left join public.trip t on t.id = s.trip_id
+    left join public.audience au on au.id = s.audience_id
+    left join lateral (
+      select * from private.nearby_followable_stop(s.device_id, s.stop_id)
+       where p_kind = 'ended' and p_reason in ('stop_removed', 'routes_gone', 'trip_skips_stop')
+    ) nb on true
+   where s.id = p_id
+     and s.device_id is distinct from (select auth.uid())
+     and exists (select 1 from public.operator o where o.id = s.operator_id)
+     -- Not while the device itself is being deleted (cascade).
+     and exists (select 1 from public.device d where d.id = s.device_id);
+end;
+$$;
+
+-- As in 20261211100000_stop_follows.sql; a follow by ref has no stop row to
+-- log (stop access counts rows only).
+create or replace function private.log_followed_stop()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.stop_id is not null and private.stop_access(new.stop_id) < 2 then
+    -- One row per stop: following a stop again keeps its original place.
+    insert into private.followed_stop_log (device_id, operator_id, stop_id)
+    values (new.device_id, new.operator_id, new.stop_id)
+    on conflict (device_id, operator_id, stop_id) do update set released_at = null;
+  end if;
+  return null;
+end;
+$$;
+
+-- As in 20261211100000_stop_follows.sql; the null stop of a follow by ref
+-- must not keep a logged stop from being released (NOT IN with a null).
+create or replace function private.release_followed_stops()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update private.followed_stop_log l
+     set released_at = now()
+   where l.device_id = old.device_id
+     and l.operator_id = old.operator_id
+     and l.released_at is null
+     and l.stop_id not in (
+       select f.stop_id from private.device_followed_stops(old.device_id) f
+        where f.operator_id = old.operator_id and f.stop_id is not null
+     );
+  return null;
+end;
+$$;
