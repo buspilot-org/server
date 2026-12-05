@@ -9,9 +9,14 @@
  *
  * Keys are `<provider>/<organization_id>/<feed_id>/<file_uid>.zip`. Objects
  * are written once and never changed (a new file has a new uid).
+ *
+ * Timetable files (server#172, timetables.ts) are under `timetables/`: per
+ * feed `timetables/feeds/<feed key>/<sha256 prefix>.sqlite`, merged builds
+ * `timetables/builds/<build>.sqlite`, and `timetables/manifest.json`, the
+ * only object that is replaced.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { AwsClient } from 'aws4fetch';
 
@@ -20,6 +25,15 @@ export interface Storage {
   put(key: string, body: Buffer, sha256: string): Promise<void>;
   /** The bytes, or null if there is no such object. */
   get(key: string): Promise<Buffer | null>;
+  /** Removes an object; no error if there is none. */
+  delete(key: string): Promise<void>;
+}
+
+/** The content type an object is stored with, by its extension. */
+export function contentType(key: string): string {
+  if (key.endsWith('.json')) return 'application/json';
+  if (key.endsWith('.sqlite')) return 'application/vnd.sqlite3';
+  return 'application/zip';
 }
 
 const KEY = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
@@ -70,6 +84,10 @@ export class FsStorage implements Storage {
       throw err;
     }
   }
+
+  async delete(key: string): Promise<void> {
+    await rm(this.path(key), { force: true });
+  }
 }
 
 export interface S3Config {
@@ -117,7 +135,7 @@ export class S3Storage implements Storage {
     const res = await this.send(this.url(key), {
       method: 'PUT',
       body,
-      headers: { 'content-type': 'application/zip', 'x-amz-content-sha256': sha256 },
+      headers: { 'content-type': contentType(key), 'x-amz-content-sha256': sha256 },
     });
     if (!res.ok) throw new Error(`storage put ${key}: HTTP ${res.status}`);
     await res.body?.cancel();
@@ -131,5 +149,11 @@ export class S3Storage implements Storage {
     }
     if (!res.ok) throw new Error(`storage get ${key}: HTTP ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  async delete(key: string): Promise<void> {
+    const res = await this.send(this.url(key), { method: 'DELETE' });
+    await res.body?.cancel();
+    if (!res.ok && res.status !== 404) throw new Error(`storage delete ${key}: HTTP ${res.status}`);
   }
 }

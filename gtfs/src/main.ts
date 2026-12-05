@@ -18,6 +18,7 @@ import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
+import { buildTimetables } from './timetables.ts';
 import type { Logger } from './log.ts';
 import { createLogger, errorMessage } from './log.ts';
 import type { Storage } from './storage.ts';
@@ -40,12 +41,25 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
       importer: new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)),
     }, config.sources, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
-    return summary.failed === 0;
+    const timetables = await timetablesOnce(config, store, storage, log);
+    return summary.failed === 0 && timetables;
   } catch (err) {
     log.error('check failed', { error: errorMessage(err) });
     return false;
   } finally {
     await store.close();
+  }
+}
+
+/** Timetable files after a run (server#172); false if a feed's file failed or the build did. */
+async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger): Promise<boolean> {
+  try {
+    const t = await buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir });
+    log.info('timetable files done', { ...t });
+    return t.feedFilesFailed === 0;
+  } catch (err) {
+    log.error('timetable files failed', { error: errorMessage(err) });
+    return false;
   }
 }
 
@@ -86,7 +100,9 @@ async function main(): Promise<void> {
         select id from public.gtfs_source where provider = ${config.sources.provider} and organization_id = ${org} and feed_id = ${feed}`;
       if (!src) throw new Error(`no feed ${org}/${feed}`);
       if (values.force) await store.sql`update public.gtfs_source set status = 'ok' where id = ${src.id} and status = 'held'`;
-      await new PgImporter(store.sql, storageFor(config), log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null, { force: values.force ?? false });
+      const storage = storageFor(config);
+      await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null, { force: values.force ?? false });
+      if (!(await timetablesOnce(config, store, storage, log))) process.exitCode = 1;
     } finally {
       await store.close();
     }

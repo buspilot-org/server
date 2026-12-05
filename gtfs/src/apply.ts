@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
 import { cutText, limits } from './limits.ts';
 import type { ImportModel } from './model.ts';
+import type { Texts } from './translations.ts';
 
 export const brakeShare = 0.3;
 /** The brake only applies to operators with at least this many stops or trips. */
@@ -64,6 +65,12 @@ function lineString(points: [number, number][]): string {
   return `SRID=4326;LINESTRING(${points.map(([lon, lat]) => `${String(lon)} ${String(lat)}`).join(',')})`;
 }
 
+/** The imported operator's name: the feed's one agency, else the repository's feed name. */
+export function operatorName(model: Pick<ImportModel, 'agencyName'>, feed: Pick<FeedInfo, 'feedName' | 'organizationId' | 'feedId'>): Texts {
+  // The fallback comes from the repository's listing, not the feed: cut quietly to the name limit.
+  return model.agencyName ?? { ja: cutText(feed.feedName ?? `${feed.organizationId}/${feed.feedId}`, limits.name) };
+}
+
 // The rows are plain JSON already (strings, numbers, null, objects of strings).
 const json = (sql: Pick<postgres.Sql, 'json'>, v: unknown) => sql.json(v as postgres.JSONValue);
 
@@ -85,8 +92,7 @@ export async function applyModel(sql: postgres.Sql, feed: FeedInfo, model: Impor
       const [locked] = await tx<{ operator_id: string | null }[]>`
         select operator_id from public.gtfs_source where id = ${feed.sourceId} for update`;
       let op = locked?.operator_id ?? null;
-      // The fallback comes from the repository's listing, not the feed: cut quietly to the name limit.
-      const name = model.agencyName ?? { ja: cutText(feed.feedName ?? `${feed.organizationId}/${feed.feedId}`, limits.name) };
+      const name = operatorName(model, feed);
       if (op === null) {
         let slug = operatorSlug(feed.organizationId, feed.feedId);
         for (let salt = 1; ; salt++) {
