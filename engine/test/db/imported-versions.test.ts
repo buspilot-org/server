@@ -125,6 +125,11 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.ok(t, 'the alert timetable');
     assert.deepEqual(t.patterns, [{ id: pattern(IMP), routeId: id(IMP, '101') }]);
     assert.deepEqual(t.trips.map((x) => x.id), [id(IMP, '801')]);
+    // Exactly what alerts read: no coordinates or distances along shapes come back (server#167).
+    assert.deepEqual(t.patternStops.map((x) => ({ ...x })).sort((a, b) => a.sequence - b.sequence), [
+      { patternId: pattern(IMP), sequence: 1, stopId: id(IMP, '201'), arrivalOffsetS: 0, departureOffsetS: 0 },
+      { patternId: pattern(IMP), sequence: 2, stopId: id(IMP, '202'), arrivalOffsetS: 300, departureOffsetS: 300 },
+    ]);
   });
 
   it('ignores writes to an imported operator until its version changes, then loads it again', async () => {

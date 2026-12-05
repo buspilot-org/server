@@ -884,7 +884,7 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
   groupInto(by, emptyCoreTimetable, patterns, (p) => p.operator_id, (t, p) => t.patterns.push({
     id: p.id, operatorId: p.operator_id, routeId: p.route_id, shapeId: p.shape_id,
   }));
-  // Pattern stops by their pattern's operator (an operator_id column would add megabytes per load of all imports).
+  // Pattern stops by their pattern's operator (an operator_id column would add bytes per row on every office reload).
   const patternOperator = new Map(patterns.map((p) => [p.id, p.operator_id]));
   groupInto(by, emptyCoreTimetable, patternStops, (s) => patternOperator.get(s.pattern_id), (t, s) => t.patternStops.push({
     patternId: s.pattern_id, sequence: s.stop_sequence, stopId: s.stop_id, lon: s.lon, lat: s.lat,
@@ -900,7 +900,10 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
  * vehicle-tracking cache (server#167): a trip instance's pattern belongs to
  * its own operator, and imported operators have no instances (no planned
  * ones, no vehicles or staff for live ones). A claimed operator is an office
- * operator and loaded as such.
+ * operator and loaded as such. Matching imported trips to GTFS-RT later
+ * (server#47) needs their patterns in the cache again: the scheduled-instance
+ * query doesn't exclude imported operators, and an instance whose pattern
+ * isn't cached is dropped without a log line.
  */
 async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operatorIds: string[]): Promise<Map<string, CoreTimetable>> {
   const [operators, patterns, patternStops, trips, calendars, exceptions, holidays] = await Promise.all([
@@ -999,7 +1002,7 @@ async function loadImportedCoreTimetables(sql: postgres.TransactionSql, operator
 function mergeTimetables(office: ReadonlyMap<string, CoreTimetable>, imported: ReadonlyMap<string, CoreTimetable>): CoreTimetable {
   const out = emptyCoreTimetable();
   const add = (t: CoreTimetable): void => {
-    // Loops, not push(...rows): an imported feed has tens of thousands of pattern stops.
+    // Loops, not push(...rows): an operator can have tens of thousands of pattern stops.
     for (const r of t.operators) out.operators.push(r);
     for (const r of t.shapes) out.shapes.push(r);
     for (const r of t.patterns) out.patterns.push(r);
