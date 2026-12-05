@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import type { I18nText } from '../alerts/types.ts';
 import type { Attribution } from '../live/types.ts';
 import type { AreaOperatorRows } from '../store/areas.ts';
+import { stableRef } from '../ref.ts';
 import { prefectureAreaId, prefectureName } from './prefectures.ts';
 
 export const AREA_FORMAT = 1;
@@ -24,6 +25,8 @@ type DateRange = [string, string];
 
 interface FileOperator {
   id: string;
+  /** Stable key of the feed (server#171); absent until set. Routes, stops and trips carry `ref`, `<feedKey>:<GTFS id>`. */
+  feedKey?: string;
   slug: string;
   name: Text;
   timeZone: string;
@@ -35,14 +38,14 @@ interface FileOperator {
 }
 
 interface FileRoute {
-  id: string; op: number; gtfsId?: string; name: Text; shortName?: string; color?: string; textColor?: string; type: number;
+  id: string; ref?: string; op: number; gtfsId?: string; name: Text; shortName?: string; color?: string; textColor?: string; type: number;
 }
 interface FileStop {
-  id: string; op: number; gtfsId?: string; name: Text; lon: number; lat: number; platform?: string; group: number;
+  id: string; ref?: string; op: number; gtfsId?: string; name: Text; lon: number; lat: number; platform?: string; group: number;
 }
 interface FilePattern { route: number; direction?: number; stops: number[]; times: number[] }
 interface FileCalendar { op: number; weekdays: number; start: string; end: string; added?: DateRange[]; removed?: DateRange[] }
-interface FileTrip { id: string; gtfsId?: string; pattern: number; calendar: number; start: number; headsign?: Text }
+interface FileTrip { id: string; ref?: string; gtfsId?: string; pattern: number; calendar: number; start: number; headsign?: Text }
 
 export interface AreaFileBody {
   v: number;
@@ -180,11 +183,13 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
       publisherName: a.publisherName, publisherUrl: a.publisherUrl, feedName: a.feedName, feedPageUrl: a.feedPageUrl,
       licenceId: a.licenceId, licenceUrl: a.licenceUrl, asOf: a.asOf, timetableStartsOn: a.timetableStartsOn, timetableEndsOn: a.timetableEndsOn,
     };
-    body.operators.push({
+    const operator: FileOperator = {
       id: o.id, slug: o.slug, name: nameOf(o.name, SHORT_LANGS), timeZone: o.timezone, source: 'import',
       // Live status for imported feeds comes with server#47.
       realtime: false, publisherHasRealtime: o.publisherHasRealtime, fare: null, attribution,
-    });
+    };
+    if (o.feedKey) operator.feedKey = o.feedKey;
+    body.operators.push(sortKeys(operator, ['id', 'feedKey', 'slug', 'name', 'timeZone', 'source', 'realtime', 'publisherHasRealtime', 'fare', 'attribution']));
     if (a.timetableStartsOn && (validFrom === null || a.timetableStartsOn < validFrom)) validFrom = a.timetableStartsOn;
     if (a.timetableEndsOn && (validTo === null || a.timetableEndsOn > validTo)) validTo = a.timetableEndsOn;
 
@@ -193,9 +198,11 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
       routeIndex.set(r.id, body.routes.length);
       const route: FileRoute = { id: r.id, op, name: nameOf(r.name, SHORT_LANGS), type: r.type };
       if (r.gtfsId) route.gtfsId = r.gtfsId;
+      const routeRef = stableRef(o.feedKey, r.gtfsId);
+      if (routeRef) route.ref = routeRef;
       if (r.shortName) route.shortName = r.shortName;
       if (r.color && r.textColor) { route.color = r.color.toUpperCase(); route.textColor = r.textColor.toUpperCase(); }
-      body.routes.push(sortKeys(route, ['id', 'op', 'gtfsId', 'name', 'shortName', 'color', 'textColor', 'type']));
+      body.routes.push(sortKeys(route, ['id', 'ref', 'op', 'gtfsId', 'name', 'shortName', 'color', 'textColor', 'type']));
     }
 
     const stops = [...shown.stops].sort((x, y) => cmp(x.gtfsId ?? '', y.gtfsId ?? '') || cmp(x.id, y.id));
@@ -210,8 +217,10 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
       const lon = round6(s.lon), lat = round6(s.lat);
       const stop: FileStop = { id: s.id, op, name: stopName, lon, lat, group };
       if (s.gtfsId) stop.gtfsId = s.gtfsId;
+      const stopRef = stableRef(o.feedKey, s.gtfsId);
+      if (stopRef) stop.ref = stopRef;
       if (s.platform) stop.platform = s.platform;
-      body.stops.push(sortKeys(stop, ['id', 'op', 'gtfsId', 'name', 'lon', 'lat', 'platform', 'group']));
+      body.stops.push(sortKeys(stop, ['id', 'ref', 'op', 'gtfsId', 'name', 'lon', 'lat', 'platform', 'group']));
       west = Math.min(west, lon); east = Math.max(east, lon); south = Math.min(south, lat); north = Math.max(north, lat);
     }
 
@@ -250,9 +259,11 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
     for (const t of trips) {
       const trip: FileTrip = { id: t.id, pattern: patternIndex.get(t.patternId) ?? -1, calendar: calendarIndex.get(t.calendarId) ?? -1, start: t.startS };
       if (t.gtfsId) trip.gtfsId = t.gtfsId;
+      const tripRef = stableRef(o.feedKey, t.gtfsId);
+      if (tripRef) trip.ref = tripRef;
       const headsign = pick(t.headsign, SHORT_LANGS);
       if (headsign) trip.headsign = headsign;
-      body.trips.push(sortKeys(trip, ['id', 'gtfsId', 'pattern', 'calendar', 'start', 'headsign']));
+      body.trips.push(sortKeys(trip, ['id', 'ref', 'gtfsId', 'pattern', 'calendar', 'start', 'headsign']));
     }
   }
 

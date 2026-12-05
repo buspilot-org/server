@@ -42,6 +42,8 @@ export interface LiveOperatorRow {
   defaultVisibility: Visibility;
   /** Imported operators only. */
   attribution?: Attribution | null;
+  /** Imported operators with a feed key only (server#171). */
+  feedKey?: string;
 }
 
 export interface LiveRouteRow {
@@ -56,6 +58,8 @@ export interface LiveRouteRow {
   /** null = operator default. */
   visibility: Visibility | null;
   active: boolean;
+  /** Imported routes of a feed with a key: `<feed key>:<GTFS id>` (server#171). */
+  ref?: string;
 }
 
 export interface LiveStopRow {
@@ -66,6 +70,8 @@ export interface LiveStopRow {
   name: I18nText;
   lon: number;
   lat: number;
+  /** Imported stops of a feed with a key: `<feed key>:<GTFS id>` (server#171). */
+  ref?: string;
 }
 
 export interface LivePatternRow {

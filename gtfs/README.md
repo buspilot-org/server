@@ -27,6 +27,8 @@ Then each feed is **settled** (below): the right file goes into the schedule tab
 
 Each feed gets **one read-only operator** (`operator.source = 'import'`, public, no staff: a trigger rejects staff roles), created on its first import with the agency's name (or the feed's, if it has several agencies) and the slug `gtfs-<organization>-<feed>`.
 
+**Feed key** ([`src/feedkey.ts`](src/feedkey.ts), server#171): each feed also gets a stable key, `gtfs_source.feed_key` = `<corporate number>-<feed name>` (the datamodels.jp convention), and the ids of its routes, stops and trips that don't depend on database rows are `<feed key>:<GTFS id>` (in the area files and live views as `ref`). The corporate number (法人番号) comes from `agency_id` when all agencies carry the same valid one (13 digits with a correct check digit, an optional `_n` suffix dropped); the feed name is the provider's feed id, lowercased. Where that gives no single number, `sources.json` maps the feed (`feed_keys`, with a reason; a city's number is its check digit, `000020` and its local government code). A new feed without a key is `held` (`feed-key-missing`) until it's mapped. The key is set once and never changes (the database refuses it): a later file that would give another key keeps the old one and logs it. Feeds imported before keys get theirs from the file in use on the next daily run.
+
 **Mapping** ([`src/model.ts`](src/model.ts)):
 
 | GTFS / GTFS-JP | Buspilot |

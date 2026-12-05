@@ -11,7 +11,8 @@
 import type postgres from 'postgres';
 import type { I18nText } from '../alerts/types.ts';
 import type { StopState, TripStatus } from '../core/types.ts';
-import type { Attribution, LiveInstanceRow, LivePart, LiveSnapshot, LiveSnapshotPart, StaffRole, Visibility } from '../live/types.ts';
+import type { Attribution, LiveInstanceRow, LiveOperatorRow, LivePart, LiveRouteRow, LiveSnapshot, LiveSnapshotPart, LiveStopRow, StaffRole, Visibility } from '../live/types.ts';
+import { stableRef } from '../ref.ts';
 import type { ImportedRows } from './imported.ts';
 import type { OperatorScope } from './imported.ts';
 import { groupInto, inScope } from './imported.ts';
@@ -65,19 +66,22 @@ export const emptyLiveSchedule = (): LiveSchedule => ({
 async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, LiveSchedule>> {
   const where = (column: string): postgres.Fragment => inScope(tx, scope, column);
   const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes] = await Promise.all([
-    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null }[]>`
-      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution
+    tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility; attribution: AttributionRow | null; feed_key: string | null }[]>`
+      select o.id, o.slug, o.name, o.timezone, o.default_visibility, to_jsonb(a) as attribution,
+             -- Imported operators: the feed's stable key (server#171), in the version token (imported.ts).
+             (select s.feed_key from public.gtfs_source s
+               where s.operator_id = o.id and o.source = 'import' order by s.feed_key nulls last, s.id limit 1) as feed_key
         from public.operator o left join public.gtfs_attribution a on a.operator_id = o.id
        where ${where('o.id')}`,
     tx<{
       id: string; operator_id: string; slug: string; name: I18nText; short_name: string | null;
-      color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean;
+      color: string | null; text_color: string | null; visibility: Visibility | null; active: boolean; gtfs_id: string | null;
     }[]>`
-      select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active
+      select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, r.gtfs_id
         from public.route r
        where ${where('r.operator_id')}`,
-    tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number }[]>`
-      select s.id, s.operator_id, s.slug, s.name,
+    tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null }[]>`
+      select s.id, s.operator_id, s.slug, s.name, s.gtfs_id,
              extensions.st_x(s.location::extensions.geometry) as lon,
              extensions.st_y(s.location::extensions.geometry) as lat
         from public.stop s
@@ -109,15 +113,33 @@ async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, 
   ]);
   const by = new Map<string, LiveSchedule>();
   const e = emptyLiveSchedule;
-  groupInto(by, e, operators, (o) => o.id, (t, o) => t.operators.push({
-    id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
-    attribution: o.attribution ? attributionOf(o.attribution) : null,
-  }));
-  groupInto(by, e, routes, (r) => r.operator_id, (t, r) => t.routes.push({
-    id: r.id, operatorId: r.operator_id, slug: r.slug, name: r.name, shortName: r.short_name,
-    color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
-  }));
-  groupInto(by, e, stops, (s) => s.operator_id, (t, s) => t.stops.push({ id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat }));
+  const feedKeys = new Map<string, string>();
+  groupInto(by, e, operators, (o) => o.id, (t, o) => {
+    const row: LiveOperatorRow = {
+      id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
+      attribution: o.attribution ? attributionOf(o.attribution) : null,
+    };
+    if (o.feed_key !== null) {
+      row.feedKey = o.feed_key;
+      feedKeys.set(o.id, o.feed_key);
+    }
+    t.operators.push(row);
+  });
+  groupInto(by, e, routes, (r) => r.operator_id, (t, r) => {
+    const row: LiveRouteRow = {
+      id: r.id, operatorId: r.operator_id, slug: r.slug, name: r.name, shortName: r.short_name,
+      color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active,
+    };
+    const ref = stableRef(feedKeys.get(r.operator_id), r.gtfs_id);
+    if (ref !== undefined) row.ref = ref;
+    t.routes.push(row);
+  });
+  groupInto(by, e, stops, (s) => s.operator_id, (t, s) => {
+    const row: LiveStopRow = { id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat };
+    const ref = stableRef(feedKeys.get(s.operator_id), s.gtfs_id);
+    if (ref !== undefined) row.ref = ref;
+    t.stops.push(row);
+  });
   groupInto(by, e, patterns, (p) => p.operator_id, (t, p) => t.patterns.push({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, archived: p.archived }));
   // Pattern stops and trips by their pattern's operator (an operator_id column would add megabytes per load of all imports).
   const patternOperator = new Map(patterns.map((p) => [p.id, p.operator_id]));

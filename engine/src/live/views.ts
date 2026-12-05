@@ -50,6 +50,8 @@ export type AccessName = 'eta' | 'map';
 
 export interface RouteRef {
   id: string;
+  /** Imported routes only: stable id `<feed key>:<GTFS id>` (server#171). */
+  ref?: string;
   slug: string | null;
   name: I18nText;
   shortName: string | null;
@@ -59,6 +61,8 @@ export interface RouteRef {
 
 export interface OperatorRef {
   id: string;
+  /** Imported operators only: the feed's stable key (server#171). */
+  feedKey?: string;
   slug: string;
   name: I18nText;
   /** Imported operators only: publisher, licence, "as of" (server#46). Riders must see it with the data. */
@@ -67,6 +71,8 @@ export interface OperatorRef {
 
 export interface StopRef {
   id: string;
+  /** Imported stops only: stable id `<feed key>:<GTFS id>` (server#171). */
+  ref?: string;
   slug: string | null;
   name: I18nText;
   /** [lon, lat], only if the viewer may see this stop on a map. */
@@ -196,11 +202,16 @@ function accessName(level: Level): AccessName {
 function operatorRef(ctx: ViewContext, operatorId: string): OperatorRef | null {
   const o = ctx.dir.operators.get(operatorId);
   if (!o) return null;
-  return o.attribution ? { id: o.id, slug: o.slug, name: o.name, attribution: o.attribution } : { id: o.id, slug: o.slug, name: o.name };
+  const out: OperatorRef = { id: o.id, slug: o.slug, name: o.name };
+  if (o.feedKey !== undefined) out.feedKey = o.feedKey;
+  if (o.attribution) out.attribution = o.attribution;
+  return out;
 }
 
 export function routeRef(r: LiveRouteRow): RouteRef {
-  return { id: r.id, slug: r.slug, name: r.name, shortName: r.shortName, color: r.color, textColor: r.textColor };
+  const out: RouteRef = { id: r.id, slug: r.slug, name: r.name, shortName: r.shortName, color: r.color, textColor: r.textColor };
+  if (r.ref !== undefined) out.ref = r.ref;
+  return out;
 }
 
 /**
@@ -215,6 +226,7 @@ function stopRef(ctx: ViewContext, viewer: Viewer, stop: LiveStopRow, cache?: Ma
   if (ctx.dir.access.stopAccess(viewer.uid, stop.id, ctx.now) >= 1) {
     const visible = ctx.dir.access.stopLocationVisible(viewer.uid, stop.id, ctx.now);
     ref = { id: stop.id, slug: stop.slug, name: stop.name, location: visible ? [round(stop.lon, 6), round(stop.lat, 6)] : null };
+    if (stop.ref !== undefined) ref.ref = stop.ref;
   }
   cache?.set(stop.id, ref);
   return ref;

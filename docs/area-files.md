@@ -69,7 +69,9 @@ References between lists are **indexes** into the lists of the same file (0-base
   "provider": { … },                 // as in the catalogue
   "processedBy": { … },              // as in the catalogue
   "operators": [{
-    "id": "…", "slug": "gtfs-toyamacity-maidohayabus",
+    "id": "…",
+    "feedKey": "7230001002032-maidohayabus",       // stable feed key (server#171), when set; see "Stable ids" below
+    "slug": "gtfs-toyamacity-maidohayabus",
     "name": { "ja": "富山市", "en": "Toyama City" },
     "timeZone": "Asia/Tokyo",
     "source": "import",              // "import" (open data); "office" reserved for Buspilot operators
@@ -86,6 +88,7 @@ References between lists are **indexes** into the lists of the same file (0-base
   }],
   "routes": [{
     "id": "…", "op": 0,              // index into operators
+    "ref": "7230001002032-maidohayabus:west",      // stable id, when the feed has a key and the route a route_id
     "gtfsId": "west",                // route_id in the feed
     "name": { "ja": "西ルート", "en": "West Route" },
     "shortName": "西",
@@ -93,7 +96,7 @@ References between lists are **indexes** into the lists of the same file (0-base
     "type": 3                        // GTFS route_type (3 bus)
   }],
   "stops": [{
-    "id": "…", "op": 0, "gtfsId": "1001_01",
+    "id": "…", "ref": "7230001002032-maidohayabus:1001_01", "op": 0, "gtfsId": "1001_01",
     "name": { "ja": "富山駅前", "ja-Hrkt": "とやまえきまえ", "en": "Toyama Station" },
     "lon": 137.212345, "lat": 36.701234,           // 6 decimals
     "platform": "1",                 // platform_code, when the feed has one
@@ -113,7 +116,7 @@ References between lists are **indexes** into the lists of the same file (0-base
     "removed": [["2026-12-29", "2027-01-03"]]      // does not run on these dates
   }],
   "trips": [{
-    "id": "…", "gtfsId": "平日_1_0700",
+    "id": "…", "ref": "7230001002032-maidohayabus:%E5%B9%B3%E6%97%A5_1_0700", "gtfsId": "平日_1_0700",
     "pattern": 0,                    // index into patterns
     "calendar": 0,                   // index into calendars
     "start": 25200,                  // seconds after midnight of the service day; can be 24:00 or later
@@ -132,6 +135,7 @@ References between lists are **indexes** into the lists of the same file (0-base
 - **Ordering** is stable, so the same data always gives the same file and the same version: operators by slug; within an operator, routes by sort order, feed id, row id; stops and calendars by feed id, row id; patterns by route, row id; trips by pattern, start, feed id, row id.
 - **Pole groups** need a Japanese name: a stop without one in the feed is a group of its own.
 - **Calendars that would need a holiday table** (Buspilot calendars that skip national holidays) are never shipped as they are; their trips are left out until the server expands the holidays.
+- **Stable ids** (server#171). `id` is a database row id and goes away when imported timetables move to SQLite files (server#159). `ref` doesn't: `<feedKey>:<GTFS id>`, the GTFS id encoded like `encodeURIComponent`, the feed key `<corporate number>-<feed name>` (the datamodels.jp convention). Store `ref` for anything kept across versions (follows, favourites); a ref is missing only while the feed has no key yet. The same refs are in the live views (`operator.feedKey`, `route.ref`, `stop.ref`).
 - **Live status** is not in this file. `realtime: false` means: label times as 時刻表 (timetable), also in alerts. Live data per operator is server#47.
 - Unknown fields must be ignored. A breaking change raises `v` (and the path, if needed).
 

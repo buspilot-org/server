@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
 import type { AreaFileBody } from '../../src/areas/build.ts';
+import type { LiveSnapshot } from '../../src/live/types.ts';
 import { buildAreas } from '../../src/areas/build.ts';
 import { PgStore } from '../../src/store/pg.ts';
 
@@ -133,6 +134,24 @@ describe('area files from the database (server#95)', () => {
     assert.equal((await hyogo()).trips[0]?.start, 30000);
     assert.equal(store.areaImports.stats.operatorLoads, loads + 1);
     assert.deepEqual(store.areaImports.stats.lastLoaded, [OP]);
+  });
+
+  it('a feed key set later loads the operator again, with refs in the area file and the live directory (server#171)', async () => {
+    assert.equal((await hyogo()).operators[0]?.feedKey, undefined, 'no key yet');
+    const loads = store.areaImports.stats.operatorLoads;
+    await sql`update public.gtfs_source set feed_key = '9000020284467-e095-bus' where id = ${SOURCE}`;
+    const f = await hyogo();
+    assert.equal(store.areaImports.stats.operatorLoads, loads + 1, 'the key is in the version token');
+    assert.equal(f.operators[0]?.feedKey, '9000020284467-e095-bus');
+    assert.deepEqual(f.routes.map((r) => r.ref), ['9000020284467-e095-bus:R1']);
+    assert.deepEqual(f.stops.map((x) => x.ref), ['9000020284467-e095-bus:S1', '9000020284467-e095-bus:S2']);
+    assert.deepEqual(f.trips.map((t) => t.ref), ['9000020284467-e095-bus:T301']);
+    const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
+    assert.equal(snap.operators.find((o) => o.id === OP)?.feedKey, '9000020284467-e095-bus');
+    assert.equal(snap.routes.find((r) => r.id === id('1101'))?.ref, '9000020284467-e095-bus:R1');
+    assert.equal(snap.stops.find((x) => x.id === id('1201'))?.ref, '9000020284467-e095-bus:S1');
+    assert.equal(snap.operators.find((o) => o.id === OFFICE)?.feedKey, undefined, 'office operators have none');
+    assert.equal(snap.routes.find((r) => r.id === id('2101'))?.ref, undefined, 'nor their routes, even with a GTFS id');
   });
 
   it('leaves out a feed that is gone', async () => {

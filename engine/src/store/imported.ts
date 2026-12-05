@@ -14,9 +14,10 @@
  * The token covers what an imported operator's cached rows depend on and
  * what can change without a new file: the active gtfs_source_version (id
  * and applied_at), the operator row, its attribution (the feed can be
- * excluded or gone without a new version), and how many of its routes are
+ * excluded or gone without a new version), how many of its routes are
  * active (the gtfs service hides and shows a feed's routes as it leaves and
- * returns to the provider's list). A digest of all tokens comes back first:
+ * returns to the provider's list), and its feed key (server#171, set once,
+ * for feeds imported before keys by the next daily run). A digest of all tokens comes back first:
  * while it is unchanged, the reload reads one short row.
  *
  * The gtfs service writes a file's rows and marks its version active in
@@ -50,7 +51,7 @@ async function readTokens(tx: Tx, previous: string): Promise<{ digest: string; t
     with t as (
       select o.id::text as operator_id,
              -- format() keeps every field in place (concat_ws would skip nulls).
-             md5(format('%s|%s|%s|%s',
+             md5(format('%s|%s|%s|%s|%s',
                to_jsonb(o)::text,
                (select string_agg(v.id::text || '@' || coalesce(v.applied_at::text, '-'), ',' order by v.id)
                   from public.gtfs_source s
@@ -58,7 +59,9 @@ async function readTokens(tx: Tx, previous: string): Promise<{ digest: string; t
                  where s.operator_id = o.id),
                (select string_agg(to_jsonb(a)::text, ',' order by to_jsonb(a)::text)
                   from public.gtfs_attribution a where a.operator_id = o.id),
-               (select count(*) from public.route r where r.operator_id = o.id and r.active)
+               (select count(*) from public.route r where r.operator_id = o.id and r.active),
+               -- The feed key (server#171): set once, possibly after the import (backfill).
+               (select string_agg(s.feed_key, ',' order by s.feed_key) from public.gtfs_source s where s.operator_id = o.id)
              )) as token
         from public.operator o
        where o.source = 'import'
