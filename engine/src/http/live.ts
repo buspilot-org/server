@@ -6,6 +6,10 @@
  * - `GET /v1/live/trips/:tripInstanceId`, `…/stream` (also live trips without a route)
  * - `GET /v1/live/stops/:stopId`
  *
+ * An imported route or stop may be named by its ref instead of its id
+ * (server#174): `<feed key>:<GTFS id>`, sent as one path segment
+ * (encodeURIComponent of the ref, so its `%` become `%25`).
+ *
  * Anyone, public routes only (cacheable at the edge for 5 s):
  * - `GET /v1/public/routes/c/:code`, `GET /v1/public/stops/c/:code`: by
  *   short code, the public address (buspilot.org/r/<code>, /s/<code>);
@@ -13,6 +17,8 @@
  * - deprecated, no client needs them: `GET /v1/public/routes/:operatorSlug/:routeSlug`,
  *   `GET /v1/public/stops/:operatorSlug/:stopSlug` (an earlier slug from
  *   the slug history answers 301 to the current path)
+ * - `GET /v1/public/shapes/routes/:route` (id or ref): an imported route's
+ *   shapes from the timetable file (server#174), cacheable for 5 min
  * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
  *   printed sheet (never cached; always 204)
  *
@@ -66,9 +72,25 @@ const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
 /** An earlier slug: as short as a miss, so a route made private stops redirecting within 30 s. */
 const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
+/** Shapes change with a new timetable build (daily) or when a route is hidden. */
+const CACHE_SHAPES = 'public, max-age=300, s-maxage=300';
+/** A ref (server#174): `<feed key>:<GTFS id encoded like encodeURIComponent>`. */
+const REF = /^[0-9]{13}-[a-z0-9._~-]{1,80}:[A-Za-z0-9_.!~*'()%-]{1,1000}$/;
 
 function isUuid(s: string): boolean {
   return UUID.test(s);
+}
+
+/** A uuid (any case) or a ref: worth looking up. */
+function isIdOrRef(s: string): boolean {
+  return isUuid(s.toLowerCase()) || REF.test(s);
+}
+
+/** The Postgres id a path's uuid or ref names, or undefined. */
+function idOf(ctx: ViewContext, kind: 'route' | 'stop', raw: string): string | undefined {
+  const lower = raw.toLowerCase();
+  if (isUuid(lower)) return lower;
+  return REF.test(raw) ? ctx.dir.idOfRef(kind, raw) : undefined;
 }
 
 function isSlug(s: string): boolean {
@@ -153,9 +175,12 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // --- Members: polling -------------------------------------------------
 
   live.get('/v1/live/routes/:routeId', (c) => {
-    const id = c.req.param('routeId').toLowerCase();
-    if (!isUuid(id)) return notFound(c, NO_STORE);
-    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => routeView(ctx, viewerOf(c), id));
+    const raw = c.req.param('routeId');
+    if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
+    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => {
+      const id = idOf(ctx, 'route', raw);
+      return id === undefined ? null : routeView(ctx, viewerOf(c), id);
+    });
   });
 
   live.get('/v1/live/trips/:tripInstanceId', (c) => {
@@ -165,9 +190,12 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   });
 
   live.get('/v1/live/stops/:stopId', (c) => {
-    const id = c.req.param('stopId').toLowerCase();
-    if (!isUuid(id)) return notFound(c, NO_STORE);
-    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => stopView(ctx, viewerOf(c), id));
+    const raw = c.req.param('stopId');
+    if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
+    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => {
+      const id = idOf(ctx, 'stop', raw);
+      return id === undefined ? null : stopView(ctx, viewerOf(c), id);
+    });
   });
 
   // --- Members: Server-Sent Events --------------------------------------
@@ -223,8 +251,13 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   };
 
   live.get('/v1/live/routes/:routeId/stream', (c) => {
-    const id = c.req.param('routeId').toLowerCase();
-    if (!isUuid(id)) return notFound(c, NO_STORE);
+    const raw = c.req.param('routeId');
+    if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    // A ref is resolved once: the stream follows the route it named at the start.
+    const id = idOf(ctx, 'route', raw);
+    if (id === undefined) return notFound(c, NO_STORE);
     return stream(c, 'route', (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id));
   });
 
@@ -305,6 +338,22 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   };
 
   live.get('/v1/public/routes/:operatorSlug/:routeSlug', (c) => publicLink(c, 'routes'));
+
+  // Shapes of a shown imported route (server#174): the area files have none,
+  // so the rider app draws joined and followed imported routes from here.
+  // Office routes' shapes are not in the timetable file: 404.
+  live.get('/v1/public/shapes/routes/:route', (c) => {
+    const raw = c.req.param('route');
+    if (!isIdOrRef(raw)) return notFound(c, CACHE_PUBLIC_MISS);
+    return answer(c, CACHE_SHAPES, CACHE_PUBLIC_MISS, (ctx) => {
+      const id = idOf(ctx, 'route', raw);
+      if (id === undefined || ctx.dir.access.routeAccess(null, id) < 1) return null;
+      const shapes = ctx.dir.routeShapes(id);
+      const route = ctx.dir.routes.get(id);
+      if (shapes === undefined || route === undefined) return null;
+      return { routeId: id, ...(route.ref === undefined ? {} : { ref: route.ref }), shapes };
+    });
+  });
   live.get('/v1/public/stops/:operatorSlug/:stopSlug', (c) => publicLink(c, 'stops'));
 
   // Scans of printed sheets: the public page posts the `src` of its link

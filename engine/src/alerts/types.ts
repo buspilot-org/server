@@ -54,6 +54,9 @@ export interface Subscription {
   stopSequence: number | null;
   /** Scope audience (server#122). */
   audienceId: string | null;
+  /** Imported operators: the feed key and the stop's ref (server#174); absent for Office operators. */
+  feedKey?: string;
+  stopRef?: string;
   /**
    * Scope audience: the audience's current live trips (its own audiences,
    * `trip_instance_audience`; running or from yesterday on, until
@@ -115,6 +118,8 @@ export interface FollowNotice {
   routeIds: string[];
   /** A nearby stop to offer following instead (ended because of the stop or the timetable), or null. */
   nearbyStopId: string | null;
+  /** Imported operators: refs as written with the notice (server#174); absent for Office operators. */
+  refs?: { feedKey: string; stopRef: string | null; tripRef: string | null; routeRefs: (string | null)[]; nearbyStopRef: string | null };
   /** Scope audience: the audience's name when the notice was written, or null. */
   audienceName: I18nText | null;
   createdAt: Date;

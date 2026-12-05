@@ -387,7 +387,8 @@ One FCM HTTP v1 message per alert, addressed with `message.fid` (`FCM_TARGET=tok
       "alert_id": "<alert_delivery.id>", "subscription_id": "…", "scope": "stop",
       "operator_id": "…", "route_id": "…", "pattern_id": "…", "stop_id": "…", "stop_sequence": "4",
       "trip_instance_id": "…", "trip_id": "…", "trip_kind": "scheduled", "service_date": "2026-11-24", "trip_start": "2026-11-23T22:30:00.000Z",
-      "eta": "2026-11-23T22:39:10.000Z", "delay_s": "", "source": "live", "scheduled_arrival": "", "scheduled_departure": ""
+      "eta": "2026-11-23T22:39:10.000Z", "delay_s": "", "source": "live", "scheduled_arrival": "", "scheduled_departure": "",
+      "feed_key": "", "stop_ref": "", "trip_ref": "", "route_ref": ""
     },
     "notification": { "title": "A Morning route A", "body": "The bus arrives at Motomachi in about 5 min." },
     "android": { "priority": "HIGH", "ttl": "1800s", "notification": { "channel_id": "arrival_alerts", "tag": "<trip_instance_id>:4", "sound": "default" } },
@@ -404,6 +405,7 @@ One FCM HTTP v1 message per alert, addressed with `message.fid` (`FCM_TARGET=tok
 - `route_id` and `pattern_id` are the trip's (a follow of a stop can alert for several routes); `stop_sequence` is the pass; `scope` is the follow's scope.
 - One notification per trip and pass on the phone (`tag`, `apns-collapse-id`): "at your stop" replaces "arrives in 5 min"; the second pass of a loop is a new notification. TTL: until the alert is useless (approaching / arrived / delayed 30 min, passed 10 min, cancelled until the scheduled time at the stop).
 - Channels: `arrival_alerts` (approaching, arrived, passed) and `trip_changes` (delayed, cancelled).
+- Refs (server#174): for an imported operator, `feed_key`, `stop_ref` (the followed stop), `trip_ref` and `route_ref` (the alerted trip and its route) name them by stable ref, `<feed key>:<GTFS id>`. `""` for Office operators. The ids stay for older apps. Imported rows leave Postgres in server#175; from then on only the refs name them.
 
 ### Follow notices
 
@@ -413,7 +415,8 @@ When a follow can no longer apply, the database ends it (or removes some of its 
 {
   "data": {
     "v": "1", "type": "follow_notice", "notice_id": "<follow_notice.id>", "kind": "ended", "reason": "stop_removed",
-    "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>", "nearby_stop_id": ""
+    "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>", "nearby_stop_id": "",
+    "feed_key": "", "stop_ref": "", "trip_ref": "", "route_refs": "", "nearby_stop_ref": ""
   },
   "notification": { "title": "About a stop you follow", "body": "You no longer get alerts for Sannomiya. This stop was removed. Open the app to see more." },
   "android": { "priority": "HIGH", "ttl": "86400s", "notification": { "channel_id": "trip_changes", "tag": "follow:<subscription_id>", "sound": "default" } }
@@ -421,6 +424,8 @@ When a follow can no longer apply, the database ends it (or removes some of its 
 ```
 
 `route_ids` are the follow's routes (ended) or the removed routes (narrowed). The stop's name is in the text when the database knew it.
+
+For an imported operator, `feed_key`, `stop_ref`, `trip_ref`, `route_refs` (in the order of `route_ids`) and `nearby_stop_ref` are the refs the database wrote with the notice (server#174), also of a stop, trip or route that is gone. `""` for Office operators.
 
 ### Rider retention (server#99)
 
@@ -496,6 +501,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 | `GET /v1/public/stops/c/:code` | Anyone | A stop of `public` routes by its short code (`buspilot.org/s/<code>`); only arrivals of public routes |
 | `GET /v1/public/routes/:operatorSlug/:routeSlug` | Anyone | **Deprecated** (server#70): a `public` route by slugs; an earlier slug answers `301` to the current path. No client may need it |
 | `GET /v1/public/stops/:operatorSlug/:stopSlug` | Anyone | **Deprecated** (server#70): a stop of `public` routes by slugs; an earlier slug answers `301`. No client may need it |
+| `GET /v1/public/shapes/routes/:route` | Anyone | The shapes of a `public` imported route, from the timetable file (server#174), see [Refs and shapes](#refs-and-shapes-of-imported-routes) |
 | `POST /v1/public/scans` | Anyone | Counts a scan of a printed sheet: body `{"src": "<sheet id>"}`; always `204` (also before the live data has loaded), see [Printed sheets](#printed-sheets-scan-counts) |
 
 **Members** send the Supabase access token of the signed-in session (anonymous rider device or staff) as `Authorization: Bearer <access_token>`. The engine verifies it with the project's signing keys (JWKS, cached; ES256/RS256/EdDSA, not the legacy HS256 secret) and needs `role = authenticated`. Refresh the session as `supabase_flutter` does and send the current token; an expired one answers `401`. Never put the token in the URL.
@@ -591,6 +597,18 @@ The only public address of a public route or stop is its short code (server#70, 
 `GET /v1/public/routes/c/<code>` and `GET /v1/public/stops/c/<code>` answer the same `RouteView` / `StopView` JSON as the readable paths, with the same caching (`200`: `public, max-age=5, s-maxage=5` and an `ETag`; `404`: `public, max-age=30, s-maxage=30`). The code is matched in lower case. There are no redirects: a code never moves. `404` when the code is malformed, unknown or revoked, is the other kind's (a route code under `/stops/c/`), or its route is not public, inactive or deleted (a stop: no active public route serves it). The `404` body names the operator (below) when the code was issued (also a revoked one or one of a deleted route or stop) and the operator still has an active public route; a code that was never issued answers plain `{"error": "not found"}`.
 
 The rider app resolves a code with the Supabase RPC `resolve_public_code(code)` (anon key; the database README).
+
+### Refs and shapes of imported routes
+
+**Refs.** Where a path takes a route or stop id (`/v1/live/routes/:routeId`, its stream, `/v1/live/stops/:stopId`, `/v1/public/shapes/routes/:route`), an imported route or stop may be named by its ref instead (server#174): `<feed key>:<GTFS id>`, as `ref` in the views, the area files and `subscription.stop_ref`. Send it as one path segment, encoded once more (`encodeURIComponent(ref)`, so its `%` become `%25`). Only the canonical ref names a row; anything else answers `404` like an unknown id. A stream resolves the ref once, when it opens. Trips are still by trip instance id.
+
+**Shapes.** The area files have no shapes, so the rider app draws joined and followed imported routes from `GET /v1/public/shapes/routes/:route` (id or ref):
+
+```json
+{ "routeId": "…", "ref": "<feed key>:R1", "shapes": [{ "ref": "<feed key>:SH1", "directions": [0], "coordinates": [[135.2, 34.7], [135.21, 34.71]] }] }
+```
+
+One entry per shape the route's patterns use, with the `direction_id`s of those patterns (empty when the feed gives none) and `[lon, lat]` points. `200`: `public, max-age=300, s-maxage=300` and an `ETag`, as shapes change only with a new build (daily) or when a route is hidden. `404` (`public, max-age=30`) for an unknown, hidden or Office route: Office routes' shapes are not in the timetable file.
 
 ### Stable links (slug history, deprecated)
 

@@ -61,7 +61,10 @@ export interface PatternStopRow {
 }
 
 /** A pattern as timetable-based alerts need it: no shape (server#167). */
-export type TimetablePatternRow = Pick<PatternRow, 'id' | 'routeId'>;
+export type TimetablePatternRow = Pick<PatternRow, 'id' | 'routeId'> & {
+  /** The route's ref (server#174), from the timetable file. */
+  routeRef?: string;
+};
 
 /** A pattern stop as timetable-based alerts need it: no coordinates or distance along a shape (server#167). */
 export type TimetableStopRow = Pick<PatternStopRow, 'patternId' | 'sequence' | 'stopId' | 'arrivalOffsetS' | 'departureOffsetS'>;
@@ -167,6 +170,8 @@ export interface TimetableTripRow {
   /** Seconds since the service day start (< 48 h). */
   startTimeS: number;
   calendarId: string;
+  /** The trip's ref (server#174), from the timetable file. */
+  ref?: string;
 }
 
 /**

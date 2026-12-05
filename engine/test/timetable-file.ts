@@ -17,7 +17,9 @@ export interface FeedSpec {
   stops: { gtfsId: string; pgId: string; slug?: string; name: Record<string, string>; lat: number; lon: number }[];
   route: { gtfsId: string; pgId: string; name: Record<string, string>; shortName: string | null };
   calendar: { gtfsId: string; pgId: string; weekdays: number; startDate: string; endDate: string; added?: [string, string][]; removed?: [string, string][] };
-  pattern: { key: string; pgId: string; stops: { seq: number; stop: string; arrival: number; departure: number }[] };
+  pattern: { key: string; pgId: string; direction?: 0 | 1; stops: { seq: number; stop: string; arrival: number; departure: number }[] };
+  /** The pattern's shape ([lon, lat] points), if any. */
+  shape?: { gtfsId: string; pgId: string; points: [number, number][] };
   trips: { gtfsId: string; pgId: string; startTime: number }[];
 }
 
@@ -31,11 +33,11 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
     agencyName: null,
     routes: [{ gtfsId: f.route.gtfsId, name: f.route.name, shortName: f.route.shortName, color: null, textColor: null, routeType: 3 }],
     stops: f.stops.map((s) => ({ gtfsId: s.gtfsId, name: s.name, lat: s.lat, lon: s.lon, platformCode: null })),
-    shapes: [],
+    shapes: f.shape ? [{ gtfsId: f.shape.gtfsId, points: f.shape.points }] : [],
     calendars: [{ gtfsId: f.calendar.gtfsId, name: f.calendar.gtfsId, weekdays: f.calendar.weekdays, startDate: f.calendar.startDate, endDate: f.calendar.endDate }],
     exceptions,
     patterns: [{
-      key: f.pattern.key, routeGtfsId: f.route.gtfsId, shapeGtfsId: null, direction: null, name: 'p',
+      key: f.pattern.key, routeGtfsId: f.route.gtfsId, shapeGtfsId: f.shape?.gtfsId ?? null, direction: f.pattern.direction ?? null, name: 'p',
       stops: f.pattern.stops.map((s) => ({ stopSequence: s.seq, stopGtfsId: s.stop, arrival: s.arrival, departure: s.departure })),
     }],
     trips: f.trips.map((t) => ({ gtfsId: t.gtfsId, patternKey: f.pattern.key, calendarGtfsId: f.calendar.gtfsId, startTime: t.startTime, headsign: null })),
@@ -47,7 +49,7 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
   }, model, {
     routes: new Map([[f.route.gtfsId, f.route.pgId]]),
     stops: new Map(f.stops.map((s) => [s.gtfsId, s.pgId])),
-    shapes: new Map(),
+    shapes: new Map(f.shape ? [[f.shape.gtfsId, f.shape.pgId]] : []),
     calendars: new Map([[f.calendar.gtfsId, f.calendar.pgId]]),
     patterns: new Map([[f.pattern.key, f.pattern.pgId]]),
     trips: new Map(f.trips.map((t) => [t.gtfsId, t.pgId])),

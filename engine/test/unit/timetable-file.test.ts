@@ -165,14 +165,14 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(checkKey('timetables/builds/abc.sqlite'), 'timetables/builds/abc.sqlite');
   });
 
-  it('gives alert timetables for followed stops only, with Postgres ids', async () => {
+  it('gives alert timetables for followed stops only, with Postgres ids and refs', async () => {
     const f = file();
     await f.open();
     assert.ok(f.db);
     const t = timetablesForStops(f.db, ['stop-2']).get('op-1');
     assert.ok(t);
-    assert.deepEqual(t.patterns, [{ id: 'pattern-1', routeId: 'route-1' }]);
-    assert.deepEqual(t.trips, [{ id: 'trip-1', patternId: 'pattern-1', startTimeS: 32_400, calendarId: 'cal-1' }]);
+    assert.deepEqual(t.patterns, [{ id: 'pattern-1', routeId: 'route-1', routeRef: '9000020282031-t:R1' }]);
+    assert.deepEqual(t.trips, [{ id: 'trip-1', patternId: 'pattern-1', startTimeS: 32_400, calendarId: 'cal-1', ref: '9000020282031-t:T1' }]);
     assert.deepEqual(t.calendars[0]?.removed, [{ start: '2027-03-04', end: '2027-03-04' }]);
     assert.equal(timetablesForStops(f.db, ['stop-unknown']).size, 0);
     assert.equal(timetablesForStops(f.db, []).size, 0);

@@ -9,7 +9,7 @@
  * now (`importedOperatorIds`): one claimed since the file was built counts
  * as Office, one deleted since is gone.
  */
-import type { ImportedLookup, ImportedScope } from '../timetables/directory.ts';
+import type { ImportedLookup, ImportedScope, RouteShape } from '../timetables/directory.ts';
 import { AccessIndex } from './access.ts';
 import type {
   LiveInstanceRow,
@@ -124,6 +124,18 @@ export class Directory {
   /** A stop by ID: an Office operator's from the snapshot, an imported one's from the timetable file. */
   stop(id: string): LiveStopRow | undefined {
     return this.#stops.get(id) ?? this.#imported?.stop(id);
+  }
+
+  /** An imported route or stop by ref (server#174): its Postgres id, or undefined. */
+  idOfRef(kind: 'route' | 'stop', ref: string): string | undefined {
+    return this.#imported?.byRef(kind, ref);
+  }
+
+  /** An imported route's shapes from the timetable file; undefined for an Office route (its shapes are not in the file). */
+  routeShapes(routeId: string): RouteShape[] | undefined {
+    const route = this.routes.get(routeId);
+    if (!route || this.operators.get(route.operatorId)?.imported !== true) return undefined;
+    return this.#imported?.shapes(routeId);
   }
 
   /** A trip by ID, like stop(). */

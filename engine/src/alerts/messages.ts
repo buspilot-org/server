@@ -37,6 +37,9 @@ export interface MessageInput {
   tripInstanceId: string | null;
   /** The timetable trip (scheduled trips), or null. */
   tripId: string | null;
+  /** Imported timetables (server#174): the trip's and its route's refs. */
+  tripRef?: string;
+  routeRef?: string;
   serviceDate: string;
   /**
    * From the timetable, not from a bus (routes without realtime, server#94):
@@ -204,6 +207,11 @@ export function buildPayload(m: MessageInput): PushPayload {
       scope: m.sub.scope,
       trip_instance_id: m.tripInstanceId ?? '',
       trip_id: m.tripId ?? '',
+      // Imported operators (server#174): refs; "" for Office operators.
+      feed_key: m.sub.feedKey ?? '',
+      stop_ref: m.sub.stopRef ?? '',
+      trip_ref: m.tripRef ?? '',
+      route_ref: m.routeRef ?? '',
       trip_kind: m.tripKind,
       service_date: m.serviceDate,
       trip_start: m.tripStart.toISOString(),
@@ -299,6 +307,13 @@ export function buildNoticePayload(n: FollowNotice): PushPayload {
       trip_instance_id: n.tripInstanceId ?? '',
       route_ids: n.routeIds.join(','),
       nearby_stop_id: n.nearbyStopId ?? '',
+      // Imported operators (server#174): refs as written with the notice; "" for Office operators.
+      // route_refs lists the routes in the order of route_ids ("" for a route without a ref).
+      feed_key: n.refs?.feedKey ?? '',
+      stop_ref: n.refs?.stopRef ?? '',
+      trip_ref: n.refs?.tripRef ?? '',
+      route_refs: n.refs ? n.refs.routeRefs.map((r) => r ?? '').join(',') : '',
+      nearby_stop_ref: n.refs?.nearbyStopRef ?? '',
     },
     notification: noticeText(n),
     android: {

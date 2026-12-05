@@ -109,9 +109,10 @@ describe('timetable alerts against the database (server#94)', () => {
     const t = timetablesForStops(file, [STOP_2]).get(OP);
     assert.ok(t, 'the imported operator has a timetable');
     assert.equal(t.timezone, 'Asia/Tokyo');
-    assert.deepEqual(t.patterns, [{ id: PATTERN, routeId: ROUTE }]);
+    assert.deepEqual(t.patterns, [{ id: PATTERN, routeId: ROUTE, routeRef: '9000020282031-e094:R1' }]);
     assert.deepEqual(t.patternStops.map((p) => [p.sequence, p.stopId]), [[1, id('201')], [2, STOP_2]]);
-    assert.deepEqual(t.trips, [{ id: TRIP, patternId: PATTERN, startTimeS: 8 * 3600, calendarId: CALENDAR }]);
+    assert.deepEqual(t.trips.map((x) => ({ id: x.id, patternId: x.patternId, startTimeS: x.startTimeS, calendarId: x.calendarId })), [{ id: TRIP, patternId: PATTERN, startTimeS: 8 * 3600, calendarId: CALENDAR }]);
+    assert.match(t.trips[0]?.ref ?? '', /^9000020282031-e094:/, 'the trip\'s ref (server#174)');
     assert.deepEqual(t.calendars.map((c) => ({ ...c, added: c.added, removed: c.removed })), [{
       id: CALENDAR, weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31', skipNationalHolidays: false,
       added: [{ start: '2027-03-07', end: '2027-03-07' }], removed: [{ start: '2027-03-04', end: '2027-03-04' }],

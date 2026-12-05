@@ -12,14 +12,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, describe, it } from 'node:test';
+import { Hono } from 'hono';
 import { systemClock } from '../../src/core/engine.ts';
+import { registerLiveRoutes } from '../../src/http/live.ts';
 import { Directory } from '../../src/live/directory.ts';
 import { LiveHub } from '../../src/live/hub.ts';
+import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
+import type { RouteView, StopView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { LiveOperatorRow, LiveSnapshot } from '../../src/live/types.ts';
 import { ImportedLookup } from '../../src/timetables/directory.ts';
 import type { FeedSpec, PgExtras } from '../timetable-file.ts';
 import { writeMergedFeeds, writeMergedTimetableFile } from '../timetable-file.ts';
+import { TokenSigner } from '../replay/live.ts';
 
 const NOW = new Date('2027-01-05T01:00:00Z');
 const OP = 'op-imp';
@@ -33,8 +38,9 @@ const feed: FeedSpec = {
   ],
   route: { gtfsId: 'R1', pgId: 'route-1', name: { ja: '本線' }, shortName: '1' },
   calendar: { gtfsId: 'wd', pgId: 'cal-1', weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31' },
-  pattern: { key: 'p', pgId: 'pattern-1', stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }, { seq: 2, stop: 'S2', arrival: 600, departure: 600 }] },
+  pattern: { key: 'p', pgId: 'pattern-1', direction: 1, stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }, { seq: 2, stop: 'S2', arrival: 600, departure: 600 }] },
   trips: [{ gtfsId: 'T1', pgId: 'trip-1', startTime: 28_800 }],
+  shape: { gtfsId: 'SH 1', pgId: 'shape-1', points: [[135.2, 34.7], [135.205, 34.705], [135.21, 34.71]] },
 };
 const attribution = {
   publisher_name: '神河町', publisher_url: null, feed_name: 'bus', feed_page_url: null, licence_id: 'CC BY 4.0', licence_url: null,
@@ -246,6 +252,26 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(errors.length, 1, 'logged once per file');
   });
 
+  it('finds routes and stops by ref (server#174), only canonical refs and only imported now', () => {
+    const dir = new Directory(snapshot(), lookup);
+    assert.equal(dir.idOfRef('route', `${KEY}:R1`), 'route-1');
+    assert.equal(dir.idOfRef('stop', `${KEY}:S2`), 'stop-2');
+    assert.equal(dir.idOfRef('stop', `${KEY}:R1`), undefined, 'not a ref of another kind');
+    assert.equal(dir.idOfRef('stop', `${KEY}:S9`), undefined);
+    assert.equal(dir.idOfRef('stop', '9000020282031-other:S2'), undefined, 'not another feed');
+    assert.equal(dir.idOfRef('stop', `${KEY}:%53%32`), undefined, 'not a ref that is not canonical');
+    assert.equal(new Directory(snapshot(true), lookup).idOfRef('route', `${KEY}:R1`), undefined, 'not a claimed operator');
+  });
+
+  it('gives an imported route\'s shapes (server#174), not an Office route\'s', () => {
+    const dir = new Directory(snapshot(), lookup);
+    assert.deepEqual(dir.routeShapes('route-1'), [{
+      ref: `${KEY}:SH%201`, directions: [1], coordinates: [[135.2, 34.7], [135.205, 34.705], [135.21, 34.71]],
+    }]);
+    assert.equal(dir.routeShapes('route-unknown'), undefined);
+    assert.equal(new Directory(snapshot(true), lookup).routeShapes('route-1'), undefined);
+  });
+
   it('without a file: nothing, and no error', () => {
     const dir = new Directory(snapshot(), new ImportedLookup(() => null));
     assert.equal(dir.operators.size, 0);
@@ -253,3 +279,51 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(dir.access.stopAccess(null, 'stop-1', NOW), 0);
   });
 });
+
+describe('imported routes and stops by ref over HTTP (server#174)', () => {
+  const RIDER = '0f000000-0000-4000-8000-00000000000a';
+  const signer = new TokenSigner();
+
+  async function app(l: ImportedLookup = lookup): Promise<(path: string, auth?: boolean) => Promise<Response>> {
+    const hub = new LiveHub({
+      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, imported: l,
+    });
+    await hub.reload();
+    const a = new Hono();
+    registerLiveRoutes(a, { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger });
+    return (path, auth = false) => Promise.resolve(a.request(path, auth ? { headers: { Authorization: `Bearer ${signer.token(RIDER)}` } } : {}));
+  }
+  const seg = (ref: string): string => encodeURIComponent(ref);
+
+  it('members: a route and a stop by ref, as by id', async () => {
+    const get = await app();
+    const route = await get(`/v1/live/routes/${seg(`${KEY}:R1`)}`, true);
+    assert.equal(route.status, 200);
+    assert.equal(((await route.json()) as RouteView).route.id, 'route-1');
+    const stop = await get(`/v1/live/stops/${seg(`${KEY}:S2`)}`, true);
+    assert.equal(stop.status, 200);
+    assert.equal(((await stop.json()) as StopView).stop.ref, `${KEY}:S2`);
+    assert.equal((await get(`/v1/live/stops/${seg(`${KEY}:S9`)}`, true)).status, 404, 'an unknown ref');
+    assert.equal((await get(`/v1/live/stops/${seg(`${KEY}:R1`)}`, true)).status, 404, 'a route\'s ref as a stop');
+    assert.equal((await get(`/v1/live/stops/${KEY}:S2`)).status, 401, 'still members only');
+  });
+
+  it('shapes of a shown imported route, by ref; 404 for unknown and hidden routes', async () => {
+    const get = await app();
+    const res = await get(`/v1/public/shapes/routes/${seg(`${KEY}:R1`)}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=300, s-maxage=300');
+    assert.deepEqual(await res.json(), {
+      routeId: 'route-1', ref: `${KEY}:R1`,
+      shapes: [{ ref: `${KEY}:SH%201`, directions: [1], coordinates: [[135.2, 34.7], [135.205, 34.705], [135.21, 34.71]] }],
+    });
+    assert.equal((await get(`/v1/public/shapes/routes/${seg(`${KEY}:R9`)}`)).status, 404);
+    assert.equal((await get('/v1/public/shapes/routes/not-a-ref')).status, 404);
+    const hidden = await app(open(extras({ active: false })));
+    assert.equal((await hidden(`/v1/public/shapes/routes/${seg(`${KEY}:R1`)}`)).status, 404, 'an inactive route');
+    const invited = await app(open(extras({ defaultVisibility: 'invited_eta' })));
+    assert.equal((await invited(`/v1/public/shapes/routes/${seg(`${KEY}:R1`)}`)).status, 404, 'a route that is not public');
+  });
+});
+
