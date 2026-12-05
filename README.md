@@ -148,6 +148,14 @@ Every operator has a plan (`operator.plan`, a key of `public.plan`; new operator
 
 Refusals use errcode `54000` with hint `plan:<key>:<limit>`. Two hints are not entitlements: `plan:start_window:1` (a trip can only start within a day of today) and `plan:started_trip:false` (a started trip's day cannot change, nor a past day's start be cleared). Apart from the engine's start check and the scheduler, only app writes are checked: the service role and direct SQL are not, so the team can always fix things. The checks keep honest use within the plan; they are not a defence against an operator who crafts requests to get around them, and billing reads the usage per month anyway. `public.operator_plan_usage(operator_id)` adds today's vehicles that count and this month's days used, for Office.
 
+### Support access (managed mode)
+
+An owner can let Buspilot support edit the operator in Office for 7 or 30 days (server#189, internal#66): `grant_support_access(operator_id, days)` and `end_support_access(operator_id)`, owners only; a new grant ends the open one. Grants are kept in `public.support_access` as history; staff read them (Office shows a banner), nobody writes them directly.
+
+- **Support accounts** are normal users listed in `private.support_agent`; the team adds and removes them with direct SQL (`insert into private.support_agent (user_id) values (...)`). They sign in to Office like staff and never use the service role. `my_support_operators()` lists the operators they may edit now.
+- **Rights:** while a grant is open, `private.has_role()` counts the support account as an editor of that operator (so `can_edit`, `is_staff` and `can_book`), never as owner or driver: no staff, bus count, pauses, plan or deleting the operator. When the grant ends or runs out, the access is gone at once.
+- **Log:** every write by a support account to the operator's tables goes to `public.support_change` (table, action, primary key, changed columns; not the contents), through the `z_support_change` triggers. Owners read it. The engine's and riders' tables have no trigger; writes by anyone else return at the start of the trigger.
+
 ### Staff sign-in email
 
 Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `バスパイロットへの招待 / Invitation to Buspilot`; it tells drivers to open Buspilot Crew and office staff to open Buspilot Office) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
