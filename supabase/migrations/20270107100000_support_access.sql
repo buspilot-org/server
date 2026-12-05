@@ -80,7 +80,8 @@ $$;
 -- Rights: a support account with an open grant is an editor
 -- -----------------------------------------------------------------------------
 
-create or replace function private.has_role(p_operator_id uuid, p_roles public.staff_role_kind[])
+-- The caller's own staff role only (has_role before managed mode).
+create function private.staff_has_role(p_operator_id uuid, p_roles public.staff_role_kind[])
 returns boolean
 language sql
 stable
@@ -94,6 +95,16 @@ as $$
       and sr.user_id = (select auth.uid())
       and sr.role = any (p_roles)
   )
+$$;
+
+create or replace function private.has_role(p_operator_id uuid, p_roles public.staff_role_kind[])
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select private.staff_has_role(p_operator_id, p_roles)
   or ('editor' = any (p_roles)
       and private.is_support_agent()
       and private.support_access_open(p_operator_id))
@@ -116,6 +127,11 @@ as $$
   )
   or (private.is_support_agent() and private.support_access_open(p_operator_id))
 $$;
+
+-- The staff list (who works here, with the names the operator gave) stays
+-- closed to support: only real owners and editors read others' roles.
+alter policy "own roles and roles of operators one edits" on public.staff_role
+  using (user_id = (select auth.uid()) or private.staff_has_role(operator_id, '{owner,editor}'));
 
 -- Staff (owners, editors, drivers) see the grants, so Office can show the
 -- banner; support sees the grants it works under.
@@ -347,6 +363,9 @@ revoke execute on function private.is_support_agent() from public;
 revoke execute on function private.support_access_open(uuid) from public;
 revoke execute on function private.log_support_change() from public;
 revoke execute on function private.support_crew_guard() from public;
+-- Used in the staff_role policy, like has_role.
+revoke execute on function private.staff_has_role(uuid, public.staff_role_kind[]) from public;
+grant execute on function private.staff_has_role(uuid, public.staff_role_kind[]) to anon, authenticated;
 
 revoke execute on function public.grant_support_access(uuid, integer) from public, anon;
 grant execute on function public.grant_support_access(uuid, integer) to authenticated;

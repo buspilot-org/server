@@ -3,7 +3,7 @@
 -- grant is open, never an owner; its writes are logged for owners.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(41);
 
 -- Operator 1: owner a1, editor a2, driver a3. Operator 2: owner a4.
 -- s1: a support account. u9: signed in, no role.
@@ -101,6 +101,7 @@ select throws_ok(
   $$ update public.support_access set valid_until = now() + interval '1 year' $$,
   '42501', null, 'nor change a grant directly');
 select is((select count(*) from public.support_change), 0::bigint, 'support does not read the log');
+select is((select count(*) from public.staff_role), 0::bigint, 'nor the staff list');
 select throws_ok(
   $$ select public.start_shift('e1890000-0000-4000-8000-0000000000b1', 'PHONE-S189-000000') $$,
   '42501', 'Buspilot support cannot drive or be crew', 'support never drives: no shift');
