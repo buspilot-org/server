@@ -1,4 +1,4 @@
--- Managed mode (server#189, 20270107100000_support_access.sql): owners let
+-- Managed mode (server#189, 20270108100000_support_access.sql): owners let
 -- Buspilot support edit for 7 or 30 days; support is an editor only while a
 -- grant is open, never an owner; its writes are logged for owners.
 begin;
