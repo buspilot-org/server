@@ -57,8 +57,14 @@ export interface Deps {
   operatorName(operatorId: string): Promise<{ ja?: string; en?: string }>;
   /** Sends Supabase's invite email; resolves to the new user's id. */
   invite(email: string, data: Record<string, string>): Promise<string>;
-  /** Removes the invite-only keys from the new user's metadata. */
-  clearInviteData(userId: string): Promise<void>;
+  /**
+   * Confirms the new user's email and removes the invite-only keys from its
+   * metadata. Staff prove the address with the code email at every sign-in,
+   * and the invitation email has no link. An unconfirmed user's first code
+   * request goes through Auth's sign-up path, whose token the access token
+   * hook refuses, so no code was sent (server#194).
+   */
+  finishInvite(userId: string): Promise<void>;
   log(message: string, details?: Record<string, unknown>): void;
   /** Waits (tests pass a fake). */
   sleep?(ms: number): Promise<void>;
@@ -180,9 +186,10 @@ async function invite(req: Request, deps: Deps, userId: string): Promise<Respons
       try {
         const newId = await deps.invite(input.email, data);
         try {
-          await deps.clearInviteData(newId);
+          await deps.finishInvite(newId);
         } catch (err) {
-          deps.log("invite-staff could not clear invite metadata", {
+          deps.log("invite-staff could not confirm the new user or clear invite metadata", {
+            userId: newId,
             message: err instanceof Error ? err.message : String(err),
           });
         }

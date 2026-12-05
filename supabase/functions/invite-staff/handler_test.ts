@@ -18,7 +18,7 @@ interface Calls {
   add: Array<{ req: InviteRequest; by: string; after: boolean }>;
   slept: number[];
   invite: Array<{ email: string; data: Record<string, string> }>;
-  cleared: string[];
+  finished: string[];
   logs: string[];
 }
 
@@ -28,7 +28,7 @@ function fakeDeps(opts: {
   invite?: DepError;
   name?: { ja?: string; en?: string };
 } = {}): { deps: Deps; calls: Calls } {
-  const calls: Calls = { add: [], invite: [], cleared: [], logs: [], slept: [] };
+  const calls: Calls = { add: [], invite: [], finished: [], logs: [], slept: [] };
   let clock = 0;
   const results = Array.isArray(opts.add) ? [...opts.add] : ["added" as AddResult];
   const deps: Deps = {
@@ -46,8 +46,8 @@ function fakeDeps(opts: {
       if (opts.invite) return Promise.reject(opts.invite);
       return Promise.resolve("new-user-id");
     },
-    clearInviteData: (id) => {
-      calls.cleared.push(id);
+    finishInvite: (id) => {
+      calls.finished.push(id);
       return Promise.resolve();
     },
     log: (m) => {
@@ -157,7 +157,16 @@ Deno.test("new address: invite email, then added (same answer as for an existing
     email: "new.person@example.org",
     data: { invited_to_ja: "北野デモ国際学校", invited_to_en: "Kitano Demo School" },
   }]);
-  assertEquals(calls.cleared, ["new-user-id"]);
+  assertEquals(calls.finished, ["new-user-id"]);
+  assertEquals(calls.add.map((a) => a.after), [false, true]);
+});
+
+Deno.test("new address: confirming the user fails, still added and logged", async () => {
+  const { deps, calls } = fakeDeps({ add: ["no_account", "added"] });
+  deps.finishInvite = () => Promise.reject(new Error("auth down"));
+  const res = await handleInvite(post(VALID), deps);
+  assertEquals(await res.json(), { status: "added" });
+  assertEquals(calls.logs, ["invite-staff could not confirm the new user or clear invite metadata"]);
   assertEquals(calls.add.map((a) => a.after), [false, true]);
 });
 
@@ -199,7 +208,7 @@ Deno.test("account created in the meantime: added anyway", async () => {
   });
   const res = await handleInvite(post(VALID), deps);
   assertEquals(await res.json(), { status: "added" });
-  assertEquals(calls.cleared.length, 0);
+  assertEquals(calls.finished.length, 0);
 });
 
 Deno.test("not an owner: 403", async () => {

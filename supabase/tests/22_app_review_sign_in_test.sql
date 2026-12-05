@@ -3,22 +3,25 @@
 -- accounts, and a review account is only ever a driver of its operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(35);
 
 -- e1: review account, driver of A. s1: ordinary staff (owner of A).
--- f1: anonymous rider. c1: not staff yet.
+-- f1: anonymous rider. c1: not staff yet. d1: invited editor of A, not
+-- confirmed, no password.
 insert into auth.users (id, email, is_anonymous) values
   ('b2200000-0000-4000-8000-0000000000e1', 'review@example.test', false),
   ('b2200000-0000-4000-8000-0000000000a1', 'owner@example.test', false),
   ('b2200000-0000-4000-8000-0000000000f1', null, true),
-  ('b2200000-0000-4000-8000-0000000000c1', 'other@example.test', false);
+  ('b2200000-0000-4000-8000-0000000000c1', 'other@example.test', false),
+  ('b2200000-0000-4000-8000-0000000000d1', 'invited@example.test', false);
 
 insert into public.operator (id, slug, name) values
   ('a2200000-0000-4000-8000-000000000001', 'review-test-a', '{"en": "A"}'),
   ('a2200000-0000-4000-8000-000000000002', 'review-test-b', '{"en": "B"}');
 insert into public.staff_role (operator_id, user_id, role) values
   ('a2200000-0000-4000-8000-000000000001', 'b2200000-0000-4000-8000-0000000000a1', 'owner'),
-  ('a2200000-0000-4000-8000-000000000001', 'b2200000-0000-4000-8000-0000000000e1', 'driver');
+  ('a2200000-0000-4000-8000-000000000001', 'b2200000-0000-4000-8000-0000000000e1', 'driver'),
+  ('a2200000-0000-4000-8000-000000000001', 'b2200000-0000-4000-8000-0000000000d1', 'editor');
 
 create function pg_temp.event(p_user text, p_method text, p_amr text[] default '{}')
 returns jsonb language sql as $$
@@ -55,6 +58,13 @@ select ok(pg_temp.refused(pg_temp.event(null, 'password', '{password}')), 'passw
 select ok(pg_temp.refused(jsonb_build_object(
   'user_id', 'b2200000-0000-4000-8000-0000000000a1', 'authentication_method', 'token_refresh',
   'claims', jsonb_build_object('amr', '["password"]'::jsonb))), 'staff: amr in plain string form refused too');
+
+-- An unconfirmed invitee (d1) has no password. Auth's sign-up path still issues a
+-- "password" token for it, and POST /signup returns that token to whoever
+-- asks; refusing it is what keeps the account safe (server#194). invite-staff
+-- confirms invitees at once, so the email-code path never reaches this.
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000d1', 'password', '{password}')), 'invited editor without a password: password token refused');
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000d1', 'token_refresh', '{password}')), 'invited editor without a password: refresh of a password session refused');
 
 -- Everything else passes unchanged ---------------------------------------------
 select is(
