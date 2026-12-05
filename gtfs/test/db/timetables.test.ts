@@ -3,7 +3,9 @@
  * the importer gets its file with the Postgres ids of its rows, the files are
  * merged into a build named in the manifest, a run without changes builds
  * nothing, a new version gives a new build, old builds are deleted after
- * KEEP_BUILDS_MS, and a feed file that fails keeps the current build.
+ * KEEP_BUILDS_MS, a feed file missing in the bucket is built again, a
+ * changed public code gives a new build, and a feed file that fails keeps
+ * the current build.
  *
  *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
  */
@@ -160,6 +162,33 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await build();
     assert.equal(await storage.get(first.file), null, 'deleted once it was replaced long enough ago');
     assert.deepEqual((await readManifest(storage))?.previous, []);
+  });
+
+  it('builds again when a public code changes, and builds a feed file gone from the bucket again', async () => {
+    const before = await readManifest(storage);
+    const one = await fileOf('one');
+    assert.ok(one);
+    await storage.delete(one.key);
+    assert.equal((await build()).build, null, 'the inputs are the same: the current build still stands');
+
+    const [stop] = await sql<{ id: string }[]>`
+      select s.id from public.stop s join public.gtfs_source g on g.operator_id = s.operator_id
+       where g.id = ${sources.one ?? ''} order by s.gtfs_id limit 1`;
+    await sql`update public.public_code set revoked_at = now() where stop_id = ${stop?.id ?? ''} and revoked_at is null`;
+    const summary = await build();
+    assert.equal(summary.feedFilesFailed, 0);
+    assert.equal(summary.feedFilesBuilt, 1, 'the missing feed file, built again for the new build');
+    assert.ok(summary.build && summary.build !== before?.build);
+    const again = await fileOf('one');
+    assert.ok(again && await storage.get(again.key), 'the file is back and recorded');
+    assert.equal((await readManifest(storage))?.feeds.find((f) => f.key === KEYS.one)?.file, again.key);
+    const db = await openBuild();
+    try {
+      const row = db.prepare('select code from stop where pg_id = ?').get(stop?.id ?? '') as { code: string | null };
+      assert.equal(row.code, null, 'the revoked code is gone from the build');
+    } finally {
+      db.close();
+    }
   });
 
   it('keeps the current build when a feed file fails', async () => {

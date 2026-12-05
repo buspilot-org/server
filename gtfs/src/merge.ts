@@ -21,7 +21,13 @@ export interface MergeInput {
 const KEYED = ['feed', 'route', 'stop', 'shape', 'calendar', 'pattern', 'trip'] as const;
 type Offsets = Record<(typeof KEYED)[number], number>;
 
-export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], build: Record<string, string>): void {
+/** Current public codes by Postgres id (routes, stops), filled in after the merge. */
+export interface Codes {
+  routes: ReadonlyMap<string, string>;
+  stops: ReadonlyMap<string, string>;
+}
+
+export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], build: Record<string, string>, codes?: Codes): void {
   rmSync(path, { force: true });
   const db = new DatabaseSync(path, { allowExtension: false });
   try {
@@ -57,6 +63,14 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
       } finally {
         db.exec('detach database f');
       }
+    }
+    if (codes) {
+      db.exec('begin');
+      for (const table of ['route', 'stop'] as const) {
+        const set = db.prepare(`update ${table} set code = ? where pg_id = ?`);
+        for (const [pgId, code] of codes[table === 'route' ? 'routes' : 'stops']) set.run(code, pgId);
+      }
+      db.exec('commit');
     }
     const ins = db.prepare('insert into build (key, value) values (?, ?)');
     for (const [k, v] of Object.entries(build)) ins.run(k, v);

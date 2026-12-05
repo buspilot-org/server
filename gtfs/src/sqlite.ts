@@ -10,7 +10,9 @@
  *
  * `pg_id` (and `operator_pg_id`) are the rows' Postgres ids, kept while
  * follows, trip instances and area files still use them: they go with the
- * Postgres rows in server#175. `code` is the row's public code as of the build.
+ * Postgres rows in server#175. `code` is the row's public code, filled in
+ * when files are merged (codes change without a new feed version), so it is
+ * null in a per-feed file.
  *
  * Read-only once written; the schema version is `PRAGMA user_version`.
  */
@@ -131,6 +133,12 @@ create table trip (
   unique (feed, gtfs_id)
 );
 create index trip_pattern on trip (pattern);
+
+-- Lookups by Postgres id while follows and trip instances use them (until server#175).
+create index route_pg_id on route (pg_id) where pg_id is not null;
+create index stop_pg_id on stop (pg_id) where pg_id is not null;
+create index pattern_pg_id on pattern (pg_id) where pg_id is not null;
+create index trip_pg_id on trip (pg_id) where pg_id is not null;
 `;
 
 /** Tables in the order they are filled (each points only at earlier ones). */
@@ -169,10 +177,10 @@ export interface FeedMeta {
   operatorPgId: string | null;
 }
 
-/** Postgres ids and public codes of the rows the importer wrote (transitional, server#175). */
+/** Postgres ids of the rows the importer wrote, by GTFS id (pattern: import key; transitional, server#175). */
 export interface PgIds {
-  routes: Map<string, { id: string; code: string | null }>;
-  stops: Map<string, { id: string; code: string | null }>;
+  routes: Map<string, string>;
+  stops: Map<string, string>;
   shapes: Map<string, string>;
   calendars: Map<string, string>;
   patterns: Map<string, string>;
@@ -193,20 +201,18 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
       .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.operatorPgId);
 
     const routeId = new Map<string, number>();
-    const insRoute = db.prepare(`insert into route (feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
-                                 values (1, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insRoute = db.prepare(`insert into route (feed, gtfs_id, pg_id, name, short_name, color, text_color, route_type)
+                                 values (1, ?, ?, ?, ?, ?, ?, ?)`);
     for (const r of model.routes) {
-      const p = pg.routes.get(r.gtfsId);
-      const { lastInsertRowid } = insRoute.run(r.gtfsId, p?.id ?? null, p?.code ?? null, JSON.stringify(r.name), r.shortName, r.color, r.textColor, r.routeType);
+      const { lastInsertRowid } = insRoute.run(r.gtfsId, pg.routes.get(r.gtfsId) ?? null, JSON.stringify(r.name), r.shortName, r.color, r.textColor, r.routeType);
       routeId.set(r.gtfsId, Number(lastInsertRowid));
     }
 
     const stopId = new Map<string, number>();
-    const insStop = db.prepare(`insert into stop (feed, gtfs_id, pg_id, code, name, lat, lon, platform_code) values (1, ?, ?, ?, ?, ?, ?, ?)`);
+    const insStop = db.prepare(`insert into stop (feed, gtfs_id, pg_id, name, lat, lon, platform_code) values (1, ?, ?, ?, ?, ?, ?)`);
     const insTree = db.prepare('insert into stop_rtree (id, min_lon, max_lon, min_lat, max_lat) values (?, ?, ?, ?, ?)');
     for (const s of model.stops) {
-      const p = pg.stops.get(s.gtfsId);
-      const id = Number(insStop.run(s.gtfsId, p?.id ?? null, p?.code ?? null, JSON.stringify(s.name), s.lat, s.lon, s.platformCode).lastInsertRowid);
+      const id = Number(insStop.run(s.gtfsId, pg.stops.get(s.gtfsId) ?? null, JSON.stringify(s.name), s.lat, s.lon, s.platformCode).lastInsertRowid);
       insTree.run(id, s.lon, s.lon, s.lat, s.lat);
       stopId.set(s.gtfsId, id);
     }
