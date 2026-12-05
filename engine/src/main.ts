@@ -60,7 +60,7 @@ const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSe
 const timetableSource = config.timetables.source === null ? null
   : config.timetables.source.kind === 's3' ? new S3Source(config.timetables.source.s3) : new FsSource(config.timetables.source.dir);
 const timetableFile = timetableSource === null ? null : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log });
-if (timetableFile === null) log.warn('TIMETABLES_SOURCE is off: no timetable alerts for imported operators');
+if (timetableFile === null) log.warn('TIMETABLES_SOURCE is off: imported operators have no timetable alerts, and their stops and trips are not found in the live API');
 if (alerts && timetableFile) {
   alerts.useTimetables(
     (stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()),
@@ -69,7 +69,6 @@ if (alerts && timetableFile) {
   );
   timetableFile.onChange(() => { alerts.refreshTimetables(true); });
 }
-timetableFile?.onChange(() => { liveHub.importedChanged(); });
 // The live API looks imported operators' stops, patterns and trips up in the same file.
 const importedLookup = new ImportedLookup(() => timetableFile?.db ?? null);
 if (config.alertsDryRun) {
@@ -95,6 +94,7 @@ const liveHub = new LiveHub({
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
   },
 });
+timetableFile?.onChange(() => { liveHub.importedChanged(); });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
   ...(config.live.jwtIssuer ? { issuer: config.live.jwtIssuer } : {}),

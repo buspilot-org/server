@@ -19,6 +19,8 @@
  *
  * Imported operators' stops, patterns and trips are looked up in the
  * timetable file (`imported`, server#173); their routes are in the snapshot.
+ * Imported patterns are never archived (imports delete patterns), so the
+ * file has no archived flag.
  */
 import type { RiderReach } from '../core/check.ts';
 import type { ImportedScope } from '../timetables/directory.ts';
@@ -284,13 +286,14 @@ export class AccessIndex {
             && (this.#tripAudiences.get(instanceId) ?? []).some((ta) => ta.audienceId === s.audienceId)
             && (this.#member.get(deviceId)?.has(s.audienceId) ?? false)
             && ((this.#stopPlanned.get(s.stopId) ?? []).some((i) => i.id === instanceId)
-              || (routeId !== null && this.#routesAt(s.stopId).has(routeId)));
+              || (routeId !== null && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)));
         case 'trip': return tripId !== null && s.tripId === tripId;
         case 'routes':
         case 'stop':
           return routeId !== null
             && (s.scope === 'stop' || s.routeIds.includes(routeId))
-            && this.#routesAt(s.stopId).has(routeId)
+            // Office trips only (imported operators have none): the snapshot's stops are enough, no file queries per follow.
+            && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)
             && this.routeAccess(deviceId, routeId) >= 1;
       }
     };
