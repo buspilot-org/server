@@ -1,0 +1,266 @@
+/**
+ * Imported timetables as SQLite files (server#172, step 2 of server#159;
+ * tables in README.md, "Timetable files").
+ *
+ * One file per applied feed version, written from the same checked model the
+ * importer writes to Postgres, and one merged file of every active version
+ * (timetables.ts). Rows are keyed by their feed and GTFS id, so a row's
+ * stable id is `<feed key>:<GTFS id>` (server#171); within a file, rows point
+ * at each other by integer ids, which are only valid in that file.
+ *
+ * `pg_id` (and `operator_pg_id`) are the rows' Postgres ids, kept while
+ * follows, trip instances and area files still use them: they go with the
+ * Postgres rows in server#175. `code` is the row's public code as of the build.
+ *
+ * Read-only once written; the schema version is `PRAGMA user_version`.
+ */
+import { rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import type { ImportModel } from './model.ts';
+
+export const SCHEMA_VERSION = 1;
+
+const SCHEMA = `
+create table build (
+  key text primary key,
+  value text not null
+) without rowid;
+
+create table feed (
+  id integer primary key,
+  key text not null unique,
+  organization_id text not null,
+  feed_id text not null,
+  pref_id integer,
+  version_id text not null,
+  file_uid text not null,
+  name text not null,
+  operator_pg_id text,
+  attribution text
+);
+
+create table route (
+  id integer primary key,
+  feed integer not null references feed (id),
+  gtfs_id text not null,
+  pg_id text,
+  code text,
+  name text not null,
+  short_name text,
+  color text,
+  text_color text,
+  route_type integer not null,
+  unique (feed, gtfs_id)
+);
+
+create table stop (
+  id integer primary key,
+  feed integer not null references feed (id),
+  gtfs_id text not null,
+  pg_id text,
+  code text,
+  name text not null,
+  lat real not null,
+  lon real not null,
+  platform_code text,
+  unique (feed, gtfs_id)
+);
+
+create virtual table stop_rtree using rtree (id, min_lon, max_lon, min_lat, max_lat);
+
+create table shape (
+  id integer primary key,
+  feed integer not null references feed (id),
+  gtfs_id text not null,
+  pg_id text,
+  points blob not null,
+  unique (feed, gtfs_id)
+);
+
+create table calendar (
+  id integer primary key,
+  feed integer not null references feed (id),
+  gtfs_id text not null,
+  pg_id text,
+  weekdays integer not null,
+  start_date text not null,
+  end_date text not null,
+  unique (feed, gtfs_id)
+);
+
+create table calendar_exception (
+  calendar integer not null references calendar (id),
+  start_date text not null,
+  end_date text not null,
+  type text not null check (type in ('added', 'removed'))
+);
+create index calendar_exception_calendar on calendar_exception (calendar);
+
+create table pattern (
+  id integer primary key,
+  feed integer not null references feed (id),
+  key text not null,
+  pg_id text,
+  route integer not null references route (id),
+  shape integer references shape (id),
+  direction integer,
+  name text not null,
+  unique (feed, key)
+);
+create index pattern_route on pattern (route);
+
+create table pattern_stop (
+  pattern integer not null references pattern (id),
+  seq integer not null,
+  stop integer not null references stop (id),
+  arrival integer not null,
+  departure integer not null,
+  primary key (pattern, seq)
+) without rowid;
+create index pattern_stop_stop on pattern_stop (stop);
+
+create table trip (
+  id integer primary key,
+  feed integer not null references feed (id),
+  gtfs_id text not null,
+  pg_id text,
+  pattern integer not null references pattern (id),
+  calendar integer not null references calendar (id),
+  start_time integer not null,
+  headsign text,
+  unique (feed, gtfs_id)
+);
+create index trip_pattern on trip (pattern);
+`;
+
+/** Tables in the order they are filled (each points only at earlier ones). */
+export const TABLES = ['feed', 'route', 'stop', 'shape', 'calendar', 'calendar_exception', 'pattern', 'pattern_stop', 'trip'] as const;
+
+export function createSchema(db: DatabaseSync): void {
+  db.exec('pragma journal_mode = off; pragma synchronous = off;');
+  db.exec(SCHEMA);
+  db.exec(`pragma user_version = ${String(SCHEMA_VERSION)}`);
+}
+
+/** [lon, lat] pairs as little-endian float64s, lon first. */
+export function packPoints(points: readonly (readonly [number, number])[]): Uint8Array {
+  const a = new Float64Array(points.length * 2);
+  points.forEach(([lon, lat], i) => { a[i * 2] = lon; a[i * 2 + 1] = lat; });
+  return new Uint8Array(a.buffer);
+}
+
+export function unpackPoints(blob: Uint8Array): [number, number][] {
+  const a = new Float64Array(blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength));
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < a.length; i += 2) out.push([a[i] ?? 0, a[i + 1] ?? 0]);
+  return out;
+}
+
+/** What the file says about its feed. */
+export interface FeedMeta {
+  key: string;
+  organizationId: string;
+  feedId: string;
+  prefId: number | null;
+  versionId: string;
+  fileUid: string;
+  /** The operator's name (I18n JSON), as written to Postgres. */
+  name: Record<string, string>;
+  operatorPgId: string | null;
+}
+
+/** Postgres ids and public codes of the rows the importer wrote (transitional, server#175). */
+export interface PgIds {
+  routes: Map<string, { id: string; code: string | null }>;
+  stops: Map<string, { id: string; code: string | null }>;
+  shapes: Map<string, string>;
+  calendars: Map<string, string>;
+  patterns: Map<string, string>;
+  trips: Map<string, string>;
+}
+
+const json = (v: unknown): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
+
+/** Writes one feed version's timetable into a new file at `path` (replacing one there). */
+export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, pg: PgIds): void {
+  rmSync(path, { force: true });
+  const db = new DatabaseSync(path);
+  try {
+    createSchema(db);
+    db.exec('begin');
+    db.prepare(`insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, operator_pg_id)
+                values (1, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.operatorPgId);
+
+    const routeId = new Map<string, number>();
+    const insRoute = db.prepare(`insert into route (feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
+                                 values (1, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const r of model.routes) {
+      const p = pg.routes.get(r.gtfsId);
+      const { lastInsertRowid } = insRoute.run(r.gtfsId, p?.id ?? null, p?.code ?? null, JSON.stringify(r.name), r.shortName, r.color, r.textColor, r.routeType);
+      routeId.set(r.gtfsId, Number(lastInsertRowid));
+    }
+
+    const stopId = new Map<string, number>();
+    const insStop = db.prepare(`insert into stop (feed, gtfs_id, pg_id, code, name, lat, lon, platform_code) values (1, ?, ?, ?, ?, ?, ?, ?)`);
+    const insTree = db.prepare('insert into stop_rtree (id, min_lon, max_lon, min_lat, max_lat) values (?, ?, ?, ?, ?)');
+    for (const s of model.stops) {
+      const p = pg.stops.get(s.gtfsId);
+      const id = Number(insStop.run(s.gtfsId, p?.id ?? null, p?.code ?? null, JSON.stringify(s.name), s.lat, s.lon, s.platformCode).lastInsertRowid);
+      insTree.run(id, s.lon, s.lon, s.lat, s.lat);
+      stopId.set(s.gtfsId, id);
+    }
+
+    const shapeId = new Map<string, number>();
+    const insShape = db.prepare('insert into shape (feed, gtfs_id, pg_id, points) values (1, ?, ?, ?)');
+    for (const s of model.shapes) {
+      shapeId.set(s.gtfsId, Number(insShape.run(s.gtfsId, pg.shapes.get(s.gtfsId) ?? null, packPoints(s.points)).lastInsertRowid));
+    }
+
+    const calendarId = new Map<string, number>();
+    const insCalendar = db.prepare('insert into calendar (feed, gtfs_id, pg_id, weekdays, start_date, end_date) values (1, ?, ?, ?, ?, ?)');
+    for (const c of model.calendars) {
+      calendarId.set(c.gtfsId, Number(insCalendar.run(c.gtfsId, pg.calendars.get(c.gtfsId) ?? null, c.weekdays, c.startDate, c.endDate).lastInsertRowid));
+    }
+    const insException = db.prepare('insert into calendar_exception (calendar, start_date, end_date, type) values (?, ?, ?, ?)');
+    for (const e of model.exceptions) {
+      const c = calendarId.get(e.calendarGtfsId);
+      if (c !== undefined) insException.run(c, e.startDate, e.endDate, e.type);
+    }
+
+    const patternId = new Map<string, number>();
+    const insPattern = db.prepare('insert into pattern (feed, key, pg_id, route, shape, direction, name) values (1, ?, ?, ?, ?, ?, ?)');
+    const insPatternStop = db.prepare('insert into pattern_stop (pattern, seq, stop, arrival, departure) values (?, ?, ?, ?, ?)');
+    for (const p of model.patterns) {
+      const route = routeId.get(p.routeGtfsId);
+      if (route === undefined) throw new Error(`pattern ${p.key}: unknown route ${p.routeGtfsId}`);
+      const shape = p.shapeGtfsId === null ? null : (shapeId.get(p.shapeGtfsId) ?? null);
+      const id = Number(insPattern.run(p.key, pg.patterns.get(p.key) ?? null, route, shape, p.direction, p.name).lastInsertRowid);
+      patternId.set(p.key, id);
+      for (const s of p.stops) {
+        const stop = stopId.get(s.stopGtfsId);
+        if (stop === undefined) throw new Error(`pattern ${p.key}: unknown stop ${s.stopGtfsId}`);
+        insPatternStop.run(id, s.stopSequence, stop, s.arrival, s.departure);
+      }
+    }
+
+    const insTrip = db.prepare('insert into trip (feed, gtfs_id, pg_id, pattern, calendar, start_time, headsign) values (1, ?, ?, ?, ?, ?, ?)');
+    for (const t of model.trips) {
+      const pattern = patternId.get(t.patternKey);
+      const calendar = calendarId.get(t.calendarGtfsId);
+      if (pattern === undefined || calendar === undefined) throw new Error(`trip ${t.gtfsId}: unknown pattern or calendar`);
+      insTrip.run(t.gtfsId, pg.trips.get(t.gtfsId) ?? null, pattern, calendar, t.startTime, json(t.headsign));
+    }
+    db.exec('commit');
+    db.exec('vacuum');
+  } finally {
+    db.close();
+  }
+}
+
+/** Row counts per table, for logs and the check. */
+export function countRows(db: DatabaseSync): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const t of TABLES) out[t] = (db.prepare(`select count(*) as n from ${t}`).get() as { n: number }).n;
+  return out;
+}

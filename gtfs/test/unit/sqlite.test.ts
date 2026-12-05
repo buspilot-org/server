@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { openFeed } from '../../src/feed.ts';
+import { mergeFeedFiles } from '../../src/merge.ts';
+import { buildModel } from '../../src/model.ts';
+import type { ImportModel } from '../../src/model.ts';
+import type { FeedMeta, PgIds } from '../../src/sqlite.ts';
+import { SCHEMA_VERSION, countRows, packPoints, unpackPoints, writeFeedFile } from '../../src/sqlite.ts';
+import { compare } from '../../src/timetables.ts';
+import { minimalFeed } from '../zipbuilder.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'sqlite-test-'));
+after(() => { rmSync(dir, { recursive: true, force: true }); });
+
+const twoTrips = {
+  'shapes.txt': 'shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nSH1,34.70,135.00,1\nSH1,34.71,135.01,2\n',
+  'trips.txt': 'route_id,service_id,trip_id,shape_id\nR1,平日,T1,SH1\nR1,平日,T2,\n',
+  'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\n'
+    + 'T1,08:00:00,08:00:00,S1,1\nT1,08:10:00,08:10:00,S2,2\n'
+    + 'T2,09:00:00,09:00:00,S2,1\nT2,09:12:00,09:12:00,S1,2\n',
+  'calendar_dates.txt': 'service_id,date,exception_type\n平日,20261223,2\n',
+};
+
+const model = (): ImportModel => buildModel(openFeed(minimalFeed(twoTrips)));
+
+function pgIdsOf(m: ImportModel, prefix: string): PgIds {
+  return {
+    routes: new Map(m.routes.map((r) => [r.gtfsId, { id: `${prefix}-r-${r.gtfsId}`, code: 'abcdefg' }])),
+    stops: new Map(m.stops.map((s) => [s.gtfsId, { id: `${prefix}-s-${s.gtfsId}`, code: null }])),
+    shapes: new Map(m.shapes.map((s) => [s.gtfsId, `${prefix}-sh`])),
+    calendars: new Map(m.calendars.map((c) => [c.gtfsId, `${prefix}-c`])),
+    patterns: new Map(m.patterns.map((p) => [p.key, `${prefix}-p-${p.key}`])),
+    trips: new Map(m.trips.map((t) => [t.gtfsId, `${prefix}-t-${t.gtfsId}`])),
+  };
+}
+
+const meta = (key: string): FeedMeta => ({
+  key, organizationId: 'org', feedId: key.split('-')[1] ?? 'f', prefId: 28, versionId: `v-${key}`, fileUid: 'uid', name: { ja: 'Test Bus' }, operatorPgId: `op-${key}`,
+});
+
+function write(key: string): string {
+  const path = join(dir, `${key}.sqlite`);
+  writeFeedFile(path, meta(key), model(), pgIdsOf(model(), key));
+  return path;
+}
+
+describe('timetable files (server#172)', () => {
+  it('packs shape points losslessly', () => {
+    const pts: [number, number][] = [[135.123456789, 34.987654321], [135.2, 34.1]];
+    assert.deepEqual(unpackPoints(packPoints(pts)), pts);
+  });
+
+  it('writes one feed with every row, its schema version and Postgres ids', () => {
+    const db = new DatabaseSync(write('9000020281000-a'), { readOnly: true });
+    try {
+      assert.equal((db.prepare('pragma user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
+      assert.deepEqual(countRows(db), {
+        feed: 1, route: 1, stop: 2, shape: 1, calendar: 1, calendar_exception: 1, pattern: 2, pattern_stop: 4, trip: 2,
+      });
+      const trips = db.prepare(`
+        select f.key || ':' || t.gtfs_id as ref, t.pg_id, t.start_time, r.gtfs_id as route, sh.gtfs_id as shape
+          from trip t join feed f on f.id = t.feed join pattern p on p.id = t.pattern
+          join route r on r.id = p.route left join shape sh on sh.id = p.shape order by t.gtfs_id`).all();
+      assert.deepEqual(trips.map((t) => ({ ...t })), [
+        { ref: '9000020281000-a:T1', pg_id: '9000020281000-a-t-T1', start_time: 28_800, route: 'R1', shape: 'SH1' },
+        { ref: '9000020281000-a:T2', pg_id: '9000020281000-a-t-T2', start_time: 32_400, route: 'R1', shape: null },
+      ]);
+      const route = db.prepare('select code, name from route').get() as { code: string; name: string };
+      assert.equal(route.code, 'abcdefg');
+      assert.deepEqual(JSON.parse(route.name), { ja: '循環線' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('merges feeds with every reference inside its own feed', () => {
+    const merged = join(dir, 'merged.sqlite');
+    mergeFeedFiles(merged, [
+      { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, prefId: 28 },
+      { path: write('9000020162043-b'), attribution: null, prefId: 16 },
+    ], { build: 'b1' });
+    const db = new DatabaseSync(merged, { readOnly: true });
+    try {
+      assert.deepEqual(countRows(db), {
+        feed: 2, route: 2, stop: 4, shape: 2, calendar: 2, calendar_exception: 2, pattern: 4, pattern_stop: 8, trip: 4,
+      });
+      // Every pattern stop, trip and exception points at rows of its own feed.
+      const crossed = db.prepare(`
+        select (select count(*) from pattern p join route r on r.id = p.route where r.feed <> p.feed)
+             + (select count(*) from pattern p join shape s on s.id = p.shape where s.feed <> p.feed)
+             + (select count(*) from pattern_stop ps join pattern p on p.id = ps.pattern join stop s on s.id = ps.stop where s.feed <> p.feed)
+             + (select count(*) from trip t join pattern p on p.id = t.pattern join calendar c on c.id = t.calendar where p.feed <> t.feed or c.feed <> t.feed)
+             + (select count(*) from calendar_exception e left join calendar c on c.id = e.calendar where c.id is null) as n`).get() as { n: number };
+      assert.equal(crossed.n, 0);
+      const feeds = db.prepare('select key, pref_id, attribution from feed order by key').all();
+      assert.deepEqual(feeds.map((f) => ({ ...f })), [
+        { key: '9000020162043-b', pref_id: 16, attribution: null },
+        { key: '9000020281000-a', pref_id: 28, attribution: '{"licence_id":"CC BY 4.0"}' },
+      ]);
+      assert.equal((db.prepare('select value from build where key = ?').get('build') as { value: string }).value, 'b1');
+      // Stops near a point, through the R-tree, with the stop's own feed.
+      const near = db.prepare(`
+        select f.key || ':' || s.gtfs_id as ref from stop_rtree t join stop s on s.id = t.id join feed f on f.id = s.feed
+         where t.min_lon <= 136 and t.max_lon >= 134 and t.min_lat <= 35 and t.max_lat >= 34 order by ref`).all();
+      assert.equal(near.length, 4);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses to merge a file of another schema version', () => {
+    const path = write('9000020281000-old');
+    const db = new DatabaseSync(path);
+    db.exec('pragma user_version = 99');
+    db.close();
+    assert.throws(() => { mergeFeedFiles(join(dir, 'bad.sqlite'), [{ path, attribution: null, prefId: null }], {}); }, /schema 99/);
+  });
+
+  it('compares the model with the Postgres rows', () => {
+    const m = model();
+    const ids = pgIdsOf(m, 'x');
+    const counts = { routes: 1, stops: 2, shapes: 1, calendars: 1, patterns: 2, trips: 2 };
+    assert.deepEqual(compare(m, { ids, counts }), { missing: 0, extra: 0 });
+    ids.trips.delete('T2');
+    // A trip kept for a running trip instance: one row more in Postgres.
+    assert.deepEqual(compare(m, { ids, counts: { ...counts, trips: 2, stops: 3 } }), { missing: 1, extra: 2 });
+  });
+});

@@ -58,6 +58,31 @@ Measured locally on the 58 current Hyogo and Toyama files (2026-12-02): 55 impor
 
 [gtfs-data.jp](https://gtfs-data.jp)'s terms of use apply to every fetch: no disturbing its servers, each feed under its publisher's licence, the repository's metadata under CC BY 4.0. Hence: server side only, at most daily, one request at a time, a plain User-Agent, a download only when a file changed, our own copy, and attribution of each publisher and licence wherever imported data is shown.
 
+## Timetable files
+
+Step 2 of server#159 ([`src/timetables.ts`](src/timetables.ts), server#172): after each run (and after `apply`), the imported timetables are also written as **SQLite files** to the bucket. Postgres is still written as before; nothing reads the files yet (the engine will, server#173).
+
+- **Per feed:** `timetables/feeds/<feed key>/<sha256 prefix>.sqlite`, one per active version, built once from our copy of the zip (the same model the import applied) and recorded in `gtfs_source_version.timetable_file`. A check compares it with the Postgres rows: `missing` (rows of the file without a Postgres row: never expected, logged) and `extra` (Postgres rows not in the file: kept for a running trip until the next run). A feed without a feed key is left out.
+- **Merged:** `timetables/builds/<build>.sqlite`, every listed feed's file in one ([`src/merge.ts`](src/merge.ts)). The build id is a hash of what went in (schema, each feed's file, prefecture and attribution), so a run without changes builds nothing. If a feed's file can't be built, the current build stays.
+- **Manifest:** `timetables/manifest.json`: build id, file, size, sha256, the feeds (key, version, file uid, prefecture, file) and the replaced builds. Replaced builds are deleted 3 days after they were replaced.
+
+Builds are written in `GTFS_WORK_DIR` (default the system temp folder): it needs room for all feed files and the merged one.
+
+**Tables** ([`src/sqlite.ts`](src/sqlite.ts), schema version in `PRAGMA user_version`, now 1). Rows point at each other by integer ids valid only in their file; a row's stable id is `feed.key || ':' || gtfs_id` (server#171). Names and headsigns are JSON objects by language tag. `pg_id` and `feed.operator_pg_id` are the Postgres ids, kept while follows, trip instances and area files still use them (until server#175); `code` is the public code as of the build.
+
+| Table | Columns | Indexes |
+|---|---|---|
+| `feed` | `key`, `organization_id`, `feed_id`, `pref_id`, `version_id`, `file_uid`, `name`, `operator_pg_id`, `attribution` (JSON, merged file only) | `key` |
+| `route` | `feed`, `gtfs_id`, `pg_id`, `code`, `name`, `short_name`, `color`, `text_color`, `route_type` | `(feed, gtfs_id)` |
+| `stop` | `feed`, `gtfs_id`, `pg_id`, `code`, `name`, `lat`, `lon`, `platform_code` | `(feed, gtfs_id)`; R-tree `stop_rtree` (same id) for stops near a point |
+| `shape` | `feed`, `gtfs_id`, `pg_id`, `points` (lon, lat pairs as little-endian float64) | `(feed, gtfs_id)` |
+| `calendar` | `feed`, `gtfs_id`, `pg_id`, `weekdays` (bit 0 Monday), `start_date`, `end_date` | `(feed, gtfs_id)` |
+| `calendar_exception` | `calendar`, `start_date`, `end_date`, `type` (`added`/`removed`) | `calendar` |
+| `pattern` | `feed`, `key` (import key), `pg_id`, `route`, `shape`, `direction`, `name` | `(feed, key)`, `route` |
+| `pattern_stop` | `pattern`, `seq`, `stop`, `arrival`, `departure` (seconds after the trip's start) | `(pattern, seq)`, `stop` |
+| `trip` | `feed`, `gtfs_id`, `pg_id`, `pattern`, `calendar`, `start_time` (seconds since the service day start), `headsign` | `(feed, gtfs_id)`, `pattern` |
+| `build` | key/value: `build`, `built_at`, `schema`, `feeds` (merged file) | |
+
 ## Running
 
 ```bash
@@ -88,6 +113,7 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
 | `GTFS_REQUEST_PAUSE_MS` | `2000` | between two requests to the repository |
+| `GTFS_WORK_DIR` | system temp folder | where timetable files are built |
 | `LOG_LEVEL` | `info` | |
 
 ## The bucket (Cloudflare R2)
@@ -98,7 +124,7 @@ The service needs one private bucket and a token that can reach only that bucket
 - **API token:** R2 → Manage API tokens → Create *Account API token* (or a user token) with permission **Object Read & Write**, applied to **that bucket only**, no expiry or a reviewed one. Copy the access key id and secret into `gtfs.env` on the host (`deploy/gtfs.env.example`); they never go into the repository.
 - The endpoint is the account's S3 API address shown on the bucket's settings page.
 
-Objects are written once and only read back for a re-import; nothing deletes them yet (about 7 MB for Hyogo and Toyama today, one new file per timetable change).
+Feed copies are written once and only read back for a re-import or a timetable file; nothing deletes them yet (about 7 MB for Hyogo and Toyama today, one new file per timetable change). Timetable files are under `timetables/` (above); of those, only replaced builds are deleted.
 
 ## Image
 

@@ -4,6 +4,7 @@
  * the repository.
  */
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isFeedKey } from './feedkey.ts';
 import type { LogLevel } from './log.ts';
 import { addSecrets } from './log.ts';
@@ -35,6 +36,8 @@ export interface Config {
   pauseMs: number;
   /** Repository API root (default: gtfs-data.jp; tests only). */
   apiBase: string | undefined;
+  /** Where timetable files are built (GTFS_WORK_DIR, default the system's temp folder): needs room for every feed's file and the merged one. */
+  workDir: string;
 }
 
 export function parseSources(json: string): SourceList {
@@ -145,5 +148,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     dailyHourJst: int(env, 'GTFS_DAILY_HOUR_JST', 4, 0, 23),
     pauseMs: int(env, 'GTFS_REQUEST_PAUSE_MS', 2000, 500, 60000),
     apiBase: env.GTFS_DATA_JP_API || undefined,
+    workDir: env.GTFS_WORK_DIR || tmpdir(),
   };
 }
