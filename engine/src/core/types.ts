@@ -348,6 +348,8 @@ export interface Writes {
   /** Positions only, in the phases with coordinates; written before the trip row (the archive trigger reads it). */
   recentPosition?: RecentPositionWrite | null;
   trip: TripWrite | null;
+  /** The trip write starts the trip (it was planned in memory): checked against the plan's days (server#182). */
+  tripStarting?: boolean;
   stopEvents: StopEventWrite[];
   etas: EtaWrite[];
 }

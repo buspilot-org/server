@@ -78,6 +78,8 @@ export interface EngineMetrics {
   positionsFailed: number;
   /** Changes not kept because another vehicle changed the same trip meanwhile. */
   concurrentTripUpdates: number;
+  /** Trip starts not written because the operator's plan had no day left this month (server#182). */
+  planRefusedStarts: number;
   lastPositionAt: string | null;
   lastReloadAt: string | null;
   lastShiftReloadAt: string | null;
@@ -184,6 +186,7 @@ export class Engine {
     positionsInvalid: 0,
     positionsFailed: 0,
     concurrentTripUpdates: 0,
+    planRefusedStarts: 0,
     lastPositionAt: null,
     lastReloadAt: null,
     lastShiftReloadAt: null,
@@ -930,6 +933,7 @@ export class Engine {
 
       updates.set(trip, { base: before, next: progress });
       if (justStarted || tripChanged(before, progress)) writes.trip = tripWrite(trip, progress);
+      if (justStarted) writes.tripStarting = true;
     }
 
     const activeId = trip && progress?.status === 'active' ? trip.instance.id : null;
@@ -982,12 +986,14 @@ export class Engine {
     let tripApplied = true;
     let releaseApplied = true;
     let releasedRow: PersistResult['releasedRow'] = null;
+    let planLimited = false;
     if (!isEmpty(writes)) {
       try {
         const res = await this.#store.persist(writes);
         tripApplied = res.tripApplied;
         releaseApplied = res.releaseApplied ?? false;
         releasedRow = res.releasedRow ?? null;
+        planLimited = res.planLimited ?? false;
       } catch (err) {
         this.metrics.positionsFailed++;
         // The release may have committed with only the acknowledgement lost.
@@ -1014,7 +1020,13 @@ export class Engine {
       // was written with it. A trip that ended or moved to another vehicle
       // meanwhile is taken over from the database at once; otherwise memory
       // keeps its state.
-      this.#log.warn('live trip release not applied', { tripInstanceId: released.instance.id, vehicleId: vehicle.id });
+      if (planLimited) {
+        // The scheduled trip's plan has no day left: the live trip runs on.
+        this.metrics.planRefusedStarts++;
+        this.#log.info('trip start refused by plan: no day left this month', { tripInstanceId: writes.trip?.id ?? null, vehicleId: vehicle.id });
+      } else {
+        this.#log.warn('live trip release not applied', { tripInstanceId: released.instance.id, vehicleId: vehicle.id });
+      }
       const row = releasedRow;
       const id = released.instance.id;
       if (row && (row.status === 'cancelled' || row.status === 'completed')) {
@@ -1043,6 +1055,14 @@ export class Engine {
     for (const [tr, u] of updates) {
       // A refused release keeps nothing of this position's trip changes.
       if (releaseRefused) break;
+      if (!tripApplied && writes.trip?.id === tr.instance.id && planLimited) {
+        // The operator's plan has no day left this month: the trip stays
+        // planned. Tried again after the next reload.
+        this.metrics.planRefusedStarts++;
+        this.#log.info('trip start refused by plan: no day left this month', { tripInstanceId: tr.instance.id, vehicleId: vehicle.id });
+        this.#refused.add(`${vehicle.id}:${tr.instance.id}`);
+        continue;
+      }
       if (!tripApplied && writes.trip?.id === tr.instance.id) {
         // Another vehicle runs this trip (or it was cancelled): the database
         // did not take the change, so memory does not either. The next

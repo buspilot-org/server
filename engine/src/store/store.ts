@@ -210,6 +210,12 @@ export interface PersistResult {
    */
   releaseApplied?: boolean;
   releasedRow?: { status: TripStatus; vehicleId: string | null } | null;
+  /**
+   * The trip start was not written because the operator's plan has no day
+   * left this month (server#182): nothing of the trip (and no release) was
+   * written, only the vehicle state, off duty.
+   */
+  planLimited?: boolean;
 }
 
 export interface Store {
