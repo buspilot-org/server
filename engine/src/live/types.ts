@@ -169,6 +169,12 @@ export interface LiveSnapshot {
   /** Printed sheets (print_sheet), whose scans POST /v1/public/scans counts. */
   printSheets: { id: string; operatorId: string }[];
   /**
+   * Ids of the operators Postgres has as imported now. Their rows come from
+   * the timetable file (server#173), but only for these: an operator deleted
+   * or claimed since the file was built is not answered from it.
+   */
+  importedOperatorIds: string[];
+  /**
    * Short codes (public_code), the public address of a route or stop:
    * buspilot.org/r/<code>, /s/<code>. targetId null: the route or stop was
    * deleted; operatorId null: the operator was deleted.

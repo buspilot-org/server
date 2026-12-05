@@ -165,7 +165,6 @@ create table public_code (
 
 -- Lookups by Postgres id while follows and trip instances use them (until server#175).
 create index route_pg_id on route (pg_id) where pg_id is not null;
-create index route_slug on route (slug) where slug is not null;
 create index stop_pg_id on stop (pg_id) where pg_id is not null;
 -- Public links (/o/<operator>/s/<slug>) of the live API (server#173).
 create index stop_slug on stop (slug) where slug is not null;

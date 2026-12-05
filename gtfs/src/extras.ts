@@ -28,8 +28,12 @@ export interface PgExtras {
   codes: readonly { code: string; kind: 'route' | 'stop'; operatorId: string; targetId: string | null; revoked: boolean }[];
 }
 
-/** The extras of these imported operators. */
-export async function readPgExtras(sql: postgres.Sql, operatorIds: string[]): Promise<PgExtras> {
+/** The extras of these imported operators, from one consistent snapshot of the database. */
+export async function readPgExtras(db: postgres.Sql, operatorIds: string[]): Promise<PgExtras> {
+  return db.begin('isolation level repeatable read read only', (sql) => read(sql, operatorIds));
+}
+
+async function read(sql: postgres.TransactionSql, operatorIds: string[]): Promise<PgExtras> {
   const [operators, routes, history, codes] = await Promise.all([
     sql<{ id: string; slug: string; name: I18nText; default_visibility: Visibility }[]>`
       select o.id, o.slug, o.name, o.default_visibility from public.operator o

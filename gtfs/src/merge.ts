@@ -46,16 +46,23 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
         db.exec(`
           insert into route (id, feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
             select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;
-          insert into stop select id + ${String(o.stop)}, feed + ${String(o.feed)}, gtfs_id, pg_id, slug, code, name, lat, lon, platform_code from f.stop;
+          insert into stop (id, feed, gtfs_id, pg_id, slug, code, name, lat, lon, platform_code)
+            select id + ${String(o.stop)}, feed + ${String(o.feed)}, gtfs_id, pg_id, slug, code, name, lat, lon, platform_code from f.stop;
           insert into stop_rtree select id + ${String(o.stop)}, min_lon, max_lon, min_lat, max_lat from f.stop_rtree;
-          insert into shape select id + ${String(o.shape)}, feed + ${String(o.feed)}, gtfs_id, pg_id, points from f.shape;
-          insert into calendar select id + ${String(o.calendar)}, feed + ${String(o.feed)}, gtfs_id, pg_id, weekdays, start_date, end_date from f.calendar;
-          insert into calendar_exception select calendar + ${String(o.calendar)}, start_date, end_date, type from f.calendar_exception;
-          insert into pattern select id + ${String(o.pattern)}, feed + ${String(o.feed)}, key, pg_id, route + ${String(o.route)},
-                                     shape + ${String(o.shape)}, direction, name from f.pattern;
-          insert into pattern_stop select pattern + ${String(o.pattern)}, seq, stop + ${String(o.stop)}, arrival, departure from f.pattern_stop;
-          insert into trip select id + ${String(o.trip)}, feed + ${String(o.feed)}, gtfs_id, pg_id, pattern + ${String(o.pattern)},
-                                  calendar + ${String(o.calendar)}, start_time, headsign from f.trip;`);
+          insert into shape (id, feed, gtfs_id, pg_id, points)
+            select id + ${String(o.shape)}, feed + ${String(o.feed)}, gtfs_id, pg_id, points from f.shape;
+          insert into calendar (id, feed, gtfs_id, pg_id, weekdays, start_date, end_date)
+            select id + ${String(o.calendar)}, feed + ${String(o.feed)}, gtfs_id, pg_id, weekdays, start_date, end_date from f.calendar;
+          insert into calendar_exception (calendar, start_date, end_date, type)
+            select calendar + ${String(o.calendar)}, start_date, end_date, type from f.calendar_exception;
+          insert into pattern (id, feed, key, pg_id, route, shape, direction, name)
+            select id + ${String(o.pattern)}, feed + ${String(o.feed)}, key, pg_id, route + ${String(o.route)},
+                   shape + ${String(o.shape)}, direction, name from f.pattern;
+          insert into pattern_stop (pattern, seq, stop, arrival, departure)
+            select pattern + ${String(o.pattern)}, seq, stop + ${String(o.stop)}, arrival, departure from f.pattern_stop;
+          insert into trip (id, feed, gtfs_id, pg_id, pattern, calendar, start_time, headsign)
+            select id + ${String(o.trip)}, feed + ${String(o.feed)}, gtfs_id, pg_id, pattern + ${String(o.pattern)},
+                   calendar + ${String(o.calendar)}, start_time, headsign from f.trip;`);
         db.exec('commit');
       } catch (err) {
         if (db.isTransaction) db.exec('rollback');

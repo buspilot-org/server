@@ -54,7 +54,7 @@ export interface HubOptions {
    * an edit of its pattern uses the new stops (server#76).
    */
   onTimetableChange?: () => void;
-  /** Imported operators' stops, patterns and trips from the timetable file (server#173). */
+  /** Imported operators from the timetable file (server#173). */
   imported?: ImportedLookup;
 }
 

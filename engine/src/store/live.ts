@@ -21,13 +21,15 @@ type Tx = postgres.TransactionSql;
 /**
  * Office operators' schedules, on every load. Imported operators are not
  * read from Postgres: the live directory takes them from the timetable file
- * (server#173, timetables/directory.ts). Slug history of every operator and
+ * (server#173, timetables/directory.ts); only their ids are read, so an
+ * operator deleted or claimed since the file was built drops out at the next
+ * reload. Slug history of every operator and
  * printed sheets: all of them (small, made in Office); short codes of
  * deleted operators (tombstones) too.
  */
 async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   const where = (column: string): postgres.Fragment => office(tx, column);
-  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, operatorHistory, sheets] = await Promise.all([
+  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, operatorHistory, sheets, imported] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
       select o.id, o.slug, o.name, o.timezone, o.default_visibility from public.operator o
        where o.source = 'office'`,
@@ -72,6 +74,8 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select slug, operator_id from public.operator_slug_history`,
     tx<{ id: string; operator_id: string }[]>`
       select id, operator_id from public.print_sheet`,
+    tx<{ id: string }[]>`
+      select id from public.operator where source = 'import'`,
   ]);
   return {
     operators: operators.map((o): LiveOperatorRow => ({
@@ -92,6 +96,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     publicCodes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
     operatorSlugHistory: operatorHistory.map((h) => ({ slug: h.slug, operatorId: h.operator_id })),
     printSheets: sheets.map((p) => ({ id: p.id, operatorId: p.operator_id })),
+    importedOperatorIds: imported.map((o) => o.id),
   };
 }
 

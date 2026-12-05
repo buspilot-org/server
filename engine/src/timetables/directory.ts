@@ -22,6 +22,8 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { I18nText } from '../core/types.ts';
 import type { Attribution, LiveOperatorRow, LivePatternStopRow, LiveRouteRow, LiveStopRow, LiveTripRow, PublicCodeRow, Visibility } from '../live/types.ts';
+import type { Logger } from '../log.ts';
+import { errorMessage } from '../log.ts';
 import { stableRef } from '../ref.ts';
 
 /** feed.attribution as the gtfs service writes it (like the view public.gtfs_attribution). */
@@ -95,9 +97,12 @@ export class ImportedLookup {
   readonly #prepared = new WeakMap<DatabaseSync, Statements>();
   readonly #heads = new WeakMap<DatabaseSync, ImportedHead>();
 
+  readonly #log: Logger | null;
+
   /** `db`: the timetable file open now, or null without one. */
-  constructor(db: () => DatabaseSync | null) {
+  constructor(db: () => DatabaseSync | null, log: Logger | null = null) {
     this.#db = db;
+    this.#log = log;
   }
 
   #statements(): Statements | null {
@@ -146,13 +151,20 @@ export class ImportedLookup {
   /**
    * The file's operators and routes (those Postgres knew at the build), read
    * once per file. An operator with more than one feed takes the first by key.
+   * A file whose rows can't be read gives none (logged once), so the live
+   * directory of Office operators still loads.
    */
   head(): ImportedHead {
     const db = this.#db();
     if (!db) return EMPTY_HEAD;
     let head = this.#heads.get(db);
     if (!head) {
-      head = readHead(db);
+      try {
+        head = readHead(db);
+      } catch (err) {
+        this.#log?.error('imported operators not readable from the timetable file: none in the live API', { error: errorMessage(err) });
+        head = EMPTY_HEAD;
+      }
       this.#heads.set(db, head);
     }
     return head;

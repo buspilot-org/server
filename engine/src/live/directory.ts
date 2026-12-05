@@ -5,8 +5,9 @@
  * Imported operators come from the timetable file (`imported`, server#173),
  * not from the snapshot: their operators and routes are added to the
  * snapshot's here; stops, patterns, trips, codes and earlier slugs are looked
- * up in the file per request. An operator in both (claimed since the file
- * was built) counts as Office.
+ * up in the file per request, for the operators Postgres has as imported
+ * now (`importedOperatorIds`): one claimed since the file was built counts
+ * as Office, one deleted since is gone.
  */
 import type { ImportedLookup, ImportedScope } from '../timetables/directory.ts';
 import { AccessIndex } from './access.ts';
@@ -238,14 +239,19 @@ export class Directory {
   }
 }
 
-/** The snapshot with the timetable file's operators and routes added (not those of an operator the snapshot has). */
+/**
+ * The snapshot with the timetable file's operators and routes added: only
+ * those Postgres has as imported now (not one deleted or claimed since the
+ * build), never one the snapshot has.
+ */
 function withImported(s: LiveSnapshot, imported: ImportedLookup | null): LiveSnapshot {
   const head = imported?.head();
   if (!head || head.operators.length === 0) return s;
   const office = new Set(s.operators.map((o) => o.id));
+  const now = new Set(s.importedOperatorIds.filter((id) => !office.has(id)));
   return {
     ...s,
-    operators: [...s.operators, ...head.operators.filter((o) => !office.has(o.id))],
-    routes: [...s.routes, ...head.routes.filter((r) => !office.has(r.operatorId))],
+    operators: [...s.operators, ...head.operators.filter((o) => now.has(o.id))],
+    routes: [...s.routes, ...head.routes.filter((r) => now.has(r.operatorId))],
   };
 }

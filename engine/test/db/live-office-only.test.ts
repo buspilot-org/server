@@ -94,6 +94,8 @@ describe('live snapshot: Office operators only (server#173)', () => {
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     assert.deepEqual(of(snap, OP_OFFICE), { operators: 1, routes: 1, stops: 2, patternStops: 2, codes: 3 });
     assert.deepEqual(of(snap, OP_IMPORT), { operators: 0, routes: 0, stops: 0, patternStops: 0, codes: 0 });
+    assert.ok(snap.importedOperatorIds.includes(OP_IMPORT), 'only its id: the rows come from the timetable file');
+    assert.ok(!snap.importedOperatorIds.includes(OP_OFFICE));
     const rows = await store.loadSnapshot(NOW);
     assert.ok(!rows.operators.some((o) => o.id === OP_IMPORT));
     assert.ok(rows.operators.some((o) => o.id === OP_OFFICE));
@@ -106,6 +108,7 @@ describe('live snapshot: Office operators only (server#173)', () => {
       assert.deepEqual(of(snap, OP_IMPORT), { operators: 1, routes: 1, stops: 2, patternStops: 2, codes: 3 });
       assert.equal(snap.operators.find((o) => o.id === OP_IMPORT)?.imported, undefined);
       assert.equal(snap.operators.find((o) => o.id === OP_IMPORT)?.feedKey, undefined);
+      assert.ok(!snap.importedOperatorIds.includes(OP_IMPORT));
     } finally {
       await sql`update public.operator set source = 'import' where id = ${OP_IMPORT}`;
     }
@@ -117,5 +120,6 @@ describe('live snapshot: Office operators only (server#173)', () => {
     await sql`delete from public.operator where id = ${OP_IMPORT}`;
     const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
     for (const code of codes) assert.equal(snap.publicCodes.find((c) => c.code === code)?.operatorId, null);
+    assert.ok(!snap.importedOperatorIds.includes(OP_IMPORT), 'deleted: no longer imported');
   });
 });

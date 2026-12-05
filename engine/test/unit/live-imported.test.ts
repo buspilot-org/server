@@ -12,11 +12,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, describe, it } from 'node:test';
+import { systemClock } from '../../src/core/engine.ts';
 import { Directory } from '../../src/live/directory.ts';
+import { LiveHub } from '../../src/live/hub.ts';
+import { silentLogger } from '../../src/log.ts';
 import type { LiveOperatorRow, LiveSnapshot } from '../../src/live/types.ts';
 import { ImportedLookup } from '../../src/timetables/directory.ts';
 import type { FeedSpec, PgExtras } from '../timetable-file.ts';
-import { writeMergedTimetableFile } from '../timetable-file.ts';
+import { writeMergedFeeds, writeMergedTimetableFile } from '../timetable-file.ts';
 
 const NOW = new Date('2027-01-05T01:00:00Z');
 const OP = 'op-imp';
@@ -67,8 +70,12 @@ function open(x: PgExtras = extras()): ImportedLookup {
 after(() => { for (const db of files) db.close(); rmSync(root, { recursive: true, force: true }); });
 const lookup = open();
 
-/** Office rows only (imported ones are never in it); `claimed`: the imported operator is an Office operator now. */
-function snapshot(claimed = false): LiveSnapshot {
+/**
+ * Office rows only (imported ones are never in it), and the ids Postgres has
+ * as imported. `claimed`: the imported operator is an Office operator now;
+ * `deleted`: Postgres no longer has it.
+ */
+function snapshot(claimed = false, deleted = false): LiveSnapshot {
   const operators: LiveOperatorRow[] = claimed
     ? [{ id: OP, slug: 'imp-office', name: { ja: 'バス' }, timezone: 'Asia/Tokyo', defaultVisibility: 'public' }]
     : [];
@@ -77,6 +84,7 @@ function snapshot(claimed = false): LiveSnapshot {
     operators, routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
     routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
+    importedOperatorIds: claimed || deleted ? [] : [OP],
   };
 }
 
@@ -163,6 +171,79 @@ describe('imported operators in the live directory (server#173)', () => {
     const dir = new Directory(snapshot(), none);
     assert.equal(dir.operators.get(OP), undefined);
     assert.equal(dir.stop('stop-2'), undefined);
+  });
+
+  it('an operator deleted in Postgres since the build: gone at the next reload, though the file still has it', () => {
+    const dir = new Directory(snapshot(false, true), lookup);
+    assert.equal(dir.operators.get(OP), undefined);
+    assert.equal(dir.routes.get('route-1'), undefined);
+    assert.equal(dir.stop('stop-2'), undefined);
+    assert.equal(dir.byCode('stop', 'k7q2abc'), undefined);
+    assert.equal(dir.codeOperator('revoked'), undefined);
+    assert.equal(dir.stopBySlug('imp', 'byoin'), undefined);
+  });
+
+  it('an operator with two feeds: one operator row (the first feed by key), the routes and codes of both', () => {
+    const path = join(root, 'two-feeds.sqlite');
+    const second: FeedSpec = {
+      ...feed, key: `${KEY}-b`,
+      stops: [{ gtfsId: 'S9', pgId: 'stop-9', slug: 'minato', name: { ja: '港' }, lat: 34.72, lon: 135.22 }],
+      route: { gtfsId: 'R9', pgId: 'route-9', name: { ja: '港線' }, shortName: '9' },
+      calendar: { ...feed.calendar, pgId: 'cal-9' },
+      pattern: { key: 'p9', pgId: 'pattern-9', stops: [{ seq: 1, stop: 'S9', arrival: 0, departure: 0 }] },
+      trips: [{ gtfsId: 'T9', pgId: 'trip-9', startTime: 30_000 }],
+    };
+    const x = extras();
+    const both: PgExtras = {
+      ...x,
+      routes: new Map([...x.routes, ['route-9', { slug: 'minato', visibility: null, active: true, sortOrder: 1 }]]),
+      codes: [...x.codes, { code: 'minato9', kind: 'stop', operatorId: OP, targetId: 'stop-9', revoked: false }],
+    };
+    writeMergedFeeds(path, [feed, second], both);
+    const db = new DatabaseSync(path, { readOnly: true });
+    files.push(db);
+    const dir = new Directory(snapshot(), new ImportedLookup(() => db));
+    assert.equal([...dir.operators.values()].filter((o) => o.id === OP).length, 1);
+    assert.equal(dir.operators.get(OP)?.feedKey, KEY);
+    assert.equal(dir.routes.get('route-9')?.ref, `${KEY}-b:R9`, 'a route\'s ref has its own feed\'s key');
+    assert.equal(dir.byCode('stop', 'minato9')?.id, 'stop-9', 'a code of the second feed\'s stop');
+    assert.equal(dir.byCode('stop', 'k7q2abc')?.id, 'stop-2');
+  });
+
+  it('a new file: the live hub builds its directory again with the file\'s operators', async () => {
+    let db: DatabaseSync | null = null;
+    const hub = new LiveHub({
+      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60,
+      imported: new ImportedLookup(() => db),
+    });
+    hub.importedChanged();
+    assert.equal(hub.context(), null, 'nothing before the first load');
+    await hub.reload();
+    assert.equal(hub.context()?.dir.operators.get(OP), undefined, 'no file yet');
+    let changes = 0;
+    hub.onChange(() => { changes++; });
+    db = files[0] ?? null;
+    hub.importedChanged();
+    assert.equal(hub.context()?.dir.operators.get(OP)?.slug, 'imp');
+    assert.equal(changes, 1);
+  });
+
+  it('a file whose operators can\'t be read: no imported operators, the directory still builds', () => {
+    const path = join(root, 'broken.sqlite');
+    writeMergedTimetableFile(path, feed, extras(), attribution);
+    const rw = new DatabaseSync(path);
+    rw.exec(`update feed set attribution = '{not json'`);
+    rw.close();
+    const db = new DatabaseSync(path, { readOnly: true });
+    files.push(db);
+    const errors: string[] = [];
+    const log = { ...silentLogger, error: (msg: string) => { errors.push(msg); } };
+    const broken = new ImportedLookup(() => db, log);
+    const dir = new Directory(snapshot(), broken);
+    assert.equal(dir.operators.get(OP), undefined);
+    new Directory(snapshot(), broken);
+    assert.equal(errors.length, 1, 'logged once per file');
   });
 
   it('without a file: nothing, and no error', () => {

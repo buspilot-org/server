@@ -60,11 +60,16 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
  * slug history) filled in.
  */
 export function writeMergedTimetableFile(path: string, f: FeedSpec, extras: PgExtras, attribution: unknown = null): void {
-  const feed = `${path}.feed`;
+  writeMergedFeeds(path, [f], extras, attribution);
+}
+
+/** Several feeds merged into one build, like writeMergedTimetableFile. */
+export function writeMergedFeeds(path: string, feeds: readonly FeedSpec[], extras: PgExtras, attribution: unknown = null): void {
+  const paths = feeds.map((_, i) => `${path}.feed${String(i)}`);
   try {
-    writeTimetableFile(feed, f);
-    mergeFeedFiles(path, [{ path: feed, attribution, prefId: 28 }], { build: 'test' }, extras);
+    feeds.forEach((f, i) => { writeTimetableFile(paths[i] ?? '', f); });
+    mergeFeedFiles(path, paths.map((p) => ({ path: p, attribution, prefId: 28 })), { build: 'test' }, extras);
   } finally {
-    rmSync(feed, { force: true });
+    for (const p of paths) rmSync(p, { force: true });
   }
 }
