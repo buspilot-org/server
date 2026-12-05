@@ -218,6 +218,14 @@ describe('push messages', () => {
     }).data;
     assert.deepEqual([imported.feed_key, imported.stop_ref, imported.trip_ref, imported.route_refs, imported.nearby_stop_ref],
       ['k', 'k:S4', '', 'k:R1,', '']);
+    const long = `9000020282031-${'x'.repeat(80)}:${encodeURIComponent('長い路線名の路線'.repeat(4))}`;
+    const many = buildNoticePayload({
+      ...n, routeIds: Array.from({ length: 30 }, () => n.subscriptionId),
+      refs: { feedKey: 'k', stopRef: 'k:S4', tripRef: null, routeRefs: Array.from({ length: 30 }, () => long), nearbyStopRef: null },
+    }).data;
+    assert.equal(many.route_refs, '', 'route refs left out past the FCM size budget');
+    assert.ok(JSON.stringify(many).length < 4000);
+    assert.equal(many.stop_ref, 'k:S4');
   });
 
   it('timetable alerts (server#94): labelled as from the timetable in title, text and data, never as live', () => {

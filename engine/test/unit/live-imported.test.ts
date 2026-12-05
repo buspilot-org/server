@@ -307,13 +307,31 @@ describe('imported routes and stops by ref over HTTP (server#174)', () => {
     assert.equal((await get(`/v1/live/stops/${seg(`${KEY}:S9`)}`, true)).status, 404, 'an unknown ref');
     assert.equal((await get(`/v1/live/stops/${seg(`${KEY}:R1`)}`, true)).status, 404, 'a route\'s ref as a stop');
     assert.equal((await get(`/v1/live/stops/${KEY}:S2`)).status, 401, 'still members only');
+    assert.equal((await get(`/v1/live/routes/${seg(`${KEY}:R9`)}/stream`, true)).status, 404, 'a stream by an unknown ref');
+  });
+
+  it('a GTFS id that needs encoding: the ref encoded once more in the path', async () => {
+    const odd: FeedSpec = {
+      ...feed,
+      stops: feed.stops.map((s) => (s.gtfsId === 'S2' ? { ...s, gtfsId: '病院 2/b' } : s)),
+      pattern: { ...feed.pattern, stops: feed.pattern.stops.map((p) => (p.stop === 'S2' ? { ...p, stop: '病院 2/b' } : p)) },
+    };
+    const path = join(root, 'odd.sqlite');
+    writeMergedTimetableFile(path, odd, extras(), attribution);
+    const db = new DatabaseSync(path, { readOnly: true });
+    files.push(db);
+    const get = await app(new ImportedLookup(() => db));
+    const ref = `${KEY}:${encodeURIComponent('病院 2/b')}`;
+    const res = await get(`/v1/live/stops/${seg(ref)}`, true);
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as StopView).stop.ref, ref);
   });
 
   it('shapes of a shown imported route, by ref; 404 for unknown and hidden routes', async () => {
     const get = await app();
     const res = await get(`/v1/public/shapes/routes/${seg(`${KEY}:R1`)}`);
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=300, s-maxage=300');
+    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=60, s-maxage=60');
     assert.deepEqual(await res.json(), {
       routeId: 'route-1', ref: `${KEY}:R1`,
       shapes: [{ ref: `${KEY}:SH%201`, directions: [1], coordinates: [[135.2, 34.7], [135.205, 34.705], [135.21, 34.71]] }],

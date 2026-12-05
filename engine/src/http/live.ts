@@ -18,7 +18,7 @@
  *   `GET /v1/public/stops/:operatorSlug/:stopSlug` (an earlier slug from
  *   the slug history answers 301 to the current path)
  * - `GET /v1/public/shapes/routes/:route` (id or ref): an imported route's
- *   shapes from the timetable file (server#174), cacheable for 5 min
+ *   shapes from the timetable file (server#174), cacheable for a minute
  * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
  *   printed sheet (never cached; always 204)
  *
@@ -72,9 +72,13 @@ const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
 /** An earlier slug: as short as a miss, so a route made private stops redirecting within 30 s. */
 const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
-/** Shapes change with a new timetable build (daily) or when a route is hidden. */
-const CACHE_SHAPES = 'public, max-age=300, s-maxage=300';
-/** A ref (server#174): `<feed key>:<GTFS id encoded like encodeURIComponent>`. */
+/** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
+const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
+/**
+ * A ref (server#174): `<feed key>:<GTFS id encoded like encodeURIComponent>`.
+ * The feed key as gtfs_source checks it; the id at most 1,000 characters
+ * encoded (about 110 Japanese characters).
+ */
 const REF = /^[0-9]{13}-[a-z0-9._~-]{1,80}:[A-Za-z0-9_.!~*'()%-]{1,1000}$/;
 
 function isUuid(s: string): boolean {

@@ -405,7 +405,7 @@ One FCM HTTP v1 message per alert, addressed with `message.fid` (`FCM_TARGET=tok
 - `route_id` and `pattern_id` are the trip's (a follow of a stop can alert for several routes); `stop_sequence` is the pass; `scope` is the follow's scope.
 - One notification per trip and pass on the phone (`tag`, `apns-collapse-id`): "at your stop" replaces "arrives in 5 min"; the second pass of a loop is a new notification. TTL: until the alert is useless (approaching / arrived / delayed 30 min, passed 10 min, cancelled until the scheduled time at the stop).
 - Channels: `arrival_alerts` (approaching, arrived, passed) and `trip_changes` (delayed, cancelled).
-- Refs (server#174): for an imported operator, `feed_key`, `stop_ref` (the followed stop), `trip_ref` and `route_ref` (the alerted trip and its route) name them by stable ref, `<feed key>:<GTFS id>`. `""` for Office operators. The ids stay for older apps. Imported rows leave Postgres in server#175; from then on only the refs name them.
+- Refs (server#174): for an imported operator (timetable alerts), `feed_key`, `stop_ref` (the followed stop), `trip_ref` and `route_ref` (the alerted trip and its route) name them by stable ref, `<feed key>:<GTFS id>`. `""` for Office operators. An operator has one feed (the importer makes one per feed); the refs of an operator given a second feed by hand could carry different keys. The ids stay for older apps. Imported rows leave Postgres in server#175; from then on only the refs name them.
 
 ### Follow notices
 
@@ -425,7 +425,7 @@ When a follow can no longer apply, the database ends it (or removes some of its 
 
 `route_ids` are the follow's routes (ended) or the removed routes (narrowed). The stop's name is in the text when the database knew it.
 
-For an imported operator, `feed_key`, `stop_ref`, `trip_ref`, `route_refs` (in the order of `route_ids`) and `nearby_stop_ref` are the refs the database wrote with the notice (server#174), also of a stop, trip or route that is gone. `""` for Office operators.
+For an imported operator, `feed_key`, `stop_ref`, `trip_ref`, `route_refs` (in the order of `route_ids`) and `nearby_stop_ref` are the refs the database wrote with the notice (server#174), also of a stop, trip or route that is gone. `""` for Office operators and notices written before the refs existed. `route_refs` is `""` too when it would push the message past FCM's 4 KB limit (a stop with many routes): read them from the `follow_notice` row.
 
 ### Rider retention (server#99)
 
@@ -608,7 +608,7 @@ The rider app resolves a code with the Supabase RPC `resolve_public_code(code)` 
 { "routeId": "…", "ref": "<feed key>:R1", "shapes": [{ "ref": "<feed key>:SH1", "directions": [0], "coordinates": [[135.2, 34.7], [135.21, 34.71]] }] }
 ```
 
-One entry per shape the route's patterns use, with the `direction_id`s of those patterns (empty when the feed gives none) and `[lon, lat]` points. `200`: `public, max-age=300, s-maxage=300` and an `ETag`, as shapes change only with a new build (daily) or when a route is hidden. `404` (`public, max-age=30`) for an unknown, hidden or Office route: Office routes' shapes are not in the timetable file.
+One entry per shape the route's patterns use, with the `direction_id`s of those patterns (empty when the feed gives none) and `[lon, lat]` points (6 decimals). `200`: `public, max-age=60, s-maxage=60` and an `ETag`: shapes change only with a new build (daily), and a route hidden since is no longer served within a minute. The engine keeps the decoded shapes of the last 200 routes asked for. `404` (`public, max-age=30`) for an unknown, hidden or Office route: Office routes' shapes are not in the timetable file.
 
 ### Stable links (slug history, deprecated)
 

@@ -107,6 +107,8 @@ export class ImportedLookup {
   readonly #db: () => DatabaseSync | null;
   readonly #prepared = new WeakMap<DatabaseSync, Statements>();
   readonly #heads = new WeakMap<DatabaseSync, ImportedHead>();
+  /** Shapes by route, per file: read and decoded once, the most recent routes kept. */
+  readonly #shapes = new WeakMap<DatabaseSync, Map<string, CachedShape[]>>();
 
   readonly #log: Logger | null;
 
@@ -242,14 +244,23 @@ export class ImportedLookup {
           { pg_id: string; operator_pg_id: string | null } | undefined;
         return row && ok(row) ? row.pg_id : undefined;
       },
-      shapes(routeId) {
-        const rows = (st()?.shapes.all(routeId) ?? []) as
-          { gtfs_id: string; feed_key: string; points: Uint8Array; operator_pg_id: string | null; directions: string }[];
-        return rows.filter(ok).map((r) => ({
-          ref: stableRef(r.feed_key, r.gtfs_id) ?? r.gtfs_id,
-          directions: (JSON.parse(r.directions) as number[]).sort((a, b) => a - b),
-          coordinates: unpackPoints(r.points),
-        }));
+      shapes: (routeId) => {
+        const db = this.#db();
+        if (!db) return [];
+        let cache = this.#shapes.get(db);
+        if (!cache) this.#shapes.set(db, cache = new Map<string, CachedShape[]>());
+        let rows = cache.get(routeId);
+        if (rows) {
+          cache.delete(routeId);
+        } else {
+          rows = readShapes(st(), routeId);
+          if (cache.size >= SHAPE_CACHE_ROUTES) cache.delete(cache.keys().next().value ?? '');
+        }
+        cache.set(routeId, rows);
+        const first = rows[0];
+        return first !== undefined && imported(first.operatorId)
+          ? rows.map((r) => ({ ref: r.ref, directions: r.directions, coordinates: r.coordinates }))
+          : [];
       },
     };
   }
@@ -276,6 +287,25 @@ export interface ImportedScope {
   byRef(kind: 'route' | 'stop', ref: string): string | undefined;
   /** The shapes of the route's patterns (server#174), by shape id; empty for an unknown route or one without shapes. */
   shapes(routeId: string): RouteShape[];
+}
+
+/** Routes whose shapes stay decoded per file. */
+const SHAPE_CACHE_ROUTES = 200;
+
+/** About 10 cm: enough for a map, a third of the JSON of full doubles. */
+const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
+
+type CachedShape = RouteShape & { operatorId: string };
+
+function readShapes(st: Statements | null, routeId: string): CachedShape[] {
+  const rows = (st?.shapes.all(routeId) ?? []) as
+    { gtfs_id: string; feed_key: string; points: Uint8Array; operator_pg_id: string | null; directions: string }[];
+  return rows.flatMap((r) => (r.operator_pg_id === null ? [] : [{
+    operatorId: r.operator_pg_id,
+    ref: stableRef(r.feed_key, r.gtfs_id) ?? r.gtfs_id,
+    directions: (JSON.parse(r.directions) as number[]).sort((a, b) => a - b),
+    coordinates: unpackPoints(r.points).map(([lon, lat]): [number, number] => [round6(lon), round6(lat)]),
+  }]));
 }
 
 function readHead(db: DatabaseSync): ImportedHead {

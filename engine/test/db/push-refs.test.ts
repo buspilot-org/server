@@ -45,7 +45,7 @@ describe('refs in pushes (server#174)', () => {
     await sql`insert into public.route (id, operator_id, gtfs_id, name, visibility) values (${ROUTE}, ${OP}, 'R 1', '{"ja": "一号"}', 'public')`;
     await sql`insert into public.stop (id, operator_id, gtfs_id, name, location) values
               (${STOP_A}, ${OP}, 'A', '{"ja": "駅"}', 'SRID=4326;POINT(135.2 34.7)'),
-              (${STOP_B}, ${OP}, 'B:1', '{"ja": "港"}', 'SRID=4326;POINT(135.3 34.7)')`;
+              (${STOP_B}, ${OP}, 'B:1', '{"ja": "港"}', 'SRID=4326;POINT(135.201 34.7)')`;
     await sql`insert into public.trip_pattern (id, operator_id, route_id, name) values (${PATTERN}, ${OP}, ${ROUTE}, 'p')`;
     await sql`insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
               (${OP}, ${PATTERN}, 1, ${STOP_A}, 0, 0), (${OP}, ${PATTERN}, 2, ${STOP_B}, 600, 600)`;
@@ -77,6 +77,7 @@ describe('refs in pushes (server#174)', () => {
     const refs = notice.refs;
     assert.ok(refs);
     assert.deepEqual([refs.feedKey, refs.stopRef, refs.tripRef, refs.routeRefs], [KEY, `${KEY}:A`, null, []]);
-    assert.equal(refs.nearbyStopRef, notice.nearbyStopId === null ? null : `${KEY}:B%3A1`, 'a nearby stop by ref');
+    assert.equal(notice.nearbyStopId, STOP_B, 'the stop 100 m away is offered');
+    assert.equal(refs.nearbyStopRef, `${KEY}:B%3A1`, 'by ref too');
   });
 });
