@@ -3,7 +3,7 @@
 -- grant is open, never an owner; its writes are logged for owners.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(44);
 
 -- Operator 1: owner a1, editor a2, driver a3. Operator 2: owner a4.
 -- s1: a support account. u9: signed in, no role.
@@ -34,6 +34,15 @@ $$;
 -- =============================================================================
 -- Without a grant
 -- =============================================================================
+
+-- is_support_account() (office#98): only about the signed-in user.
+select ok(not has_function_privilege('anon', 'public.is_support_account()', 'execute'), 'anon cannot ask is_support_account');
+set local role authenticated;
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000a1');
+select ok(not public.is_support_account(), 'an owner is not a support account');
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000f1');
+select ok(public.is_support_account(), 'the support account is one, even without a grant');
+reset role;
 
 set local role authenticated;
 select pg_temp.as_user('e1890000-0000-4000-8000-0000000000f1');
