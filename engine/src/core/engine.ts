@@ -933,6 +933,7 @@ export class Engine {
 
       updates.set(trip, { base: before, next: progress });
       if (justStarted || tripChanged(before, progress)) writes.trip = tripWrite(trip, progress);
+      if (justStarted) writes.tripStarting = true;
     }
 
     const activeId = trip && progress?.status === 'active' ? trip.instance.id : null;
@@ -1019,7 +1020,13 @@ export class Engine {
       // was written with it. A trip that ended or moved to another vehicle
       // meanwhile is taken over from the database at once; otherwise memory
       // keeps its state.
-      this.#log.warn('live trip release not applied', { tripInstanceId: released.instance.id, vehicleId: vehicle.id });
+      if (planLimited) {
+        // The scheduled trip's plan has no day left: the live trip runs on.
+        this.metrics.planRefusedStarts++;
+        this.#log.info('trip start refused by plan: no day left this month', { tripInstanceId: writes.trip?.id ?? null, vehicleId: vehicle.id });
+      } else {
+        this.#log.warn('live trip release not applied', { tripInstanceId: released.instance.id, vehicleId: vehicle.id });
+      }
       const row = releasedRow;
       const id = released.instance.id;
       if (row && (row.status === 'cancelled' || row.status === 'completed')) {

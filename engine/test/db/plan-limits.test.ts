@@ -28,6 +28,7 @@ function start(): Writes {
       id: TRIP, status: 'active', vehicleId: VEHICLE, startedBy: 'driver', progressM: 10, progressAt: START,
       lastConfirmedStopSequence: null, offRouteSince: null, startedAt: START, endedAt: null,
     },
+    tripStarting: true,
     stopEvents: [],
     etas: [],
   };

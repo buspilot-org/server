@@ -312,7 +312,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       // is, off duty, as for a refused release. Asked before the claim, in
       // this transaction (it holds the operator's lock until the commit).
       let planLimited = false;
-      if (w.trip && w.trip.status !== 'planned') {
+      if (w.trip && w.tripStarting === true) {
         const [row] = await sql<{ allowed: boolean }[]>`select private.trip_start_allowed(${w.trip.id}) as allowed`;
         if (row && !row.allowed) {
           planLimited = true;

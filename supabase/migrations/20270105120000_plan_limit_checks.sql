@@ -6,12 +6,11 @@
 -- are unlimited (plan demo, plan import, or an override).
 --
 -- * max_vehicles: the vehicles that count today are the active ones, except
---   those paused today until at least the end of this month (or with no end):
---   like billing, where a vehicle paused for the whole month doesn't count, so
---   a pause for a day or two cannot make room for another vehicle. Adding a
---   vehicle, making one active again, and ending, shortening or cancelling
---   such a pause are refused for app writes when that number would go above
---   the limit. Pausing is never refused. Billing still uses the usage per
+--   those paused today with no end date. A pause with an end ends by itself,
+--   unchecked, so it cannot make room for another vehicle. Adding a vehicle,
+--   making one active again, and giving such a pause an end (ending,
+--   shortening or cancelling it) are refused for app writes when that number
+--   would go above the limit. Pausing is never refused. Billing still uses the usage per
 --   month (vehicle_month_usage, server#168): a pause that ends by itself and
 --   a paused vehicle that drives are never stopped.
 -- * scheduled_routes: app writes cannot add timetabled trips (public.trip),
@@ -163,17 +162,15 @@ $$;
 -- Counting
 -- -----------------------------------------------------------------------------
 
--- True when a pause keeps its vehicle out of today's count: it covers today
--- and lasts at least to the end of today's month (or has no end).
+-- True when a pause keeps its vehicle out of today's count: it has begun
+-- and has no end date.
 create function private.pause_exempts(p_from date, p_until date, p_today date)
 returns boolean
 language sql
 immutable
 set search_path = ''
 as $$
-  select p_today <@ daterange(p_from, p_until, '[]')
-     and (p_until is null
-          or p_until >= (date_trunc('month', p_today) + interval '1 month - 1 day')::date)
+  select p_until is null and p_from <= p_today
 $$;
 
 -- Active vehicles, except those with a pause that exempts them today.
@@ -411,7 +408,8 @@ $$;
 
 -- For the engine, before it claims and starts a trip in the same
 -- transaction: false when the operator's plan has no day left for it. True
--- for a trip that has started already or does not exist.
+-- for a trip that is not planned (started, or the engine's memory is ahead
+-- of the row) or does not exist.
 create function private.trip_start_allowed(p_trip_instance_id uuid)
 returns boolean
 language plpgsql
@@ -422,9 +420,9 @@ as $$
 declare
   v_trip record;
 begin
-  select ti.operator_id, ti.service_date, ti.started_at into v_trip
+  select ti.operator_id, ti.service_date, ti.started_at, ti.status into v_trip
     from public.trip_instance ti where ti.id = p_trip_instance_id;
-  if not found or v_trip.started_at is not null then
+  if not found or v_trip.started_at is not null or v_trip.status <> 'planned' then
     return true;
   end if;
   return private.day_left(v_trip.operator_id, v_trip.service_date);
@@ -467,8 +465,11 @@ begin
     v_refused := new.service_date <> old.service_date;
   else
     -- A start: near today, and a day left for it.
-    v_refused := new.service_date not between v_today - 1 and v_today + 1
-                 or not private.day_left(new.operator_id, new.service_date);
+    if new.service_date not between v_today - 1 and v_today + 1 then
+      raise exception 'plan limit: a trip can only start within a day of today'
+        using errcode = 'program_limit_exceeded', hint = format('plan:active_days_per_month:%s', v_max);
+    end if;
+    v_refused := not private.day_left(new.operator_id, new.service_date);
   end if;
   if v_refused then
     perform private.raise_plan_limit(format('days with trips this month (at most %s)', v_max), 'active_days_per_month', v_max::text);

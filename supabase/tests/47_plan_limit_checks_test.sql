@@ -5,7 +5,7 @@
 -- operator from seed.sql for the timetable.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(43);
 
 create function pg_temp.hint_of(p_sql text) returns text language plpgsql as $$
 declare
@@ -146,6 +146,11 @@ select throws_ok(
   '54000', 'plan limit: vehicles that count (at most 3)',
   'ending a pause that covers today is refused at the limit'
 );
+select throws_ok(
+  $$ select public.end_vehicle_pause('e1820000-0000-4000-8000-0000000000d4', (select d + 30 from t_yesterday)) $$,
+  '54000', null,
+  'giving a pause with no end an end date is refused at the limit (it would end unchecked)'
+);
 select lives_ok(
   $$ select public.pause_vehicle('e1820000-0000-4000-8000-0000000000b2', (select d + 1 from t_yesterday), (select d + 1 from t_yesterday)) $$,
   'pausing a vehicle for today only is never refused'
@@ -249,7 +254,7 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select throws_ok(
   $$ update public.trip_instance set started_at = '2026-01-06 15:00+09' where id = 'e1820000-0000-4000-8000-0000000000f6' $$,
-  '54000', 'plan limit: days with trips this month (at most 2)',
+  '54000', 'plan limit: a trip can only start within a day of today',
   'the apps cannot start a trip far from today'
 );
 select throws_ok(
@@ -305,6 +310,14 @@ select is(
   1,
   'direct SQL may start a trip'
 );
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select lives_ok(
+  $$ update public.trip_instance set started_at = null where id = 'e1820000-0000-4000-8000-0000000000fa' $$,
+  'the apps may clear the start of today''s trip'
+);
+reset role;
+select set_config('request.jwt.claims', '', true);
 
 -- =============================================================================
 -- operator_plan_usage
@@ -330,6 +343,14 @@ select set_config('request.jwt.claims', '', true);
 -- =============================================================================
 
 update private.billing_setting set enforce_limits = false;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select lives_ok(
+  $$ update public.trip_instance set started_at = '2026-01-08 08:00+09' where id = 'e1820000-0000-4000-8000-0000000000f8' $$,
+  'limits off: the apps may start any trip'
+);
+reset role;
+select set_config('request.jwt.claims', '', true);
 select is(
   (select private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f8')::integer),
   1,
