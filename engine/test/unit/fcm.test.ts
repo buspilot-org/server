@@ -226,6 +226,18 @@ describe('push messages', () => {
     assert.equal(many.route_refs, '', 'route refs left out past the FCM size budget');
     assert.ok(JSON.stringify(many).length < 4000);
     assert.equal(many.stop_ref, 'k:S4');
+    const byRef = buildNoticePayload({ ...n, stopId: null, routeIds: [], refs: { feedKey: 'k', stopRef: 'k:S4', tripRef: null, routeRefs: [], nearbyStopRef: null } }).data;
+    assert.equal(byRef.stop_id, '', 'a follow by ref has no stop id: all data values are strings');
+  });
+
+  it('keeps the APNs collapse id within 64 bytes for a long trip ref (server#174)', () => {
+    const tripRef = `9000020282031-t:${encodeURIComponent('平日朝の急行便'.repeat(3))}`;
+    const p = buildPayload({ ...base, variant: 'approaching', tripInstanceId: null, tripId: tripRef, fromTimetable: true });
+    const tag = p.apns.headers['apns-collapse-id'];
+    assert.ok(tag !== undefined && Buffer.byteLength(tag) <= 64, tag);
+    assert.equal(p.android.notification.tag, tag);
+    const short = buildPayload({ ...base, variant: 'approaching', tripInstanceId: null, tripId: 'trip-1', fromTimetable: true });
+    assert.equal(short.apns.headers['apns-collapse-id'], `trip-1:${base.serviceDate}:${String(base.sequence)}`, 'short tags unchanged');
   });
 
   it('timetable alerts (server#94): labelled as from the timetable in title, text and data, never as live', () => {

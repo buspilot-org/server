@@ -705,7 +705,9 @@ export class AlertDispatcher implements TripObserver {
       const stopName = idx?.stopNames.get(p.sub.stopId);
       return buildPayload({
         ...common, ...(stopName === undefined ? {} : { sub: { ...p.sub, stopName } }),
-        route: this.#routes.get(p.pass.routeId) ?? idx?.routes.get(p.pass.routeId) ?? null, patternId: p.pass.patternId,
+        route: this.#routes.get(p.pass.routeId) ?? idx?.routes.get(p.pass.routeId) ?? null,
+        // A file key, not a pattern the app can look up: none for a follow by ref.
+        patternId: p.sub.byRef === true ? null : p.pass.patternId,
         tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true, scheduledArrival: p.pass.arrival,
         ...(p.pass.tripRef === undefined ? {} : { tripRef: p.pass.tripRef }),
         ...(p.pass.routeRef === undefined ? {} : { routeRef: p.pass.routeRef }),

@@ -27,6 +27,7 @@ async function cleanup(): Promise<void> {
   await sql`delete from public.subscription where operator_id = ${OP}`;
   await sql`delete from public.gtfs_source where id = ${SOURCE}`;
   await sql`delete from public.operator where id = ${OP}`;
+  await sql`delete from public.operator_slug_history where slug like 'ref-alerts-%'`;
   await sql`delete from public.device where id = ${DEVICE}`;
   await sql`delete from auth.users where id = ${DEVICE}`;
 }

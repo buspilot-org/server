@@ -636,7 +636,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   async loadNotices(): Promise<FollowNotice[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; device_id: string; subscription_id: string; kind: FollowNotice['kind'];
-      reason: FollowNotice['reason']; scope: FollowScope; stop_id: string; stop_name: I18nText | null; trip_id: string | null;
+      reason: FollowNotice['reason']; scope: FollowScope; stop_id: string | null; stop_name: I18nText | null; trip_id: string | null;
       audience_name: I18nText | null;
       trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
       push_token: string; language: string | null;

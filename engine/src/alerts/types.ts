@@ -119,7 +119,8 @@ export interface FollowNotice {
   kind: 'ended' | 'narrowed';
   reason: 'stop_removed' | 'trip_removed' | 'trip_skips_stop' | 'routes_gone' | 'route_removed' | 'no_access';
   scope: FollowScope;
-  stopId: string;
+  /** Null for a follow by ref (server#174): its stop is in `refs`. */
+  stopId: string | null;
   stopName: I18nText | null;
   tripId: string | null;
   tripInstanceId: string | null;

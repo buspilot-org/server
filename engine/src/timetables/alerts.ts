@@ -70,12 +70,24 @@ export function timetablesForStops(db: DatabaseSync, stopIds: Iterable<string>):
       id: number; pg_id: string | null; key: string; route_pg_id: string | null; route_gtfs_id: string; route_name: string; route_short_name: string | null;
       feed_key: string; operator_pg_id: string; timezone: string;
     }[];
+  // A feed is by ref once none of its stops has a row (as private.import_has_rows),
+  // not because one pattern lacks a row: a feed with rows skips those, as before.
+  const hasRows = db.prepare('select exists (select 1 from stop s join feed f on f.id = s.feed where f.key = ? and s.pg_id is not null) as yes');
+  const feedHasRows = new Map<string, boolean>();
+  const rowsOf = (feedKey: string): boolean => {
+    let yes = feedHasRows.get(feedKey);
+    if (yes === undefined) {
+      yes = (hasRows.get(feedKey) as { yes: number }).yes === 1;
+      feedHasRows.set(feedKey, yes);
+    }
+    return yes;
+  };
   const out = new Map<string, Builder>();
   const patternOf = new Map<number, { key: string; b: Builder }>();
   for (const p of patternRows) {
-    // By row while the feed has rows (a pattern with an id), else by ref; never mixed in one operator.
-    const byRef = p.pg_id === null;
-    if (!byRef && p.route_pg_id === null) continue;
+    // Never mixed in one operator: the first feed decides.
+    const byRef = !rowsOf(p.feed_key);
+    if (!byRef && (p.pg_id === null || p.route_pg_id === null)) continue;
     let b = out.get(p.operator_pg_id);
     if (!b) {
       b = {

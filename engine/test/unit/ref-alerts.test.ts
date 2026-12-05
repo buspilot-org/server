@@ -69,6 +69,21 @@ describe('timetable alerts by ref (server#174)', () => {
     }
   });
 
+  it('skips a pattern without a row in a feed with rows, instead of reading the feed by ref', () => {
+    open('pattern-without-row', false).close();
+    const path = join(dir, 'pattern-without-row.sqlite');
+    const w = new DatabaseSync(path);
+    w.exec('update pattern set pg_id = null');
+    w.close();
+    const rows = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(timetablesForStops(rows, ['stop-2']).size, 0, 'no pattern with a row: nothing to alert');
+      assert.equal(timetablesForStops(rows, [ref('S 2')]).size, 0, 'the feed has rows: its stops are not found by ref');
+    } finally {
+      rows.close();
+    }
+  });
+
   it('gives a follow by ref its passes: every route for scope stop, the chosen ones for routes', () => {
     const t = timetablesForStops(db, [ref('S 2')]).get('op-1');
     assert.ok(t);
