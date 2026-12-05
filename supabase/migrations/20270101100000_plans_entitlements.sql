@@ -25,7 +25,10 @@
 -- start RPCs follow once limits are enforced.
 --
 -- Entitlement keys (private.entitlement_keys() is the one place to add
--- one; every plan row and the unlimited set must then carry it):
+-- one). Adding a key: the same migration adds it to every plan row.
+-- Removing a key: the same migration removes it from every plan row and
+-- deletes its overrides, or the check constraints (which pg_dump restores
+-- with the rows) would refuse the old data on a restore.
 --
 --   key                     kind     meaning
 --   max_vehicles            limit    vehicles that count (null = unlimited)
@@ -75,11 +78,10 @@ as $$
   select coalesce((
     select case k.kind
       when 'boolean' then jsonb_typeof(p_value) = 'boolean'
+      -- A plain integer as written (not 1.0 or 1e2), so readers can cast
+      -- it with ::integer; at most 9 digits fits an integer.
       when 'limit' then jsonb_typeof(p_value) = 'null'
-        or (jsonb_typeof(p_value) = 'number'
-            and (p_value #>> '{}')::numeric >= 0
-            and (p_value #>> '{}')::numeric = trunc((p_value #>> '{}')::numeric)
-            and (p_value #>> '{}')::numeric <= 2147483647)
+        or (jsonb_typeof(p_value) = 'number' and p_value::text ~ '^(0|[1-9][0-9]{0,8})$')
     end
     from private.entitlement_keys() k
     where k.key = p_key
@@ -94,13 +96,16 @@ language sql
 immutable
 set search_path = ''
 as $$
-  select jsonb_typeof(p_value) = 'object'
-    and (select array_agg(e.key order by e.key) from jsonb_each(p_value) e)
+  -- case: jsonb_each only on an object (and/or may evaluate in any order);
+  -- coalesce: an empty object has no keys (array_agg gives null).
+  select case when jsonb_typeof(p_value) = 'object' then
+    coalesce((select array_agg(e.key order by e.key) from jsonb_each(p_value) e), '{}')
       = (select array_agg(k.key order by k.key) from private.entitlement_keys() k)
     and not exists (
       select 1 from jsonb_each(p_value) e
       where not private.entitlement_value_valid(e.key, e.value)
     )
+  else false end
 $$;
 
 -- Everything: every boolean true, every limit null.
@@ -175,7 +180,11 @@ insert into public.plan (key, name, entitlements, sort_order) values
 
 -- operator.plan has been free text since the first migration. Any value
 -- other than the plans above (none expected) is kept as a plan of its own
--- with everything, so nobody loses a feature by this migration.
+-- with everything (it stays unlimited when limits are turned on, like
+-- demo), so nobody loses a feature by this migration. A value that cannot
+-- be a plan key becomes demo.
+update public.operator set plan = 'demo' where plan !~ '^[a-z][a-z0-9_]{0,63}$';
+
 insert into public.plan (key, name, entitlements, sort_order)
 select distinct o.plan, jsonb_build_object('en', o.plan), private.unlimited_entitlements(), 1000
   from public.operator o

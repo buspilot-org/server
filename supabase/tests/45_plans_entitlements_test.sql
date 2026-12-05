@@ -7,7 +7,7 @@
 -- and a second operator on plan free made here.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(44);
 
 -- An operator on plan free, its owner and driver, and someone else.
 insert into public.operator (id, slug, name, plan) values
@@ -61,6 +61,11 @@ select is(private.entitlement_value_valid('max_vehicles', '-1'), false, 'a negat
 select is(private.entitlement_value_valid('max_vehicles', '1.5'), false, 'a fractional limit is invalid');
 select is(private.entitlement_value_valid('max_vehicles', '"3"'), false, 'a limit as a string is invalid');
 select is(private.entitlement_value_valid('max_vehicles', 'null'), true, 'null is an unlimited limit');
+select is(private.entitlement_value_valid('max_vehicles', '1.0'), false, 'a limit written as 1.0 is invalid (readers cast with ::integer)');
+select is(private.entitlement_value_valid('max_vehicles', '1e2'), true, 'a limit written as 1e2 is stored as 100 and valid');
+select is(private.entitlement_value_valid('max_vehicles', '10000000000'), false, 'a limit beyond an integer is invalid');
+select is(private.entitlements_valid('{}'), false, 'an empty set is invalid');
+select is(private.entitlements_valid('[]'), false, 'an array is not a set of entitlements');
 select is(private.entitlement_value_valid('fleet_features', '1'), false, 'a boolean key needs true or false');
 select is(private.entitlement_value_valid('seats', 'true'), false, 'an unknown key is invalid');
 
@@ -151,6 +156,20 @@ select throws_ok(
 -- Who may ask, and no writes from the apps
 -- =============================================================================
 
+select ok(
+  not has_function_privilege('anon', 'private.entitlements_valid(jsonb)', 'execute')
+  and not has_function_privilege('authenticated', 'private.entitlement_value_valid(text, jsonb)', 'execute')
+  and not has_function_privilege('authenticated', 'private.unlimited_entitlements()', 'execute')
+  and not has_function_privilege('authenticated', 'private.entitlement_keys()', 'execute'),
+  'the apps cannot call the private helpers'
+);
+select ok(
+  has_function_privilege('service_role', 'public.operator_entitlements(uuid)', 'execute')
+  and has_function_privilege('authenticated', 'public.operator_entitlements(uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.operator_entitlements(uuid)', 'execute'),
+  'operator_entitlements: the service role and signed-in users may call it, anon not'
+);
+
 select set_config('request.jwt.claims', '{"role": "service_role"}', true);
 select is(
   public.operator_entitlements('e1650000-0000-4000-8000-000000000001') ->> 'plan', 'free',
@@ -210,6 +229,10 @@ select throws_ok(
   $$ select public.operator_entitlements('e1650000-0000-4000-8000-000000000001') $$,
   '42501', null,
   'riders without an account (anon) may not ask'
+);
+select is(
+  (select count(*)::integer from public.plan), 6,
+  'riders without an account (anon) read the plans'
 );
 
 reset role;

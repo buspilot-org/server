@@ -140,7 +140,7 @@ update public.app_version_policy
 
 Every operator has a plan (`operator.plan`, a key of `public.plan`; new operators get `demo`). A plan carries default entitlements: how many vehicles count, whether scheduled routes are allowed, days with a trip per month, fleet features, GTFS publishing, the compliance pack and the public API. `public.operator_entitlement_override` changes single keys for one operator, optionally until a date (pilots, special contracts). Only the service role or SQL writes plans and overrides.
 
-`public.operator_entitlements(operator_id)` returns `{"plan", "limited", "entitlements"}` for staff of the operator, the service role and direct connections. **Limits are off by default** (`private.billing_setting.enforce_limits = false`): every operator then gets everything (`"limited": false`), whatever its plan, and plan `demo` always does. A self-hosted backend can leave it off. Nothing checks the entitlements yet (server#165); the checks in the apps and the engine follow before limits are turned on.
+`public.operator_entitlements(operator_id)` returns `{"plan", "limited", "entitlements"}` for staff of the operator, the service role and direct connections. **Limits are off by default** (`private.billing_setting.enforce_limits = false`): every operator then gets everything (`"limited": false`), whatever its plan, and plan `demo` always does. A self-hosted backend can leave it off; the hosted service turns it on with SQL (`update private.billing_setting set enforce_limits = true;`). Plans that only existed as free text before server#165 became plans with everything, like `demo`. Nothing checks the entitlements yet (server#165); the checks in the apps and the engine follow before limits are turned on.
 
 ### Staff sign-in email
 
