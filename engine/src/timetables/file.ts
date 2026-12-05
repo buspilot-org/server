@@ -147,6 +147,7 @@ export class TimetableFile {
         bytes = written.bytes;
         this.metrics.downloads++;
         openChecked(tmp, true).close();
+        if (this.#isClosed()) throw new Error('closed during the download');
         await rename(tmp, path);
         db = openChecked(path, false);
       } catch (err) {
@@ -206,6 +207,11 @@ export class TimetableFile {
     for (const name of await readdir(this.#dir)) {
       if (name.endsWith('.tmp')) await rm(join(this.#dir, name), { force: true });
     }
+  }
+
+  /** A method, not the field: close() may run while a download is awaited. */
+  #isClosed(): boolean {
+    return this.#closed;
   }
 
   /** Closes the file; a sync still running then opens nothing. */

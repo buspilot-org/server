@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { after, describe, it } from 'node:test';
 import { silentLogger } from '../../src/log.ts';
 import { timetablesForStops } from '../../src/timetables/alerts.ts';
 import { MANIFEST_KEY, SCHEMA_VERSION, TimetableFile } from '../../src/timetables/file.ts';
-import { FsSource, S3Source, checkKey } from '../../src/timetables/source.ts';
+import { FsSource, S3Source, checkKey, streamTo } from '../../src/timetables/source.ts';
 import type { FeedSpec } from '../timetable-file.ts';
 import { writeTimetableFile } from '../timetable-file.ts';
 
@@ -99,6 +100,52 @@ describe('timetable file sync (server#173)', () => {
     assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.tmp')), []);
   });
 
+  it('close() during a download: the build is neither opened nor kept', async () => {
+    publish(bucket, '2222222222222222', 39_600);
+    let release: () => void = () => undefined;
+    let started: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    const downloading = new Promise<void>((r) => { started = r; });
+    const fs = new FsSource(bucket);
+    const slow = {
+      get: (key: string) => fs.get(key),
+      download: async (key: string, path: string) => {
+        started();
+        await gate;
+        return fs.download(key, path);
+      },
+    };
+    const f = new TimetableFile({ source: slow, dataDir: data, log: silentLogger });
+    await f.open();
+    const running = f.sync();
+    await downloading;
+    f.close();
+    release();
+    assert.equal(await running, false);
+    assert.equal(f.db, null);
+    assert.deepEqual(readdirSync(data).filter((n) => n.startsWith('2222')), []);
+  });
+
+  it('a body that breaks off: nothing kept, the current file stays', async () => {
+    publish(bucket, '3333333333333333', 39_600);
+    const fs = new FsSource(bucket);
+    const broken = {
+      get: (key: string) => fs.get(key),
+      download: (_key: string, path: string) => streamTo(Readable.from((function* () {
+        yield Buffer.from('SQLite format 3');
+        throw new Error('connection reset');
+      })()), path),
+    };
+    const f = new TimetableFile({ source: broken, dataDir: data, log: silentLogger });
+    await f.open();
+    const build = f.build;
+    assert.equal(await f.sync(), false);
+    assert.equal(f.metrics.failures, 1);
+    assert.equal(f.build, build);
+    assert.deepEqual(readdirSync(data).filter((n) => n.startsWith('3333')), []);
+    f.close();
+  });
+
   it('a manifest naming a missing build: the current file stays', async () => {
     const f = file();
     await f.open();
@@ -156,6 +203,7 @@ describe('S3 source (server#173)', () => {
     assert.equal(first.url, 'https://s3.example.test/gtfs-files/timetables/builds/abc.sqlite');
     assert.match(first.auth, /^AWS4-HMAC-SHA256 Credential=AK\//);
     assert.equal(await src.get('timetables/missing.sqlite'), null);
+    assert.equal(await src.download('timetables/missing.sqlite', join(root, 's3-missing')), null);
     await assert.rejects(src.get('timetables/broken.sqlite'), /HTTP 403/);
     await assert.rejects(src.get('../etc/passwd'), /bad timetable key/);
   });

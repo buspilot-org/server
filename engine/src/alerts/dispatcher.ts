@@ -108,7 +108,7 @@ export interface AlertMetrics {
   lastSubscriptionReloadAt: string | null;
   /** Alerts claimed from the timetable (routes without realtime), also counted in alertsClaimed. */
   timetableAlertsClaimed: number;
-  /** Imported operators whose timetables the engine has (server#94). */
+  /** Imported operators with timetables at the followed stops (server#94; also one claimed since the file was built, whose imported timetable is ignored). */
   timetableOperators: number;
 }
 

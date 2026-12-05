@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -71,12 +71,14 @@ export class FsSource implements TimetableSource {
   }
 
   async download(key: string, path: string): Promise<Written | null> {
+    const from = this.#path(key);
     try {
-      return await streamTo(createReadStream(this.#path(key)), path);
+      await stat(from);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
+    return streamTo(createReadStream(from), path);
   }
 }
 
