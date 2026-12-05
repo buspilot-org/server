@@ -140,11 +140,15 @@ export class LiveHub implements TripObserver {
   }
 
   /**
-   * Another timetable file was opened (server#173): lookups already read it,
-   * listeners are told everything may have changed.
+   * Another timetable file was opened (server#173): the directory is built
+   * again with its operators and routes, listeners are told everything may
+   * have changed.
    */
   importedChanged(): void {
-    if (this.#dir) this.#emit({ all: true });
+    if (!this.#snapshot) return;
+    // Imported operators and routes come from the file: build the directory again.
+    this.#dir = new Directory(this.#snapshot, this.#imported);
+    this.#emit({ all: true });
   }
 
   onChange(l: ChangeListener): () => void {

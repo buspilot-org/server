@@ -8,8 +8,10 @@ import type { AreaFileBody } from '../../src/areas/build.ts';
 import { buildAreas, catalogueJson } from '../../src/areas/build.ts';
 import { prefectureAreaId } from '../../src/areas/prefectures.ts';
 import { areaKeys, publishAreas } from '../../src/areas/publish.ts';
-import type { AreaExtras, AreaOperatorRows, Attribution } from '../../src/areas/rows.ts';
-import { emptyAreaRows, extrasKey } from '../../src/areas/rows.ts';
+import type { AreaOperatorRows, Attribution } from '../../src/areas/rows.ts';
+import { emptyAreaRows } from '../../src/areas/rows.ts';
+import type { PgExtras } from '../../src/extras.ts';
+import { extrasKey } from '../../src/extras.ts';
 import { openFeed } from '../../src/feed.ts';
 import { silentLogger } from '../../src/log.ts';
 import { mergeFeedFiles } from '../../src/merge.ts';
@@ -265,6 +267,19 @@ describe('area files from the merged timetable file (server#173)', () => {
   }
 
   it('builds and uploads one file per prefecture and the catalogue, with Postgres ids and slugs', async () => {
+    const route = (active: boolean, visibility: 'public' | 'invited_eta' | null = null) => ({ slug: 'r1', visibility, active, sortOrder: 0 });
+    const extras: PgExtras = {
+      operators: new Map(['9000020281000-a', '9000020162043-b', '9000020281000-hidden', '9000020281000-nopref']
+        .map((k) => [`op-${k}`, { slug: `gtfs-${k}`, name: { ja: `町 ${k}` }, defaultVisibility: 'public' as const }])),
+      routes: new Map([
+        ['9000020281000-a-r-R1', route(true)],
+        ['9000020162043-b-r-R1', route(true, 'public')],
+        ['9000020281000-hidden-r-R1', route(true, 'invited_eta')],
+        ['9000020281000-nopref-r-R1', route(true)],
+      ]),
+      slugHistory: [],
+      codes: [],
+    };
     const merged = join(dir, 'merged.sqlite');
     mergeFeedFiles(merged, [
       { path: write('9000020281000-a', 28), attribution: attributionRow, prefId: 28 },
@@ -272,23 +287,14 @@ describe('area files from the merged timetable file (server#173)', () => {
       { path: write('9000020281000-hidden', 28), attribution: attributionRow, prefId: 28 },
       { path: write('9000020281000-claimed', 28), attribution: attributionRow, prefId: 28 },
       { path: write('9000020281000-nopref', null), attribution: attributionRow, prefId: null },
-    ], { build: 'b1' });
-    const extras: AreaExtras = {
-      operators: new Map(['9000020281000-a', '9000020162043-b', '9000020281000-hidden', '9000020281000-nopref'].map((k) => [`op-${k}`, { slug: `gtfs-${k}`, name: { ja: `町 ${k}` } }])),
-      routes: new Map([
-        ['9000020281000-a-r-R1', { shown: true, sortOrder: 0 }],
-        ['9000020162043-b-r-R1', { shown: true, sortOrder: 0 }],
-        ['9000020281000-hidden-r-R1', { shown: false, sortOrder: 0 }],
-        ['9000020281000-nopref-r-R1', { shown: true, sortOrder: 0 }],
-      ]),
-    };
+    ], { build: 'b1' }, extras);
     const stored = new Map<string, Buffer>();
     const storage: Storage = {
       put: (key, body) => { stored.set(key, body); return Promise.resolve(); },
       get: (key) => Promise.resolve(stored.get(key) ?? null),
       delete: (key) => { stored.delete(key); return Promise.resolve(); },
     };
-    const areas = await publishAreas({ path: merged, extras, storage, log: silentLogger });
+    const areas = await publishAreas({ path: merged, storage, log: silentLogger });
     assert.equal(areas.v, 1);
     assert.deepEqual(areas.files.map((f) => f.id), ['jp-16', 'jp-28']);
     assert.deepEqual([...stored.keys()].sort(), areaKeys(areas).sort());
@@ -303,7 +309,7 @@ describe('area files from the merged timetable file (server#173)', () => {
 
     const hyogo = areas.files.find((f) => f.id === 'jp-28');
     const f = parse(gunzipSync(stored.get(hyogo?.key ?? '') ?? Buffer.alloc(0)).toString('utf8'));
-    // Not the hidden route's operator, not the claimed one (no extras), not the one without a prefecture.
+    // Not the hidden route's operator, not the claimed one (no Postgres row), not the one without a prefecture.
     assert.deepEqual(f.operators.map((o) => [o.id, o.slug, o.feedKey, o.name.ja, o.publisherHasRealtime]), [
       ['op-9000020281000-a', 'gtfs-9000020281000-a', '9000020281000-a', '町 9000020281000-a', true],
     ]);
@@ -317,14 +323,15 @@ describe('area files from the merged timetable file (server#173)', () => {
     assert.deepEqual(f.calendars, [{ op: 0, weekdays: 31, start: '2026-12-01', end: '2027-03-31', removed: [['2026-12-23', '2026-12-23']] }]);
     assert.deepEqual(f.patterns.map((p) => [p.stops, p.times]), [[[0, 1], [0, 0, 600, 600]]]);
 
-    // The same file and extras give the same keys.
-    const again = await publishAreas({ path: merged, extras, storage, log: silentLogger });
+    // The same file gives the same keys.
+    const again = await publishAreas({ path: merged, storage, log: silentLogger });
     assert.deepEqual(again, areas);
   });
 
   it('extras in a fixed order for the build id', () => {
-    const a: AreaExtras = { operators: new Map([['b', { slug: 'b', name: {} }], ['a', { slug: 'a', name: {} }]]), routes: new Map() };
-    const b: AreaExtras = { operators: new Map([['a', { slug: 'a', name: {} }], ['b', { slug: 'b', name: {} }]]), routes: new Map() };
+    const op = (slug: string) => ({ slug, name: {}, defaultVisibility: 'public' as const });
+    const a: PgExtras = { operators: new Map([['b', op('b')], ['a', op('a')]]), routes: new Map(), slugHistory: [], codes: [] };
+    const b: PgExtras = { operators: new Map([['a', op('a')], ['b', op('b')]]), routes: new Map(), slugHistory: [], codes: [] };
     assert.equal(JSON.stringify(extrasKey(a)), JSON.stringify(extrasKey(b)));
   });
 });

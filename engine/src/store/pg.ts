@@ -22,10 +22,8 @@ import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
-import type { LiveSchedule } from './live.ts';
-import { emptyLiveSchedule, listenLiveChanges, loadImportedSchedules, loadLiveSnapshot } from './live.ts';
-import type { OperatorScope } from './imported.ts';
-import { ImportedRows, groupInto, inScope } from './imported.ts';
+import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
+import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
   VehicleDeviceRow,
@@ -37,11 +35,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
-  /**
-   * Imported operators' rows for the live directory, loaded when their version changes (server#104).
-   * Timetable-based alerts read imported timetables from the timetable file (server#173).
-   */
-  readonly liveImports = new ImportedRows<LiveSchedule>(loadImportedSchedules, emptyLiveSchedule);
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
     this.sql = postgres(databaseUrl, {
@@ -95,7 +88,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   }
 
   loadLiveSnapshot(parts?: readonly LivePart[]): Promise<LiveSnapshotPart> {
-    return loadLiveSnapshot(this.sql, parts ?? LIVE_PARTS, this.liveImports);
+    return loadLiveSnapshot(this.sql, parts ?? LIVE_PARTS);
   }
 
   listenLiveChanges(onChange: (table: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
@@ -160,7 +153,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     // Office operators only: imported operators have no vehicles or trip instances (server#167),
     // and alerts read their timetables from the timetable file (server#173).
     const [office, vehicles, instances, live] = await Promise.all([
-      loadCoreTimetables(sql, 'office'),
+      loadCoreTimetables(sql),
       // Every active vehicle: a vehicle without its own device runs through
       // the phone of an open shift.
       sql<{
@@ -846,21 +839,21 @@ export interface CoreTimetable {
 
 const emptyCoreTimetable = (): CoreTimetable => ({ operators: [], shapes: [], patterns: [], patternStops: [] });
 
-/** Operators, shapes, patterns and pattern stops of the operators in `scope`, by operator. */
-async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorScope): Promise<Map<string, CoreTimetable>> {
+/** Office operators' operators, shapes, patterns and pattern stops, by operator. */
+async function loadCoreTimetables(sql: postgres.TransactionSql): Promise<Map<string, CoreTimetable>> {
   const [operators, shapes, patterns, patternStops] = await Promise.all([
     sql<{ id: string; timezone: string; shift_end_margin_minutes: number; shift_idle_end_minutes: number }[]>`
-      select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes from public.operator o where ${inScope(sql, scope, 'o.id')}`,
+      select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes from public.operator o where ${office(sql, 'o.id')}`,
     sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
       select sh.id, sh.operator_id,
              (extensions.st_asgeojson(sh.geom::extensions.geometry)::json -> 'coordinates') as coordinates,
              extensions.st_length(sh.geom) as length_m
         from public.shape sh
-       where ${inScope(sql, scope, 'sh.operator_id')}`,
+       where ${office(sql, 'sh.operator_id')}`,
     sql<{ id: string; operator_id: string; route_id: string; shape_id: string | null }[]>`
       select p.id, p.operator_id, p.route_id, p.shape_id
         from public.trip_pattern p
-       where ${inScope(sql, scope, 'p.operator_id')}`,
+       where ${office(sql, 'p.operator_id')}`,
     sql<{
       pattern_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
       dist_along_shape: number | null; arrival_offset: number; departure_offset: number;
@@ -871,7 +864,7 @@ async function loadCoreTimetables(sql: postgres.TransactionSql, scope: OperatorS
              ps.dist_along_shape, ps.arrival_offset, ps.departure_offset
         from public.pattern_stop ps
         join public.stop s on s.id = ps.stop_id
-       where ${inScope(sql, scope, 'ps.operator_id')}`,
+       where ${office(sql, 'ps.operator_id')}`,
   ]);
   const by = new Map<string, CoreTimetable>();
   groupInto(by, emptyCoreTimetable, operators, (o) => o.id, (t, o) => t.operators.push({

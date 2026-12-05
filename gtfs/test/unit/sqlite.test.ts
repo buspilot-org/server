@@ -60,7 +60,7 @@ describe('timetable files (server#172)', () => {
     try {
       assert.equal((db.prepare('pragma user_version').get() as { user_version: number }).user_version, SCHEMA_VERSION);
       assert.deepEqual(countRows(db), {
-        feed: 1, route: 1, stop: 2, shape: 1, calendar: 1, calendar_exception: 1, pattern: 2, pattern_stop: 4, trip: 2,
+        feed: 1, route: 1, stop: 2, shape: 1, calendar: 1, calendar_exception: 1, pattern: 2, pattern_stop: 4, trip: 2, slug_history: 0, public_code: 0,
       });
       const trips = db.prepare(`
         select f.key || ':' || t.gtfs_id as ref, t.pg_id, t.start_time, r.gtfs_id as route, sh.gtfs_id as shape
@@ -83,12 +83,41 @@ describe('timetable files (server#172)', () => {
     mergeFeedFiles(merged, [
       { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, prefId: 28 },
       { path: write('9000020162043-b'), attribution: null, prefId: 16 },
-    ], { build: 'b1' }, { routes: new Map([['9000020281000-a-r-R1', 'abcdefg']]), stops: new Map([['9000020162043-b-s-S2', 'hjkmnpq']]) });
+    ], { build: 'b1' }, {
+      operators: new Map([['op-9000020281000-a', { slug: 'gtfs-a', name: { ja: 'A バス' }, defaultVisibility: 'public' }]]),
+      routes: new Map([['9000020281000-a-r-R1', { slug: 'loop', visibility: null, active: true, sortOrder: 3 }]]),
+      slugHistory: [
+        { kind: 'route', slug: 'old-loop', targetId: '9000020281000-a-r-R1' },
+        { kind: 'stop', slug: 'gone', targetId: 'no-such-stop' },
+      ],
+      codes: [
+        { code: 'abcdefg', kind: 'route', operatorId: 'op-9000020281000-a', targetId: '9000020281000-a-r-R1', revoked: false },
+        { code: 'abcdefh', kind: 'route', operatorId: 'op-9000020281000-a', targetId: null, revoked: false },
+        { code: 'hjkmnpq', kind: 'stop', operatorId: 'op-9000020162043-b', targetId: '9000020162043-b-s-S2', revoked: false },
+        { code: 'hjkmnpr', kind: 'stop', operatorId: 'op-9000020162043-b', targetId: '9000020162043-b-s-S1', revoked: true },
+        { code: 'zzzzzzz', kind: 'stop', operatorId: 'op-unknown', targetId: null, revoked: false },
+      ],
+    });
     const db = new DatabaseSync(merged, { readOnly: true });
     try {
       assert.deepEqual(countRows(db), {
         feed: 2, route: 2, stop: 4, shape: 2, calendar: 2, calendar_exception: 2, pattern: 4, pattern_stop: 8, trip: 4,
+        slug_history: 1, public_code: 4,
       });
+      // Postgres values: the operator's and route's, slug history of rows in the file, codes of known operators.
+      assert.deepEqual({ ...db.prepare(`select operator_slug, operator_name, default_visibility from feed where operator_pg_id = 'op-9000020281000-a'`).get() },
+        { operator_slug: 'gtfs-a', operator_name: '{"ja":"A バス"}', default_visibility: 'public' });
+      assert.deepEqual({ ...db.prepare(`select slug, visibility, active, sort_order from route where pg_id = '9000020281000-a-r-R1'`).get() },
+        { slug: 'loop', visibility: null, active: 1, sort_order: 3 });
+      assert.deepEqual(db.prepare(`select h.kind, h.slug, r.gtfs_id from slug_history h join route r on r.id = h.target`).all().map((r) => ({ ...r })),
+        [{ kind: 'route', slug: 'old-loop', gtfs_id: 'R1' }]);
+      assert.deepEqual(db.prepare(`select c.code, c.kind, f.key, coalesce(r.gtfs_id, s.gtfs_id) as target, c.revoked from public_code c join feed f on f.id = c.feed
+          left join route r on c.kind = 'route' and r.id = c.target left join stop s on c.kind = 'stop' and s.id = c.target order by c.code`).all().map((r) => ({ ...r })), [
+        { code: 'abcdefg', kind: 'route', key: '9000020281000-a', target: 'R1', revoked: 0 },
+        { code: 'abcdefh', kind: 'route', key: '9000020281000-a', target: null, revoked: 0 },
+        { code: 'hjkmnpq', kind: 'stop', key: '9000020162043-b', target: 'S2', revoked: 0 },
+        { code: 'hjkmnpr', kind: 'stop', key: '9000020162043-b', target: 'S1', revoked: 1 },
+      ]);
       // Every pattern stop, trip and exception points at rows of its own feed.
       const crossed = db.prepare(`
         select (select count(*) from pattern p join route r on r.id = p.route where r.feed <> p.feed)

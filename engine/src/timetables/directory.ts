@@ -1,13 +1,18 @@
 /**
- * Imported operators' stops, patterns and trips for the live API, looked up
- * in the timetable file per request (server#173) instead of being held in
- * memory: the big tables (Japan-wide hundreds of thousands of stops and
- * millions of pattern stops) stay on disk, each lookup is one indexed query.
+ * Imported operators for the live API, from the timetable file (server#173)
+ * instead of Postgres:
+ *
+ * - `head()`: their operators and routes, read once per file and held in
+ *   memory (small: one row per operator and route);
+ * - stops, patterns, trips, public codes and earlier slugs: looked up per
+ *   request, each one indexed query, so the big tables (Japan-wide hundreds
+ *   of thousands of stops and millions of pattern stops) stay on disk.
  *
  * Rows carry Postgres ids (`pg_id`), which the live API and follows still
- * use until server#175. What can change without a new file stays in
- * Postgres and in memory: imported operators, routes (active, visibility),
- * public codes and slug history (store/live.ts).
+ * use until server#175. What can change in Postgres without a new feed
+ * version (slugs, visibility, codes) is written into the file by the gtfs
+ * service at each build (gtfs/src/extras.ts), so a change reaches the
+ * engine with the next build.
  *
  * The file may be replaced between two requests; statements are prepared
  * per open file and never kept across a switch. An operator claimed since
@@ -16,8 +21,48 @@
  */
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { I18nText } from '../core/types.ts';
-import type { LivePatternStopRow, LiveStopRow, LiveTripRow } from '../live/types.ts';
+import type { Attribution, LiveOperatorRow, LivePatternStopRow, LiveRouteRow, LiveStopRow, LiveTripRow, PublicCodeRow, Visibility } from '../live/types.ts';
 import { stableRef } from '../ref.ts';
+
+/** feed.attribution as the gtfs service writes it (like the view public.gtfs_attribution). */
+export interface AttributionRow {
+  publisher_name: string | null;
+  publisher_url: string | null;
+  feed_name: string | null;
+  feed_page_url: string | null;
+  licence_id: string | null;
+  licence_url: string | null;
+  as_of: string | null;
+  timetable_starts_on: string | null;
+  timetable_ends_on: string | null;
+  provider_name: I18nText;
+  provider_url: string;
+  provider_licence_id: string;
+}
+
+export function attributionOf(a: AttributionRow): Attribution {
+  return {
+    publisherName: a.publisher_name,
+    publisherUrl: a.publisher_url,
+    feedName: a.feed_name,
+    feedPageUrl: a.feed_page_url,
+    licenceId: a.licence_id,
+    licenceUrl: a.licence_url,
+    // Timestamps as ISO 8601 in UTC.
+    asOf: a.as_of ? new Date(a.as_of).toISOString() : null,
+    timetableStartsOn: a.timetable_starts_on,
+    timetableEndsOn: a.timetable_ends_on,
+    provider: { name: a.provider_name, url: a.provider_url, licenceId: a.provider_licence_id },
+  };
+}
+
+/** Imported operators and their routes, as in the live snapshot. */
+export interface ImportedHead {
+  operators: LiveOperatorRow[];
+  routes: LiveRouteRow[];
+}
+
+const EMPTY_HEAD: ImportedHead = { operators: [], routes: [] };
 
 interface Statements {
   stop: StatementSync;
@@ -26,6 +71,8 @@ interface Statements {
   patternRoute: StatementSync;
   patternStops: StatementSync;
   stopRoutes: StatementSync;
+  code: StatementSync;
+  oldSlug: StatementSync;
 }
 
 interface StopRow {
@@ -46,6 +93,7 @@ const STOP = `
 export class ImportedLookup {
   readonly #db: () => DatabaseSync | null;
   readonly #prepared = new WeakMap<DatabaseSync, Statements>();
+  readonly #heads = new WeakMap<DatabaseSync, ImportedHead>();
 
   /** `db`: the timetable file open now, or null without one. */
   constructor(db: () => DatabaseSync | null) {
@@ -76,10 +124,38 @@ export class ImportedLookup {
             from stop s join pattern_stop ps on ps.stop = s.id join pattern p on p.id = ps.pattern join route r on r.id = p.route
                  join feed f on f.id = s.feed
            where s.pg_id = ? and r.pg_id is not null and p.pg_id is not null`),
+        code: db.prepare(`
+          select c.kind, c.revoked, f.operator_pg_id, coalesce(r.pg_id, s.pg_id) as target_pg_id
+            from public_code c join feed f on f.id = c.feed
+                 left join route r on c.kind = 'route' and r.id = c.target
+                 left join stop s on c.kind = 'stop' and s.id = c.target
+           where c.code = ?`),
+        oldSlug: db.prepare(`
+          select coalesce(r.pg_id, s.pg_id) as pg_id
+            from slug_history h
+                 left join route r on h.kind = 'route' and r.id = h.target
+                 left join stop s on h.kind = 'stop' and s.id = h.target
+                 join feed f on f.id = coalesce(r.feed, s.feed)
+           where h.slug = ? and h.kind = ? and f.operator_pg_id = ?`),
       };
       this.#prepared.set(db, s);
     }
     return s;
+  }
+
+  /**
+   * The file's operators and routes (those Postgres knew at the build), read
+   * once per file. An operator with more than one feed takes the first by key.
+   */
+  head(): ImportedHead {
+    const db = this.#db();
+    if (!db) return EMPTY_HEAD;
+    let head = this.#heads.get(db);
+    if (!head) {
+      head = readHead(db);
+      this.#heads.set(db, head);
+    }
+    return head;
   }
 
   /** Lookups answering only for operators that `imported` says are imported now. */
@@ -114,6 +190,15 @@ export class ImportedLookup {
         const rows = (st()?.stopRoutes.all(stopId) ?? []) as { pg_id: string; operator_pg_id: string | null }[];
         return rows.filter(ok).map((r) => r.pg_id);
       },
+      code(code) {
+        const row = st()?.code.get(code) as { kind: 'route' | 'stop'; revoked: number; operator_pg_id: string | null; target_pg_id: string | null } | undefined;
+        if (!row || !ok(row)) return undefined;
+        return { code, kind: row.kind, operatorId: row.operator_pg_id, targetId: row.target_pg_id, revoked: row.revoked === 1 };
+      },
+      oldSlug(kind, operatorId, slug) {
+        if (!imported(operatorId)) return undefined;
+        return (st()?.oldSlug.get(slug, kind, operatorId) as { pg_id: string | null } | undefined)?.pg_id ?? undefined;
+      },
     };
   }
 }
@@ -131,6 +216,44 @@ export interface ImportedScope {
   patternStops(patternId: string): LivePatternStopRow[] | undefined;
   /** Routes whose patterns serve the stop. */
   stopRoutes(stopId: string): string[];
+  /** A public code of an imported operator, also a revoked one or a tombstone (targetId null). */
+  code(code: string): PublicCodeRow | undefined;
+  /** The route or stop an earlier slug of the operator named. */
+  oldSlug(kind: 'route' | 'stop', operatorId: string, slug: string): string | undefined;
+}
+
+function readHead(db: DatabaseSync): ImportedHead {
+  const feeds = db.prepare(`
+    select key, timezone, operator_pg_id, operator_slug, operator_name, default_visibility, attribution from feed
+     where operator_pg_id is not null and operator_slug is not null order by key`).all() as {
+    key: string; timezone: string; operator_pg_id: string; operator_slug: string; operator_name: string;
+    default_visibility: Visibility; attribution: string | null;
+  }[];
+  const operators = new Map<string, LiveOperatorRow>();
+  for (const f of feeds) {
+    if (operators.has(f.operator_pg_id)) continue;
+    operators.set(f.operator_pg_id, {
+      id: f.operator_pg_id, slug: f.operator_slug, name: parseName(f.operator_name) ?? {}, timezone: f.timezone,
+      defaultVisibility: f.default_visibility, attribution: f.attribution === null ? null : attributionOf(JSON.parse(f.attribution) as AttributionRow),
+      feedKey: f.key, imported: true,
+    });
+  }
+  const routes = (db.prepare(`
+    select r.pg_id, r.gtfs_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, f.key as feed_key, f.operator_pg_id
+      from route r join feed f on f.id = r.feed
+     where r.pg_id is not null and r.slug is not null and f.operator_pg_id is not null and f.operator_slug is not null`).all() as {
+    pg_id: string; gtfs_id: string; slug: string; name: string; short_name: string | null; color: string | null; text_color: string | null;
+    visibility: Visibility | null; active: number | null; feed_key: string; operator_pg_id: string;
+  }[]).map((r) => {
+    const row: LiveRouteRow = {
+      id: r.pg_id, operatorId: r.operator_pg_id, slug: r.slug, name: parseName(r.name) ?? {}, shortName: r.short_name,
+      color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active === 1,
+    };
+    const ref = stableRef(r.feed_key, r.gtfs_id);
+    if (ref !== undefined) row.ref = ref;
+    return row;
+  });
+  return { operators: [...operators.values()], routes };
 }
 
 function stopRow(r: StopRow): LiveStopRow {

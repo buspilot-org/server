@@ -1,8 +1,10 @@
 /**
- * The live API's lookups of imported operators' stops, patterns and trips
- * in the timetable file (server#173): the directory and the access rules
- * answer from the file for imported operators, and never for an operator
- * claimed since the file was built.
+ * Imported operators in the live API come from the timetable file
+ * (server#173): their operators and routes (added to the directory), stops,
+ * patterns, trips, short codes and earlier slugs. The directory and the
+ * access rules answer from the file for imported operators, and never for an
+ * operator claimed since the file was built (an Office operator in the
+ * snapshot).
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -11,16 +13,17 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, describe, it } from 'node:test';
 import { Directory } from '../../src/live/directory.ts';
-import type { LiveSnapshot } from '../../src/live/types.ts';
+import type { LiveOperatorRow, LiveSnapshot } from '../../src/live/types.ts';
 import { ImportedLookup } from '../../src/timetables/directory.ts';
-import { writeTimetableFile } from '../timetable-file.ts';
+import type { FeedSpec, PgExtras } from '../timetable-file.ts';
+import { writeMergedTimetableFile } from '../timetable-file.ts';
 
 const NOW = new Date('2027-01-05T01:00:00Z');
 const OP = 'op-imp';
+const KEY = '9000020282031-t';
 const root = mkdtempSync(join(tmpdir(), 'live-imported-'));
-const path = join(root, 'feed.sqlite');
-writeTimetableFile(path, {
-  key: '9000020282031-t', operatorId: OP,
+const feed: FeedSpec = {
+  key: KEY, operatorId: OP,
   stops: [
     { gtfsId: 'S1', pgId: 'stop-1', slug: 'ekimae', name: { ja: '駅前' }, lat: 34.7, lon: 135.2 },
     { gtfsId: 'S2', pgId: 'stop-2', slug: 'byoin', name: { ja: '病院前' }, lat: 34.71, lon: 135.21 },
@@ -29,67 +32,142 @@ writeTimetableFile(path, {
   calendar: { gtfsId: 'wd', pgId: 'cal-1', weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31' },
   pattern: { key: 'p', pgId: 'pattern-1', stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }, { seq: 2, stop: 'S2', arrival: 600, departure: 600 }] },
   trips: [{ gtfsId: 'T1', pgId: 'trip-1', startTime: 28_800 }],
-});
-const db = new DatabaseSync(path, { readOnly: true });
-after(() => { db.close(); rmSync(root, { recursive: true, force: true }); });
-const lookup = new ImportedLookup(() => db);
+};
+const attribution = {
+  publisher_name: '神河町', publisher_url: null, feed_name: 'bus', feed_page_url: null, licence_id: 'CC BY 4.0', licence_url: null,
+  as_of: '2026-10-04T09:00:00+09:00', timetable_starts_on: '2027-01-01', timetable_ends_on: '2027-12-31',
+  provider_name: { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' }, provider_url: 'https://gtfs-data.jp/', provider_licence_id: 'CC BY 4.0',
+};
 
-function snapshot(imported: boolean, visibility: 'public' | 'invited_eta' = 'public'): LiveSnapshot {
+function extras(o: { defaultVisibility?: 'public' | 'invited_eta'; active?: boolean } = {}): PgExtras {
+  return {
+    operators: new Map([[OP, { slug: 'imp', name: { ja: 'バス', en: 'Bus' }, defaultVisibility: o.defaultVisibility ?? 'public' }]]),
+    routes: new Map([['route-1', { slug: 'honsen', visibility: null, active: o.active ?? true, sortOrder: 0 }]]),
+    slugHistory: [
+      { kind: 'stop', slug: 'old-byoin', targetId: 'stop-2' },
+      { kind: 'route', slug: 'old-honsen', targetId: 'route-1' },
+    ],
+    codes: [
+      { code: 'k7q2abc', kind: 'stop', operatorId: OP, targetId: 'stop-2', revoked: false },
+      { code: 'r1r1r1r', kind: 'route', operatorId: OP, targetId: 'route-1', revoked: false },
+      { code: 'revoked', kind: 'stop', operatorId: OP, targetId: 'stop-1', revoked: true },
+      { code: 'tombstn', kind: 'stop', operatorId: OP, targetId: null, revoked: false },
+    ],
+  };
+}
+
+const files: DatabaseSync[] = [];
+function open(x: PgExtras = extras()): ImportedLookup {
+  const path = join(root, `feed-${String(files.length)}.sqlite`);
+  writeMergedTimetableFile(path, feed, x, attribution);
+  const db = new DatabaseSync(path, { readOnly: true });
+  files.push(db);
+  return new ImportedLookup(() => db);
+}
+after(() => { for (const db of files) db.close(); rmSync(root, { recursive: true, force: true }); });
+const lookup = open();
+
+/** Office rows only (imported ones are never in it); `claimed`: the imported operator is an Office operator now. */
+function snapshot(claimed = false): LiveSnapshot {
+  const operators: LiveOperatorRow[] = claimed
+    ? [{ id: OP, slug: 'imp-office', name: { ja: 'バス' }, timezone: 'Asia/Tokyo', defaultVisibility: 'public' }]
+    : [];
   return {
     loadedAt: NOW,
-    operators: [{
-      id: OP, slug: 'imp', name: { ja: 'バス' }, timezone: 'Asia/Tokyo', defaultVisibility: visibility,
-      feedKey: '9000020282031-t', ...(imported ? { imported: true as const } : {}),
-    }],
-    routes: [{ id: 'route-1', operatorId: OP, slug: 'honsen', name: { ja: '本線' }, shortName: '1', color: null, textColor: null, visibility: null, active: true }],
-    stops: [], patterns: [], patternStops: [], trips: [], instances: [],
+    operators, routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [],
-    stopSlugHistory: [{ operatorId: OP, slug: 'old-byoin', stopId: 'stop-2' }],
-    operatorSlugHistory: [], printSheets: [],
-    publicCodes: [{ code: 'K7Q2', kind: 'stop', operatorId: OP, targetId: 'stop-2', revoked: false }],
+    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
   };
 }
 
 describe('imported operators in the live directory (server#173)', () => {
+  it('has the operator and its routes from the file, with feed key, ref and attribution', () => {
+    const dir = new Directory(snapshot(), lookup);
+    const op = dir.operators.get(OP);
+    assert.deepEqual({ ...op, attribution: undefined }, {
+      id: OP, slug: 'imp', name: { ja: 'バス', en: 'Bus' }, timezone: 'Asia/Tokyo', defaultVisibility: 'public',
+      attribution: undefined, feedKey: KEY, imported: true,
+    });
+    assert.equal(op?.attribution?.publisherName, '神河町');
+    assert.equal(op.attribution.asOf, '2026-10-04T00:00:00.000Z');
+    assert.deepEqual(dir.routes.get('route-1'), {
+      id: 'route-1', operatorId: OP, slug: 'honsen', name: { ja: '本線' }, shortName: '1', color: null, textColor: null,
+      visibility: null, active: true, ref: `${KEY}:R1`,
+    });
+  });
+
   it('finds stops, trips and patterns in the file, with Postgres ids', () => {
-    const dir = new Directory(snapshot(true), lookup);
+    const dir = new Directory(snapshot(), lookup);
     assert.deepEqual(dir.stop('stop-2'), {
-      id: 'stop-2', operatorId: OP, slug: 'byoin', name: { ja: '病院前' }, lon: 135.21, lat: 34.71, ref: '9000020282031-t:S2',
+      id: 'stop-2', operatorId: OP, slug: 'byoin', name: { ja: '病院前' }, lon: 135.21, lat: 34.71, ref: `${KEY}:S2`,
     });
     assert.deepEqual(dir.trip('trip-1'), { id: 'trip-1', patternId: 'pattern-1', startTimeS: 28_800, headsign: null, vehicleId: null });
     assert.equal(dir.routeOfPattern('pattern-1'), 'route-1');
     assert.equal(dir.stop('stop-unknown'), undefined);
   });
 
-  it('resolves public links and short codes, also an earlier stop slug', () => {
-    const dir = new Directory(snapshot(true), lookup);
-    assert.equal(dir.stopBySlug('imp', 'byoin')?.row.id, 'stop-2');
-    assert.equal(dir.stopBySlug('imp', 'byoin')?.moved, false);
-    const old = dir.stopBySlug('imp', 'old-byoin');
-    assert.equal(old?.row.id, 'stop-2');
-    assert.equal(old.moved, true);
-    assert.equal(dir.byCode('stop', 'K7Q2')?.slug, 'byoin');
+  it('resolves public links, also earlier route and stop slugs', () => {
+    const dir = new Directory(snapshot(), lookup);
+    const current = dir.stopBySlug('imp', 'byoin');
+    assert.equal(current?.row.id, 'stop-2');
+    assert.equal(current.moved, false);
+    const oldStop = dir.stopBySlug('imp', 'old-byoin');
+    assert.equal(oldStop?.row.id, 'stop-2');
+    assert.equal(oldStop.moved, true);
+    assert.equal(dir.routeBySlug('imp', 'honsen')?.moved, false);
+    const oldRoute = dir.routeBySlug('imp', 'old-honsen');
+    assert.equal(oldRoute?.row.id, 'route-1');
+    assert.equal(oldRoute.moved, true);
     assert.equal(dir.stopBySlug('imp', 'nowhere'), undefined);
+    assert.equal(dir.routeBySlug('imp', 'old-byoin'), undefined, 'a stop\'s earlier slug is no route\'s');
+  });
+
+  it('resolves short codes; a revoked one or a tombstone still names the operator', () => {
+    const dir = new Directory(snapshot(), lookup);
+    assert.equal(dir.byCode('stop', 'k7q2abc')?.slug, 'byoin');
+    assert.equal(dir.byCode('route', 'r1r1r1r')?.slug, 'honsen');
+    assert.equal(dir.byCode('route', 'k7q2abc'), undefined, 'a stop code is no route code');
+    assert.equal(dir.byCode('stop', 'revoked'), undefined);
+    assert.equal(dir.byCode('stop', 'tombstn'), undefined);
+    assert.equal(dir.codeOperator('revoked')?.id, OP);
+    assert.equal(dir.codeOperator('tombstn')?.id, OP);
+    assert.equal(dir.codeOperator('unknown'), undefined);
   });
 
   it('access: a stop is as visible as the routes serving it', () => {
-    assert.equal(new Directory(snapshot(true), lookup).access.stopAccess(null, 'stop-1', NOW), 2);
-    assert.equal(new Directory(snapshot(true, 'invited_eta'), lookup).access.stopAccess(null, 'stop-1', NOW), 0);
-    assert.equal(new Directory(snapshot(true), lookup).access.patternAccess(null, 'pattern-1'), 2);
+    assert.equal(new Directory(snapshot(), lookup).access.stopAccess(null, 'stop-1', NOW), 2);
+    assert.equal(new Directory(snapshot(), lookup).access.patternAccess(null, 'pattern-1'), 2);
+    const invited = open(extras({ defaultVisibility: 'invited_eta' }));
+    assert.equal(new Directory(snapshot(), invited).access.stopAccess(null, 'stop-1', NOW), 0);
+    assert.equal(new Directory(snapshot(), invited).publicOperator('imp'), undefined, 'no public route: not shown');
+    const inactive = open(extras({ active: false }));
+    assert.equal(new Directory(snapshot(), inactive).access.stopAccess(null, 'stop-1', NOW), 0);
+    assert.equal(new Directory(snapshot(), lookup).publicOperator('imp')?.id, OP);
   });
 
-  it('an operator claimed since the file was built: nothing from the file', () => {
-    const dir = new Directory(snapshot(false), lookup);
+  it('an operator claimed since the file was built: the Office row, nothing from the file', () => {
+    const dir = new Directory(snapshot(true), lookup);
+    assert.equal(dir.operators.get(OP)?.slug, 'imp-office');
+    assert.equal(dir.operators.get(OP)?.imported, undefined);
+    assert.equal(dir.routes.get('route-1'), undefined);
     assert.equal(dir.stop('stop-2'), undefined);
     assert.equal(dir.trip('trip-1'), undefined);
-    assert.equal(dir.stopBySlug('imp', 'byoin'), undefined);
+    assert.equal(dir.stopBySlug('imp-office', 'byoin'), undefined);
     assert.equal(dir.routeOfPattern('pattern-1'), undefined);
+    assert.equal(dir.byCode('stop', 'k7q2abc'), undefined);
     assert.equal(dir.access.stopAccess(null, 'stop-1', NOW), 0);
   });
 
+  it('an operator Postgres had no row for at the build (claimed or deleted): not imported', () => {
+    const none = open({ ...extras(), operators: new Map() });
+    const dir = new Directory(snapshot(), none);
+    assert.equal(dir.operators.get(OP), undefined);
+    assert.equal(dir.stop('stop-2'), undefined);
+  });
+
   it('without a file: nothing, and no error', () => {
-    const dir = new Directory(snapshot(true), new ImportedLookup(() => null));
+    const dir = new Directory(snapshot(), new ImportedLookup(() => null));
+    assert.equal(dir.operators.size, 0);
     assert.equal(dir.stop('stop-2'), undefined);
     assert.equal(dir.access.stopAccess(null, 'stop-1', NOW), 0);
   });

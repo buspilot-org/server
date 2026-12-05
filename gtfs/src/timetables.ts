@@ -9,11 +9,11 @@
  *    in the file (`extra`: rows kept for a running trip until the next run).
  * 2. The files are merged into one build (merge.ts), named by a hash of what
  *    went in, so a run without changes builds nothing.
- *    Public codes are filled in here, from Postgres, and are part of that hash.
+ *    What can change without a new feed version (operator and route slugs,
+ *    names, visibility, public codes, slug history: extras.ts) is filled in
+ *    here, from Postgres, and is part of that hash.
  * 3. The area files of the rider app's search are built from the merged
- *    file (areas/publish.ts, server#173). What they take from Postgres
- *    (operator slugs and names, which routes are shown) is part of the
- *    build's hash too.
+ *    file (areas/publish.ts, server#173).
  * 4. `timetables/manifest.json` names the build and its area files. Replaced
  *    builds and their area files stay for KEEP_BUILDS_MS, so a reader that
  *    has just read the manifest still finds them, then they are deleted.
@@ -30,10 +30,9 @@ import { openFeed } from './feed.ts';
 import { AREA_BUILD, AREA_FORMAT } from './areas/build.ts';
 import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
-import { extrasKey, readAreaExtras } from './areas/rows.ts';
+import { extrasKey, readPgExtras } from './extras.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
-import type { Codes } from './merge.ts';
 import { mergeFeedFiles } from './merge.ts';
 import { buildModel } from './model.ts';
 import type { ImportModel } from './model.ts';
@@ -161,13 +160,12 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     if (summary.feedFilesFailed > 0) return summary;
 
     const operatorIds = ready.map((f) => f.operator_id);
-    const codes = await readCodes(sql, operatorIds);
-    const extras = await readAreaExtras(sql, operatorIds);
+    const extras = await readPgExtras(sql, operatorIds);
     const buildId = (): string => hex16(JSON.stringify([
       SCHEMA_VERSION,
       ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, attribution: f.attribution })),
-      [...codes.routes].sort(), [...codes.stops].sort(),
-      AREA_FORMAT, AREA_BUILD, extrasKey(extras),
+      extrasKey(extras),
+      AREA_FORMAT, AREA_BUILD,
     ]));
     const manifest = await readManifest(deps.storage);
     if (manifest?.build === buildId()) {
@@ -200,12 +198,12 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const build = buildId();
     const builtAt = now().toISOString();
     const mergedPath = join(work, 'merged.sqlite');
-    mergeFeedFiles(mergedPath, local, { build, built_at: builtAt, schema: String(SCHEMA_VERSION), feeds: String(ready.length) }, codes);
+    mergeFeedFiles(mergedPath, local, { build, built_at: builtAt, schema: String(SCHEMA_VERSION), feeds: String(ready.length) }, extras);
     const merged = await readFile(mergedPath);
     const file = checkKey(`timetables/builds/${build}.sqlite`);
     const sha = sha256Hex(merged);
     await deps.storage.put(file, merged, sha);
-    const areas = await publishAreas({ path: mergedPath, extras, storage: deps.storage, log });
+    const areas = await publishAreas({ path: mergedPath, storage: deps.storage, log });
     const next: Manifest = {
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: merged.length, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
@@ -243,20 +241,6 @@ export function replacedBuilds(manifest: Manifest | null, file: string, at: stri
     if (p.file !== file && !out.some((q) => q.file === p.file)) out.push(p);
   }
   return out;
-}
-
-/** Current public codes of the feeds' routes and stops, by Postgres id. */
-async function readCodes(sql: postgres.Sql, operatorIds: string[]): Promise<Codes> {
-  const rows = await sql<{ kind: 'route' | 'stop'; id: string; code: string }[]>`
-    select 'route' as kind, r.id, c.code from public.public_code c join public.route r on r.id = c.route_id
-     where c.revoked_at is null and r.operator_id = any(${operatorIds}::uuid[])
-    union all
-    select 'stop', s.id, c.code from public.public_code c join public.stop s on s.id = c.stop_id
-     where c.revoked_at is null and s.operator_id = any(${operatorIds}::uuid[])`;
-  return {
-    routes: new Map(rows.filter((r) => r.kind === 'route').map((r) => [r.id, r.code])),
-    stops: new Map(rows.filter((r) => r.kind === 'stop').map((r) => [r.id, r.code])),
-  };
 }
 
 async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string, work: string, now: Date): Promise<FeedFileRecord> {

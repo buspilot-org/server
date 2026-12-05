@@ -6,6 +6,7 @@
  */
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import type { PgExtras } from './extras.ts';
 import { SCHEMA_VERSION, createSchema } from './sqlite.ts';
 
 export interface MergeInput {
@@ -21,13 +22,11 @@ export interface MergeInput {
 const KEYED = ['feed', 'route', 'stop', 'shape', 'calendar', 'pattern', 'trip'] as const;
 type Offsets = Record<(typeof KEYED)[number], number>;
 
-/** Current public codes by Postgres id (routes, stops), filled in after the merge. */
-export interface Codes {
-  routes: ReadonlyMap<string, string>;
-  stops: ReadonlyMap<string, string>;
-}
-
-export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], build: Record<string, string>, codes?: Codes): void {
+/**
+ * `extras`: what Postgres says about the feeds' operators, routes, stops and
+ * codes (extras.ts), filled in after the merge.
+ */
+export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], build: Record<string, string>, extras?: PgExtras): void {
   rmSync(path, { force: true });
   const db = new DatabaseSync(path, { allowExtension: false });
   try {
@@ -45,7 +44,8 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
           select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, ? from f.feed`)
           .run(input.prefId, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
         db.exec(`
-          insert into route select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;
+          insert into route (id, feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
+            select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;
           insert into stop select id + ${String(o.stop)}, feed + ${String(o.feed)}, gtfs_id, pg_id, slug, code, name, lat, lon, platform_code from f.stop;
           insert into stop_rtree select id + ${String(o.stop)}, min_lon, max_lon, min_lat, max_lat from f.stop_rtree;
           insert into shape select id + ${String(o.shape)}, feed + ${String(o.feed)}, gtfs_id, pg_id, points from f.shape;
@@ -64,18 +64,51 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
         db.exec('detach database f');
       }
     }
-    if (codes) {
-      db.exec('begin');
-      for (const table of ['route', 'stop'] as const) {
-        const set = db.prepare(`update ${table} set code = ? where pg_id = ?`);
-        for (const [pgId, code] of codes[table === 'route' ? 'routes' : 'stops']) set.run(code, pgId);
-      }
-      db.exec('commit');
-    }
+    if (extras) fillExtras(db, extras);
     const ins = db.prepare('insert into build (key, value) values (?, ?)');
     for (const [k, v] of Object.entries(build)) ins.run(k, v);
     db.exec('analyze; vacuum;');
   } finally {
     db.close();
+  }
+}
+
+/** Writes the Postgres values (extras.ts) into the merged file's rows, by Postgres id. */
+function fillExtras(db: DatabaseSync, x: PgExtras): void {
+  db.exec('begin');
+  try {
+    const setFeed = db.prepare('update feed set operator_slug = ?, operator_name = ?, default_visibility = ? where operator_pg_id = ?');
+    for (const [id, o] of x.operators) setFeed.run(o.slug, JSON.stringify(o.name), o.defaultVisibility, id);
+    const setRoute = db.prepare('update route set slug = ?, visibility = ?, active = ?, sort_order = ? where pg_id = ?');
+    for (const [id, r] of x.routes) setRoute.run(r.slug, r.visibility, r.active ? 1 : 0, r.sortOrder, id);
+    const rowId = {
+      route: db.prepare('select id from route where pg_id = ?'),
+      stop: db.prepare('select id from stop where pg_id = ?'),
+    };
+    const idOf = (kind: 'route' | 'stop', pgId: string): number | null => (rowId[kind].get(pgId) as { id: number } | undefined)?.id ?? null;
+    const addHistory = db.prepare('insert into slug_history (kind, target, slug) values (?, ?, ?)');
+    for (const h of x.slugHistory) {
+      const target = idOf(h.kind, h.targetId);
+      if (target !== null) addHistory.run(h.kind, target, h.slug);
+    }
+    // A code belongs to the feed of its operator (one feed per imported operator; the first if more).
+    const feedOf = db.prepare('select id from feed where operator_pg_id = ? order by key limit 1');
+    const addCode = db.prepare('insert into public_code (code, kind, feed, target, revoked) values (?, ?, ?, ?, ?)');
+    const setCode = {
+      route: db.prepare('update route set code = ? where id = ?'),
+      stop: db.prepare('update stop set code = ? where id = ?'),
+    };
+    for (const c of x.codes) {
+      const feed = (feedOf.get(c.operatorId) as { id: number } | undefined)?.id;
+      if (feed === undefined) continue;
+      // A target not in the file (deleted meanwhile) counts as a tombstone.
+      const target = c.targetId === null ? null : idOf(c.kind, c.targetId);
+      addCode.run(c.code, c.kind, feed, target, c.revoked ? 1 : 0);
+      if (target !== null && !c.revoked) setCode[c.kind].run(c.code, target);
+    }
+    db.exec('commit');
+  } catch (err) {
+    if (db.isTransaction) db.exec('rollback');
+    throw err;
   }
 }

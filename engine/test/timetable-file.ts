@@ -3,8 +3,13 @@
  * service's own writer (gtfs/src/sqlite.ts, which needs only node:sqlite),
  * so the engine is tested against exactly what the service writes.
  */
+import { rmSync } from 'node:fs';
+import type { PgExtras } from '../../gtfs/src/extras.ts';
+import { mergeFeedFiles } from '../../gtfs/src/merge.ts';
 import { writeFeedFile } from '../../gtfs/src/sqlite.ts';
 import type { ImportModel } from '../../gtfs/src/model.ts';
+
+export type { PgExtras };
 
 export interface FeedSpec {
   key: string;
@@ -47,4 +52,19 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
     patterns: new Map([[f.pattern.key, f.pattern.pgId]]),
     trips: new Map(f.trips.map((t) => [t.gtfsId, t.pgId])),
   }, { stops: new Map(f.stops.flatMap((s) => (s.slug === undefined ? [] : [[s.gtfsId, s.slug] as const]))) });
+}
+
+/**
+ * One feed merged as the gtfs service merges a build (gtfs/src/merge.ts),
+ * with its attribution and the Postgres values (operator, routes, codes,
+ * slug history) filled in.
+ */
+export function writeMergedTimetableFile(path: string, f: FeedSpec, extras: PgExtras, attribution: unknown = null): void {
+  const feed = `${path}.feed`;
+  try {
+    writeTimetableFile(feed, f);
+    mergeFeedFiles(path, [{ path: feed, attribution, prefId: 28 }], { build: 'test' }, extras);
+  } finally {
+    rmSync(feed, { force: true });
+  }
 }

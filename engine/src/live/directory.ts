@@ -2,9 +2,11 @@
  * Lookup tables over one LiveSnapshot, built once per reload. Immutable:
  * a reload builds a new Directory and swaps it in.
  *
- * Imported operators' stops, patterns and trips are not in the snapshot:
- * they are looked up in the timetable file (`imported`, server#173).
- * Their operators, routes, codes and slug history are.
+ * Imported operators come from the timetable file (`imported`, server#173),
+ * not from the snapshot: their operators and routes are added to the
+ * snapshot's here; stops, patterns, trips, codes and earlier slugs are looked
+ * up in the file per request. An operator in both (claimed since the file
+ * was built) counts as Office.
  */
 import type { ImportedLookup, ImportedScope } from '../timetables/directory.ts';
 import { AccessIndex } from './access.ts';
@@ -66,7 +68,8 @@ export class Directory {
   readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
   readonly #instancesByStop = new Map<string, Set<LiveInstanceRow>>();
 
-  constructor(s: LiveSnapshot, imported: ImportedLookup | null = null) {
+  constructor(snapshot: LiveSnapshot, imported: ImportedLookup | null = null) {
+    const s = withImported(snapshot, imported);
     const importedIds = new Set(s.operators.filter((o) => o.imported).map((o) => o.id));
     this.#imported = imported?.scoped((id) => importedIds.has(id)) ?? null;
     this.access = new AccessIndex(s, this.#imported);
@@ -151,7 +154,7 @@ export class Directory {
   byCode(kind: 'route', code: string): LiveRouteRow | undefined;
   byCode(kind: 'stop', code: string): LiveStopRow | undefined;
   byCode(kind: 'route' | 'stop', code: string): LiveRouteRow | LiveStopRow | undefined {
-    const c = this.#codes.get(code);
+    const c = this.#code(code);
     if (!c || c.revoked || c.kind !== kind || c.targetId === null) return undefined;
     return kind === 'route' ? this.routes.get(c.targetId) : this.stop(c.targetId);
   }
@@ -162,8 +165,12 @@ export class Directory {
    * shown here any more" page. Undefined for a code that was never issued.
    */
   codeOperator(code: string): LiveOperatorRow | undefined {
-    const id = this.#codes.get(code)?.operatorId;
+    const id = this.#code(code)?.operatorId;
     return id != null && this.#publicOperators.has(id) ? this.operators.get(id) : undefined;
+  }
+
+  #code(code: string): PublicCodeRow | undefined {
+    return this.#codes.get(code) ?? this.#imported?.code(code);
   }
 
   /**
@@ -175,7 +182,11 @@ export class Directory {
     const op = this.#operator(operatorSlug);
     if (!op) return undefined;
     const key = `${op.id}/${routeSlug}`;
-    const row = this.#routeBySlug.get(key) ?? this.#routeByOldSlug.get(key);
+    const fromFile = (): LiveRouteRow | undefined => {
+      const id = this.#imported?.oldSlug('route', op.id, routeSlug);
+      return id === undefined ? undefined : this.routes.get(id);
+    };
+    const row = this.#routeBySlug.get(key) ?? this.#routeByOldSlug.get(key) ?? fromFile();
     return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== routeSlug } : undefined;
   }
 
@@ -184,8 +195,11 @@ export class Directory {
     const op = this.#operator(operatorSlug);
     if (!op) return undefined;
     const key = `${op.id}/${stopSlug}`;
-    const oldId = this.#stopByOldSlug.get(key);
-    const row = this.#stopBySlug.get(key) ?? this.#imported?.stopBySlug(op.id, stopSlug) ?? (oldId === undefined ? undefined : this.stop(oldId));
+    const old = (): LiveStopRow | undefined => {
+      const id = this.#stopByOldSlug.get(key) ?? this.#imported?.oldSlug('stop', op.id, stopSlug);
+      return id === undefined ? undefined : this.stop(id);
+    };
+    const row = this.#stopBySlug.get(key) ?? this.#imported?.stopBySlug(op.id, stopSlug) ?? old();
     return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== stopSlug } : undefined;
   }
 
@@ -222,4 +236,16 @@ export class Directory {
       plannedDeparture: p.plannedDeparture,
     }));
   }
+}
+
+/** The snapshot with the timetable file's operators and routes added (not those of an operator the snapshot has). */
+function withImported(s: LiveSnapshot, imported: ImportedLookup | null): LiveSnapshot {
+  const head = imported?.head();
+  if (!head || head.operators.length === 0) return s;
+  const office = new Set(s.operators.map((o) => o.id));
+  return {
+    ...s,
+    operators: [...s.operators, ...head.operators.filter((o) => !office.has(o.id))],
+    routes: [...s.routes, ...head.routes.filter((r) => !office.has(r.operatorId))],
+  };
 }

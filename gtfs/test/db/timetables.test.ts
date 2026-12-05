@@ -141,6 +141,22 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
       assert.equal(codes.n, pgCodes[0]?.n);
       const attribution = db.prepare('select attribution from feed where key = ?').get(KEYS.one) as { attribution: string };
       assert.equal((JSON.parse(attribution.attribution) as { licence_id: string }).licence_id, 'CC BY 4.0');
+      // What the engine took from Postgres before (server#173): operators, routes, every code.
+      const fileOps = db.prepare('select operator_pg_id as id, operator_slug as slug, operator_name as name, default_visibility from feed order by operator_slug').all()
+        .map((o) => ({ ...o, name: JSON.parse((o as { name: string }).name) as unknown }));
+      const pgOps = await sql`
+        select o.id, o.slug, o.name, o.default_visibility::text from public.operator o join public.gtfs_source s on s.operator_id = o.id
+         where s.organization_id = ${ORG} order by o.slug`;
+      assert.deepEqual(fileOps, pgOps.map((o) => ({ ...o })));
+      const fileRoutes = db.prepare('select pg_id as id, slug, visibility, active, sort_order from route order by pg_id').all().map((r) => ({ ...r }));
+      const pgRoutes = await sql`
+        select r.id, r.slug, r.visibility::text, r.active::int as active, r.sort_order from public.route r
+          join public.gtfs_source s on s.operator_id = r.operator_id where s.organization_id = ${ORG} order by r.id`;
+      assert.deepEqual(fileRoutes, pgRoutes.map((r) => ({ ...r })));
+      const fileCodes = db.prepare('select count(*) as n from public_code').get() as { n: number };
+      const pgAllCodes = await sql<{ n: number }[]>`
+        select count(*)::int as n from public.public_code c join public.gtfs_source g on g.operator_id = c.operator_id where g.organization_id = ${ORG}`;
+      assert.equal(fileCodes.n, pgAllCodes[0]?.n);
     } finally {
       db.close();
     }
@@ -236,6 +252,8 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     try {
       const row = db.prepare('select code from stop where pg_id = ?').get(stop?.id ?? '') as { code: string | null };
       assert.equal(row.code, null, 'the revoked code is gone from the build');
+      const revoked = db.prepare('select c.revoked from public_code c join stop s on s.id = c.target where s.pg_id = ? and c.revoked = 1').all(stop?.id ?? '');
+      assert.equal(revoked.length, 1, 'kept as revoked, for the "not shown here any more" page');
     } finally {
       db.close();
     }
