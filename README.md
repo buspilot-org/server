@@ -136,6 +136,12 @@ update public.app_version_policy
 
 `note` is for staff of the service and never shown in the apps, but anyone with the anon key can read it: write nothing private there. A self-hosted backend sets its own values.
 
+### Plans and entitlements
+
+Every operator has a plan (`operator.plan`, a key of `public.plan`; new operators get `demo`). A plan carries default entitlements: how many vehicles count, whether scheduled routes are allowed, days with a trip per month, fleet features, GTFS publishing, the compliance pack and the public API. `public.operator_entitlement_override` changes single keys for one operator, optionally until a date (pilots, special contracts). Only the service role or SQL writes plans and overrides.
+
+`public.operator_entitlements(operator_id)` returns `{"plan", "limited", "entitlements"}` for staff of the operator, the service role and direct connections. **Limits are off by default** (`private.billing_setting.enforce_limits = false`): every operator then gets everything (`"limited": false`), whatever its plan, and plan `demo` always does. A self-hosted backend can leave it off. Nothing checks the entitlements yet (server#165); the checks in the apps and the engine follow before limits are turned on.
+
 ### Staff sign-in email
 
 Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `バスパイロットへの招待 / Invitation to Buspilot`; it tells drivers to open Buspilot Crew and office staff to open Buspilot Office) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
