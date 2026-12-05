@@ -22,6 +22,7 @@ import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
 import { timetablesForStops } from './timetables/alerts.ts';
+import { ImportedLookup } from './timetables/directory.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
 
@@ -68,6 +69,9 @@ if (alerts && timetableFile) {
   );
   timetableFile.onChange(() => { alerts.refreshTimetables(true); });
 }
+timetableFile?.onChange(() => { liveHub.importedChanged(); });
+// The live API looks imported operators' stops, patterns and trips up in the same file.
+const importedLookup = new ImportedLookup(() => timetableFile?.db ?? null);
 if (config.alertsDryRun) {
   log.warn('ALERTS_DRY_RUN: arrival alerts are claimed and logged, NOT SENT; news pushes and retention warnings are off', { fcmConfigured: sender !== null });
 } else if (alerts === null) {
@@ -86,6 +90,7 @@ const liveHub = new LiveHub({
   maxAgeS: config.live.maxAgeS,
   // A pattern's stops, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
+  imported: importedLookup,
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
   },

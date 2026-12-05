@@ -44,6 +44,8 @@ export interface LiveOperatorRow {
   attribution?: Attribution | null;
   /** Imported operators with a feed key only (server#171). */
   feedKey?: string;
+  /** Imported (operator.source = 'import'): its stops, patterns and trips are in the timetable file (server#173). */
+  imported?: true;
 }
 
 export interface LiveRouteRow {

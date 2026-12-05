@@ -16,6 +16,7 @@
  *
  * Listeners (SSE streams) are told which routes and trips changed.
  */
+import type { ImportedLookup } from '../timetables/directory.ts';
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
 import type { AtStartStop, Clock } from '../core/engine.ts';
 import type { TripInstance, TripRuntime } from '../core/types.ts';
@@ -53,6 +54,8 @@ export interface HubOptions {
    * an edit of its pattern uses the new stops (server#76).
    */
   onTimetableChange?: () => void;
+  /** Imported operators' stops, patterns and trips from the timetable file (server#173). */
+  imported?: ImportedLookup;
 }
 
 /** Tables the engine's cache is built from (patterns, their stops, trips, active routes, stop locations). */
@@ -63,6 +66,7 @@ export class LiveHub implements TripObserver {
   readonly #clock: Clock;
   readonly #log: Logger;
   readonly #trips: () => ReadonlyMap<string, TripRuntime>;
+  readonly #imported: ImportedLookup | null;
   readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
   readonly #staleAfterS: number;
   readonly #debounceMs: number;
@@ -90,6 +94,7 @@ export class LiveHub implements TripObserver {
     this.#clock = o.clock;
     this.#log = o.log;
     this.#trips = o.trips;
+    this.#imported = o.imported ?? null;
     this.#atStartStop = o.atStartStop ?? (() => undefined);
     this.#staleAfterS = o.staleAfterS;
     this.#debounceMs = o.debounceMs ?? 500;
@@ -134,6 +139,14 @@ export class LiveHub implements TripObserver {
     };
   }
 
+  /**
+   * Another timetable file was opened (server#173): lookups already read it,
+   * listeners are told everything may have changed.
+   */
+  importedChanged(): void {
+    if (this.#dir) this.#emit({ all: true });
+  }
+
   onChange(l: ChangeListener): () => void {
     this.#listeners.add(l);
     return () => { this.#listeners.delete(l); };
@@ -167,7 +180,7 @@ export class LiveHub implements TripObserver {
         try {
           const loaded = await this.#store.loadLiveSnapshot(take);
           const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
-          this.#dir = new Directory(merged);
+          this.#dir = new Directory(merged, this.#imported);
           this.#snapshot = merged;
           for (const p of take) this.#partLoadedAt.set(p, startedAt);
           this.metrics.reloads++;

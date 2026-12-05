@@ -9,7 +9,7 @@ import type { ImportModel } from '../../gtfs/src/model.ts';
 export interface FeedSpec {
   key: string;
   operatorId: string;
-  stops: { gtfsId: string; pgId: string; name: Record<string, string>; lat: number; lon: number }[];
+  stops: { gtfsId: string; pgId: string; slug?: string; name: Record<string, string>; lat: number; lon: number }[];
   route: { gtfsId: string; pgId: string; name: Record<string, string>; shortName: string | null };
   calendar: { gtfsId: string; pgId: string; weekdays: number; startDate: string; endDate: string; added?: [string, string][]; removed?: [string, string][] };
   pattern: { key: string; pgId: string; stops: { seq: number; stop: string; arrival: number; departure: number }[] };
@@ -46,5 +46,5 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
     calendars: new Map([[f.calendar.gtfsId, f.calendar.pgId]]),
     patterns: new Map([[f.pattern.key, f.pattern.pgId]]),
     trips: new Map(f.trips.map((t) => [t.gtfsId, t.pgId])),
-  });
+  }, { stops: new Map(f.stops.flatMap((s) => (s.slug === undefined ? [] : [[s.gtfsId, s.slug] as const]))) });
 }

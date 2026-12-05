@@ -16,8 +16,12 @@
  * for the seed and fixtures; change both together.
  *
  * `uid` is the signed-in user (auth.uid()), or null for a visitor (anon).
+ *
+ * Imported operators' stops, patterns and trips are looked up in the
+ * timetable file (`imported`, server#173); their routes are in the snapshot.
  */
 import type { RiderReach } from '../core/check.ts';
+import type { ImportedScope } from '../timetables/directory.ts';
 import type { Level, LiveInstanceRow, LiveSnapshot, StaffRole, Visibility } from './types.ts';
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -52,8 +56,10 @@ export class AccessIndex {
   readonly #subs = new Map<string, LiveSnapshot['subscriptions']>();
   /** deviceId → "operatorId:stopId" of the first two logged followed stops */
   readonly #followed = new Map<string, Set<string>>();
+  readonly #imported: ImportedScope | null;
 
-  constructor(s: LiveSnapshot) {
+  constructor(s: LiveSnapshot, imported: ImportedScope | null = null) {
+    this.#imported = imported;
     const defaults = new Map(s.operators.map((o) => [o.id, o.defaultVisibility]));
     this.#routes = new Map(s.routes.map((r) => [r.id, {
       operatorId: r.operatorId,
@@ -103,6 +109,21 @@ export class AccessIndex {
     }
   }
 
+  #stopOperatorOf(stopId: string): string | undefined {
+    return this.#stopOperator.get(stopId) ?? this.#imported?.stop(stopId)?.operatorId;
+  }
+
+  #patternRouteOf(patternId: string): string | undefined {
+    return this.#patternRoute.get(patternId) ?? this.#imported?.patternRoute(patternId);
+  }
+
+  /** Routes of patterns in use serving the stop. */
+  #routesAt(stopId: string): ReadonlySet<string> {
+    const own = this.#stopRoutes.get(stopId);
+    if (own) return own;
+    return this.#imported ? new Set(this.#imported.stopRoutes(stopId)) : EMPTY;
+  }
+
   #role(uid: string | null, operatorId: string): StaffRole | undefined {
     return uid === null ? undefined : this.#staff.get(uid)?.get(operatorId);
   }
@@ -121,6 +142,7 @@ export class AccessIndex {
     if (uid === null) return false;
     if (this.canEdit(uid, operatorId)) return true;
     if (this.#role(uid, operatorId) !== 'driver') return false;
+    // Imported trips have no vehicle.
     const v = vehicleId ?? (tripId === null ? null : this.#tripVehicle.get(tripId) ?? null);
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
   }
@@ -148,7 +170,7 @@ export class AccessIndex {
 
   /** private.pattern_access (archived: staff only) */
   patternAccess(uid: string | null, patternId: string): Level {
-    const routeId = this.#patternRoute.get(patternId);
+    const routeId = this.#patternRouteOf(patternId);
     if (routeId === undefined) return 0;
     const level = this.routeAccess(uid, routeId);
     return this.#archived.has(patternId) && level < 3 ? 0 : level;
@@ -180,11 +202,11 @@ export class AccessIndex {
 
   /** private.stop_access (the live-trip part uses the database's current_date, which is UTC on Supabase). */
   stopAccess(uid: string | null, stopId: string, now: Date): Level {
-    const operatorId = this.#stopOperator.get(stopId);
+    const operatorId = this.#stopOperatorOf(stopId);
     if (operatorId === undefined) return 0;
     if (this.isStaff(uid, operatorId)) return 3;
     let level: Level = 0;
-    for (const routeId of this.#stopRoutes.get(stopId) ?? []) {
+    for (const routeId of this.#routesAt(stopId)) {
       level = Math.max(level, this.routeAccess(uid, routeId)) as Level;
     }
     const yesterday = addDays(utcDate(now), -1);
@@ -213,7 +235,7 @@ export class AccessIndex {
   /** private.follows_stop */
   followsStop(uid: string | null, stopId: string, now: Date): boolean {
     if (uid === null) return false;
-    const operatorId = this.#stopOperator.get(stopId);
+    const operatorId = this.#stopOperatorOf(stopId);
     if (operatorId === undefined || !this.#followed.get(uid)?.has(`${operatorId}:${stopId}`)) return false;
     return (this.#subs.get(uid) ?? []).some((s) => {
       if (s.stopId !== stopId) return false;
@@ -262,13 +284,13 @@ export class AccessIndex {
             && (this.#tripAudiences.get(instanceId) ?? []).some((ta) => ta.audienceId === s.audienceId)
             && (this.#member.get(deviceId)?.has(s.audienceId) ?? false)
             && ((this.#stopPlanned.get(s.stopId) ?? []).some((i) => i.id === instanceId)
-              || (routeId !== null && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)));
+              || (routeId !== null && this.#routesAt(s.stopId).has(routeId)));
         case 'trip': return tripId !== null && s.tripId === tripId;
         case 'routes':
         case 'stop':
           return routeId !== null
             && (s.scope === 'stop' || s.routeIds.includes(routeId))
-            && (this.#stopRoutes.get(s.stopId)?.has(routeId) ?? false)
+            && this.#routesAt(s.stopId).has(routeId)
             && this.routeAccess(deviceId, routeId) >= 1;
       }
     };
@@ -290,6 +312,8 @@ export class AccessIndex {
     return this.stopAccess(uid, stopId, now) >= 2 || this.followsStop(uid, stopId, now);
   }
 }
+
+const EMPTY: ReadonlySet<string> = new Set();
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);

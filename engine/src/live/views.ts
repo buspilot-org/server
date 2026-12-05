@@ -270,7 +270,7 @@ interface TripState {
 function tripState(ctx: ViewContext, i: LiveInstanceRow): TripState {
   const rt = ctx.runtime(i.id);
   const tz = ctx.dir.operators.get(i.operatorId)?.timezone ?? 'Asia/Tokyo';
-  const trip = i.tripId === null ? undefined : ctx.dir.trips.get(i.tripId);
+  const trip = i.tripId === null ? undefined : ctx.dir.trip(i.tripId);
   const scheduledStart = trip ? serviceTime(i.serviceDate, trip.startTimeS, tz) : null;
   const timeOf = (v: PlannedVisit, which: 'arrival' | 'departure'): Date | null => {
     const offset = which === 'arrival' ? v.arrivalOffsetS : v.departureOffsetS;
@@ -344,7 +344,7 @@ function atStartOf(ctx: ViewContext, i: LiveInstanceRow, st: TripState): AtStart
 
 function headsignOf(ctx: ViewContext, i: LiveInstanceRow): I18nText | null {
   if (i.kind === 'live') return i.title;
-  return i.tripId === null ? null : ctx.dir.trips.get(i.tripId)?.headsign ?? null;
+  return i.tripId === null ? null : ctx.dir.trip(i.tripId)?.headsign ?? null;
 }
 
 /** A trip as the viewer may see it; null if not at all. */
@@ -366,7 +366,7 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   const atStart = atStartOf(ctx, i, st);
   const stops: StopVisitView[] = [];
   for (const x of visits) {
-    const stop = ctx.dir.stops.get(x.v.stopId);
+    const stop = ctx.dir.stop(x.v.stopId);
     if (!stop) continue;
     stops.push({
       sequence: x.v.sequence,
@@ -451,7 +451,7 @@ export function tripOnlyView(ctx: ViewContext, viewer: Viewer, tripInstanceId: s
 
 /** GET /v1/live/stops/:stopId and /v1/public/stops/…: null = 404. */
 export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): StopView | null {
-  const stop = ctx.dir.stops.get(stopId);
+  const stop = ctx.dir.stop(stopId);
   if (!stop) return null;
   const ref = stopRef(ctx, viewer, stop);
   const operator = operatorRef(ctx, stop.operatorId);
