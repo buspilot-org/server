@@ -189,15 +189,17 @@ export function buildModel(feed: FeedFiles): ImportModel {
     return true;
   };
 
-  const table = (name: string, required: boolean): CsvTable | null => {
+  // skipBadRows: only where rows are independent of each other (server#162).
+  const table = (name: string, required: boolean, skipBadRows = false): CsvTable | null => {
     const text = feed.text.get(name);
     if (text === undefined) {
       if (required) fatal.add('missing-file', name);
       return null;
     }
     try {
-      const t = parseCsv(text);
+      const t = parseCsv(text, { skipBadRows });
       if (t.notes.length) for (const n of t.notes) findings.add(`csv-${n}`, name);
+      for (const line of t.skippedLines) findings.add('csv-row-skipped', `${name}:${String(line)}`);
       return t;
     } catch (err) {
       if (!(err instanceof CsvError)) throw err;
@@ -207,7 +209,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     }
   };
 
-  const tr = new Translations(table('translations.txt', false));
+  const tr = new Translations(table('translations.txt', false, true));
   const agency = table('agency.txt', true);
   const stopsT = table('stops.txt', true);
   const routesT = table('routes.txt', true);

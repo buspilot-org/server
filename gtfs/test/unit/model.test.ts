@@ -52,10 +52,25 @@ describe('mapping', () => {
     assert.deepEqual(old.stops[1]?.name, { ja: '市役所', en: 'City Hall', 'ja-Hrkt': 'しやくしょ' });
   });
 
-  it('ignores an unreadable translations file instead of failing', () => {
-    const m = model({ 'translations.txt': 'trans_id,lang,translation\n"a"b,en,x\n' });
+  it('skips a broken translations row and keeps the others (server#162)', () => {
+    const m = model({
+      'translations.txt': 'trans_id,lang,translation\n駅前,en,"Station" front\n市役所,en,City Hall\n駅前,ja-Hrkt,え"き\n',
+    });
     assert.ok(decide(m).ok);
-    assert.ok(m.findings.some((f) => f.code === 'unreadable-file-ignored'));
+    assert.deepEqual(m.stops[0]?.name, { ja: '駅前' });
+    assert.deepEqual(m.stops[1]?.name, { ja: '市役所', en: 'City Hall' });
+    const f = m.findings.find((x) => x.code === 'csv-row-skipped');
+    assert.deepEqual(f && { count: f.count, sample: f.sample }, { count: 2, sample: ['translations.txt:2', 'translations.txt:4'] });
+    assert.ok(!m.findings.some((x) => x.code === 'unreadable-file-ignored'));
+  });
+
+  it('ignores a translations file it cannot read at all instead of failing', () => {
+    for (const text of ['trans_id,lang,translation\n市役所,en,"City Hall\n', '"trans_id"x,lang,translation\n市役所,en,City Hall\n']) {
+      const m = model({ 'translations.txt': text });
+      assert.ok(decide(m).ok);
+      assert.ok(m.findings.some((f) => f.code === 'unreadable-file-ignored'));
+      assert.deepEqual(m.stops[1]?.name, { ja: '市役所' });
+    }
   });
 
   it('drops a trip whose times go backwards, and a stop outside Japan with its trips', () => {
