@@ -5,7 +5,7 @@
 -- operator from seed.sql for the timetable.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(31);
+select plan(40);
 
 create function pg_temp.hint_of(p_sql text) returns text language plpgsql as $$
 declare
@@ -86,14 +86,23 @@ select is(private.entitlement_limit('e1820000-0000-4000-8000-000000000001', 'max
   'limits off: no vehicle limit');
 select is(private.create_trip_instances('2026-11-30', '2026-11-30', 'd0000000-0000-4000-8000-000000000001'), 2,
   'limits off: the scheduler creates the free plan''s trips');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a2", "role": "authenticated"}', true);
+select lives_ok(
+  $$ insert into public.vehicle (id, operator_id, name) values ('e1820000-0000-4000-8000-0000000000bf', 'e1820000-0000-4000-8000-000000000001', 'Extra') $$,
+  'limits off: the apps may add any number of vehicles'
+);
+reset role;
+select set_config('request.jwt.claims', '', true);
+delete from public.vehicle where id = 'e1820000-0000-4000-8000-0000000000bf';
 delete from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001';
 
 update private.billing_setting set enforce_limits = true;
 
 select is(private.vehicles_counted_today('e1820000-0000-4000-8000-000000000001'), 3,
   'vehicles that count today: active and not paused today');
-select is(private.days_used('e1820000-0000-4000-8000-000000000002', '2026-01-20'), 3,
-  'days used in January: two trip days and a shift day');
+select is(private.days_used('e1820000-0000-4000-8000-000000000002', '2026-01-20'), 2,
+  'days used in January: the two trip days (a shift does not use a day)');
 
 -- =============================================================================
 -- max_vehicles (plan small: 3)
@@ -138,8 +147,19 @@ select throws_ok(
   'ending a pause that covers today is refused at the limit'
 );
 select lives_ok(
+  $$ select public.pause_vehicle('e1820000-0000-4000-8000-0000000000b2', (select d + 1 from t_yesterday), (select d + 1 from t_yesterday)) $$,
+  'pausing a vehicle for today only is never refused'
+);
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a2", "role": "authenticated"}', true);
+select throws_ok(
+  $$ insert into public.vehicle (operator_id, name) values ('e1820000-0000-4000-8000-000000000001', 'Bus 6') $$,
+  '54000', null,
+  'a pause of a day does not make room for another vehicle'
+);
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select lives_ok(
   $$ select public.pause_vehicle('e1820000-0000-4000-8000-0000000000b1', (select d + 1 from t_yesterday)) $$,
-  'pausing a vehicle from today is never refused'
+  'pausing a vehicle from today with no end is never refused'
 );
 select lives_ok(
   $$ update public.vehicle set active = true where id = 'e1820000-0000-4000-8000-0000000000b5' $$,
@@ -212,52 +232,79 @@ select is(private.create_trip_instances('2026-11-30', '2026-11-30', 'd0000000-00
 -- active_days_per_month (operator 2: 2 days, override)
 -- =============================================================================
 
-select is(
-  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-01-07 08:00+09'
-               where id = 'e1820000-0000-4000-8000-0000000000f7' $$),
-  0,
-  'the engine: a trip on a new day over the limit is not started (no row updated)'
-);
-select is(
-  (select status::text from public.trip_instance where id = 'e1820000-0000-4000-8000-0000000000f7'),
-  'planned',
-  'the trip stays planned'
-);
-select is(
-  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-01-06 15:00+09'
-               where id = 'e1820000-0000-4000-8000-0000000000f6' $$),
-  1,
-  'a trip on a day already used starts'
-);
-select is(
-  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-01-08 08:00+09'
-               where id = 'e1820000-0000-4000-8000-0000000000f8' $$),
-  1,
-  'a day with a shift is already used'
-);
-select is(
-  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-02-01 08:00+09'
-               where id = 'e1820000-0000-4000-8000-0000000000f9' $$),
-  1,
-  'a new month has its own days'
-);
-select is(
-  pg_temp.rows_updated($$ update public.trip_instance set progress_m = 100
-               where id = 'e1820000-0000-4000-8000-0000000000f8' $$),
-  1,
-  'a started trip is never held back'
-);
+-- The engine asks before it starts a trip.
+select is(private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f7'), false,
+  'the engine: no start on a new day when the month''s days are used');
+select is(private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f6'), true,
+  'the engine: a trip on a day already used may start');
+select is(private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f8'), false,
+  'a shift does not use a day for trips');
+select is(private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f9'), true,
+  'a new month has its own days');
+select is(private.trip_start_allowed('e1820000-0000-4000-8000-0000000000e1'), true,
+  'a started trip is always allowed');
 
-set local role service_role;
-select set_config('request.jwt.claims', '{"role": "service_role"}', true);
+-- The apps (RLS lets staff update trips).
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 select throws_ok(
-  $$ update public.trip_instance set status = 'active', started_at = '2026-01-07 08:00+09'
-      where id = 'e1820000-0000-4000-8000-0000000000f7' $$,
+  $$ update public.trip_instance set started_at = '2026-01-06 15:00+09' where id = 'e1820000-0000-4000-8000-0000000000f6' $$,
   '54000', 'plan limit: days with trips this month (at most 2)',
-  'a request with a JWT gets the error instead'
+  'the apps cannot start a trip far from today'
+);
+select throws_ok(
+  $$ update public.trip_instance set started_at = null where id = 'e1820000-0000-4000-8000-0000000000e1' $$,
+  '54000', null,
+  'the apps cannot clear the start of a trip from an earlier day (it would free the day)'
+);
+select throws_ok(
+  $$ update public.trip_instance set service_date = '2026-01-07' where id = 'e1820000-0000-4000-8000-0000000000e2' $$,
+  '54000', null,
+  'the apps cannot move a started trip to another day'
+);
+select lives_ok(
+  $$ update public.trip_instance set progress_m = 5 where id = 'e1820000-0000-4000-8000-0000000000e2' $$,
+  'other changes to started trips are not checked'
 );
 reset role;
 select set_config('request.jwt.claims', '', true);
+
+-- Today: with no day left, the apps cannot start a trip of today either.
+update public.operator_entitlement_override set value = '0'
+ where operator_id = 'e1820000-0000-4000-8000-000000000002' and key = 'active_days_per_month';
+insert into public.trip_instance (id, operator_id, service_date, kind, title, vehicle_id) values
+  ('e1820000-0000-4000-8000-0000000000fa', 'e1820000-0000-4000-8000-000000000002',
+   private.operator_today('e1820000-0000-4000-8000-000000000002'), 'live', '{"en": "T"}', 'e1820000-0000-4000-8000-0000000000c1');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub": "e1820000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ update public.trip_instance set started_at = now() where id = 'e1820000-0000-4000-8000-0000000000fa' $$,
+  '54000', 'plan limit: days with trips this month (at most 0)',
+  'the apps cannot start today''s trip with no day left'
+);
+select throws_ok(
+  $$ insert into public.trip_instance (operator_id, service_date, kind, title, started_at)
+     select operator_id, service_date, 'live', '{"en": "T"}', now() from public.trip_instance
+      where id = 'e1820000-0000-4000-8000-0000000000fa' $$,
+  '54000', null,
+  'nor insert a trip that has started'
+);
+reset role;
+
+-- The service role and direct SQL (the team) are not checked. (Only the
+-- JWT role decides; the database role service_role cannot write trip titles.)
+select set_config('request.jwt.claims', '{"role": "service_role"}', true);
+select lives_ok(
+  $$ update public.trip_instance set started_at = now() where id = 'e1820000-0000-4000-8000-0000000000fa' $$,
+  'the service role may start a trip'
+);
+select set_config('request.jwt.claims', '', true);
+select is(
+  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-01-07 08:00+09'
+                           where id = 'e1820000-0000-4000-8000-0000000000f7' $$),
+  1,
+  'direct SQL may start a trip'
+);
 
 -- =============================================================================
 -- operator_plan_usage
@@ -284,10 +331,9 @@ select set_config('request.jwt.claims', '', true);
 
 update private.billing_setting set enforce_limits = false;
 select is(
-  pg_temp.rows_updated($$ update public.trip_instance set status = 'active', started_at = '2026-01-07 08:00+09'
-               where id = 'e1820000-0000-4000-8000-0000000000f7' $$),
+  (select private.trip_start_allowed('e1820000-0000-4000-8000-0000000000f8')::integer),
   1,
-  'limits off: the trip starts'
+  'limits off: every start is allowed'
 );
 
 select * from finish();

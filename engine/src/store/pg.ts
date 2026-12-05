@@ -307,6 +307,21 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return this.sql.begin(async (sql) => {
       let w = input;
       const v = w.vehicleId;
+      // Plan limits (server#182): a start the operator's plan has no day
+      // left for is not written, nor a release for it. Only the vehicle state
+      // is, off duty, as for a refused release. Asked before the claim, in
+      // this transaction (it holds the operator's lock until the commit).
+      let planLimited = false;
+      if (w.trip && w.trip.status !== 'planned') {
+        const [row] = await sql<{ allowed: boolean }[]>`select private.trip_start_allowed(${w.trip.id}) as allowed`;
+        if (row && !row.allowed) {
+          planLimited = true;
+          w = {
+            ...w, release: null, trip: null, stopEvents: [], etas: [], recentPosition: null,
+            vehicleState: w.vehicleState === null ? null : offDutyState(w.vehicleState),
+          };
+        }
+      }
       // A live trip released for a scheduled trip (before the scheduled trip
       // is claimed): planned again, without progress or ETAs, only while it
       // runs on this vehicle and has reached no stop.
@@ -446,6 +461,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       const results = await Promise.all(queries);
       const tripRows = tripIndex >= 0 ? results[tripIndex] : undefined;
       const tripApplied = input.trip === null || (tripIndex >= 0 && Array.isArray(tripRows) && tripRows.length > 0);
+      if (planLimited) {
+        if (input.release === null) return { tripApplied, planLimited };
+        // The live trip was not released: it runs on as the database has it.
+        const [row] = await sql<{ status: TripStatus; vehicle_id: string | null }[]>`
+          select status, vehicle_id from public.trip_instance where id = ${input.release}`;
+        return { tripApplied, planLimited, releaseApplied: false, releasedRow: row ? { status: row.status, vehicleId: row.vehicle_id } : null };
+      }
       if (input.release === null) return { tripApplied };
       return releaseApplied ? { tripApplied, releaseApplied } : { tripApplied, releaseApplied, releasedRow };
     });

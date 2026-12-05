@@ -5,23 +5,30 @@
 -- a self-hosted installation), and never for an operator whose entitlements
 -- are unlimited (plan demo, plan import, or an override).
 --
--- * max_vehicles: the vehicles that count today are the active ones without
---   a pause covering today (operator's local date). Adding a vehicle, making
---   one active again, and ending or cancelling a pause that covers today are
---   refused for app writes when that number would go above the limit. Billing
---   still uses the usage per month (vehicle_month_usage, server#168): a pause
---   that ends by itself and a paused vehicle that drives are never stopped.
+-- * max_vehicles: the vehicles that count today are the active ones, except
+--   those paused today until at least the end of this month (or with no end):
+--   like billing, where a vehicle paused for the whole month doesn't count, so
+--   a pause for a day or two cannot make room for another vehicle. Adding a
+--   vehicle, making one active again, and ending, shortening or cancelling
+--   such a pause are refused for app writes when that number would go above
+--   the limit. Pausing is never refused. Billing still uses the usage per
+--   month (vehicle_month_usage, server#168): a pause that ends by itself and
+--   a paused vehicle that drives are never stopped.
 -- * scheduled_routes: app writes cannot add timetabled trips (public.trip),
 --   and the scheduler creates no new trip instances for the operator.
 --   Instances already created, trips already running, and routes, patterns
 --   and timetables are left alone, so everything resumes when allowed again.
 -- * active_days_per_month: a trip cannot start on a new day when the
 --   operator has already used its days in that month. A day is used when a
---   trip started with that service date or a shift started on that local
---   day (the run-day rule of vehicle_month_usage, per operator). A started
---   trip is never stopped. The engine starts trips over a direct connection:
---   for it the start is skipped quietly (the row is not updated), which it
---   handles as a refused start. App writes get the error.
+--   trip started with that service date. Shifts don't use a day and are never
+--   refused (signing in starts tracking: safety first). A started trip is
+--   never stopped. The engine starts trips over a direct connection and asks
+--   private.trip_start_allowed() before it claims a trip; a refused start
+--   writes only the vehicle state. App writes are checked by a trigger, which
+--   also refuses what would free or move a used day: clearing the start of a
+--   trip from an earlier day, changing the service date of a started trip, or
+--   starting a trip more than a day away from today. The service role and
+--   direct SQL are not checked, so the team can always fix things.
 --
 -- Errors: errcode program_limit_exceeded (54000), like the row limits, with
 -- hint 'plan:<key>:<limit>' so the apps can say it in plain words.
@@ -156,7 +163,20 @@ $$;
 -- Counting
 -- -----------------------------------------------------------------------------
 
--- Active vehicles without a pause covering the operator's today.
+-- True when a pause keeps its vehicle out of today's count: it covers today
+-- and lasts at least to the end of today's month (or has no end).
+create function private.pause_exempts(p_from date, p_until date, p_today date)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_today <@ daterange(p_from, p_until, '[]')
+     and (p_until is null
+          or p_until >= (date_trunc('month', p_today) + interval '1 month - 1 day')::date)
+$$;
+
+-- Active vehicles, except those with a pause that exempts them today.
 create function private.vehicles_counted_today(p_operator_id uuid)
 returns integer
 language sql
@@ -171,12 +191,12 @@ as $$
      and not exists (
        select 1 from public.vehicle_pause vp
         where vp.vehicle_id = v.id
-          and private.operator_today(p_operator_id) <@ daterange(vp.paused_from, vp.paused_until, '[]')
+          and private.pause_exempts(vp.paused_from, vp.paused_until, private.operator_today(p_operator_id))
      )
 $$;
 
--- Days of the month (any day in it) on which the operator ran: a trip
--- started with that service date, or a shift started on that local day.
+-- Days of the month (any day in it) with a started trip of the operator,
+-- by service date.
 create function private.days_used(p_operator_id uuid, p_month date)
 returns integer
 language sql
@@ -184,30 +204,15 @@ stable
 security definer
 set search_path = ''
 as $$
-  with bounds as (
-    select date_trunc('month', p_month)::date as first_day,
-           (date_trunc('month', p_month) + interval '1 month')::date as next_month,
-           o.timezone
-      from public.operator o
-     where o.id = p_operator_id
-  )
-  select count(*)::integer from (
-    select ti.service_date as day
-      from public.trip_instance ti, bounds b
-     where ti.operator_id = p_operator_id
-       and ti.started_at is not null
-       and ti.service_date >= b.first_day and ti.service_date < b.next_month
-    union
-    select (s.started_at at time zone b.timezone)::date
-      from public.shift s, bounds b
-     where s.operator_id = p_operator_id
-       -- Cast to timestamp: the session's time zone must not move the bounds.
-       and s.started_at >= b.first_day::timestamp at time zone b.timezone
-       and s.started_at < b.next_month::timestamp at time zone b.timezone
-  ) d
+  select count(distinct ti.service_date)::integer
+    from public.trip_instance ti
+   where ti.operator_id = p_operator_id
+     and ti.started_at is not null
+     and ti.service_date >= date_trunc('month', p_month)::date
+     and ti.service_date < (date_trunc('month', p_month) + interval '1 month')::date
 $$;
 
--- True when the operator already ran on that day (see days_used).
+-- True when a trip of the operator already started with that service date.
 create function private.day_used(p_operator_id uuid, p_day date)
 returns boolean
 language sql
@@ -220,17 +225,11 @@ as $$
      where ti.operator_id = p_operator_id
        and ti.service_date = p_day
        and ti.started_at is not null
-  ) or exists (
-    select 1 from public.shift s
-      join public.operator o on o.id = s.operator_id
-     where s.operator_id = p_operator_id
-       and s.started_at >= p_day::timestamp at time zone o.timezone
-       and s.started_at < (p_day + 1)::timestamp at time zone o.timezone
   )
 $$;
 
--- For the trip part of days_used and day_used (the vehicle-month index of
--- server#168 needs a vehicle; a started trip may have lost its vehicle).
+-- For days_used and day_used (the vehicle-month index of server#168 needs a
+-- vehicle; a started trip may have lost its vehicle).
 create index trip_instance_started_day_idx on public.trip_instance (operator_id, service_date)
   where started_at is not null;
 
@@ -278,8 +277,8 @@ create trigger vehicle_plan_limit
   after insert or update of active on public.vehicle
   for each row execute function private.vehicle_plan_limit();
 
--- A pause that covered today and no longer does (ended or cancelled): the
--- vehicle counts again from today.
+-- A pause that exempted its vehicle today and no longer does (ended,
+-- shortened or cancelled): the vehicle counts again from today.
 create function private.vehicle_pause_plan_limit()
 returns trigger
 language plpgsql
@@ -293,8 +292,8 @@ begin
     return null;
   end if;
   v_today := private.operator_today(old.operator_id);
-  if v_today <@ daterange(old.paused_from, old.paused_until, '[]')
-     and (tg_op = 'DELETE' or not v_today <@ daterange(new.paused_from, new.paused_until, '[]')) then
+  if private.pause_exempts(old.paused_from, old.paused_until, v_today)
+     and (tg_op = 'DELETE' or not private.pause_exempts(new.paused_from, new.paused_until, v_today)) then
     perform private.check_vehicle_limit(old.operator_id);
   end if;
   return null;
@@ -388,6 +387,51 @@ comment on function private.create_trip_instances(date, date, uuid) is
 -- active_days_per_month
 -- -----------------------------------------------------------------------------
 
+-- True when a trip of the operator may start with this service date: the
+-- day is used already, or the month has days left. Takes the operator's lock
+-- until the end of the transaction, so two starts cannot both take the last
+-- day.
+create function private.day_left(p_operator_id uuid, p_day date)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_max integer := private.entitlement_limit(p_operator_id, 'active_days_per_month');
+begin
+  if v_max is null then
+    return true;
+  end if;
+  perform private.lock_plan_limit(p_operator_id, 'active_days_per_month');
+  return private.day_used(p_operator_id, p_day) or private.days_used(p_operator_id, p_day) < v_max;
+end;
+$$;
+
+-- For the engine, before it claims and starts a trip in the same
+-- transaction: false when the operator's plan has no day left for it. True
+-- for a trip that has started already or does not exist.
+create function private.trip_start_allowed(p_trip_instance_id uuid)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_trip record;
+begin
+  select ti.operator_id, ti.service_date, ti.started_at into v_trip
+    from public.trip_instance ti where ti.id = p_trip_instance_id;
+  if not found or v_trip.started_at is not null then
+    return true;
+  end if;
+  return private.day_left(v_trip.operator_id, v_trip.service_date);
+end;
+$$;
+
+-- App writes to trip_instance (RLS lets staff update trips).
 create function private.trip_start_plan_limit()
 returns trigger
 language plpgsql
@@ -396,32 +440,46 @@ set search_path = ''
 as $$
 declare
   v_max integer;
+  v_today date;
+  v_refused boolean := false;
 begin
-  if new.started_at is null or (tg_op = 'UPDATE' and old.started_at is not null) then
+  if not private.is_app_write() then
+    return new;
+  end if;
+  -- Nothing to do unless something about a start changes.
+  if tg_op = 'UPDATE' and new.started_at is not distinct from old.started_at
+     and (old.started_at is null or new.service_date = old.service_date) then
+    return new;
+  end if;
+  if tg_op = 'INSERT' and new.started_at is null then
     return new;
   end if;
   v_max := private.entitlement_limit(new.operator_id, 'active_days_per_month');
   if v_max is null then
     return new;
   end if;
-  perform private.lock_plan_limit(new.operator_id, 'active_days_per_month');
-  if private.day_used(new.operator_id, new.service_date)
-     or private.days_used(new.operator_id, new.service_date) < v_max then
-    return new;
+  v_today := private.operator_today(new.operator_id);
+  if tg_op = 'UPDATE' and old.started_at is not null and new.started_at is null then
+    -- Clearing a start frees its day: only for today's or later trips.
+    v_refused := old.service_date < v_today;
+  elsif tg_op = 'UPDATE' and old.started_at is not null then
+    -- A started trip moved to another day.
+    v_refused := new.service_date <> old.service_date;
+  else
+    -- A start: near today, and a day left for it.
+    v_refused := new.service_date not between v_today - 1 and v_today + 1
+                 or not private.day_left(new.operator_id, new.service_date);
   end if;
-  -- Any request with a JWT role (the apps, the service role) gets the error.
-  if coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role', '') <> '' then
+  if v_refused then
     perform private.raise_plan_limit(format('days with trips this month (at most %s)', v_max), 'active_days_per_month', v_max::text);
   end if;
-  -- The engine (direct connection): skip this row; it sees no row updated
-  -- and handles the trip as refused.
-  return null;
+  return new;
 end;
 $$;
 
 -- z_: after the other before-triggers, so it sees the final started_at.
 create trigger z_trip_start_plan_limit
-  before insert or update of started_at on public.trip_instance
+  before insert or update of started_at, service_date on public.trip_instance
   for each row execute function private.trip_start_plan_limit();
 
 -- -----------------------------------------------------------------------------
@@ -466,6 +524,10 @@ revoke execute on function private.lock_plan_limit(uuid, text) from public;
 revoke execute on function private.vehicles_counted_today(uuid) from public;
 revoke execute on function private.days_used(uuid, date) from public;
 revoke execute on function private.day_used(uuid, date) from public;
+revoke execute on function private.pause_exempts(date, date, date) from public;
+revoke execute on function private.day_left(uuid, date) from public;
+revoke execute on function private.trip_start_allowed(uuid) from public, anon, authenticated;
+grant execute on function private.trip_start_allowed(uuid) to service_role;
 revoke execute on function private.check_vehicle_limit(uuid) from public;
 revoke execute on function private.vehicle_plan_limit() from public;
 revoke execute on function private.vehicle_pause_plan_limit() from public;
