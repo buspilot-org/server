@@ -466,6 +466,11 @@ export class Engine {
     return [...(this.#cache?.vehicles.values() ?? [])].filter((v) => v.operatorId === operatorId);
   }
 
+  /** True if the operator's own (Office) timetable is loaded: imported operators are not in the cache (server#173). */
+  hasOperator(operatorId: string): boolean {
+    return this.#cache?.operators.has(operatorId) ?? false;
+  }
+
   /** The operator's time zone, if loaded. */
   operatorTimezone(operatorId: string): string | undefined {
     return this.#cache?.operators.get(operatorId)?.timezone;

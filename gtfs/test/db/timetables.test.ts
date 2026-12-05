@@ -10,6 +10,7 @@
  *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
  */
 import assert from 'node:assert/strict';
+import { SCHEMA_VERSION } from '../../src/sqlite.ts';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,7 +99,7 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
 
     const one = await fileOf('one');
     assert.ok(one);
-    assert.equal(one.schema, 1);
+    assert.equal(one.schema, SCHEMA_VERSION);
     assert.deepEqual(one.check, { missing: 0, extra: 0 }, 'the file has exactly the rows Postgres has');
     assert.match(one.key, /^timetables\/feeds\/9000020282031-tt-one\/[0-9a-f]{16}\.sqlite$/);
 

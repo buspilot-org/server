@@ -32,7 +32,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `TIMETABLES_SOURCE` | `off` | Where imported timetables come from ([Timetable file](#timetable-file)): `s3` (the gtfs service's bucket), `fs` (a folder, development) or `off` (no timetable alerts for imported operators) |
 | `TIMETABLES_S3_ENDPOINT`, `TIMETABLES_S3_BUCKET`, `TIMETABLES_S3_ACCESS_KEY_ID`, `TIMETABLES_S3_SECRET_ACCESS_KEY`, `TIMETABLES_S3_REGION` | –, –, –, –, `auto` | For `s3`: a token that can only **read** that bucket |
 | `TIMETABLES_DIR` | – | For `fs`: the folder with `timetables/manifest.json` |
-| `TIMETABLES_DATA_DIR` | system temp folder | Where the current file is kept across restarts (Compose: a volume) |
+| `TIMETABLES_DATA_DIR` | system temp folder (the image: `/var/lib/buspilot/timetables`) | Where the current file is kept across restarts (Compose: a volume). Outside the image set a folder that outlasts a reboot, or the file is downloaded again after each one |
 | `TIMETABLES_SYNC_SECONDS` | `300` | How often the manifest is checked |
 | `SHIFT_RELOAD_SECONDS` | `30` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift changes also arrive by LISTEN |
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
@@ -636,7 +636,7 @@ The rider app searches and plans trips on the phone over the timetable of a whol
 
 Imported timetables come from the gtfs service as one read-only SQLite file (server#172/#173; format in `gtfs/README.md`, "Timetable files"):
 
-- Every `TIMETABLES_SYNC_SECONDS` the engine reads `timetables/manifest.json`. When it names another build, the engine downloads it, checks its size and sha256 against the manifest, its schema version (`PRAGMA user_version`, now 1) and `quick_check`, keeps it in `TIMETABLES_DATA_DIR` and opens it read-only; the old file is closed and removed. A build that fails a check is not used; the current one stays and the failure is logged.
+- Every `TIMETABLES_SYNC_SECONDS` the engine reads `timetables/manifest.json`. When it names another build, the engine downloads it, checks its size and sha256 against the manifest, its schema version (`PRAGMA user_version`, now 2) and `quick_check`, keeps it in `TIMETABLES_DATA_DIR` and opens it read-only; the old file is closed and removed. A build that fails a check is not used; the current one stays and the failure is logged.
 - On start the engine opens the last good file of `TIMETABLES_DATA_DIR` at once and syncs in the background, so a restart doesn't wait for the bucket. Without a file it runs on and logs it.
 - Used so far by timetable alerts (above). The live API and the area files still read imported rows from Postgres (below) until the next steps of server#173.
 

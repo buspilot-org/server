@@ -136,7 +136,7 @@ describe('timetable files (server#172)', () => {
 
   it('lists each replaced build once and never the new one (a build id that comes back)', () => {
     const m = (build: string, previous: Manifest['previous']): Manifest => ({
-      v: 1, schema: 1, build, file: `timetables/builds/${build}.sqlite`, bytes: 1, sha256: '', builtAt: '', feeds: [], previous,
+      v: 1, schema: SCHEMA_VERSION, build, file: `timetables/builds/${build}.sqlite`, bytes: 1, sha256: '', builtAt: '', feeds: [], previous,
     });
     const f = (b: string) => `timetables/builds/${b}.sqlite`;
     // A, then B, then A again: B is replaced, the old entry of A goes.

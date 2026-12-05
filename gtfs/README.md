@@ -68,7 +68,7 @@ Step 2 of server#159 ([`src/timetables.ts`](src/timetables.ts), server#172): aft
 
 Builds are written in `GTFS_WORK_DIR` (default the system temp folder): it needs room for all feed files and the merged one. Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, the merged build 11.4 MB (3.7 MB gzipped), all built from scratch in under 2 s, against 24 MB for the same rows in Postgres. Runs are not locked against each other: don't run `apply` while the daily check runs (both build, and the later manifest wins).
 
-**Tables** ([`src/sqlite.ts`](src/sqlite.ts), schema version in `PRAGMA user_version`, now 1). Rows point at each other by integer ids valid only in their file; a row's stable id is `feed.key || ':' || gtfs_id` (server#171). Names and headsigns are JSON objects by language tag. `pg_id` and `feed.operator_pg_id` are the Postgres ids, kept while follows, trip instances and area files still use them (until server#175); `code` is the public code as of the build (null in a per-feed file). `pg_id` of routes, stops, patterns and trips is indexed.
+**Tables** ([`src/sqlite.ts`](src/sqlite.ts), schema version in `PRAGMA user_version`, now 2: server#173 added `feed.timezone`). Rows point at each other by integer ids valid only in their file; a row's stable id is `feed.key || ':' || gtfs_id` (server#171). Names and headsigns are JSON objects by language tag. `pg_id` and `feed.operator_pg_id` are the Postgres ids, kept while follows, trip instances and area files still use them (until server#175); `code` is the public code as of the build (null in a per-feed file). `pg_id` of routes, stops, patterns and trips is indexed.
 
 | Table | Columns | Indexes |
 |---|---|---|

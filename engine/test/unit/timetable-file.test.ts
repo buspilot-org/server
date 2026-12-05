@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { silentLogger } from '../../src/log.ts';
 import { timetablesForStops } from '../../src/timetables/alerts.ts';
-import { MANIFEST_KEY, TimetableFile } from '../../src/timetables/file.ts';
-import { FsSource, checkKey } from '../../src/timetables/source.ts';
+import { MANIFEST_KEY, SCHEMA_VERSION, TimetableFile } from '../../src/timetables/file.ts';
+import { FsSource, S3Source, checkKey } from '../../src/timetables/source.ts';
 import type { FeedSpec } from '../timetable-file.ts';
 import { writeTimetableFile } from '../timetable-file.ts';
 
@@ -33,7 +33,7 @@ function publish(bucket: string, build: string, startTime: number, override: Rec
   writeTimetableFile(path, spec(startTime));
   const body = readFileSync(path);
   writeFileSync(join(bucket, MANIFEST_KEY), JSON.stringify({
-    v: 1, schema: 1, build, file: `timetables/builds/${build}.sqlite`, bytes: body.length,
+    v: 1, schema: SCHEMA_VERSION, build, file: `timetables/builds/${build}.sqlite`, bytes: body.length,
     sha256: createHash('sha256').update(body).digest('hex'), ...override,
   }));
 }
@@ -71,7 +71,7 @@ describe('timetable file sync (server#173)', () => {
     publish(bucket, 'bbbbbbbbbbbbbbbb', 32_400, { sha256: '0'.repeat(64) });
     assert.equal(await f.sync(), false);
     assert.equal(f.metrics.failures, 1);
-    publish(bucket, 'cccccccccccccccc', 32_400, { schema: 2 });
+    publish(bucket, 'cccccccccccccccc', 32_400, { schema: SCHEMA_VERSION + 1 });
     assert.equal(await f.sync(), false, 'a build of another schema is left alone');
     publish(bucket, 'dddddddddddddddd', 32_400, { file: 'other/place.sqlite' });
     assert.equal(await f.sync(), false, 'a file outside timetables/ is refused');
@@ -82,6 +82,33 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(await f.sync(), true);
     assert.equal(startOf(f), 32_400);
     assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.sqlite')), ['eeeeeeeeeeeeeeee.sqlite'], 'only the open build is kept');
+    f.close();
+  });
+
+  it('removes leftovers of a crashed download, and opens nothing after close()', async () => {
+    writeFileSync(join(data, 'ffffffffffffffff.sqlite.1.tmp'), 'partial');
+    const f = file();
+    await f.open();
+    assert.equal(f.build, 'eeeeeeeeeeeeeeee');
+    assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.tmp')), []);
+    publish(bucket, 'ffffffffffffffff', 36_000);
+    const running = f.sync();
+    f.close();
+    assert.equal(await running, false);
+    assert.equal(f.db, null);
+    assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.tmp')), []);
+  });
+
+  it('a manifest naming a missing build: the current file stays', async () => {
+    const f = file();
+    await f.open();
+    const build = f.build;
+    writeFileSync(join(bucket, MANIFEST_KEY), JSON.stringify({
+      v: 1, schema: SCHEMA_VERSION, build: '1111111111111111', file: 'timetables/builds/1111111111111111.sqlite', bytes: 1, sha256: '0'.repeat(64),
+    }));
+    assert.equal(await f.sync(), false);
+    assert.equal(f.build, build);
+    assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.tmp')), []);
     f.close();
   });
 
@@ -103,5 +130,37 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(timetablesForStops(f.db, ['stop-unknown']).size, 0);
     assert.equal(timetablesForStops(f.db, []).size, 0);
     f.close();
+  });
+});
+
+describe('S3 source (server#173)', () => {
+  const config = { endpoint: 'https://s3.example.test', bucket: 'gtfs-files', accessKeyId: 'AK', secretAccessKey: 'SK', region: 'auto' };
+
+  it('signs GETs for the key, streams downloads, maps 404 to null and refuses other errors', async () => {
+    const seen: { url: string; auth: string | null }[] = [];
+    const fake = ((input: Request | string | URL) => {
+      const req = input as Request;
+      seen.push({ url: req.url, auth: req.headers.get('authorization') });
+      if (req.url.endsWith('/missing.sqlite')) return Promise.resolve(new Response('no', { status: 404 }));
+      if (req.url.endsWith('/broken.sqlite')) return Promise.resolve(new Response('no', { status: 403 }));
+      return Promise.resolve(new Response('timetable bytes'));
+    }) as typeof fetch;
+    const src = new S3Source(config, fake);
+    const path = join(root, 's3-download');
+    assert.deepEqual(await src.download('timetables/builds/abc.sqlite', path), {
+      bytes: 15, sha256: createHash('sha256').update('timetable bytes').digest('hex'),
+    });
+    assert.equal(readFileSync(path, 'utf8'), 'timetable bytes');
+    const [first] = seen;
+    assert.ok(first?.auth);
+    assert.equal(first.url, 'https://s3.example.test/gtfs-files/timetables/builds/abc.sqlite');
+    assert.match(first.auth, /^AWS4-HMAC-SHA256 Credential=AK\//);
+    assert.equal(await src.get('timetables/missing.sqlite'), null);
+    await assert.rejects(src.get('timetables/broken.sqlite'), /HTTP 403/);
+    await assert.rejects(src.get('../etc/passwd'), /bad timetable key/);
+  });
+
+  it('refuses a plain-http endpoint other than localhost', () => {
+    assert.throws(() => new S3Source({ ...config, endpoint: 'http://s3.example.test' }), /https/);
   });
 });

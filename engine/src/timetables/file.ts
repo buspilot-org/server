@@ -3,9 +3,10 @@
  * by the gtfs service (gtfs/README.md, "Timetable files"):
  *
  * - `sync()` reads `timetables/manifest.json`; when it names another build,
- *   downloads that file, checks its size, sha256 and schema version, moves
- *   it into the data folder and opens it read-only. The old file is closed
- *   at once: node:sqlite queries are synchronous, so none is running.
+ *   streams that file into the data folder (never whole in memory), checks
+ *   its size, sha256, schema version and `quick_check`, and opens it
+ *   read-only. The old file is closed at once: node:sqlite queries are
+ *   synchronous, so none is running.
  * - `open()` at start opens the last good file of the data folder, so a
  *   restart doesn't wait for the bucket. Without one the engine runs on
  *   (imported timetables are then missing) and says so in the log.
@@ -13,16 +14,18 @@
  * A file that fails a check is never opened; the current one stays.
  */
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { TimetableSource } from './source.ts';
+import type { Written } from './source.ts';
 import { checkKey } from './source.ts';
 
 /** The schema version this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION). */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const MANIFEST_KEY = 'timetables/manifest.json';
 const CURRENT = 'current.json';
 
@@ -59,6 +62,7 @@ export class TimetableFile {
   #db: DatabaseSync | null = null;
   #current: Current | null = null;
   #syncing: Promise<boolean> | null = null;
+  #closed = false;
   readonly #listeners = new Set<() => void>();
   readonly metrics: TimetableFileMetrics = { build: null, bytes: 0, syncs: 0, downloads: 0, failures: 0, lastSyncAt: null };
 
@@ -86,6 +90,7 @@ export class TimetableFile {
   /** Opens the last good file of the data folder, if there is one. */
   async open(): Promise<void> {
     await mkdir(this.#dir, { recursive: true });
+    await this.#dropTemp();
     let current: Current;
     try {
       current = JSON.parse(await readFile(join(this.#dir, CURRENT), 'utf8')) as Current;
@@ -96,10 +101,11 @@ export class TimetableFile {
     try {
       if (!BUILD.test(current.build)) throw new Error('bad build id');
       const path = join(this.#dir, `${current.build}.sqlite`);
-      const body = await readFile(path);
-      if (sha256(body) !== current.sha256) throw new Error('sha256 does not match');
-      this.#swap(openChecked(path), current, body.length);
-      this.#log.info('timetable file opened', { build: current.build, bytes: body.length });
+      // Hashed in chunks; its structure was checked when it was synced.
+      const { bytes, sha256 } = await hashFile(path);
+      if (sha256 !== current.sha256) throw new Error('sha256 does not match');
+      this.#swap(openChecked(path, false), current, bytes);
+      this.#log.info('timetable file opened', { build: current.build, bytes });
     } catch (err) {
       this.#log.warn('last timetable file not usable: waiting for the next sync', { error: errorMessage(err) });
     }
@@ -128,36 +134,42 @@ export class TimetableFile {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;
       }
-      if (m.build === this.#current?.build) return false;
-      const body = await this.#source.get(checkKey(m.file));
-      if (!body) throw new Error(`build ${m.build} named in the manifest is missing`);
-      if (body.length !== m.bytes || sha256(body) !== m.sha256) throw new Error(`build ${m.build}: size or sha256 does not match the manifest`);
-      this.metrics.downloads++;
+      if (m.build === this.#current?.build || this.#closed) return false;
+      const key = checkKey(m.file);
       const path = join(this.#dir, `${m.build}.sqlite`);
       const tmp = `${path}.${String(process.pid)}.tmp`;
-      await writeFile(tmp, body);
       let db: DatabaseSync;
+      let bytes: number;
       try {
-        db = openChecked(tmp);
-        db.close();
+        const written = await this.#source.download(key, tmp);
+        if (!written) throw new Error(`build ${m.build} named in the manifest is missing`);
+        if (written.bytes !== m.bytes || written.sha256 !== m.sha256) throw new Error(`build ${m.build}: size or sha256 does not match the manifest`);
+        bytes = written.bytes;
+        this.metrics.downloads++;
+        openChecked(tmp, true).close();
         await rename(tmp, path);
-        db = openChecked(path);
+        db = openChecked(path, false);
       } catch (err) {
         await rm(tmp, { force: true });
         throw err;
       }
       const current: Current = { build: m.build, file: m.file, sha256: m.sha256 };
-      this.#swap(db, current, body.length);
-      await writeFile(join(this.#dir, `${CURRENT}.tmp`), JSON.stringify(current));
-      await rename(join(this.#dir, `${CURRENT}.tmp`), join(this.#dir, CURRENT));
-      await this.#dropOthers(m.build);
-      this.#log.info('timetable file switched', { build: m.build, bytes: body.length });
+      if (!this.#swap(db, current, bytes)) return false;
+      this.#log.info('timetable file switched', { build: m.build, bytes });
+      // Listeners first: the new file is open whatever happens to the bookkeeping below.
       for (const l of this.#listeners) {
         try {
           l();
         } catch (err) {
           this.#log.error('timetable file listener failed', { error: errorMessage(err) });
         }
+      }
+      try {
+        await writeFile(join(this.#dir, `${CURRENT}.tmp`), JSON.stringify(current));
+        await rename(join(this.#dir, `${CURRENT}.tmp`), join(this.#dir, CURRENT));
+        await this.#dropOthers(m.build);
+      } catch (err) {
+        this.#log.warn('timetable file in use, but not recorded for the next start', { error: errorMessage(err), build: m.build });
       }
       return true;
     } catch (err) {
@@ -167,40 +179,67 @@ export class TimetableFile {
     }
   }
 
-  #swap(db: DatabaseSync, current: Current, bytes: number): void {
+  /** False (and `db` closed) once close() was called. */
+  #swap(db: DatabaseSync, current: Current, bytes: number): boolean {
+    if (this.#closed) {
+      db.close();
+      return false;
+    }
     const old = this.#db;
     this.#db = db;
     this.#current = current;
     this.metrics.build = current.build;
     this.metrics.bytes = bytes;
     old?.close();
+    return true;
   }
 
-  /** Removes other builds from the data folder (one file is kept: the open one). */
+  /** Removes other builds and leftovers from the data folder (one file is kept: the open one). */
   async #dropOthers(keep: string): Promise<void> {
     for (const name of await readdir(this.#dir)) {
-      if (name.endsWith('.sqlite') && name !== `${keep}.sqlite`) await rm(join(this.#dir, name), { force: true });
+      if ((name.endsWith('.sqlite') && name !== `${keep}.sqlite`) || name.endsWith('.tmp')) await rm(join(this.#dir, name), { force: true });
     }
   }
 
+  /** Downloads a crash left behind. */
+  async #dropTemp(): Promise<void> {
+    for (const name of await readdir(this.#dir)) {
+      if (name.endsWith('.tmp')) await rm(join(this.#dir, name), { force: true });
+    }
+  }
+
+  /** Closes the file; a sync still running then opens nothing. */
   close(): void {
+    this.#closed = true;
     this.#db?.close();
     this.#db = null;
   }
 }
 
-function sha256(body: Buffer): string {
-  return createHash('sha256').update(body).digest('hex');
+async function hashFile(path: string): Promise<Written> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    bytes += (chunk as Buffer).length;
+    hash.update(chunk as Buffer);
+  }
+  return { bytes, sha256: hash.digest('hex') };
 }
 
-/** Opens a file read-only and checks it is a timetable build this engine reads. */
-function openChecked(path: string): DatabaseSync {
+/**
+ * Opens a file read-only and checks it is a timetable build this engine
+ * reads; `quickCheck` also checks its structure (once per download: it
+ * reads the whole file).
+ */
+function openChecked(path: string, quickCheck: boolean): DatabaseSync {
   const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
   try {
     const { user_version: version } = db.prepare('pragma user_version').get() as { user_version: number };
     if (version !== SCHEMA_VERSION) throw new Error(`schema ${String(version)}, expected ${String(SCHEMA_VERSION)}`);
-    const ok = db.prepare('pragma quick_check').get() as { quick_check: string };
-    if (ok.quick_check !== 'ok') throw new Error(`quick_check: ${ok.quick_check}`);
+    if (quickCheck) {
+      const ok = db.prepare('pragma quick_check').get() as { quick_check: string };
+      if (ok.quick_check !== 'ok') throw new Error(`quick_check: ${ok.quick_check}`);
+    }
     return db;
   } catch (err) {
     db.close();

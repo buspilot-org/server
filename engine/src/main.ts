@@ -61,7 +61,11 @@ const timetableSource = config.timetables.source === null ? null
 const timetableFile = timetableSource === null ? null : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log });
 if (timetableFile === null) log.warn('TIMETABLES_SOURCE is off: no timetable alerts for imported operators');
 if (alerts && timetableFile) {
-  alerts.useTimetables((stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()));
+  alerts.useTimetables(
+    (stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()),
+    // An operator claimed since the file was built has its own timetable now.
+    (operatorId) => engineRef?.hasOperator(operatorId) ?? false,
+  );
   timetableFile.onChange(() => { alerts.refreshTimetables(true); });
 }
 if (config.alertsDryRun) {

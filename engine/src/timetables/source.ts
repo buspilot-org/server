@@ -3,13 +3,41 @@
  * the bucket the service writes to (read-only access is enough), or a
  * folder with the same layout for development and tests.
  */
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { AwsClient } from 'aws4fetch';
 
+/** What a download wrote: its size and sha256 (hex), worked out while streaming. */
+export interface Written {
+  bytes: number;
+  sha256: string;
+}
+
 export interface TimetableSource {
-  /** The object's bytes, or null if there is none. */
+  /** A small object's bytes (the manifest), or null if there is none. */
   get(key: string): Promise<Buffer | null>;
+  /** Streams an object into `path` (never held in memory whole), or null if there is none. */
+  download(key: string, path: string): Promise<Written | null>;
+}
+
+/** Streams `from` into `path`, counting and hashing on the way. */
+export async function streamTo(from: Readable, path: string): Promise<Written> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  const tap = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      bytes += chunk.length;
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  await pipeline(from, tap, createWriteStream(path));
+  return { bytes, sha256: hash.digest('hex') };
 }
 
 const KEY = /^timetables(\/[A-Za-z0-9._~-]+)+$/;
@@ -27,11 +55,24 @@ export class FsSource implements TimetableSource {
     this.#root = resolve(root);
   }
 
-  async get(key: string): Promise<Buffer | null> {
+  #path(key: string): string {
     const path = resolve(join(this.#root, checkKey(key)));
     if (!path.startsWith(this.#root + sep)) throw new Error('timetable key escapes the folder');
+    return path;
+  }
+
+  async get(key: string): Promise<Buffer | null> {
     try {
-      return await readFile(path);
+      return await readFile(this.#path(key));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async download(key: string, path: string): Promise<Written | null> {
+    try {
+      return await streamTo(createReadStream(this.#path(key)), path);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
@@ -63,17 +104,29 @@ export class S3Source implements TimetableSource {
     this.#fetch = fetchImpl;
   }
 
-  async get(key: string): Promise<Buffer | null> {
+  /** The response for `key`, or null on 404. */
+  async #fetchKey(key: string): Promise<Response | null> {
     const url = `${this.#base}/${checkKey(key).split('/').map(encodeURIComponent).join('/')}`;
     const res = await this.#fetch(await this.#client.sign(url, { method: 'GET', signal: AbortSignal.timeout(300_000) }));
     if (res.status === 404) {
       await res.body?.cancel();
       return null;
     }
-    if (!res.ok) {
+    if (!res.ok || !res.body) {
       await res.body?.cancel();
       throw new Error(`timetable get ${key}: HTTP ${String(res.status)}`);
     }
-    return Buffer.from(await res.arrayBuffer());
+    return res;
+  }
+
+  async get(key: string): Promise<Buffer | null> {
+    const res = await this.#fetchKey(key);
+    return res ? Buffer.from(await res.arrayBuffer()) : null;
+  }
+
+  async download(key: string, path: string): Promise<Written | null> {
+    const res = await this.#fetchKey(key);
+    if (!res?.body) return null;
+    return streamTo(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), path);
   }
 }

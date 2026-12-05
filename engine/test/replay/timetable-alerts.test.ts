@@ -143,6 +143,39 @@ describe('timetable alerts (server#94)', () => {
     assert.equal(s.alerts.metrics.timetableOperators, 0);
   });
 
+  it('an operator claimed since the file was built: its own timetable wins, the imported one is ignored (server#173)', async () => {
+    const s = await imported();
+    s.alerts.useTimetables(() => new Map([[OPERATOR, timetable()]]), (id) => id === OPERATOR);
+    await evaluate(s, '2026-12-02T08:01:00');
+    assert.deepEqual(s.sender.kinds(), []);
+  });
+
+  it('asks the file again only when the followed stops change, or when forced (server#173)', async () => {
+    const asked: string[][] = [];
+    let fail = false;
+    const s = await imported();
+    s.alerts.useTimetables((stops) => {
+      asked.push([...stops]);
+      if (fail) throw new Error('file closed');
+      return new Map([[OPERATOR, timetable()]]);
+    });
+    assert.deepEqual(asked, [['stop-2']]);
+    await s.alerts.reloadSubscriptions();
+    assert.equal(asked.length, 1, 'same stops: not asked again');
+    s.store.subscriptions.push(subscription('B', 3), subscription('L', 4, { scope: 'live_trip' }));
+    await s.alerts.reloadSubscriptions();
+    assert.deepEqual(asked.at(-1), ['stop-2', 'stop-3'], 'live_trip follows need no timetable');
+    s.alerts.refreshTimetables(true);
+    assert.equal(asked.length, 3);
+
+    // A failing file keeps the timetables the dispatcher has.
+    fail = true;
+    s.alerts.refreshTimetables(true);
+    assert.equal(s.alerts.metrics.timetableOperators, 1);
+    await evaluate(s, '2026-12-02T08:00:10');
+    assert.deepEqual(s.sender.kinds(), ['approaching@2']);
+  });
+
   it('a trip with a trip instance that day is left to live alerts', async () => {
     // The office scenario's trip T1 (trip_id trip-T1, 07:30) has a trip
     // instance on 2026-11-24, as a trip GTFS-RT matches would; trip X at the
