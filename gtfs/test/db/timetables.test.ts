@@ -5,7 +5,9 @@
  * nothing, a new version gives a new build, old builds are deleted after
  * KEEP_BUILDS_MS, a feed file missing in the bucket is built again, a
  * changed public code gives a new build, and a feed file that fails keeps
- * the current build.
+ * the current build. Each build has its area files (server#173): built from
+ * the merged file with operator slugs and route visibility from Postgres,
+ * deleted with their build unless a newer one still names them.
  *
  *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
  */
@@ -16,6 +18,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync } from 'node:zlib';
+import type { AreaFileBody } from '../../src/areas/build.ts';
+import { areaKeys } from '../../src/areas/publish.ts';
 import postgres from 'postgres';
 import { PgImporter } from '../../src/importer.ts';
 import { silentLogger } from '../../src/log.ts';
@@ -70,6 +75,17 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     const path = join(dir, `check-${m.build}.sqlite`);
     await writeFile(path, body);
     return new DatabaseSync(path, { readOnly: true });
+  }
+
+  /** The current build's area file of Toyama (both test feeds are filed there). */
+  async function toyama(): Promise<AreaFileBody> {
+    const m = await readManifest(storage);
+    const f = m?.areas?.files.find((a) => a.id === 'jp-16');
+    assert.ok(f, 'a Toyama area file');
+    const body = await storage.get(f.key);
+    assert.ok(body);
+    assert.equal(sha256Hex(body), f.sha256);
+    return JSON.parse(gunzipSync(body).toString('utf8')) as AreaFileBody;
   }
 
   before(async () => {
@@ -128,6 +144,21 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     } finally {
       db.close();
     }
+
+    // The area files of the build, with the catalogue (server#173).
+    assert.ok(m.areas);
+    for (const key of areaKeys(m.areas)) assert.ok(await storage.get(key), key);
+    const area = await toyama();
+    const ops = await sql<{ id: string; slug: string }[]>`
+      select o.id, o.slug from public.operator o join public.gtfs_source s on s.operator_id = o.id where s.organization_id = ${ORG} order by o.slug`;
+    assert.deepEqual(area.operators.map((o) => [o.id, o.slug, o.feedKey]).sort(), ops.map((o) => [o.id, o.slug, o.slug.endsWith('one') ? KEYS.one : KEYS.two]).sort());
+    assert.equal(area.trips.length, 2);
+    assert.deepEqual(area.trips.map((t) => t.ref).sort(), [`${KEYS.one}:T1`, `${KEYS.two}:T1`]);
+    const pgTripIds = await sql<{ id: string }[]>`
+      select t.id from public.trip t join public.gtfs_source s on s.operator_id = t.operator_id where s.organization_id = ${ORG}`;
+    assert.deepEqual(area.trips.map((t) => t.id).sort(), pgTripIds.map((t) => t.id).sort());
+    const catalogue = JSON.parse((await storage.get(m.areas.catalogue.key))?.toString('utf8') ?? '') as { areas: { id: string; version: string }[] };
+    assert.deepEqual(catalogue.areas.map((a) => [a.id, a.version]), m.areas.files.map((f) => [f.id, f.version]));
   });
 
   it('builds nothing when nothing changed', async () => {
@@ -159,10 +190,28 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
       db.close();
     }
 
+    assert.equal((await toyama()).trips.length, 3, 'the area file has the new trip');
+    assert.notDeepEqual(second.areas?.files, first.areas?.files);
+
     clock = new Date(clock.getTime() + KEEP_BUILDS_MS + 60_000);
     await build();
     assert.equal(await storage.get(first.file), null, 'deleted once it was replaced long enough ago');
+    for (const key of areaKeys(first.areas)) assert.equal(await storage.get(key), null, `${key} deleted with its build`);
+    for (const key of areaKeys(second.areas)) assert.ok(await storage.get(key), `${key} of the current build stays`);
     assert.deepEqual((await readManifest(storage))?.previous, []);
+  });
+
+  it('builds again when a route is no longer public, and leaves its operator out of the area file', async () => {
+    const before = await readManifest(storage);
+    await sql`update public.route set visibility = 'invited_eta'
+               where operator_id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
+    const summary = await build();
+    assert.ok(summary.build && summary.build !== before?.build);
+    assert.deepEqual((await toyama()).operators.map((o) => o.feedKey), [KEYS.one]);
+    await sql`update public.route set visibility = null
+               where operator_id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
+    assert.ok((await build()).build);
+    assert.equal((await toyama()).operators.length, 2);
   });
 
   it('builds again when a public code changes, and builds a feed file gone from the bucket again', async () => {

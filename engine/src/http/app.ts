@@ -10,7 +10,7 @@
  */
 import { Hono } from 'hono';
 import type { AlertMetrics } from '../alerts/dispatcher.ts';
-import type { AreaFiles } from '../areas/service.ts';
+import type { AreaFiles } from '../timetables/areas.ts';
 import type { Engine } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
@@ -100,7 +100,7 @@ export function createApp(deps: AppDeps): Hono {
         reloadFailures: deps.live.hub.metrics.reloadFailures,
         streams: deps.live.streams.size,
       } : null,
-      areas: deps.areas ? { loaded: deps.areas.loaded, builds: deps.areas.metrics.builds, lastBuiltAt: deps.areas.metrics.lastBuiltAt } : null,
+      areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
     }, ok ? 200 : 503);
   });
 

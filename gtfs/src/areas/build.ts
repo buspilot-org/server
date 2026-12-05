@@ -1,6 +1,8 @@
 /**
  * Builds the area files and their catalogue (server#95, format in
- * docs/area-files.md) from imported operators' rows. Pure: the same rows
+ * docs/area-files.md) from imported operators' rows (rows.ts). Moved here
+ * from the engine (server#173): the gtfs service builds the files with each
+ * timetable build and the engine serves them. Pure: the same rows
  * give byte-identical files, so an area's version (a hash of its file)
  * changes only when its data does.
  *
@@ -10,13 +12,18 @@
  * those routes.
  */
 import { createHash } from 'node:crypto';
-import type { I18nText } from '../alerts/types.ts';
-import type { Attribution } from '../live/types.ts';
-import type { AreaOperatorRows } from '../store/areas.ts';
-import { stableRef } from '../ref.ts';
+import type { AreaOperatorRows, Attribution, I18nText } from './rows.ts';
+import { stableRef } from './rows.ts';
 import { prefectureAreaId, prefectureName } from './prefectures.ts';
 
 export const AREA_FORMAT = 1;
+
+/**
+ * Revision of this build code, part of the timetable build id (timetables.ts):
+ * raise it when a change here or in rows.ts changes the files, so the next
+ * run builds them again although no feed changed. Not the format (`v`).
+ */
+export const AREA_BUILD = 1;
 
 export const PROCESSED_BY: I18nText = { ja: 'Buspilot が加工して作成', en: 'Processed by Buspilot' };
 

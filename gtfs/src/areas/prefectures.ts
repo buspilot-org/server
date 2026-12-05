@@ -1,5 +1,5 @@
 /** Japan's prefectures by JIS code (JIS X 0401), the area unit of the area files (server#95). */
-import type { I18nText } from '../alerts/types.ts';
+import type { I18nText } from './rows.ts';
 
 const NAMES: readonly (readonly [string, string])[] = [
   ['北海道', 'Hokkaido'], ['青森県', 'Aomori'], ['岩手県', 'Iwate'], ['宮城県', 'Miyagi'], ['秋田県', 'Akita'],
