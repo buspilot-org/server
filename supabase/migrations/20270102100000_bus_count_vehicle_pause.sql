@@ -21,14 +21,23 @@
 --   vehicle.active stays for retired vehicles. A paused vehicle can still
 --   start trips: nothing is blocked (safety first).
 -- * public.vehicle_month_usage(operator_id, month): per vehicle the days it
---   was paused in that month, the days it ran (a trip of it started:
---   trip_instance.started_at set, counted by service_date, the operator's
---   local day), the days it ran while paused, and whether it counts.
+--   was paused in that month, the days it ran, the days it ran while
+--   paused, and whether it counts. A day counts as run when a trip of the
+--   vehicle started (trip_instance.started_at set, by service_date) or a
+--   shift on it started (by the operator's local day). Vehicle bookings
+--   without either (a club's away game booked in Office, nobody using the
+--   Crew app) do not count yet; decide that with billing.
 --   Decided 2026-12-04: a paused vehicle may run on up to 3 days a month
 --   without counting; from the fourth day it counts. A vehicle that was
 --   paused on every day of the month and ran on at most 3 of them does not
---   count; any other vehicle does. A retired vehicle (active false) counts
---   only if it ran.
+--   count. Otherwise an active vehicle counts, and a retired one (active
+--   false) counts only if it ran.
+--
+--   It is a live preview, computed from data staff can still change
+--   (editors delete trips and vehicles, retire vehicles; vehicle.active is
+--   today's value, not a history). Billing must store each closed month's
+--   result (written by the service role) and bill from that, not call this
+--   function for past months.
 
 -- -----------------------------------------------------------------------------
 -- Declared bus count
@@ -102,7 +111,13 @@ create table public.vehicle_pause (
   paused_until date,
   created_at timestamptz not null default now(),
   created_by uuid references auth.users (id) on delete set null,
+  -- Created from the apps (not by the service role or the team's SQL). Such
+  -- a pause never counts before the day it was created in the operator's
+  -- time zone, even if the owner changed the time zone to pause from a day
+  -- that had already begun elsewhere.
+  created_from_app boolean not null default false,
   updated_at timestamptz not null default now(),
+  updated_by uuid references auth.users (id) on delete set null,
   unique (operator_id, id),
   foreign key (operator_id, vehicle_id) references public.vehicle (operator_id, id) on delete cascade,
   constraint vehicle_pause_dates check (paused_until is null or paused_until >= paused_from),
@@ -167,8 +182,8 @@ begin
   end if;
 
   -- An overlap with another pause of the vehicle raises 23P01.
-  insert into public.vehicle_pause (operator_id, vehicle_id, paused_from, paused_until, created_by)
-  values (v_operator_id, p_vehicle_id, p_paused_from, p_paused_until, (select auth.uid()))
+  insert into public.vehicle_pause (operator_id, vehicle_id, paused_from, paused_until, created_by, created_from_app)
+  values (v_operator_id, p_vehicle_id, p_paused_from, p_paused_until, (select auth.uid()), private.is_app_write())
   returning id into v_id;
 
   return v_id;
@@ -213,16 +228,22 @@ begin
   end if;
 
   if p_last_day < v_pause.paused_from then
-    -- Ended before it began: a pause that has not started is cancelled.
+    -- Ended before it began: only a pause from today or later is
+    -- cancelled (deleted); one that began before today keeps its history.
+    if v_pause.paused_from < v_today then
+      raise exception 'a pause cannot end before its first day' using errcode = 'check_violation';
+    end if;
     delete from public.vehicle_pause where id = p_pause_id;
   else
-    update public.vehicle_pause set paused_until = p_last_day where id = p_pause_id;
+    update public.vehicle_pause
+       set paused_until = p_last_day, updated_by = (select auth.uid())
+     where id = p_pause_id;
   end if;
 end;
 $$;
 
 comment on function public.end_vehicle_pause(uuid, date) is
-  'End a pause on a local day (included). From the apps: owners only, yesterday at the earliest, not for a pause that is over; a last day before the first day cancels a pause that has not started (server#168). The service role may correct any pause.';
+  'End a pause on a local day (included). From the apps: owners only, yesterday at the earliest, not for a pause that is over. A last day before the first day cancels (deletes) a pause that has not started; a started pause is never deleted (server#168). The service role may correct the end of any pause.';
 
 revoke execute on function public.end_vehicle_pause(uuid, date) from public, anon;
 grant execute on function public.end_vehicle_pause(uuid, date) to authenticated, service_role;
@@ -247,8 +268,11 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_first date := date_trunc('month', p_month)::date;
-  v_last date := (date_trunc('month', p_month) + interval '1 month - 1 day')::date;
+  -- Plain dates and timestamps without time zone, so the result does not
+  -- depend on the session's time zone.
+  v_first date := date_trunc('month', p_month::timestamp)::date;
+  v_last date := (date_trunc('month', p_month::timestamp) + interval '1 month - 1 day')::date;
+  v_timezone text;
 begin
   if private.is_app_write() and not private.can_edit(p_operator_id) then
     raise exception 'only owners and editors see vehicle usage' using errcode = 'insufficient_privilege';
@@ -257,37 +281,62 @@ begin
     raise exception 'month is required' using errcode = 'null_value_not_allowed';
   end if;
 
+  select o.timezone into v_timezone from public.operator o where o.id = p_operator_id;
+
   return query
   with days as (
-    select d::date as day from generate_series(v_first, v_last, interval '1 day') d
+    select d::date as day from generate_series(v_first::timestamp, v_last::timestamp, interval '1 day') d
   ),
   paused as (
     select distinct p.vehicle_id, d.day
       from public.vehicle_pause p
-      join days d on d.day >= p.paused_from and (p.paused_until is null or d.day <= p.paused_until)
+      join days d
+        on d.day >= case when p.created_from_app
+                         then greatest(p.paused_from, (p.created_at at time zone v_timezone)::date)
+                         else p.paused_from end
+       and (p.paused_until is null or d.day <= p.paused_until)
      where p.operator_id = p_operator_id
   ),
   runs as (
-    select distinct ti.vehicle_id, ti.service_date as day
+    select ti.vehicle_id, ti.service_date as day
       from public.trip_instance ti
      where ti.operator_id = p_operator_id
        and ti.vehicle_id is not null
        and ti.started_at is not null
        and ti.service_date between v_first and v_last
+    union
+    select sh.vehicle_id, (sh.started_at at time zone v_timezone)::date
+      from public.shift sh
+     where sh.operator_id = p_operator_id
+       and sh.vehicle_id is not null
+       and sh.started_at >= (v_first::timestamp at time zone v_timezone)
+       and sh.started_at < ((v_last + 1)::timestamp at time zone v_timezone)
+  ),
+  paused_count as (
+    select pa.vehicle_id, count(*)::integer as n from paused pa group by pa.vehicle_id
+  ),
+  run_count as (
+    select r.vehicle_id,
+           count(*)::integer as n,
+           count(pa.day)::integer as n_paused
+      from runs r
+      left join paused pa on pa.vehicle_id = r.vehicle_id and pa.day = r.day
+     group by r.vehicle_id
   ),
   usage as (
     select v.id, v.name, v.active,
-           (select count(*) from paused pa where pa.vehicle_id = v.id)::integer as paused_days,
-           (select count(*) from runs r where r.vehicle_id = v.id)::integer as days_run,
-           (select count(*) from runs r join paused pa on pa.vehicle_id = r.vehicle_id and pa.day = r.day
-             where r.vehicle_id = v.id)::integer as days_run_while_paused
+           coalesce(pc.n, 0) as paused_days,
+           coalesce(rc.n, 0) as days_run,
+           coalesce(rc.n_paused, 0) as days_run_while_paused
       from public.vehicle v
+      left join paused_count pc on pc.vehicle_id = v.id
+      left join run_count rc on rc.vehicle_id = v.id
      where v.operator_id = p_operator_id
   )
   select u.id, u.name, u.active, u.paused_days, u.days_run, u.days_run_while_paused,
          case
-           when not u.active then u.days_run > 0
            when u.paused_days = (v_last - v_first + 1) then u.days_run_while_paused > 3
+           when not u.active then u.days_run > 0
            else true
          end
     from usage u
@@ -296,10 +345,15 @@ end;
 $$;
 
 comment on function public.vehicle_month_usage(uuid, date) is
-  'Per vehicle of the operator for the month of p_month: paused days, days it ran (a trip of it started, by service_date), days it ran while paused, and whether it counts (server#168: paused all month and run on at most 3 days does not count; retired vehicles count only if they ran). Owners, editors, the service role and direct connections.';
+  'Per vehicle of the operator for the month of p_month: paused days, days it ran (a trip of it started, by service_date), days it ran while paused, and whether it counts (server#168: paused all month and run on at most 3 days does not count; retired vehicles count only if they ran). A day is run when a trip of the vehicle or a shift on it started. Live preview from data staff can change: billing stores closed months itself. Owners, editors, the service role and direct connections.';
 
 revoke execute on function public.vehicle_month_usage(uuid, date) from public, anon;
 grant execute on function public.vehicle_month_usage(uuid, date) to authenticated, service_role;
+
+-- Started trips of a vehicle per operator and day, for the usage above
+-- (the other trip_instance indexes are partial on status or per trip).
+create index trip_instance_started_vehicle_day_idx on public.trip_instance (operator_id, service_date)
+  where started_at is not null and vehicle_id is not null;
 
 -- -----------------------------------------------------------------------------
 -- Row limit (server#135): pauses are created from the apps
