@@ -167,6 +167,7 @@ Deno.test("new address: confirming the user fails, still added and logged", asyn
   const res = await handleInvite(post(VALID), deps);
   assertEquals(await res.json(), { status: "added" });
   assertEquals(calls.logs, ["invite-staff could not confirm the new user or clear invite metadata"]);
+  assertEquals(calls.add.map((a) => a.after), [false, true]);
 });
 
 Deno.test("answers take the same minimum time with or without an invitation email", async () => {

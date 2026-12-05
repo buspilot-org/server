@@ -189,6 +189,7 @@ async function invite(req: Request, deps: Deps, userId: string): Promise<Respons
           await deps.finishInvite(newId);
         } catch (err) {
           deps.log("invite-staff could not confirm the new user or clear invite metadata", {
+            userId: newId,
             message: err instanceof Error ? err.message : String(err),
           });
         }
