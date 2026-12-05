@@ -207,6 +207,21 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.equal((await b.app.request(`/v1/public/areas/jp-16/${m.files[0]?.version ?? ''}.json`)).status, 200);
   });
 
+  it('files of a failed sync are deleted like replaced ones', async () => {
+    let now = 9_000_000;
+    const f = folders();
+    const { files } = serve({ ...f, now: () => now });
+    await files.sync(publish(f.bucket, { 'jp-28': 'a' }));
+    const failed = publish(f.bucket, { 'jp-28': 'b' });
+    rmSync(join(f.bucket, failed.catalogue.key));
+    assert.equal(await files.sync(failed), false, 'the catalogue is missing');
+    const leftover = join(f.data, 'areas', `jp-28-${failed.files[0]?.version ?? ''}.json.gz`);
+    assert.ok(existsSync(leftover), 'downloaded before the failure');
+    now += KEEP_REPLACED_MS + 1;
+    await files.sync(publish(f.bucket, { 'jp-28': 'c' }));
+    assert.ok(!existsSync(leftover), 'deleted once it was older than KEEP_REPLACED_MS');
+  });
+
   it('synced by the timetable file from its manifest, also when the build is of another schema', async () => {
     const f = folders();
     const areas = new AreaFiles({ source: new FsSource(f.bucket), dataDir: f.data, log: silentLogger });
@@ -220,6 +235,11 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.equal(await file.sync(), false, 'the build is of another schema');
     assert.equal(areas.loaded, true);
     assert.equal(areas.metrics.areas, 1);
+    // A manifest without area files (a gtfs service before server#173) changes nothing.
+    writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...manifest, areas: undefined, build: 'fedcba9876543210' }));
+    await file.sync();
+    assert.equal(areas.metrics.areas, 1);
+    assert.equal(areas.loaded, true);
     file.close();
   });
 });

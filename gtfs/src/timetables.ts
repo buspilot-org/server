@@ -27,7 +27,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
 import { IMPORT_TIMEZONE, operatorName } from './apply.ts';
 import { openFeed } from './feed.ts';
-import { AREA_FORMAT } from './areas/build.ts';
+import { AREA_BUILD, AREA_FORMAT } from './areas/build.ts';
 import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
 import { extrasKey, readAreaExtras } from './areas/rows.ts';
@@ -167,7 +167,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       SCHEMA_VERSION,
       ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, attribution: f.attribution })),
       [...codes.routes].sort(), [...codes.stops].sort(),
-      AREA_FORMAT, extrasKey(extras),
+      AREA_FORMAT, AREA_BUILD, extrasKey(extras),
     ]));
     const manifest = await readManifest(deps.storage);
     if (manifest?.build === buildId()) {

@@ -69,6 +69,8 @@ export class TimetableFile {
   #db: DatabaseSync | null = null;
   #current: Current | null = null;
   #syncing: Promise<boolean> | null = null;
+  /** The last manifest's `areas`, synced after the build (undefined: no manifest read yet). */
+  #manifestAreas: unknown;
   #closed = false;
   readonly #listeners = new Set<() => void>();
   readonly metrics: TimetableFileMetrics = { build: null, bytes: 0, syncs: 0, downloads: 0, failures: 0, lastSyncAt: null };
@@ -122,8 +124,16 @@ export class TimetableFile {
 
   /** Checks the manifest and switches to a new build. True if it switched. Concurrent calls share one run. */
   sync(): Promise<boolean> {
-    this.#syncing ??= this.#sync().finally(() => { this.#syncing = null; });
+    this.#syncing ??= this.#syncAll().finally(() => { this.#syncing = null; });
     return this.#syncing;
+  }
+
+  /** The build first, then the area files (a slow area download doesn't hold up a new timetable). */
+  async #syncAll(): Promise<boolean> {
+    this.#manifestAreas = undefined;
+    const switched = await this.#sync();
+    if (this.#areas && this.#manifestAreas !== undefined && !this.#isClosed()) await this.#areas.sync(this.#manifestAreas);
+    return switched;
   }
 
   async #sync(): Promise<boolean> {
@@ -139,8 +149,8 @@ export class TimetableFile {
       if (m.v !== 1 || typeof m.build !== 'string' || !BUILD.test(m.build) || typeof m.file !== 'string' || typeof m.sha256 !== 'string') {
         throw new Error('manifest not readable');
       }
-      // The area files don't depend on the file's schema (they have their own format version).
-      await this.#areas?.sync(m.areas);
+      // Synced after the build, also when it is kept: the area files have their own format version.
+      this.#manifestAreas = m.areas ?? null;
       if (m.schema !== SCHEMA_VERSION) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;

@@ -104,6 +104,8 @@ export class AreaFiles {
   #names = new Set<string>();
   /** File names no longer named, with when they were replaced. */
   readonly #replaced = new Map<string, number>();
+  /** The catalogue file `current.json` names (kept on disk for the next start). */
+  #recorded: string | null = null;
   #syncing: Promise<boolean> | null = null;
   #warnedMissing = false;
   readonly metrics: AreaFilesMetrics = { catalogue: null, areas: 0, downloads: 0, failures: 0, lastSwitchAt: null };
@@ -163,6 +165,7 @@ export class AreaFiles {
       for (const f of current.files) await this.#checkLocal(fileName(f.id, f.version), f);
       const json = await this.#checkLocal(catalogueName(current.catalogue.sha256), current.catalogue);
       await this.#switch(current, json);
+      this.#recorded = catalogueName(current.catalogue.sha256);
       this.#log.info('area files opened', { catalogue: this.metrics.catalogue, areas: current.files.length });
     } catch (err) {
       this.#log.warn('last area files not usable: waiting for the next sync', { error: errorMessage(err) });
@@ -179,7 +182,11 @@ export class AreaFiles {
     try {
       const next = parseManifestAreas(manifestAreas);
       if (!next) {
-        if (!this.#warnedMissing) this.#log.warn('the timetable manifest names no area files (a gtfs service before server#173?)');
+        if (!this.#warnedMissing) {
+          this.#log.warn(manifestAreas === undefined || manifestAreas === null
+            ? 'the timetable manifest names no area files (a gtfs service before server#173?)'
+            : 'the timetable manifest has area files of another format: kept the current ones');
+        }
         this.#warnedMissing = true;
         return false;
       }
@@ -205,6 +212,7 @@ export class AreaFiles {
       this.#log.info('area files switched', { catalogue: this.metrics.catalogue, areas: next.files.map((f) => `${f.id}:${f.version}:${String(f.bytes)}`).join(',') });
       try {
         await writeAtomic(join(this.#dir, CURRENT), Buffer.from(JSON.stringify(next)));
+        this.#recorded = catalogueName(next.catalogue.sha256);
       } catch (err) {
         this.#log.warn('area files in use, but not recorded for the next start', { error: errorMessage(err) });
       }
@@ -227,6 +235,8 @@ export class AreaFiles {
       if (written.bytes !== f.bytes || written.sha256 !== f.sha256) throw new Error(`area file ${f.key}: size or sha256 does not match the manifest`);
       await rename(tmp, path);
       this.metrics.downloads++;
+      // Not named until the switch: if the sync fails later, it is deleted like a replaced file.
+      if (!this.#names.has(name)) this.#replaced.set(name, this.#now());
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;
@@ -263,9 +273,10 @@ export class AreaFiles {
         await rm(join(this.#dir, name), { force: true });
         this.#replaced.delete(name);
       }
-      const keep = this.#current ? catalogueName(this.#current.catalogue.sha256) : null;
+      // The current catalogue, and the one current.json names if writing it failed since.
+      const keep = new Set([this.#current ? catalogueName(this.#current.catalogue.sha256) : null, this.#recorded]);
       for (const name of await readdir(this.#dir)) {
-        if (name.startsWith('catalogue-') && name !== keep) await rm(join(this.#dir, name), { force: true });
+        if (name.startsWith('catalogue-') && name.endsWith('.json') && !keep.has(name)) await rm(join(this.#dir, name), { force: true });
       }
     } catch (err) {
       this.#log.warn('replaced area files not deleted', { error: errorMessage(err) });

@@ -154,7 +154,7 @@ For example 「時刻表: 富山市（CC0 1.0）、2026年10月4日時点。GTFS
 | Request | Answer |
 |---|---|
 | Catalogue | `200`, gzipped when the request accepts it, `Cache-Control: public, max-age=300, s-maxage=300`, `ETag`; `304` with `If-None-Match` |
-| Area file, current or previous version | `200`, `Content-Encoding: gzip` (plain JSON for a request without `Accept-Encoding: gzip`), `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
+| Area file, current version or replaced within 11 minutes | `200`, `Content-Encoding: gzip` (plain JSON for a request without `Accept-Encoding: gzip`), `Cache-Control: public, max-age=31536000, s-maxage=31536000, immutable`, `ETag: "<version>"`; `304` with `If-None-Match` |
 | Area file, unknown area or version | `404`, `Cache-Control: public, max-age=60, s-maxage=60` |
 | Engine without area files yet (first start, before the first sync) | `503`, `Retry-After: 5`, `no-store` |
 

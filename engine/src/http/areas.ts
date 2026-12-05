@@ -3,7 +3,7 @@
  *
  * - `GET /v1/public/areas`: the catalogue (5 minutes, ETag)
  * - `GET /v1/public/areas/:id/:version.json`: one area's file, gzip,
- *   immutable (current and previous version; others answer 404)
+ *   immutable (the current version, and replaced ones for 11 minutes; others answer 404)
  *
  * Anyone, no token, no query parameters: nothing in a request depends on the
  * rider. The catalogue is answered from memory, files from the data folder
