@@ -54,13 +54,18 @@ async function timetable(op: string, prefix: string, source: 'import' | 'office'
             values (${id(prefix, '801')}, ${op}, ${pattern(prefix)}, ${id(prefix, '501')}, 28800)`;
 }
 
-/** The last stop's arrival offset as the core cache and the live directory have it (undefined: not loaded). */
+/**
+ * The last stop's arrival offset as the core snapshot (office operators) or
+ * the alert timetable (imported ones, server#167) and the live directory
+ * have it (undefined: not loaded).
+ */
 async function lastOffsets(prefix: string): Promise<{ core: number | undefined; live: number | undefined }> {
   const rows = await store.loadSnapshot(NOW);
   const snap = await store.loadLiveSnapshot(['schedule']) as LiveSnapshot;
   const p = pattern(prefix);
+  const coreStops = [...rows.patternStops, ...[...(rows.importedTimetables?.values() ?? [])].flatMap((t) => t.patternStops)];
   return {
-    core: rows.patternStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
+    core: coreStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
     live: snap.patternStops.find((s) => s.patternId === p && s.sequence === 2)?.arrivalOffsetS,
   };
 }
@@ -111,8 +116,15 @@ describe('imported timetables load only when their version changes (server#104)'
     assert.ok(snap.stops.some((s) => s.id === id(IMP, '201')));
     assert.ok(snap.publicCodes.some((c) => c.operatorId === OP_IMPORT), 'its short codes too');
     const rows = await store.loadSnapshot(NOW);
-    assert.ok(rows.shapes.some((s) => s.id === id(IMP, '401')));
     assert.ok(rows.operators.some((o) => o.id === OP_IMPORT));
+    // Only the alert timetable: nothing for the vehicle-tracking cache (server#167).
+    assert.ok(!rows.shapes.some((s) => s.id === id(IMP, '401')), 'no imported shapes');
+    assert.ok(!rows.patterns.some((x) => x.id === pattern(IMP)), 'no imported patterns');
+    assert.ok(!rows.patternStops.some((x) => x.patternId === pattern(IMP)), 'no imported pattern stops');
+    const t = rows.importedTimetables?.get(OP_IMPORT);
+    assert.ok(t, 'the alert timetable');
+    assert.deepEqual(t.patterns, [{ id: pattern(IMP), routeId: id(IMP, '101') }]);
+    assert.deepEqual(t.trips.map((x) => x.id), [id(IMP, '801')]);
   });
 
   it('ignores writes to an imported operator until its version changes, then loads it again', async () => {
