@@ -10,7 +10,8 @@
  * - every public code of the operators, also revoked ones and tombstones of
  *   deleted routes and stops (the engine's "not shown here any more" page).
  *
- * All by Postgres id; they go with the Postgres rows in server#175. Read by
+ * By Postgres id, codes also by ref (server#174); the rest goes with the
+ * Postgres rows in server#175. Read by
  * extras-pg.ts; this module has no database code, so the engine's tests can
  * use the merge without the gtfs service's dependencies.
  */
@@ -25,8 +26,21 @@ export interface PgExtras {
   routes: ReadonlyMap<string, { slug: string; visibility: Visibility | null; active: boolean; sortOrder: number }>;
   /** Earlier slugs (route_slug_history, stop_slug_history). */
   slugHistory: readonly { kind: 'route' | 'stop'; slug: string; targetId: string }[];
-  /** Every code of the operators, by code order. */
-  codes: readonly { code: string; kind: 'route' | 'stop'; operatorId: string; targetId: string | null; revoked: boolean }[];
+  /**
+   * Every code of the operators, by code order. `ref` (with `feedKey`): the
+   * target by stable ref, found in the file by GTFS id (server#174); else by
+   * `targetId`. `gone`: its target left (a tombstone).
+   */
+  codes: readonly {
+    code: string;
+    kind: 'route' | 'stop';
+    operatorId: string;
+    targetId: string | null;
+    revoked: boolean;
+    feedKey?: string | null;
+    ref?: string | null;
+    gone?: boolean;
+  }[];
 }
 
 const byKey = <T>(m: ReadonlyMap<string, T>): [string, T][] => [...m].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));

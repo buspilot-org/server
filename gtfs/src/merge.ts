@@ -7,6 +7,7 @@
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PgExtras } from './extras.ts';
+import { gtfsIdOf } from './refs.ts';
 import { SCHEMA_VERSION, createSchema } from './sqlite.ts';
 
 export interface MergeInput {
@@ -98,18 +99,29 @@ function fillExtras(db: DatabaseSync, x: PgExtras): void {
       const target = idOf(h.kind, h.targetId);
       if (target !== null) addHistory.run(h.kind, target, h.slug);
     }
-    // A code belongs to the feed of its operator (one feed per imported operator; the first if more).
+    // A code belongs to the feed of its ref, else of its operator (one feed per imported operator; the first if more).
     const feedOf = db.prepare('select id from feed where operator_pg_id = ? order by key limit 1');
+    const feedByKey = db.prepare('select id from feed where key = ?');
+    const byGtfsId = {
+      route: db.prepare('select id from route where feed = ? and gtfs_id = ?'),
+      stop: db.prepare('select id from stop where feed = ? and gtfs_id = ?'),
+    };
     const addCode = db.prepare('insert into public_code (code, kind, feed, target, revoked) values (?, ?, ?, ?, ?)');
     const setCode = {
       route: db.prepare('update route set code = ? where id = ?'),
       stop: db.prepare('update stop set code = ? where id = ?'),
     };
     for (const c of x.codes) {
-      const feed = (feedOf.get(c.operatorId) as { id: number } | undefined)?.id;
+      const keyed = c.feedKey ? (feedByKey.get(c.feedKey) as { id: number } | undefined)?.id : undefined;
+      const feed = keyed ?? (feedOf.get(c.operatorId) as { id: number } | undefined)?.id;
       if (feed === undefined) continue;
-      // A target not in the file (deleted meanwhile) counts as a tombstone.
-      const target = c.targetId === null ? null : idOf(c.kind, c.targetId);
+      // By Postgres id while it has a row, else by ref (server#174). A target
+      // not in the file (deleted meanwhile), or gone, counts as a tombstone.
+      const gtfsId = c.targetId === null && keyed !== undefined && c.ref && c.feedKey ? gtfsIdOf(c.ref, c.feedKey) : null;
+      const target = c.gone ? null
+        : c.targetId !== null ? idOf(c.kind, c.targetId)
+        : gtfsId !== null ? ((byGtfsId[c.kind].get(feed, gtfsId) as { id: number } | undefined)?.id ?? null)
+        : null;
       addCode.run(c.code, c.kind, feed, target, c.revoked ? 1 : 0);
       if (target !== null && !c.revoked) setCode[c.kind].run(c.code, target);
     }
