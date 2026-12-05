@@ -17,7 +17,7 @@
  * Nothing reads the files yet (the engine does from server#173).
  */
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
@@ -121,6 +121,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
        and (${deps.onlySources ?? null}::uuid[] is null or s.id = any(${deps.onlySources ?? null}::uuid[]))
      order by s.feed_key, s.id`;
   const summary: TimetableSummary = { feeds: 0, feedFilesBuilt: 0, feedFilesFailed: 0, withoutKey: 0, build: null };
+  await mkdir(deps.workDir, { recursive: true });
   const work = await mkdtemp(join(deps.workDir, 'timetables-'));
   try {
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
