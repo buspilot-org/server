@@ -22,8 +22,9 @@ async function read(sql: postgres.TransactionSql, operatorIds: string[]): Promis
       select 'stop', h.slug, h.stop_id from public.stop_slug_history h
        where h.operator_id = any(${operatorIds}::uuid[])
       order by 1, 2, 3`,
-    sql<{ code: string; kind: 'route' | 'stop'; operator_id: string; target_id: string | null; revoked: boolean }[]>`
-      select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
+    sql<{ code: string; kind: 'route' | 'stop'; operator_id: string; target_id: string | null; revoked: boolean; feed_key: string | null; ref: string | null; gone: boolean }[]>`
+      select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked,
+             c.feed_key, c.ref, c.gone_at is not null as gone
         from public.public_code c
        where c.operator_id = any(${operatorIds}::uuid[]) order by c.code`,
   ]);
@@ -31,6 +32,8 @@ async function read(sql: postgres.TransactionSql, operatorIds: string[]): Promis
     operators: new Map(operators.map((o) => [o.id, { slug: o.slug, name: o.name, defaultVisibility: o.default_visibility }])),
     routes: new Map(routes.map((r) => [r.id, { slug: r.slug, visibility: r.visibility, active: r.active, sortOrder: r.sort_order }])),
     slugHistory: history.map((h) => ({ kind: h.kind, slug: h.slug, targetId: h.target_id })),
-    codes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
+    codes: codes.map((c) => ({
+      code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked, feedKey: c.feed_key, ref: c.ref, gone: c.gone,
+    })),
   };
 }

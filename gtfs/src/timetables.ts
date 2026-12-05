@@ -11,10 +11,13 @@
  *    went in, so a run without changes builds nothing.
  *    What can change without a new feed version (operator and route slugs,
  *    names, visibility, public codes, slug history: extras.ts) is filled in
- *    here, from Postgres, and is part of that hash.
+ *    here, from Postgres, and is part of that hash. Public codes by ref are
+ *    issued when a feed's file is built (server#174).
  * 3. The area files of the rider app's search are built from the merged
  *    file (areas/publish.ts, server#173).
- * 4. `timetables/manifest.json` names the build and its area files. Replaced
+ * 4. Follows by ref whose stop, route or trip left are ended (follows.ts,
+ *    server#174), before riders see the build.
+ * 5. `timetables/manifest.json` names the build and its area files. Replaced
  *    builds and their area files stay for KEEP_BUILDS_MS, so a reader that
  *    has just read the manifest still finds them, then they are deleted.
  *
@@ -31,10 +34,12 @@ import { AREA_BUILD, AREA_FORMAT } from './areas/build.ts';
 import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
 import { extrasKey } from './extras.ts';
+import { endRefFollows } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import { mergeFeedFiles } from './merge.ts';
+import { refOf } from './refs.ts';
 import { buildModel } from './model.ts';
 import type { ImportModel } from './model.ts';
 import type { PgIds, PgSlugs } from './sqlite.ts';
@@ -205,6 +210,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const sha = sha256Hex(merged);
     await deps.storage.put(file, merged, sha);
     const areas = await publishAreas({ path: mergedPath, storage: deps.storage, log });
+    await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
     const next: Manifest = {
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: merged.length, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
@@ -266,6 +272,12 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   const sha256 = sha256Hex(body);
   const key = checkKey(`timetables/feeds/${feedKey}/${sha256.slice(0, 16)}.sqlite`);
   await deps.storage.put(key, body, sha256);
+  // Codes by ref of its routes and of the stops on them; codes whose target left are marked gone (server#174).
+  const routeRefs = model.routes.map((r) => refOf(feedKey, r.gtfsId));
+  const stopRefs = [...new Set(model.patterns.flatMap((p) => p.stops.map((s) => s.stopGtfsId)))].map((id) => refOf(feedKey, id));
+  const [codes] = await deps.sql<{ issued: number; revived: number; gone: number }[]>`
+    select * from private.sync_public_codes_of_feed(${feedKey}, ${routeRefs}::text[], ${stopRefs}::text[])`;
+  if (codes && codes.issued + codes.revived + codes.gone > 0) deps.log.info('public codes by ref', { feed: name, ...codes });
   const record: FeedFileRecord = { key, sha256, bytes: body.length, schema: SCHEMA_VERSION, check, builtAt: now.toISOString() };
   // Only if the version is still active: a run that applied a newer one meanwhile builds its own.
   await deps.sql`
