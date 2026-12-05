@@ -7,7 +7,7 @@
 --   follows by ref.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(35);
+select plan(41);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a5000000-0000-4000-8000-00000000000a', 'ref-publish-a', '{"ja": "甲町"}', 'import', 'public'),
@@ -113,6 +113,34 @@ update public.operator set default_visibility = 'invited_eta' where id = 'a50000
 select is((select count(*)::int from public.resolve_public_code_ref((select code from codes where ref = '1234567890123-pb:R1'))), 0,
   'codes by ref of an operator that is not public do not resolve');
 update public.operator set default_visibility = 'public' where id = 'a5000000-0000-4000-8000-00000000000b';
+
+-- Rows that come back take over the live code of their ref.
+insert into public.route (id, operator_id, gtfs_id, name, visibility) values
+  ('a5010000-0000-4000-8000-000000000002', 'a5000000-0000-4000-8000-00000000000b', 'R1', '{"ja": "一号線"}', 'public');
+select is(private.ensure_public_code('route', 'a5010000-0000-4000-8000-000000000002'),
+  (select code from codes where ref = '1234567890123-pb:R1'), 'a route row of a ref with a live code takes that code');
+select is((select route_id from public.public_code where code = (select code from codes where ref = '1234567890123-pb:R1')),
+  'a5010000-0000-4000-8000-000000000002'::uuid, 'which now names the row');
+select is((select count(*)::int from public.public_code where ref = '1234567890123-pb:R1' and revoked_at is null and gone_at is null), 1,
+  'one live code for the ref');
+
+-- A feed moves to another operator with rows of the same GTFS ids.
+insert into public.operator (id, slug, name, source, default_visibility) values
+  ('a5000000-0000-4000-8000-00000000000c', 'ref-publish-c', '{"ja": "丙町"}', 'import', 'public'),
+  ('a5000000-0000-4000-8000-00000000000d', 'ref-publish-d', '{"ja": "丁町"}', 'import', 'public');
+insert into public.gtfs_source (id, organization_id, feed_id, operator_id, feed_key) values
+  ('a5000000-0000-4000-8000-0000000000fc', 'refpublish', 'c', 'a5000000-0000-4000-8000-00000000000c', '1234567890123-pc');
+insert into public.route (id, operator_id, gtfs_id, name, visibility) values
+  ('a5010000-0000-4000-8000-00000000000c', 'a5000000-0000-4000-8000-00000000000c', 'R', '{"ja": "丙線"}', 'public'),
+  ('a5010000-0000-4000-8000-00000000000d', 'a5000000-0000-4000-8000-00000000000d', 'R', '{"ja": "丁線"}', 'public');
+select private.ensure_public_code('route', 'a5010000-0000-4000-8000-00000000000c');
+select private.ensure_public_code('route', 'a5010000-0000-4000-8000-00000000000d');
+select lives_ok($$ update public.gtfs_source set operator_id = 'a5000000-0000-4000-8000-00000000000d' where id = 'a5000000-0000-4000-8000-0000000000fc' $$,
+  'a feed moves to an operator with rows of the same GTFS ids');
+select is((select route_id from public.public_code where ref = '1234567890123-pc:R' and revoked_at is null and gone_at is null),
+  'a5010000-0000-4000-8000-00000000000d'::uuid, 'its refs now name the new operator''s rows');
+select is((select ref from public.public_code where route_id = 'a5010000-0000-4000-8000-00000000000c'), null,
+  'and no longer the old one''s');
 
 -- =============================================================================
 -- Ending follows by ref

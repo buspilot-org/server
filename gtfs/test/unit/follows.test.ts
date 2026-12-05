@@ -11,7 +11,7 @@ import { after, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { openFeed } from '../../src/feed.ts';
 import type { RefFollow } from '../../src/follows.ts';
-import { FeedView, followChanges, metres } from '../../src/follows.ts';
+import { FeedView, followChanges, holdReason, metres } from '../../src/follows.ts';
 import { buildModel } from '../../src/model.ts';
 import { gtfsIdOf, refOf } from '../../src/refs.ts';
 import { writeFeedFile } from '../../src/sqlite.ts';
@@ -119,6 +119,14 @@ describe('follows by ref at publish (server#174)', () => {
       ['routes-narrowed', { ja: '駅前' }, ref('S5')],
     ]);
     assert.deepEqual(changes[1]?.route_names, { [ref('R1')]: { ja: '循環線' }, [ref('R2')]: null });
+  });
+
+  it('holds a feed where most followed stops left at once', () => {
+    const many = ['S1', 'S3', 'S6', 'S7', 'S8'].map((s, i) => follow(`f${String(i)}`, 'stop', s));
+    assert.deepEqual(holdReason(many, now), { followed: 5, left: 4 }, '4 of 5 followed stops are missing: held');
+    assert.equal(holdReason(many.slice(0, 2), now), null, 'one stop that left is a timetable change');
+    assert.equal(holdReason([...many.slice(0, 4), follow('f9', 'stop', 'S2'), follow('f10', 'stop', 'S4')], now), null,
+      '3 of 6: half or less, not held');
   });
 
   it('measures distances in metres', () => {

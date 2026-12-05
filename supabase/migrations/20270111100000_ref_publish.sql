@@ -304,3 +304,95 @@ revoke execute on function private.end_ref_follows(text, jsonb, text[]) from pub
 
 comment on function private.end_ref_follows(text, jsonb, text[]) is
   'Ends or narrows follows by ref of an imported feed whose stop, route or trip left, with notices; called by the gtfs service before it publishes a build (server#174).';
+
+-- -----------------------------------------------------------------------------
+-- One live code per ref, also where rows and refs meet
+-- -----------------------------------------------------------------------------
+
+-- As in 20261210100000_public_codes.sql, plus: a route or stop row that gets
+-- a code while its ref has a live code by ref (rows back after server#175)
+-- takes that code over, so its printed code keeps working.
+create or replace function private.ensure_public_code(p_kind text, p_id uuid)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_operator_id uuid;
+  v_code text;
+  v_inserted text;
+  v_ref text;
+begin
+  if p_kind = 'route' then
+    select r.operator_id into v_operator_id from public.route r where r.id = p_id;
+  elsif p_kind = 'stop' then
+    select s.operator_id into v_operator_id from public.stop s where s.id = p_id;
+  else
+    raise exception 'unknown kind %', p_kind using errcode = 'invalid_parameter_value';
+  end if;
+  if v_operator_id is null then
+    return null;
+  end if;
+
+  -- Most calls find the code: no lock then (bulk changes would otherwise
+  -- hold one advisory lock per stop until commit).
+  v_code := private.active_public_code(p_kind, p_id);
+  if v_code is not null then
+    return v_code;
+  end if;
+
+  -- One code per route or stop, also when two transactions ask at once
+  -- (the partial unique indexes back this up).
+  perform private.lock_public_code(p_kind, p_id);
+  v_code := private.active_public_code(p_kind, p_id);
+  if v_code is not null then
+    return v_code;
+  end if;
+
+  v_ref := private.import_ref(p_kind, p_id);
+  if v_ref is not null then
+    update public.public_code c
+       set route_id = case p_kind when 'route' then p_id end,
+           stop_id = case p_kind when 'stop' then p_id end
+     where c.kind = p_kind and c.ref = v_ref and c.route_id is null and c.stop_id is null
+       and c.revoked_at is null and c.gone_at is null
+    returning c.code into v_code;
+    if v_code is not null then
+      return v_code;
+    end if;
+  end if;
+
+  loop
+    insert into public.public_code (code, kind, operator_id, route_id, stop_id)
+    values (private.generate_public_code(), p_kind, v_operator_id,
+            case p_kind when 'route' then p_id end,
+            case p_kind when 'stop' then p_id end)
+    on conflict (code) do nothing
+    returning code into v_inserted;
+    exit when v_inserted is not null;
+  end loop;
+  return v_inserted;
+end;
+$$;
+
+-- As in 20270107100000_imported_refs.sql, but the operator a feed leaves is
+-- refreshed first: its rows give up the feed's refs before the new
+-- operator's rows take them (one live code per ref).
+create or replace function private.gtfs_source_refresh_refs()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op <> 'INSERT' and old.operator_id is not null
+     and (tg_op = 'DELETE' or old.operator_id is distinct from new.operator_id) then
+    perform private.refresh_import_refs(old.operator_id);
+  end if;
+  if tg_op <> 'DELETE' and new.operator_id is not null then
+    perform private.refresh_import_refs(new.operator_id);
+  end if;
+  return null;
+end;
+$$;

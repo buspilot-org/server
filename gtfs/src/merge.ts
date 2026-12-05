@@ -115,12 +115,13 @@ function fillExtras(db: DatabaseSync, x: PgExtras): void {
       const keyed = c.feedKey ? (feedByKey.get(c.feedKey) as { id: number } | undefined)?.id : undefined;
       const feed = keyed ?? (feedOf.get(c.operatorId) as { id: number } | undefined)?.id;
       if (feed === undefined) continue;
-      // By ref if it has one (server#174), else by Postgres id. A target not
-      // in the file (deleted meanwhile), or gone, counts as a tombstone.
-      const gtfsId = keyed !== undefined && c.ref && c.feedKey ? gtfsIdOf(c.ref, c.feedKey) : null;
+      // By Postgres id while it has a row, else by ref (server#174). A target
+      // not in the file (deleted meanwhile), or gone, counts as a tombstone.
+      const gtfsId = c.targetId === null && keyed !== undefined && c.ref && c.feedKey ? gtfsIdOf(c.ref, c.feedKey) : null;
       const target = c.gone ? null
+        : c.targetId !== null ? idOf(c.kind, c.targetId)
         : gtfsId !== null ? ((byGtfsId[c.kind].get(feed, gtfsId) as { id: number } | undefined)?.id ?? null)
-        : c.targetId === null ? null : idOf(c.kind, c.targetId);
+        : null;
       addCode.run(c.code, c.kind, feed, target, c.revoked ? 1 : 0);
       if (target !== null && !c.revoked) setCode[c.kind].run(c.code, target);
     }

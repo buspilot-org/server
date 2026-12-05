@@ -15,11 +15,14 @@
  * Names and trip times come from the previous build (the new one lacks what
  * left); the stop nearby (same feed, within 400 m, served by a route) from
  * the new one. Postgres applies it (private.end_ref_follows). A feed missing
- * from the new build is not checked: it may be back in the next.
+ * from the new build is not checked: it may be back in the next. A feed
+ * where most followed stops left at once is held (a broken file, not a
+ * timetable change): logged, and checked again with the next build.
  */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { StatementSync } from 'node:sqlite';
 import type postgres from 'postgres';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
@@ -28,6 +31,11 @@ import type { Storage } from './storage.ts';
 
 /** Within this distance a stop is offered instead of one that left (as nearby_followable_stop). */
 export const NEARBY_METRES = 400;
+
+/** More than this share of a feed's followed stops leaving at once holds the feed's endings… */
+export const HOLD_SHARE = 0.5;
+/** …when at least this many followed stops left. */
+export const HOLD_MIN_STOPS = 3;
 
 type I18n = Record<string, string>;
 
@@ -59,46 +67,55 @@ const parse = (name: string | null | undefined): I18n | null => (name ? (JSON.pa
 /** One feed of a timetable file (a feed's own file or a merged build). */
 export class FeedView {
   readonly feed: number | null;
-  readonly #db: DatabaseSync;
   readonly #key: string;
+  readonly #q: Record<'stop' | 'route' | 'trip' | 'arrival' | 'serves' | 'near', StatementSync>;
 
   constructor(db: DatabaseSync, feedKey: string) {
-    this.#db = db;
     this.#key = feedKey;
     this.feed = (db.prepare('select id from feed where key = ?').get(feedKey) as { id: number } | undefined)?.id ?? null;
+    this.#q = {
+      stop: db.prepare('select id, gtfs_id, name, lat, lon from stop where feed = ? and gtfs_id = ?'),
+      route: db.prepare('select id, name from route where feed = ? and gtfs_id = ?'),
+      trip: db.prepare('select id, pattern, start_time from trip where feed = ? and gtfs_id = ?'),
+      arrival: db.prepare('select min(arrival) as a from pattern_stop where pattern = ? and stop = ?'),
+      serves: db.prepare('select 1 from pattern p join pattern_stop ps on ps.pattern = p.id where p.route = ? and ps.stop = ? limit 1'),
+      near: db.prepare(`
+        select s.gtfs_id, s.name, s.lat, s.lon from stop_rtree t join stop s on s.id = t.id
+         where t.min_lon <= ? and t.max_lon >= ? and t.min_lat <= ? and t.max_lat >= ?
+           and s.feed = ? and s.gtfs_id <> ?
+           and exists (select 1 from pattern_stop ps where ps.stop = s.id)`),
+    };
   }
 
   stop(ref: string): StopRow | null {
     const id = gtfsIdOf(ref, this.#key);
     if (id === null || this.feed === null) return null;
-    return (this.#db.prepare('select id, gtfs_id, name, lat, lon from stop where feed = ? and gtfs_id = ?').get(this.feed, id) as StopRow | undefined) ?? null;
+    return (this.#q.stop.get(this.feed, id) as StopRow | undefined) ?? null;
   }
 
   route(ref: string): { id: number; name: I18n | null } | null {
     const id = gtfsIdOf(ref, this.#key);
     if (id === null || this.feed === null) return null;
-    const r = this.#db.prepare('select id, name from route where feed = ? and gtfs_id = ?').get(this.feed, id) as { id: number; name: string } | undefined;
+    const r = this.#q.route.get(this.feed, id) as { id: number; name: string } | undefined;
     return r ? { id: r.id, name: parse(r.name) } : null;
   }
 
   trip(ref: string): { id: number; pattern: number; startTime: number } | null {
     const id = gtfsIdOf(ref, this.#key);
     if (id === null || this.feed === null) return null;
-    const t = this.#db.prepare('select id, pattern, start_time from trip where feed = ? and gtfs_id = ?').get(this.feed, id) as
+    const t = this.#q.trip.get(this.feed, id) as
       { id: number; pattern: number; start_time: number } | undefined;
     return t ? { id: t.id, pattern: t.pattern, startTime: t.start_time } : null;
   }
 
   /** The first arrival of the pattern at the stop (seconds after the trip's start), or null. */
   arrivalAt(pattern: number, stop: number): number | null {
-    const r = this.#db.prepare('select min(arrival) as a from pattern_stop where pattern = ? and stop = ?').get(pattern, stop) as { a: number | null };
+    const r = this.#q.arrival.get(pattern, stop) as { a: number | null };
     return r.a;
   }
 
   routeServesStop(route: number, stop: number): boolean {
-    return this.#db.prepare(`
-      select 1 from pattern p join pattern_stop ps on ps.pattern = p.id
-       where p.route = ? and ps.stop = ? limit 1`).get(route, stop) !== undefined;
+    return this.#q.serves.get(route, stop) !== undefined;
   }
 
   /** The closest other stop of the feed within NEARBY_METRES of the point that a route serves. */
@@ -106,11 +123,7 @@ export class FeedView {
     if (this.feed === null) return null;
     const dLat = NEARBY_METRES / 111_320;
     const dLon = NEARBY_METRES / (111_320 * Math.max(Math.cos((lat * Math.PI) / 180), 0.01));
-    const rows = this.#db.prepare(`
-      select s.gtfs_id, s.name, s.lat, s.lon from stop_rtree t join stop s on s.id = t.id
-       where t.min_lon <= ? and t.max_lon >= ? and t.min_lat <= ? and t.max_lat >= ?
-         and s.feed = ? and s.gtfs_id <> ?
-         and exists (select 1 from pattern_stop ps where ps.stop = s.id)`)
+    const rows = this.#q.near
       .all(lon + dLon, lon - dLon, lat + dLat, lat - dLat, this.feed, notGtfsId) as { gtfs_id: string; name: string; lat: number; lon: number }[];
     let best: { gtfs_id: string; name: string; d: number } | null = null;
     for (const r of rows) {
@@ -195,6 +208,17 @@ export function followChanges(follows: readonly RefFollow[], joined: readonly st
   return { changes, goneRouteRefs: joined.filter((r) => now.route(r) === null) };
 }
 
+/**
+ * Whether so many of the feed's followed stops are missing from the new build
+ * (more than HOLD_SHARE, at least HOLD_MIN_STOPS) that the file is more
+ * likely broken than the timetable changed; null if not.
+ */
+export function holdReason(follows: readonly RefFollow[], now: FeedView): { followed: number; left: number } | null {
+  const stops = [...new Set(follows.map((f) => f.stopRef))];
+  const left = stops.filter((s) => now.stop(s) === null).length;
+  return left >= HOLD_MIN_STOPS && left > stops.length * HOLD_SHARE ? { followed: stops.length, left } : null;
+}
+
 export interface EndFollowsDeps {
   sql: postgres.Sql;
   storage: Storage;
@@ -238,8 +262,14 @@ async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: str
   if (follows.length === 0 && joined.length === 0) return;
 
   const now = new FeedView(db, key);
+  if (now.feed === null) return;
   let found = followChanges(follows, joined, now, null);
   if (found.changes.length === 0 && found.goneRouteRefs.length === 0) return;
+  const held = holdReason(follows, now);
+  if (held) {
+    deps.log.warn('follows by ref held: most followed stops left the feed at once', { feed_key: key, ...held });
+    return;
+  }
   // The previous file only for the names of what left.
   const body = oldFile === null ? null : await deps.storage.get(oldFile);
   let old: DatabaseSync | null = null;

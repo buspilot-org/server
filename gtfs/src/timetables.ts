@@ -210,6 +210,8 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const sha = sha256Hex(merged);
     await deps.storage.put(file, merged, sha);
     const areas = await publishAreas({ path: mergedPath, storage: deps.storage, log });
+    // Before the manifest: riders never see a build whose follows are still to end. If writing the
+    // manifest fails, the next run publishes the same build (the follows are already ended).
     await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
     const next: Manifest = {
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: merged.length, sha256: sha, builtAt,
@@ -275,9 +277,14 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   // Codes by ref of its routes and of the stops on them; codes whose target left are marked gone (server#174).
   const routeRefs = model.routes.map((r) => refOf(feedKey, r.gtfsId));
   const stopRefs = [...new Set(model.patterns.flatMap((p) => p.stops.map((s) => s.stopGtfsId)))].map((id) => refOf(feedKey, id));
-  const [codes] = await deps.sql<{ issued: number; revived: number; gone: number }[]>`
-    select * from private.sync_public_codes_of_feed(${feedKey}, ${routeRefs}::text[], ${stopRefs}::text[])`;
-  if (codes && codes.issued + codes.revived + codes.gone > 0) deps.log.info('public codes by ref', { feed: name, ...codes });
+  // A failure doesn't hold the timetable back: the codes are synced again with the feed's next file.
+  try {
+    const [codes] = await deps.sql<{ issued: number; revived: number; gone: number }[]>`
+      select * from private.sync_public_codes_of_feed(${feedKey}, ${routeRefs}::text[], ${stopRefs}::text[])`;
+    if (codes && codes.issued + codes.revived + codes.gone > 0) deps.log.info('public codes by ref', { feed: name, ...codes });
+  } catch (err) {
+    deps.log.error('public codes by ref not synced', { feed: name, error: errorMessage(err) });
+  }
   const record: FeedFileRecord = { key, sha256, bytes: body.length, schema: SCHEMA_VERSION, check, builtAt: now.toISOString() };
   // Only if the version is still active: a run that applied a newer one meanwhile builds its own.
   await deps.sql`
