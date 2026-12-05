@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { AlertConfig } from './alerts/dispatcher.ts';
 import { defaultAlertConfig } from './alerts/dispatcher.ts';
 import type { ServiceAccount } from './alerts/fcm.ts';
@@ -7,6 +9,7 @@ import { defaultStreamLimits } from './live/streams.ts';
 import type { PositionLimits } from './http/positions.ts';
 import { defaultPositionLimits } from './http/positions.ts';
 import { addSecrets } from './log.ts';
+import type { S3SourceConfig } from './timetables/source.ts';
 
 /**
  * Engine configuration. Thresholds come from internal/concept/engine.md and
@@ -170,8 +173,41 @@ export const defaultThresholds: Thresholds = {
   maxFutureFixS: 300,
 };
 
+/** Where imported timetables come from (server#173, src/timetables/). */
+export interface TimetablesConfig {
+  /** The gtfs service's bucket (read-only access), a folder with the same layout, or none. */
+  source: { kind: 's3'; s3: S3SourceConfig } | { kind: 'fs'; dir: string } | null;
+  /** Where the current file is kept across restarts. */
+  dataDir: string;
+  /** How often the manifest is checked (s). */
+  syncS: number;
+}
+
+function timetablesConfig(env: NodeJS.ProcessEnv): TimetablesConfig {
+  const kind = env.TIMETABLES_SOURCE ?? 'off';
+  const dataDir = env.TIMETABLES_DATA_DIR || join(tmpdir(), 'buspilot-timetables');
+  const syncS = int(env, 'TIMETABLES_SYNC_SECONDS', 300);
+  if (kind === 'off') return { source: null, dataDir, syncS };
+  if (kind === 'fs') {
+    const dir = env.TIMETABLES_DIR ?? '';
+    if (dir === '') throw new Error('TIMETABLES_SOURCE=fs needs TIMETABLES_DIR');
+    return { source: { kind: 'fs', dir }, dataDir, syncS };
+  }
+  if (kind !== 's3') throw new Error('TIMETABLES_SOURCE must be s3, fs or off');
+  const endpoint = env.TIMETABLES_S3_ENDPOINT ?? '';
+  const bucket = env.TIMETABLES_S3_BUCKET ?? '';
+  const accessKeyId = env.TIMETABLES_S3_ACCESS_KEY_ID ?? '';
+  const secretAccessKey = env.TIMETABLES_S3_SECRET_ACCESS_KEY ?? '';
+  if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+    throw new Error('TIMETABLES_SOURCE=s3 needs TIMETABLES_S3_ENDPOINT, TIMETABLES_S3_BUCKET, TIMETABLES_S3_ACCESS_KEY_ID and TIMETABLES_S3_SECRET_ACCESS_KEY');
+  }
+  addSecrets(accessKeyId, secretAccessKey);
+  return { source: { kind: 's3', s3: { endpoint, bucket, accessKeyId, secretAccessKey, region: env.TIMETABLES_S3_REGION ?? 'auto' } }, dataDir, syncS };
+}
+
 export interface AppConfig {
   databaseUrl: string;
+  timetables: TimetablesConfig;
   /** The OsmAnd endpoint /v1/positions. */
   positions: PositionLimits;
   port: number;
@@ -310,6 +346,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if ((delayRaw !== undefined && delayRaw !== '' && !/^\d+$/.test(delayRaw)) || !Number.isInteger(delayMinutes) || delayMinutes < 0) throw new Error('ALERT_DELAY_MINUTES must be a whole number ≥ 0 (0 = no delay alerts)');
   return {
     databaseUrl,
+    timetables: timetablesConfig(env),
     positions,
     port: int(env, 'PORT', 8080),
     host: env.HOST ?? '0.0.0.0',

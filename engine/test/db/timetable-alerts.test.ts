@@ -1,8 +1,8 @@
 /**
  * Timetable-based alerts (server#94) against the local Supabase database
  * (`npx supabase start` and `npx supabase db reset` first): the imported
- * operator's trips and calendars come with its cached timetable (loaded only
- * when its version changes), a follow of its stop gets one alert from the
+ * operator's trips and calendars come from the timetable file (server#173,
+ * written here with the gtfs service's writer), a follow of its stop gets one alert from the
  * timetable, keyed by trip and service date, and live alerts of a trip
  * instance for the same trip and date do not repeat it.
  *
@@ -10,11 +10,17 @@
  * Wednesday). Removes what it created.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
 import { AlertDispatcher, defaultAlertConfig } from '../../src/alerts/dispatcher.ts';
 import { silentLogger } from '../../src/log.ts';
 import { PgStore } from '../../src/store/pg.ts';
+import { timetablesForStops } from '../../src/timetables/alerts.ts';
+import { writeTimetableFile } from '../timetable-file.ts';
 import { FakeClock, FakeSender } from '../replay/harness.ts';
 
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:55322/postgres';
@@ -33,6 +39,8 @@ const DEVICE = id('d1');
 const SUB = id('e1');
 const DATE = '2027-03-03';
 const at = (local: string): Date => new Date(`${DATE}T${local}+09:00`);
+const dir = mkdtempSync(join(tmpdir(), 'e094-'));
+let file: DatabaseSync;
 
 async function cleanup(): Promise<void> {
   await sql`delete from public.gtfs_source where id = ${SOURCE}`;
@@ -73,40 +81,55 @@ describe('timetable alerts against the database (server#94)', () => {
     await sql`insert into auth.users (id, is_anonymous) values (${DEVICE}, true)`;
     await sql`insert into public.device (id, push_token, platform, language) values (${DEVICE}, 'fid-e094', 'android', 'ja')`;
     await sql`insert into public.subscription (id, operator_id, device_id, scope, stop_id) values (${SUB}, ${OP}, ${DEVICE}, 'stop', ${STOP_2})`;
+    // The same timetable as the gtfs service would write it, with these rows' ids.
+    const path = join(dir, 'feed.sqlite');
+    writeTimetableFile(path, {
+      key: '9000020282031-e094', operatorId: OP,
+      stops: [
+        { gtfsId: 'S1', pgId: id('201'), name: { ja: '駅前' }, lat: 34.70, lon: 135.20 },
+        { gtfsId: 'S2', pgId: STOP_2, name: { ja: '病院前', en: 'Hospital' }, lat: 34.70, lon: 135.21 },
+      ],
+      route: { gtfsId: 'R1', pgId: ROUTE, name: { ja: '本線', en: 'Main line' }, shortName: '1' },
+      calendar: { gtfsId: 'weekdays', pgId: CALENDAR, weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31', added: [['2027-03-07', '2027-03-07']], removed: [['2027-03-04', '2027-03-04']] },
+      pattern: { key: 'p', pgId: PATTERN, stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }, { seq: 2, stop: 'S2', arrival: 600, departure: 600 }] },
+      trips: [{ gtfsId: 'T1', pgId: TRIP, startTime: 8 * 3600 }],
+    });
+    file = new DatabaseSync(path, { readOnly: true });
   });
 
   after(async () => {
+    file.close();
+    rmSync(dir, { recursive: true, force: true });
     await cleanup();
     await store.close();
     await sql.end();
   });
 
-  it('the cached timetable has the trips and calendars, loaded once per version', async () => {
-    const rows = await store.loadSnapshot(at('07:00'));
-    const t = rows.importedTimetables?.get(OP);
+  it('the timetable file gives the followed stop\'s trips and calendars with their Postgres ids (server#173)', async () => {
+    const t = timetablesForStops(file, [STOP_2]).get(OP);
     assert.ok(t, 'the imported operator has a timetable');
     assert.equal(t.timezone, 'Asia/Tokyo');
+    assert.deepEqual(t.patterns, [{ id: PATTERN, routeId: ROUTE }]);
+    assert.deepEqual(t.patternStops.map((p) => [p.sequence, p.stopId]), [[1, id('201')], [2, STOP_2]]);
     assert.deepEqual(t.trips, [{ id: TRIP, patternId: PATTERN, startTimeS: 8 * 3600, calendarId: CALENDAR }]);
     assert.deepEqual(t.calendars.map((c) => ({ ...c, added: c.added, removed: c.removed })), [{
       id: CALENDAR, weekdays: 31, startDate: '2027-01-01', endDate: '2027-12-31', skipNationalHolidays: false,
       added: [{ start: '2027-03-07', end: '2027-03-07' }], removed: [{ start: '2027-03-04', end: '2027-03-04' }],
     }]);
     assert.deepEqual(t.holidays, [], 'imports list holidays themselves');
-    const loads = store.coreImports.stats.operatorLoads;
-    const again = await store.loadSnapshot(at('07:01'));
-    assert.equal(again.importedTimetables?.get(OP), t, 'the same object while the version is unchanged');
-    assert.equal(store.coreImports.stats.operatorLoads, loads, 'not loaded again');
-    assert.equal(again.instances.filter((i) => i.operatorId === OP).length, 0, 'no trip instances (server#93)');
+    assert.equal(timetablesForStops(file, [id('999')]).size, 0, 'nothing for a stop not in the file');
+    const rows = await store.loadSnapshot(at('07:00'));
+    assert.equal(rows.instances.filter((i) => i.operatorId === OP).length, 0, 'no trip instances (server#93)');
+    assert.equal(rows.operators.some((o) => o.id === OP), false, 'imported operators are not in the vehicle-tracking cache');
   });
 
   it('a follow gets one alert from the timetable, in two engines, recorded by trip and service date', async () => {
     const clock = new FakeClock(at('08:06'));
     const sender = new FakeSender(clock);
-    const rows = await store.loadSnapshot(clock.now());
     const engines = [dispatcher(clock, sender), dispatcher(clock, sender)];
     for (const d of engines) {
+      d.useTimetables((stops) => timetablesForStops(file, stops));
       await d.reloadSubscriptions();
-      d.timetablesReloaded(rows.importedTimetables ?? new Map());
       d.tripsReloaded([]);
     }
     for (const d of engines) d.evaluateTimetables();

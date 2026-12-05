@@ -15,11 +15,14 @@ FROM node:26.14.0-alpine3.24
 ENV NODE_ENV=production
 WORKDIR /app
 
-# Owned by root and read-only for the `node` user the engine runs as: the
-# engine writes nothing to disk (it logs to stdout).
+# Owned by root and read-only for the `node` user the engine runs as. The
+# engine logs to stdout; the only thing it writes is the timetable file
+# (server#173) in /var/lib/buspilot/timetables, a volume in Compose.
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
+RUN mkdir -p /var/lib/buspilot/timetables && chown node:node /var/lib/buspilot/timetables
+ENV TIMETABLES_DATA_DIR=/var/lib/buspilot/timetables
 
 USER node
 EXPOSE 8080

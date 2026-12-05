@@ -61,6 +61,9 @@ import { isFinalStopState } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
+
+/** Imported operators' timetables (by operator) for these followed stops; empty while there is no timetable file. */
+export type AlertTimetables = (stopIds: readonly string[]) => ReadonlyMap<string, ImportedTimetable>;
 import type { DueConfig } from './due.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
@@ -105,7 +108,7 @@ export interface AlertMetrics {
   lastSubscriptionReloadAt: string | null;
   /** Alerts claimed from the timetable (routes without realtime), also counted in alertsClaimed. */
   timetableAlertsClaimed: number;
-  /** Imported operators whose timetables the engine has (server#94). */
+  /** Imported operators with timetables at the followed stops (server#94; also one claimed since the file was built, whose imported timetable is ignored). */
   timetableOperators: number;
 }
 
@@ -179,6 +182,11 @@ export class AlertDispatcher implements TripObserver {
   /** Imported operators' timetables (server#94), by operator, and their indexes (built once per timetable version). */
   #timetables: ReadonlyMap<string, ImportedTimetable> = new Map();
   readonly #indexes = new WeakMap<ImportedTimetable, TimetableIndex>();
+  #timetableSource: AlertTimetables | null = null;
+  /** True for an operator with its own (Office) timetable: claimed after the file was built, its imported one is ignored. */
+  #ownTimetable: (operatorId: string) => boolean = () => false;
+  /** The followed stops the current timetables were loaded for. */
+  #timetableKey = '';
   /** `trip_id:service_date` of the trip instances the engine has: those trips get live alerts, not timetable ones. */
   #instanceTrips = new Set<string>();
   /** Trips that have not started (planned), from the last cache reload until they start (server#133). */
@@ -243,6 +251,7 @@ export class AlertDispatcher implements TripObserver {
     this.#invalidTargets.clear();
     this.metrics.subscriptions = subs.length;
     this.metrics.lastSubscriptionReloadAt = this.#clock.now().toISOString();
+    this.refreshTimetables();
     this.#sendNotices();
   }
 
@@ -364,9 +373,36 @@ export class AlertDispatcher implements TripObserver {
     this.metrics.timetableOperators = timetables.size;
   }
 
+  /**
+   * Imported timetables come from the timetable file (server#173): only for
+   * the stops riders follow, asked again when those change
+   * (reloadSubscriptions) or the file does (`refreshTimetables(true)`).
+   */
+  useTimetables(source: AlertTimetables, ownTimetable?: (operatorId: string) => boolean): void {
+    this.#timetableSource = source;
+    if (ownTimetable) this.#ownTimetable = ownTimetable;
+    this.refreshTimetables(true);
+  }
+
+  refreshTimetables(force = false): void {
+    const source = this.#timetableSource;
+    if (!source) return;
+    const stops = [...new Set([...this.#byId.values()]
+      .filter((s) => s.scope !== 'live_trip' && s.scope !== 'audience')
+      .map((s) => s.stopId))].sort();
+    const key = stops.join(',');
+    if (!force && key === this.#timetableKey) return;
+    try {
+      this.timetablesReloaded(source(stops));
+      this.#timetableKey = key;
+    } catch (err) {
+      this.#log.error('timetables for alerts not loaded', { error: errorMessage(err) });
+    }
+  }
+
   #timetableIndex(operatorId: string): TimetableIndex | undefined {
     const t = this.#timetables.get(operatorId);
-    if (t === undefined) return undefined;
+    if (t === undefined || this.#ownTimetable(operatorId)) return undefined;
     let idx = this.#indexes.get(t);
     if (idx === undefined) {
       idx = indexTimetable(t);

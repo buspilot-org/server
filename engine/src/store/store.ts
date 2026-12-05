@@ -197,8 +197,6 @@ export interface SnapshotRows {
   patterns: PatternRow[];
   patternStops: PatternStopRow[];
   instances: InstanceRow[];
-  /** Imported operators' timetables (timetable-based alerts, server#94), by operator. */
-  importedTimetables?: ReadonlyMap<string, ImportedTimetable>;
 }
 
 export interface PersistResult {

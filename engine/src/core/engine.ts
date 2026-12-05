@@ -365,9 +365,6 @@ export class Engine {
     this.#applyShifts(load, cache.shifts);
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#notify((o) => { o.tripsReloaded(this.#trips.values()); });
-    // Imported operators' timetables (timetable-based alerts, server#94): cached objects, unchanged until a new version.
-    const timetables = rows.importedTimetables ?? new Map();
-    this.#notify((o) => { o.timetablesReloaded?.(timetables); });
     if (cache.stopsWithoutDist > 0) {
       this.#log.warn('pattern stops without dist_along_shape are projected by the engine', { count: cache.stopsWithoutDist });
     }
@@ -467,6 +464,11 @@ export class Engine {
   /** The operator's active vehicles the engine follows. */
   vehiclesOf(operatorId: string): Vehicle[] {
     return [...(this.#cache?.vehicles.values() ?? [])].filter((v) => v.operatorId === operatorId);
+  }
+
+  /** True if the operator's own (Office) timetable is loaded: imported operators are not in the cache (server#173). */
+  hasOperator(operatorId: string): boolean {
+    return this.#cache?.operators.has(operatorId) ?? false;
   }
 
   /** The operator's time zone, if loaded. */
