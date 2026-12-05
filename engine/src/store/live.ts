@@ -62,6 +62,10 @@ export const emptyLiveSchedule = (): LiveSchedule => ({
   operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], routeSlugHistory: [], stopSlugHistory: [], publicCodes: [],
 });
 
+type StopDbRow = { id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null };
+type PatternDbRow = { id: string; operator_id: string; route_id: string; archived: boolean };
+type PatternStopDbRow = { pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number };
+type TripDbRow = { id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null };
 const none = <T>(): Promise<T[]> => Promise.resolve([]);
 
 /**
@@ -87,21 +91,21 @@ async function loadSchedules(tx: Tx, scope: OperatorScope): Promise<Map<string, 
       select r.id, r.operator_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, r.gtfs_id
         from public.route r
        where ${where('r.operator_id')}`,
-    !office ? none<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null }>() : tx<{ id: string; operator_id: string; slug: string; name: I18nText; lon: number; lat: number; gtfs_id: string | null }[]>`
+    !office ? none<StopDbRow>() : tx<StopDbRow[]>`
       select s.id, s.operator_id, s.slug, s.name, s.gtfs_id,
              extensions.st_x(s.location::extensions.geometry) as lon,
              extensions.st_y(s.location::extensions.geometry) as lat
         from public.stop s
        where ${where('s.operator_id')}`,
-    !office ? none<{ id: string; operator_id: string; route_id: string; archived: boolean }>() : tx<{ id: string; operator_id: string; route_id: string; archived: boolean }[]>`
+    !office ? none<PatternDbRow>() : tx<PatternDbRow[]>`
       select p.id, p.operator_id, p.route_id, p.archived_at is not null as archived
         from public.trip_pattern p
        where ${where('p.operator_id')}`,
-    !office ? none<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }>() : tx<{ pattern_id: string; stop_sequence: number; stop_id: string; arrival_offset: number; departure_offset: number }[]>`
+    !office ? none<PatternStopDbRow>() : tx<PatternStopDbRow[]>`
       select ps.pattern_id, ps.stop_sequence, ps.stop_id, ps.arrival_offset, ps.departure_offset
         from public.pattern_stop ps
        where ${where('ps.operator_id')}`,
-    !office ? none<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }>() : tx<{ id: string; pattern_id: string; start_time: number; headsign: I18nText | null; vehicle_id: string | null }[]>`
+    !office ? none<TripDbRow>() : tx<TripDbRow[]>`
       select t.id, t.pattern_id, t.start_time, t.headsign, t.vehicle_id
         from public.trip t
        where ${where('t.operator_id')}`,
