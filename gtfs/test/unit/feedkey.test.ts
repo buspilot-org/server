@@ -51,6 +51,7 @@ describe('feed keys (server#171)', () => {
     assert.throws(() => parseSources(JSON.stringify({ ...base, feed_keys: [{ ...entry, feed_key: '7000020282031-bus' }] })), /corporate number/);
     assert.throws(() => parseSources(JSON.stringify({ ...base, feed_keys: [{ ...entry, feed_key: '9000020282031-Bus' }] })));
     assert.throws(() => parseSources(JSON.stringify({ ...base, feed_keys: [entry, { ...entry, feed_id: 'other' }] })), /twice/);
+    assert.throws(() => parseSources(JSON.stringify({ ...base, feed_keys: [entry, { ...entry, feed_key: '8000020282049-bus' }] })), /two feed_keys/);
     assert.equal(isFeedKey('9000020282031-bus'), true);
   });
 });

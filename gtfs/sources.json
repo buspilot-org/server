@@ -1,10 +1,7 @@
 {
   "$comment": "Which feeds of the GTFS data repository (gtfs-data.jp) are imported. prefectures: JIS codes (28 Hyogo, 16 Toyama). exclude: feeds left out on purpose, with the reason shown in the database. feed_keys: stable feed names (<corporate number>-<feed name>, server#171) for feeds whose agency_id doesn't give one; a city's corporate number is its check digit, 000020 and its local government code.",
   "provider": "gtfs-data.jp",
-  "prefectures": [
-    28,
-    16
-  ],
+  "prefectures": [28, 16],
   "exclude": [
     {
       "organization_id": "chitetsu",

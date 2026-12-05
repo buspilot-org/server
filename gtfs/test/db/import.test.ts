@@ -291,22 +291,45 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     assert.equal(r2?.active, true);
   });
   describe('feed keys (server#171)', () => {
-    /** A second feed of the test organisation with one file, settled once. */
-    async function another(feedId: string, agencyId: string, organizationId = 'test-import'): Promise<{ id: string; uid: string }> {
-      const [src] = await sql<{ id: string }[]>`
-        insert into public.gtfs_source (organization_id, feed_id, pref_id) values (${organizationId}, ${feedId}, 28) returning id`;
-      const id = src?.id ?? '';
-      const zip = feed({ stops: twelve, trips: trips(3), agencyId });
-      const uid = `${feedId}-1`;
+    /** Stores a file of a feed as received (as the daily check would). */
+    async function addFile(id: string, organizationId: string, feedId: string, uid: string, agencyId: string, tripCount = 3): Promise<Buffer> {
+      const zip = feed({ stops: twelve, trips: trips(tripCount), agencyId });
       const key = `gtfs-data.jp/${organizationId}/${feedId}/${uid}.zip`;
       const sha = sha256Hex(zip);
       await storage.put(key, zip, sha);
       await sql`
-        insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, size_bytes, sha256, starts_on)
-        values (${id}, ${uid}, 'current', 'received', ${key}, ${zip.length}, ${sha}, '2026-12-01')`;
-      await importer.settle(id, null, { now: new Date('2026-12-02T00:00:00Z') });
+        insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, size_bytes, sha256, starts_on, fetched_at)
+        values (${id}, ${uid}, 'current', 'received', ${key}, ${zip.length}, ${sha}, '2026-12-01', now() + ${`${String(++n)} seconds`}::interval)`;
+      return zip;
+    }
+    const newSource = async (feedId: string, organizationId = 'test-import'): Promise<string> => (await sql<{ id: string }[]>`
+      insert into public.gtfs_source (organization_id, feed_id, pref_id) values (${organizationId}, ${feedId}, 28) returning id`)[0]?.id ?? '';
+    const day = { now: new Date('2026-12-02T00:00:00Z') };
+
+    /** A second feed of the test organisation with one file, settled once. */
+    async function another(feedId: string, agencyId: string, organizationId = 'test-import'): Promise<{ id: string; uid: string }> {
+      const id = await newSource(feedId, organizationId);
+      const uid = `${feedId}-1`;
+      await addFile(id, organizationId, feedId, uid, agencyId);
+      await importer.settle(id, null, day);
       return { id, uid };
     }
+
+    /** A feed imported before feed keys: its operator and active version, no key. */
+    async function legacy(feedId: string, agencyId: string): Promise<string> {
+      const id = await newSource(feedId);
+      const zip = await addFile(id, 'test-import', feedId, `${feedId}-1`, agencyId);
+      await applyModel(sql, { sourceId: id, organizationId: 'test-import', feedId, feedName: null, operatorId: null }, buildModel(openFeed(zip)), {
+        onApplied: async (tx) => {
+          await tx`update public.gtfs_source_version set status = 'active', applied_at = now() where source_id = ${id}`;
+          await tx`update public.gtfs_source set status = 'ok' where id = ${id}`;
+        },
+      });
+      return id;
+    }
+    const importNote = async (id: string): Promise<unknown> => (await sql<{ v: unknown }[]>`
+      select validation -> 'import' -> 'feedKey' as v from public.gtfs_source_version where source_id = ${id} and status = 'active'`)[0]?.v;
+
     async function sourceRow(id: string): Promise<{ feed_key: string | null; status: string; last_error: string | null; operator_id: string | null }> {
       const [row] = await sql<{ feed_key: string | null; status: string; last_error: string | null; operator_id: string | null }[]>`
         select feed_key, status, last_error, operator_id from public.gtfs_source where id = ${id}`;
@@ -339,6 +362,49 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
       assert.equal(row.status, 'held');
       assert.match(row.last_error ?? '', /feed key 8000020282049-numbered is already another feed's/);
       assert.equal(await status(uid, id), 'received');
+    });
+
+    it('imports a held feed once sources.json maps it', async () => {
+      const [src] = await sql<{ id: string }[]>`select id from public.gtfs_source where organization_id = 'test-import' and feed_id = 'nokey'`;
+      const id = src?.id ?? '';
+      const mapped = new PgImporter(sql, storage, silentLogger, (o, f) => (f === 'nokey' ? '9000020282031-nokey' : undefined));
+      await mapped.settle(id, null, day);
+      const row = await sourceRow(id);
+      assert.equal(row.feed_key, '9000020282031-nokey');
+      assert.equal(row.status, 'ok');
+      assert.ok(row.operator_id);
+      assert.deepEqual(await importNote(id), { key: '9000020282031-nokey' });
+    });
+
+    it('sets the key of a feed imported before keys from the file in use', async () => {
+      const id = await legacy('legacy', '9000020282031_5');
+      assert.equal((await sourceRow(id)).feed_key, null);
+      await importer.settle(id, null, day);
+      const row = await sourceRow(id);
+      assert.equal(row.feed_key, '9000020282031-legacy', 'from agency.txt of the active copy, no new file needed');
+      assert.equal(row.status, 'ok');
+    });
+
+    it('keeps importing a feed in use that has no key, noting why', async () => {
+      const id = await legacy('legacy-nokey', 'A');
+      await importer.settle(id, null, day);
+      assert.equal((await sourceRow(id)).feed_key, null, 'nothing to take a key from');
+      await addFile(id, 'test-import', 'legacy-nokey', 'legacy-nokey-2', 'A', 4);
+      await importer.settle(id, null, day);
+      const row = await sourceRow(id);
+      assert.equal(row.status, 'ok', 'not held: riders use it already');
+      assert.equal(await status('legacy-nokey-2', id), 'active');
+      assert.deepEqual(await importNote(id), { missing: 'agency_id "A" is not a corporate number' });
+    });
+
+    it('keeps the pinned key when a later file would give another, and notes it', async () => {
+      const [src] = await sql<{ id: string }[]>`select id from public.gtfs_source where organization_id = 'test-import' and feed_id = 'numbered'`;
+      const id = src?.id ?? '';
+      await addFile(id, 'test-import', 'numbered', 'numbered-2', '9000020282031', 4);
+      await importer.settle(id, null, day);
+      assert.equal((await sourceRow(id)).feed_key, '8000020282049-numbered');
+      assert.equal(await status('numbered-2', id), 'active');
+      assert.deepEqual(await importNote(id), { key: '8000020282049-numbered', changed: '9000020282031-numbered' });
     });
 
     it('keeps a pinned key: the database refuses to change it', async () => {

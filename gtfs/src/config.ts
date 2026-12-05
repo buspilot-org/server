@@ -50,13 +50,16 @@ export function parseSources(json: string): SourceList {
   }
   const feedKeys = Array.isArray(data.feed_keys) ? data.feed_keys : [];
   const seen = new Set<string>();
+  const feeds = new Set<string>();
   for (const k of feedKeys) {
     if (typeof k.organization_id !== 'string' || typeof k.feed_id !== 'string' || typeof k.reason !== 'string' || k.reason === '' || typeof k.feed_key !== 'string') {
       throw new Error('sources: feed_keys entries need organization_id, feed_id, feed_key and reason');
     }
     if (!isFeedKey(k.feed_key)) throw new Error(`sources: ${k.organization_id}/${k.feed_id}: feed_key must be <corporate number>-<name> (lowercase a-z, 0-9, . _ ~ -)`);
     if (seen.has(k.feed_key)) throw new Error(`sources: feed_key ${k.feed_key} is used twice`);
+    if (feeds.has(`${k.organization_id}/${k.feed_id}`)) throw new Error(`sources: ${k.organization_id}/${k.feed_id} has two feed_keys`);
     seen.add(k.feed_key);
+    feeds.add(`${k.organization_id}/${k.feed_id}`);
   }
   return { provider: 'gtfs-data.jp', prefectures, exclude, feed_keys: feedKeys };
 }

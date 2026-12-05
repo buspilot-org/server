@@ -18,6 +18,7 @@
  */
 import { parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
+import { listZip, readEntry } from './zip.ts';
 
 /** `<13 digits>-<name>`; the name in the characters ids may use unencoded. */
 export const FEED_KEY = /^[0-9]{13}-[a-z0-9._~-]{1,80}$/;
@@ -45,12 +46,29 @@ export function isFeedKey(key: string): boolean {
   return FEED_KEY.test(key) && isCorporateNumber(key.slice(0, 13));
 }
 
-/** The agency ids of a feed (empty if agency.txt is missing or unreadable). */
-export function agencyIdsOf(feed: FeedFiles): string[] {
-  const text = feed.text.get('agency.txt');
+function idsIn(text: string | undefined): string[] {
   if (text === undefined) return [];
   try {
-    return parseCsv(text).rows.map((r) => r.agency_id ?? '').filter((id) => id !== '');
+    return parseCsv(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).rows.map((r) => r.agency_id ?? '').filter((id) => id !== '');
+  } catch {
+    return [];
+  }
+}
+
+/** The agency ids of a feed (empty if agency.txt is missing or unreadable). */
+export function agencyIdsOf(feed: FeedFiles): string[] {
+  return idsIn(feed.text.get('agency.txt'));
+}
+
+/**
+ * The agency ids in a zip, inflating agency.txt only: for a feed in use that
+ * still has no key (importer.ts backfill), checked on every daily run. Empty
+ * if the zip or the file can't be read.
+ */
+export function agencyIdsOfZip(zip: Buffer): string[] {
+  try {
+    const entry = listZip(zip).find((e) => e.name === 'agency.txt' || e.name.endsWith('/agency.txt'));
+    return entry ? idsIn(new TextDecoder('utf-8', { fatal: true }).decode(readEntry(zip, entry))) : [];
   } catch {
     return [];
   }

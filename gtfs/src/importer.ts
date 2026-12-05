@@ -5,7 +5,7 @@
 import type postgres from 'postgres';
 import { applyModel } from './apply.ts';
 import { openFeed } from './feed.ts';
-import { agencyIdsOf, deriveFeedKey } from './feedkey.ts';
+import { agencyIdsOf, agencyIdsOfZip, deriveFeedKey } from './feedkey.ts';
 import type { Logger } from './log.ts';
 import { buildModel } from './model.ts';
 import { decide } from './policy.ts';
@@ -77,21 +77,27 @@ export class PgImporter implements Importer {
       const staged = rows.find((r) => r.id === plan.stage);
       this.log.info('next timetable staged', { feed: name, uid: staged?.file_uid, starts_on: staged?.starts_on });
     }
-    if (plan.apply) {
-      await this.apply(sourceId, name, source, rows.find((r) => r.id === plan.apply), options.force ?? false);
-    } else if (source.feed_key === null) {
-      // A feed imported before feed keys (server#171): its key from the file in use.
-      const active = rows.find((r) => r.status === 'active');
-      const zip = active?.storage_key ? await this.storage.get(active.storage_key) : null;
-      if (zip) {
-        const key = await this.pinFeedKey(sourceId, name, source, agencyIdsOf(openFeed(zip)));
-        if ('missing' in key) this.log.warn('feed has no feed key', { feed: name, reason: key.missing });
-      }
-    }
+    if (plan.apply) await this.apply(sourceId, name, source, rows.find((r) => r.id === plan.apply), options.force ?? false);
 
     // Routes of a feed that is listed again are shown again.
     if (source.operator_id) {
       await sql`update public.route set active = true where operator_id = ${source.operator_id} and not active`;
+    }
+
+    // A feed imported before feed keys (server#171): its key from the file in
+    // use. Last, so a copy that can't be read doesn't stop the steps above.
+    if (source.feed_key === null && source.operator_id !== null && !plan.apply) {
+      try {
+        const active = rows.find((r) => r.status === 'active');
+        const zip = active?.storage_key ? await this.storage.get(active.storage_key) : null;
+        if (zip) {
+          const key = await this.resolveFeedKey(source, agencyIdsOfZip(zip));
+          if ('missing' in key) this.log.warn('feed has no feed key', { feed: name, reason: key.missing });
+          else await this.pinFeedKey(this.sql, sourceId, name, source, key);
+        }
+      } catch (err) {
+        this.log.warn('feed key not set', { feed: name, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 
@@ -130,7 +136,9 @@ export class PgImporter implements Importer {
     }
     // A feed needs its key before its first import: rider data will refer to
     // its rows by it (server#171). Without one it waits, like a held file.
-    const key = await this.pinFeedKey(sourceId, name, source, agencyIdsOf(feed));
+    // The key is pinned in the transaction that applies the file, so a file
+    // that isn't applied (held, failed) pins nothing.
+    const key = await this.resolveFeedKey(source, agencyIdsOf(feed));
     if ('missing' in key) {
       if (source.operator_id === null) {
         await sql`update public.gtfs_source set status = 'held', last_error = ${`feed-key-missing: ${key.missing}`} where id = ${sourceId}`;
@@ -138,7 +146,12 @@ export class PgImporter implements Importer {
         return;
       }
       this.log.warn('feed has no feed key', { feed: name, uid: version.file_uid, reason: key.missing });
+    } else if (key.kept !== undefined) {
+      this.log.warn('feed key would change: kept', { feed: name, uid: version.file_uid, feed_key: key.key, derived: key.kept });
     }
+    const feedKey = 'missing' in key
+      ? { missing: key.missing }
+      : { key: key.key, ...(key.kept !== undefined ? { changed: key.kept } : {}) };
     // The version is marked active in the same transaction as its rows: the
     // engine reloads an imported operator only when its active version
     // changes (server#104), so the two must never be apart.
@@ -147,11 +160,12 @@ export class PgImporter implements Importer {
     }, model, {
       force,
       onApplied: async (tx, applied) => {
+        if (!('missing' in key) && key.pin) await this.pinFeedKey(tx, sourceId, name, source, key);
         await tx`update public.gtfs_source_version set status = 'superseded' where source_id = ${sourceId} and status = 'active'`;
         await tx`
           update public.gtfs_source_version
           set status = 'active', applied_at = now(),
-              validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, deleted: applied.deleted })}::jsonb)
+              validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, deleted: applied.deleted, feedKey })}::jsonb)
           where id = ${version.id}`;
         await tx`
           update public.gtfs_source set status = 'ok', last_error = null
@@ -170,28 +184,29 @@ export class PgImporter implements Importer {
   }
 
   /**
-   * The feed's key (server#171): the pinned one if it has one (a file that
-   * would give another key is reported, the key stays), else the one derived
-   * from this file's agency ids or sources.json, which is then pinned.
+   * The feed's key (server#171): the pinned one if it has one (`kept`: the
+   * other key this file would give), else the one derived from the file's
+   * agency ids or sources.json (`pin`: still to be pinned), unless another
+   * feed has it already.
    */
-  private async pinFeedKey(sourceId: string, name: string, source: SourceState, agencyIds: string[]): Promise<{ key: string } | { missing: string }> {
+  private async resolveFeedKey(source: SourceState, agencyIds: string[]): Promise<{ key: string; pin: boolean; kept?: string } | { missing: string }> {
     const derived = deriveFeedKey(agencyIds, source.feed_id, this.mappedFeedKey(source.organization_id, source.feed_id));
     if (source.feed_key !== null) {
-      if (derived.key !== null && derived.key !== source.feed_key) {
-        this.log.warn('feed key would change: kept', { feed: name, feed_key: source.feed_key, derived: derived.key });
-      }
-      return { key: source.feed_key };
+      return derived.key !== null && derived.key !== source.feed_key ? { key: source.feed_key, pin: false, kept: derived.key } : { key: source.feed_key, pin: false };
     }
     if (derived.key === null) return { missing: derived.reason };
-    try {
-      await this.sql`update public.gtfs_source set feed_key = ${derived.key} where id = ${sourceId} and feed_key is null`;
-    } catch (err) {
-      if ((err as { code?: string }).code === '23505') return { missing: `feed key ${derived.key} is already another feed's` };
-      throw err;
-    }
-    source.feed_key = derived.key;
-    this.log.info('feed key set', { feed: name, feed_key: derived.key, from: derived.from });
-    return { key: derived.key };
+    const [taken] = await this.sql<{ n: number }[]>`select count(*)::int as n from public.gtfs_source where feed_key = ${derived.key}`;
+    if ((taken?.n ?? 0) > 0) return { missing: `feed key ${derived.key} is already another feed's` };
+    return { key: derived.key, pin: true };
+  }
+
+  /** Pins a key resolveFeedKey gave (the unique index still guards against a race). */
+  private async pinFeedKey(sql: postgres.Sql | postgres.TransactionSql, sourceId: string, name: string, source: SourceState, key: { key: string; pin: boolean }): Promise<void> {
+    if (!key.pin) return;
+    const rows = await sql`update public.gtfs_source set feed_key = ${key.key} where id = ${sourceId} and feed_key is null returning id`;
+    if (rows.length === 0) return;
+    source.feed_key = key.key;
+    this.log.info('feed key set', { feed: name, feed_key: key.key });
   }
 
   async deactivate(sourceId: string): Promise<void> {
