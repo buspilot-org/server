@@ -338,6 +338,9 @@ select throws_ok(
   '23514', null, 'a branding URL over 2048 characters is refused'
 );
 
+-- operator.plan references public.plan (server#165): a plan with a key of 64.
+insert into public.plan (key, name, entitlements)
+  values (repeat('p', 64), '{"en": "Long"}', private.unlimited_entitlements());
 select lives_ok(
   format($$ update public.operator set name = jsonb_build_object('ja', %L), timezone = 'Asia/Tokyo', plan = %L,
               languages = array['ja','en','zh','ko','pt','es','vi','tl','fr','de'],
