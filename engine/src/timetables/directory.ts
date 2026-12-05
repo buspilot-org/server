@@ -24,7 +24,8 @@ import type { I18nText } from '../core/types.ts';
 import type { Attribution, LiveOperatorRow, LivePatternStopRow, LiveRouteRow, LiveStopRow, LiveTripRow, PublicCodeRow, Visibility } from '../live/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import { stableRef } from '../ref.ts';
+import { parseRef, stableRef } from '../ref.ts';
+import { unpackPoints } from './points.ts';
 
 /** feed.attribution as the gtfs service writes it (like the view public.gtfs_attribution). */
 export interface AttributionRow {
@@ -75,6 +76,16 @@ interface Statements {
   stopRoutes: StatementSync;
   code: StatementSync;
   oldSlug: StatementSync;
+  routeByRef: StatementSync;
+  stopByRef: StatementSync;
+  shapes: StatementSync;
+}
+
+/** A shape of an imported route: its ref, the directions of the patterns that use it, and [lon, lat] points. */
+export interface RouteShape {
+  ref: string;
+  directions: number[];
+  coordinates: [number, number][];
 }
 
 interface StopRow {
@@ -96,6 +107,8 @@ export class ImportedLookup {
   readonly #db: () => DatabaseSync | null;
   readonly #prepared = new WeakMap<DatabaseSync, Statements>();
   readonly #heads = new WeakMap<DatabaseSync, ImportedHead>();
+  /** Shapes by route, per file: read and decoded once, the most recent routes kept. */
+  readonly #shapes = new WeakMap<DatabaseSync, Map<string, CachedShape[]>>();
 
   readonly #log: Logger | null;
 
@@ -142,6 +155,18 @@ export class ImportedLookup {
                  left join stop s on h.kind = 'stop' and s.id = h.target
                  join feed f on f.id = coalesce(r.feed, s.feed)
            where h.slug = ? and h.kind = ? and f.operator_pg_id = ?`),
+        routeByRef: db.prepare(`
+          select r.pg_id, f.operator_pg_id from route r join feed f on f.id = r.feed
+           where f.key = ? and r.gtfs_id = ? and r.pg_id is not null`),
+        stopByRef: db.prepare(`
+          select s.pg_id, f.operator_pg_id from stop s join feed f on f.id = s.feed
+           where f.key = ? and s.gtfs_id = ? and s.pg_id is not null`),
+        shapes: db.prepare(`
+          select sh.gtfs_id, f.key as feed_key, sh.points, f.operator_pg_id,
+                 json_group_array(distinct p.direction) filter (where p.direction is not null) as directions
+            from route r join pattern p on p.route = r.id join shape sh on sh.id = p.shape join feed f on f.id = sh.feed
+           where r.pg_id = ?
+           group by sh.id order by sh.gtfs_id`),
       };
       this.#prepared.set(db, s);
     }
@@ -211,6 +236,32 @@ export class ImportedLookup {
         if (!imported(operatorId)) return undefined;
         return (st()?.oldSlug.get(slug, kind, operatorId) as { pg_id: string | null } | undefined)?.pg_id ?? undefined;
       },
+      byRef(kind, ref) {
+        const parsed = parseRef(ref);
+        const s = st();
+        if (!parsed || !s) return undefined;
+        const row = (kind === 'route' ? s.routeByRef : s.stopByRef).get(parsed.feedKey, parsed.gtfsId) as
+          { pg_id: string; operator_pg_id: string | null } | undefined;
+        return row && ok(row) ? row.pg_id : undefined;
+      },
+      shapes: (routeId) => {
+        const db = this.#db();
+        if (!db) return [];
+        let cache = this.#shapes.get(db);
+        if (!cache) this.#shapes.set(db, cache = new Map<string, CachedShape[]>());
+        let rows = cache.get(routeId);
+        if (rows) {
+          cache.delete(routeId);
+        } else {
+          rows = readShapes(st(), routeId);
+          if (cache.size >= SHAPE_CACHE_ROUTES) cache.delete(cache.keys().next().value ?? '');
+        }
+        cache.set(routeId, rows);
+        const first = rows[0];
+        return first !== undefined && imported(first.operatorId)
+          ? rows.map((r) => ({ ref: r.ref, directions: r.directions, coordinates: r.coordinates }))
+          : [];
+      },
     };
   }
 }
@@ -232,6 +283,29 @@ export interface ImportedScope {
   code(code: string): PublicCodeRow | undefined;
   /** The route or stop an earlier slug of the operator named. */
   oldSlug(kind: 'route' | 'stop', operatorId: string, slug: string): string | undefined;
+  /** The route or stop a ref names (server#174), by Postgres id. */
+  byRef(kind: 'route' | 'stop', ref: string): string | undefined;
+  /** The shapes of the route's patterns (server#174), by shape id; empty for an unknown route or one without shapes. */
+  shapes(routeId: string): RouteShape[];
+}
+
+/** Routes whose shapes stay decoded per file. */
+const SHAPE_CACHE_ROUTES = 200;
+
+/** About 10 cm: enough for a map, a third of the JSON of full doubles. */
+const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
+
+type CachedShape = RouteShape & { operatorId: string };
+
+function readShapes(st: Statements | null, routeId: string): CachedShape[] {
+  const rows = (st?.shapes.all(routeId) ?? []) as
+    { gtfs_id: string; feed_key: string; points: Uint8Array; operator_pg_id: string | null; directions: string }[];
+  return rows.flatMap((r) => (r.operator_pg_id === null ? [] : [{
+    operatorId: r.operator_pg_id,
+    ref: stableRef(r.feed_key, r.gtfs_id) ?? r.gtfs_id,
+    directions: (JSON.parse(r.directions) as number[]).sort((a, b) => a - b),
+    coordinates: unpackPoints(r.points).map(([lon, lat]): [number, number] => [round6(lon), round6(lat)]),
+  }]));
 }
 
 function readHead(db: DatabaseSync): ImportedHead {

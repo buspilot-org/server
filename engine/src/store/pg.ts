@@ -476,6 +476,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       schedule: FollowSchedule; weekdays: number | null; on_date: string | null;
       trigger: 'minutes' | 'stops'; trigger_value: number; notify_passed: boolean; muted_until: Date | null; created_at: Date;
       push_token: string; language: string | null; timezone: string; stop_name: I18nText;
+      feed_key: string | null; stop_ref: string | null;
     };
     const sql = this.sql;
     const [ofStops, ofTrips, ofAudiences, routes] = await Promise.all([
@@ -514,7 +515,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                  end as route_ids,
                  s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                  s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-                 coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
+                 coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name,
+                 s.feed_key, s.stop_ref
             from public.subscription s
             join public.device d on d.id = s.device_id
             join public.operator o on o.id = s.operator_id
@@ -529,7 +531,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                null::uuid as audience_id, '{}'::uuid[] as live_trip_ids,
                s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
+               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name,
+               null::text as feed_key, null::text as stop_ref
           from public.subscription s
           join public.device d on d.id = s.device_id
           join public.trip_instance ti on ti.id = s.trip_instance_id
@@ -571,7 +574,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                             and (ti.visible_until is null or ti.visible_until > now())), '{}') as live_trip_ids,
                s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
-               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name
+               coalesce(d.push_token, '') as push_token, d.language, o.timezone, st.name as stop_name,
+               null::text as feed_key, null::text as stop_ref
           from public.subscription s
           join public.device d on d.id = s.device_id
           join public.operator o on o.id = s.operator_id
@@ -597,6 +601,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         trigger: r.trigger, triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
         mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: r.push_token, language: r.language, timezone: r.timezone,
         stopName: r.stop_name,
+        ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
+        ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
       })),
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
     };
@@ -610,10 +616,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       audience_name: I18nText | null;
       trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
       push_token: string; language: string | null;
+      feed_key: string | null; stop_ref: string | null; trip_ref: string | null; route_refs: (string | null)[] | null; nearby_stop_ref: string | null;
     }[]>`
       select n.id, n.operator_id, n.device_id, n.subscription_id, n.kind::text as kind, n.reason::text as reason,
              n.scope::text as scope, n.stop_id, n.stop_name, n.trip_id, n.trip_instance_id, n.route_ids, n.nearby_stop_id, n.audience_name, n.created_at,
-             d.push_token, d.language
+             d.push_token, d.language, n.feed_key, n.stop_ref, n.trip_ref, n.route_refs, n.nearby_stop_ref
         from public.follow_notice n
         join public.device d on d.id = n.device_id
        where n.pushed_at is null
@@ -626,6 +633,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       id: r.id, operatorId: r.operator_id, deviceId: r.device_id, subscriptionId: r.subscription_id, kind: r.kind, reason: r.reason,
       scope: r.scope, stopId: r.stop_id, stopName: r.stop_name, tripId: r.trip_id, tripInstanceId: r.trip_instance_id,
       routeIds: r.route_ids, nearbyStopId: r.nearby_stop_id, audienceName: r.audience_name, createdAt: r.created_at, pushToken: r.push_token, language: r.language,
+      ...(r.feed_key === null ? {} : {
+        refs: { feedKey: r.feed_key, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs ?? [], nearbyStopRef: r.nearby_stop_ref },
+      }),
     }));
   }
 

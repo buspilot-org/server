@@ -13,3 +13,21 @@ export function stableRef(feedKey: string | null | undefined, gtfsId: string | n
   if (!feedKey || !gtfsId) return undefined;
   return `${feedKey}:${encodeURIComponent(gtfsId)}`;
 }
+
+/**
+ * A ref's feed key and GTFS id, or undefined if it is not a ref stableRef
+ * makes (only the canonical form names a row, as private.ref_gtfs_id in
+ * Postgres). Feed keys have no colon, so the first colon splits.
+ */
+export function parseRef(ref: string): { feedKey: string; gtfsId: string } | undefined {
+  const i = ref.indexOf(':');
+  if (i <= 0 || i === ref.length - 1) return undefined;
+  const feedKey = ref.slice(0, i);
+  let gtfsId: string;
+  try {
+    gtfsId = decodeURIComponent(ref.slice(i + 1));
+  } catch {
+    return undefined;
+  }
+  return stableRef(feedKey, gtfsId) === ref ? { feedKey, gtfsId } : undefined;
+}

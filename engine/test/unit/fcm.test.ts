@@ -3,8 +3,8 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { HttpRequest, HttpResponse } from '../../src/alerts/fcm.ts';
 import { FcmSender, classifyFcmResponse, loadServiceAccount, parseServiceAccount } from '../../src/alerts/fcm.ts';
-import { buildPayload, languageOf, notificationText, pick } from '../../src/alerts/messages.ts';
-import type { PushPayload } from '../../src/alerts/types.ts';
+import { buildNoticePayload, buildPayload, languageOf, notificationText, pick } from '../../src/alerts/messages.ts';
+import type { FollowNotice, PushPayload } from '../../src/alerts/types.ts';
 import { FakeClock, subscription } from '../replay/harness.ts';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -190,6 +190,42 @@ describe('push messages', () => {
     assert.equal(buildPayload({ ...base, variant: 'cancelled', ttlS: 5 }).android.ttl, '60s', 'at least a minute');
     assert.equal(p.data.source, 'live');
     assert.equal(p.data.scheduled_arrival, '');
+  });
+
+  it('refs of imported timetables (server#174): feed key, stop, trip and route; "" for Office operators', () => {
+    const office = buildPayload({ ...base, variant: 'approaching' });
+    assert.deepEqual([office.data.feed_key, office.data.stop_ref, office.data.trip_ref, office.data.route_ref], ['', '', '', '']);
+    const imported = buildPayload({
+      ...base, variant: 'approaching', tripInstanceId: null, fromTimetable: true,
+      sub: subscription('A', 4, { feedKey: '9000020282031-t', stopRef: '9000020282031-t:S4' }),
+      tripRef: '9000020282031-t:T%201', routeRef: '9000020282031-t:R1',
+    });
+    assert.deepEqual([imported.data.feed_key, imported.data.stop_ref, imported.data.trip_ref, imported.data.route_ref],
+      ['9000020282031-t', '9000020282031-t:S4', '9000020282031-t:T%201', '9000020282031-t:R1']);
+    assert.equal(imported.data.stop_id, base.sub.stopId, 'ids stay for older apps');
+  });
+
+  it('follow notices carry the refs written with them (server#174)', () => {
+    const n: FollowNotice = {
+      id: 'n1', operatorId: 'op', deviceId: 'dev', subscriptionId: 'sub-1', kind: 'ended', reason: 'route_removed', scope: 'routes',
+      stopId: 'stop-4', stopName: { ja: '病院前' }, tripId: null, tripInstanceId: null, routeIds: ['route-1', 'route-2'],
+      nearbyStopId: null, audienceName: null, createdAt: now, pushToken: 'tok', language: 'ja',
+    };
+    const office = buildNoticePayload(n).data;
+    assert.deepEqual([office.feed_key, office.stop_ref, office.route_refs], ['', '', '']);
+    const imported = buildNoticePayload({
+      ...n, refs: { feedKey: 'k', stopRef: 'k:S4', tripRef: null, routeRefs: ['k:R1', null], nearbyStopRef: null },
+    }).data;
+    assert.deepEqual([imported.feed_key, imported.stop_ref, imported.trip_ref, imported.route_refs, imported.nearby_stop_ref],
+      ['k', 'k:S4', '', 'k:R1,', '']);
+    const long = `9000020282031-${'x'.repeat(80)}:${encodeURIComponent('長い路線名の路線'.repeat(4))}`;
+    const many = buildNoticePayload({
+      ...n, routeIds: Array.from({ length: 30 }, () => n.subscriptionId),
+      refs: { feedKey: 'k', stopRef: 'k:S4', tripRef: null, routeRefs: Array.from({ length: 30 }, () => long), nearbyStopRef: null },
+    }).data;
+    assert.equal(many.route_refs, '', 'route refs left out past the FCM size budget');
+    assert.ok(JSON.stringify(many).length < 4000);
+    assert.equal(many.stop_ref, 'k:S4');
   });
 
   it('timetable alerts (server#94): labelled as from the timetable in title, text and data, never as live', () => {

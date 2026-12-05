@@ -703,6 +703,8 @@ export class AlertDispatcher implements TripObserver {
       return buildPayload({
         ...common, route: this.#routes.get(p.pass.routeId) ?? null, patternId: p.pass.patternId,
         tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true, scheduledArrival: p.pass.arrival,
+        ...(p.pass.tripRef === undefined ? {} : { tripRef: p.pass.tripRef }),
+        ...(p.pass.routeRef === undefined ? {} : { routeRef: p.pass.routeRef }),
         tripKind: 'scheduled', tripTitle: null, tripStart: p.pass.tripStart,
       });
     }

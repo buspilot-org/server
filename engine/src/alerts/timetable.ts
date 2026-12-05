@@ -62,9 +62,10 @@ export function addDays(date: string, days: number): string {
 
 interface PatternInfo {
   routeId: string;
+  routeRef?: string;
   /** Sorted by sequence. */
   stops: readonly TimetableStopRow[];
-  trips: { id: string; startTimeS: number; calendarId: string }[];
+  trips: { id: string; startTimeS: number; calendarId: string; ref?: string }[];
 }
 
 /** One operator's timetable, indexed for alerts: built once per timetable object (version). */
@@ -82,7 +83,7 @@ export interface TimetableIndex {
 
 export function indexTimetable(t: ImportedTimetable): TimetableIndex {
   const patterns = new Map<string, PatternInfo>();
-  for (const p of t.patterns) patterns.set(p.id, { routeId: p.routeId, stops: [], trips: [] });
+  for (const p of t.patterns) patterns.set(p.id, { routeId: p.routeId, ...(p.routeRef === undefined ? {} : { routeRef: p.routeRef }), stops: [], trips: [] });
   const stopsOf = new Map<string, TimetableStopRow[]>();
   for (const ps of t.patternStops) {
     if (!patterns.has(ps.patternId)) continue;
@@ -106,7 +107,7 @@ export function indexTimetable(t: ImportedTimetable): TimetableIndex {
   for (const trip of t.trips) {
     const info = patterns.get(trip.patternId);
     if (!info) continue;
-    info.trips.push({ id: trip.id, startTimeS: trip.startTimeS, calendarId: trip.calendarId });
+    info.trips.push({ id: trip.id, startTimeS: trip.startTimeS, calendarId: trip.calendarId, ...(trip.ref === undefined ? {} : { ref: trip.ref }) });
     tripPattern.set(trip.id, trip.patternId);
   }
   return {
@@ -126,6 +127,9 @@ export interface TimetablePass {
   tripId: string;
   routeId: string;
   patternId: string;
+  /** Imported timetables (server#174): the trip's and its route's refs. */
+  tripRef?: string;
+  routeRef?: string;
   serviceDate: string;
   /** The pass (stop_sequence) at the followed stop. */
   sequence: number;
@@ -205,6 +209,8 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
         if (!running || live.has(tripDateKey(trip.id, date))) continue;
         out.push({
           sub, tripId: trip.id, routeId: pattern.routeId, patternId, serviceDate: date, sequence: stop.sequence,
+          ...(trip.ref === undefined ? {} : { tripRef: trip.ref }),
+          ...(pattern.routeRef === undefined ? {} : { routeRef: pattern.routeRef }),
           tripStart: time(trip.startTimeS), arrival: new Date(arrivalMs),
           departure: index === 0 ? new Date(atMs) : null, at: new Date(atMs), triggerAt: trigger,
         });

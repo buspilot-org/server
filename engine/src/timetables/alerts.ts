@@ -9,6 +9,7 @@
  * are no holidays to add.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { stableRef } from '../ref.ts';
 import type { CalendarRow, ImportedTimetable, TimetablePatternRow, TimetableStopRow, TimetableTripRow } from '../store/store.ts';
 
 const IN = 'in (select value from json_each(?))';
@@ -26,11 +27,11 @@ interface Builder {
 export function timetablesForStops(db: DatabaseSync, stopIds: Iterable<string>): Map<string, ImportedTimetable> {
   const stops = JSON.stringify([...new Set(stopIds)]);
   const patternRows = db.prepare(`
-    select p.id, p.pg_id, r.pg_id as route_pg_id, f.operator_pg_id, f.timezone
+    select p.id, p.pg_id, r.pg_id as route_pg_id, r.gtfs_id as route_gtfs_id, f.key as feed_key, f.operator_pg_id, f.timezone
       from pattern p join route r on r.id = p.route join feed f on f.id = p.feed
      where p.id in (select distinct ps.pattern from pattern_stop ps join stop s on s.id = ps.stop where s.pg_id ${IN})
        and p.pg_id is not null and r.pg_id is not null and f.operator_pg_id is not null`)
-    .all(stops) as { id: number; pg_id: string; route_pg_id: string; operator_pg_id: string; timezone: string }[];
+    .all(stops) as { id: number; pg_id: string; route_pg_id: string; route_gtfs_id: string; feed_key: string; operator_pg_id: string; timezone: string }[];
   const out = new Map<string, Builder>();
   const patternOf = new Map<number, { pgId: string; b: Builder }>();
   for (const p of patternRows) {
@@ -39,7 +40,8 @@ export function timetablesForStops(db: DatabaseSync, stopIds: Iterable<string>):
       b = { operatorId: p.operator_pg_id, timezone: p.timezone, patterns: [], patternStops: [], trips: [], calendars: new Map() };
       out.set(p.operator_pg_id, b);
     }
-    b.patterns.push({ id: p.pg_id, routeId: p.route_pg_id });
+    const routeRef = stableRef(p.feed_key, p.route_gtfs_id);
+    b.patterns.push({ id: p.pg_id, routeId: p.route_pg_id, ...(routeRef === undefined ? {} : { routeRef }) });
     patternOf.set(p.id, { pgId: p.pg_id, b });
   }
   if (patternOf.size === 0) return new Map();
@@ -73,13 +75,16 @@ export function timetablesForStops(db: DatabaseSync, stopIds: Iterable<string>):
     for (const e of exceptions) calendars.get(e.calendar)?.[e.type].push({ start: e.start_date, end: e.end_date });
   }
 
-  const tripRows = db.prepare(`select t.pg_id, t.pattern, t.calendar, t.start_time from trip t where t.pattern ${IN} and t.pg_id is not null`)
-    .all(patterns) as { pg_id: string; pattern: number; calendar: number; start_time: number }[];
+  const tripRows = db.prepare(`
+    select t.pg_id, t.pattern, t.calendar, t.start_time, t.gtfs_id, f.key as feed_key
+      from trip t join feed f on f.id = t.feed where t.pattern ${IN} and t.pg_id is not null`)
+    .all(patterns) as { pg_id: string; pattern: number; calendar: number; start_time: number; gtfs_id: string; feed_key: string }[];
   for (const t of tripRows) {
     const p = patternOf.get(t.pattern);
     const c = calendars.get(t.calendar);
     if (!p || !c) continue;
-    p.b.trips.push({ id: t.pg_id, patternId: p.pgId, startTimeS: t.start_time, calendarId: c.id });
+    const ref = stableRef(t.feed_key, t.gtfs_id);
+    p.b.trips.push({ id: t.pg_id, patternId: p.pgId, startTimeS: t.start_time, calendarId: c.id, ...(ref === undefined ? {} : { ref }) });
     p.b.calendars.set(t.calendar, c);
   }
 

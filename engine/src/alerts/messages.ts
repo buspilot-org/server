@@ -37,6 +37,9 @@ export interface MessageInput {
   tripInstanceId: string | null;
   /** The timetable trip (scheduled trips), or null. */
   tripId: string | null;
+  /** Imported timetables (server#174): the trip's and its route's refs. */
+  tripRef?: string;
+  routeRef?: string;
   serviceDate: string;
   /**
    * From the timetable, not from a bus (routes without realtime, server#94):
@@ -204,6 +207,11 @@ export function buildPayload(m: MessageInput): PushPayload {
       scope: m.sub.scope,
       trip_instance_id: m.tripInstanceId ?? '',
       trip_id: m.tripId ?? '',
+      // Imported operators (server#174): refs; "" for Office operators.
+      feed_key: m.sub.feedKey ?? '',
+      stop_ref: m.sub.stopRef ?? '',
+      trip_ref: m.tripRef ?? '',
+      route_ref: m.routeRef ?? '',
       trip_kind: m.tripKind,
       service_date: m.serviceDate,
       trip_start: m.tripStart.toISOString(),
@@ -281,25 +289,21 @@ function audienceGone(name: string | null): { ja: string; en: string } {
     : { ja: `「${name}」の運行を見ることができなくなりました。`, en: `You can no longer see the trips of ${name}.` };
 }
 
+/**
+ * FCM refuses a message whose data is over 4 KB, and the notice would be
+ * lost. Route refs are the only part that grows with the follow (a stop
+ * with many routes, long encoded Japanese ids): past this budget they are
+ * left out ("") and the app reads them from the notice row.
+ */
+const NOTICE_DATA_BUDGET = 3000;
+
 export function buildNoticePayload(n: FollowNotice): PushPayload {
   const ttlS = 24 * 3600;
   const tag = `follow:${n.subscriptionId}`;
+  const data = noticeData(n);
+  if (JSON.stringify(data).length > NOTICE_DATA_BUDGET) data.route_refs = '';
   return {
-    data: {
-      v: '1',
-      type: 'follow_notice',
-      notice_id: n.id,
-      kind: n.kind,
-      reason: n.reason,
-      scope: n.scope,
-      operator_id: n.operatorId,
-      subscription_id: n.subscriptionId,
-      stop_id: n.stopId,
-      trip_id: n.tripId ?? '',
-      trip_instance_id: n.tripInstanceId ?? '',
-      route_ids: n.routeIds.join(','),
-      nearby_stop_id: n.nearbyStopId ?? '',
-    },
+    data,
     notification: noticeText(n),
     android: {
       priority: 'NORMAL',
@@ -428,5 +432,30 @@ export function buildPostPayload(d: PostDelivery, now: Date): PushPayload {
       },
       payload: { aps: { 'thread-id': `news:${d.operatorId}`, sound: 'default' } },
     },
+  };
+}
+
+function noticeData(n: FollowNotice): Record<string, string> {
+  return {
+      v: '1',
+      type: 'follow_notice',
+      notice_id: n.id,
+      kind: n.kind,
+      reason: n.reason,
+      scope: n.scope,
+      operator_id: n.operatorId,
+      subscription_id: n.subscriptionId,
+      stop_id: n.stopId,
+      trip_id: n.tripId ?? '',
+      trip_instance_id: n.tripInstanceId ?? '',
+      route_ids: n.routeIds.join(','),
+      nearby_stop_id: n.nearbyStopId ?? '',
+      // Imported operators (server#174): refs as written with the notice; "" for Office operators.
+      // route_refs lists the routes in the order of route_ids ("" for a route without a ref).
+      feed_key: n.refs?.feedKey ?? '',
+      stop_ref: n.refs?.stopRef ?? '',
+      trip_ref: n.refs?.tripRef ?? '',
+      route_refs: n.refs ? n.refs.routeRefs.map((r) => r ?? '').join(',') : '',
+      nearby_stop_ref: n.refs?.nearbyStopRef ?? '',
   };
 }
