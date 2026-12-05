@@ -1,11 +1,12 @@
--- Plan limit checks (server#182, 20270105120000_plan_limit_checks.sql):
+-- Plan limit checks (server#182, 20270105120000_plan_limit_checks.sql;
+-- hints server#185, 20270106100000_plan_limit_hints.sql):
 -- vehicles that count today, timetabled trips and the scheduler, days with
 -- trips per month, operator_plan_usage(), and that nothing is checked while
 -- limits are off. Uses two operators made here (Asia/Tokyo) and the demo
 -- operator from seed.sql for the timetable.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(47);
 
 create function pg_temp.hint_of(p_sql text) returns text language plpgsql as $$
 declare
@@ -257,15 +258,30 @@ select throws_ok(
   '54000', 'plan limit: a trip can only start within a day of today',
   'the apps cannot start a trip far from today'
 );
+select is(
+  pg_temp.hint_of($$ update public.trip_instance set started_at = '2026-01-06 15:00+09' where id = 'e1820000-0000-4000-8000-0000000000f6' $$),
+  'plan:start_window:1',
+  'with its own hint (not the days per month)'
+);
 select throws_ok(
   $$ update public.trip_instance set started_at = null where id = 'e1820000-0000-4000-8000-0000000000e1' $$,
-  '54000', null,
+  '54000', 'plan limit: a started trip''s day cannot change',
   'the apps cannot clear the start of a trip from an earlier day (it would free the day)'
+);
+select is(
+  pg_temp.hint_of($$ update public.trip_instance set started_at = null where id = 'e1820000-0000-4000-8000-0000000000e1' $$),
+  'plan:started_trip:false',
+  'with the started-trip hint'
 );
 select throws_ok(
   $$ update public.trip_instance set service_date = '2026-01-07' where id = 'e1820000-0000-4000-8000-0000000000e2' $$,
-  '54000', null,
+  '54000', 'plan limit: a started trip''s day cannot change',
   'the apps cannot move a started trip to another day'
+);
+select is(
+  pg_temp.hint_of($$ update public.trip_instance set service_date = '2026-01-07' where id = 'e1820000-0000-4000-8000-0000000000e2' $$),
+  'plan:started_trip:false',
+  'with the started-trip hint'
 );
 select lives_ok(
   $$ update public.trip_instance set progress_m = 5 where id = 'e1820000-0000-4000-8000-0000000000e2' $$,
@@ -286,6 +302,11 @@ select throws_ok(
   $$ update public.trip_instance set started_at = now() where id = 'e1820000-0000-4000-8000-0000000000fa' $$,
   '54000', 'plan limit: days with trips this month (at most 0)',
   'the apps cannot start today''s trip with no day left'
+);
+select is(
+  pg_temp.hint_of($$ update public.trip_instance set started_at = now() where id = 'e1820000-0000-4000-8000-0000000000fa' $$),
+  'plan:active_days_per_month:0',
+  'running out of days keeps the days-per-month hint'
 );
 select throws_ok(
   $$ insert into public.trip_instance (operator_id, service_date, kind, title, started_at)
