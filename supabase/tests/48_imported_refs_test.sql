@@ -8,7 +8,7 @@
 --   rider: an anonymous device.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(47);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a4800000-0000-4000-8000-000000000001', 'refs-test-feed', '{"ja": "参照町"}', 'import', 'public');
@@ -121,6 +121,7 @@ select results_eq(
 select is(
   (select route_ref from public.public_route_member where device_id = 'f4800000-0000-4000-8000-00000000000a'),
   '1234567890123-refs:R%201%2Fx', 'the membership has the route''s ref');
+select is((select status from public.join_public_route_ref('1234567890123-refs:R%201%2Fx')), 'already_joined', 'joining twice');
 select is((select status from public.join_public_route_ref('1234567890123-refs:R9')), 'not_found', 'an unknown route is not found');
 
 reset role;
@@ -131,11 +132,19 @@ select results_eq(
   $$ values ('stop'::text, '1234567890123-refs:S2'::text, '1234567890123-refs'::text, array['1234567890123-refs:R%201%2Fx']) $$,
   'a stop code resolves to refs, with its routes');
 select results_eq(
+  format($$ select kind, ref, feed_key from public.resolve_public_code_ref(%L) $$, pg_temp.code_of('a4810000-0000-4000-8000-000000000001')),
+  $$ values ('route'::text, '1234567890123-refs:R%201%2Fx'::text, '1234567890123-refs'::text) $$,
+  'a route code resolves to its ref');
+select results_eq(
   format($$ select ref, feed_key, id from public.resolve_public_code_ref(%L) $$,
     pg_temp.code_of('d0000000-0000-4000-8000-000000000101')),
   $$ values (null::text, null::text, 'd0000000-0000-4000-8000-000000000101'::uuid) $$,
   'an Office code keeps its id and has no ref');
 reset role;
+
+select ok(not has_function_privilege('anon', 'public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean)', 'execute'),
+  'anon cannot follow by ref');
+select ok(not has_function_privilege('anon', 'public.join_public_route_ref(text)', 'execute'), 'nor join by ref');
 
 -- =============================================================================
 -- Refs come from the ids, not the writer
@@ -166,6 +175,11 @@ select is(
   (select count(*)::int from public.subscription where operator_id = 'a4800000-0000-4000-8000-000000000001' and stop_ref is null),
   0, 'and get them back when it is an import again');
 
+update public.stop set gtfs_id = 'S2b' where id = 'a4820000-0000-4000-8000-000000000002';
+select is((select ref from public.public_code where stop_id = 'a4820000-0000-4000-8000-000000000002'),
+  '1234567890123-refs:S2b', 'a changed GTFS id changes the refs');
+update public.stop set gtfs_id = 'S2' where id = 'a4820000-0000-4000-8000-000000000002';
+
 -- By the importer, not the rider (a rider's own change writes no notice).
 select set_config('request.jwt.claims', '', true);
 delete from public.route where id = 'a4810000-0000-4000-8000-000000000001';
@@ -180,6 +194,30 @@ select private.refresh_import_refs('a4800000-0000-4000-8000-000000000001');
 select is(
   (select ref from public.public_code where kind = 'route' and operator_id = 'a4800000-0000-4000-8000-000000000001'),
   '1234567890123-refs:R%201%2Fx', 'and keeps it when the operator''s refs are filled again');
+
+delete from public.stop where id = 'a4820000-0000-4000-8000-000000000001';
+select is(
+  (select stop_ref from public.follow_notice where operator_id = 'a4800000-0000-4000-8000-000000000001' and reason = 'stop_removed'),
+  '1234567890123-refs:S%3A1', 'the notice for a deleted stop names it by ref');
+
+delete from public.gtfs_source where id = 'a4800000-0000-4000-8000-0000000000f1';
+select is(
+  (select count(*)::int from public.public_code where operator_id = 'a4800000-0000-4000-8000-000000000001' and route_id is null and stop_id is null and ref is not null),
+  2, 'a deleted feed leaves the tombstones'' refs (the route and S:1)');
+select is(
+  (select ref from public.public_code where stop_id = 'a4820000-0000-4000-8000-000000000002'),
+  null, 'but its live rows have no ref');
+insert into public.gtfs_source (id, organization_id, feed_id, operator_id, feed_key) values
+  ('a4800000-0000-4000-8000-0000000000f1', 'refstown', 'refsbus', 'a4800000-0000-4000-8000-000000000001', '1234567890123-refs');
+select is(
+  (select ref from public.public_code where stop_id = 'a4820000-0000-4000-8000-000000000002'),
+  '1234567890123-refs:S2', 'a feed added with its key fills them');
+
+delete from public.operator where id = 'a4800000-0000-4000-8000-000000000001';
+select is(
+  (select count(*)::int from public.public_code where feed_key = '1234567890123-refs' and ref like '1234567890123-refs:%'
+      and operator_id is null and route_id is null and stop_id is null),
+  3, 'a deleted operator''s codes stay tombstones with their refs');
 
 select * from finish();
 rollback;

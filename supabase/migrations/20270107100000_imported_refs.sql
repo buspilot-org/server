@@ -210,11 +210,16 @@ comment on column public.alert_delivery.trip_ref is 'Imported trips: the trip''s
 comment on column public.public_route_member.route_ref is 'Imported routes: the route''s ref (server#174). Set by trigger.';
 comment on column public.public_code.ref is 'Imported routes and stops: the target''s ref (server#174), kept when the target is deleted. Set by trigger.';
 
+-- By feed and by ref: ending follows against the timetable file (server#174 step 3).
+create index subscription_feed_key_idx on public.subscription (feed_key) where feed_key is not null;
 create index subscription_stop_ref_idx on public.subscription (stop_ref) where stop_ref is not null;
-create index subscription_route_route_ref_idx on public.subscription_route (route_ref) where route_ref is not null;
+create index subscription_trip_ref_idx on public.subscription (trip_ref) where trip_ref is not null;
+-- text_pattern_ops: also a feed's routes, route_ref like '<feed key>:%'.
+create index subscription_route_route_ref_idx on public.subscription_route (route_ref text_pattern_ops) where route_ref is not null;
 create index public_route_member_route_ref_idx on public.public_route_member (route_ref) where route_ref is not null;
 -- Not unique: a tombstone keeps its ref, and a route or stop that comes back gets a new code today.
 create index public_code_ref_idx on public.public_code (ref) where ref is not null;
+create index public_code_feed_key_idx on public.public_code (feed_key) where feed_key is not null;
 
 -- -----------------------------------------------------------------------------
 -- Triggers: refs derived from the ids, never from the writer
@@ -238,7 +243,8 @@ $$;
 
 -- After subscription_before_write (alphabetical), which fills a live trip's stop.
 create trigger subscription_set_refs
-  before insert or update on public.subscription
+  before insert or update of operator_id, stop_id, trip_id, trip_instance_id, stop_sequence, feed_key, stop_ref, trip_ref
+  on public.subscription
   for each row execute function private.subscription_set_refs();
 
 create function private.subscription_route_set_refs()
@@ -330,8 +336,9 @@ as $$
 declare
   v_target uuid := coalesce(new.route_id, new.stop_id);
 begin
-  -- A tombstone (target deleted) keeps the ref it had.
-  if v_target is null then
+  -- A tombstone (target deleted) keeps the ref it had, also when its
+  -- operator is deleted (public_code_tombstone clears operator_id first).
+  if v_target is null or new.operator_id is null then
     if tg_op = 'INSERT' then
       new.feed_key := null;
       new.ref := null;
@@ -383,7 +390,8 @@ $$;
 
 revoke execute on function private.refresh_import_refs(uuid) from public;
 
--- A feed gets its key, or its operator, after rider data exists.
+-- A feed gets its key or its operator after rider data exists, or is deleted
+-- (its rows then have no ref).
 create function private.gtfs_source_refresh_refs()
 returns trigger
 language plpgsql
@@ -391,10 +399,11 @@ security definer
 set search_path = ''
 as $$
 begin
-  if new.operator_id is not null then
+  if tg_op <> 'DELETE' and new.operator_id is not null then
     perform private.refresh_import_refs(new.operator_id);
   end if;
-  if tg_op = 'UPDATE' and old.operator_id is not null and old.operator_id is distinct from new.operator_id then
+  if tg_op <> 'INSERT' and old.operator_id is not null
+     and (tg_op = 'DELETE' or old.operator_id is distinct from new.operator_id) then
     perform private.refresh_import_refs(old.operator_id);
   end if;
   return null;
@@ -402,7 +411,7 @@ end;
 $$;
 
 create trigger gtfs_source_refresh_refs
-  after insert or update of feed_key, operator_id on public.gtfs_source
+  after insert or delete or update of feed_key, operator_id on public.gtfs_source
   for each row execute function private.gtfs_source_refresh_refs();
 
 -- An imported operator is claimed (Office from then on: no refs), or back.
@@ -424,8 +433,42 @@ create trigger operator_refresh_refs
   when (old.source is distinct from new.source)
   execute function private.operator_refresh_refs();
 
+-- A route, stop or trip gets another GTFS id or operator (the importer
+-- upserts by GTFS id, so only by hand).
+create function private.import_row_refresh_refs()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform private.refresh_import_refs(new.operator_id);
+  if old.operator_id is distinct from new.operator_id then
+    perform private.refresh_import_refs(old.operator_id);
+  end if;
+  return null;
+end;
+$$;
+
+create trigger import_row_refresh_refs
+  after update of gtfs_id, operator_id on public.route
+  for each row
+  when (old.gtfs_id is distinct from new.gtfs_id or old.operator_id is distinct from new.operator_id)
+  execute function private.import_row_refresh_refs();
+create trigger import_row_refresh_refs
+  after update of gtfs_id, operator_id on public.stop
+  for each row
+  when (old.gtfs_id is distinct from new.gtfs_id or old.operator_id is distinct from new.operator_id)
+  execute function private.import_row_refresh_refs();
+create trigger import_row_refresh_refs
+  after update of gtfs_id, operator_id on public.trip
+  for each row
+  when (old.gtfs_id is distinct from new.gtfs_id or old.operator_id is distinct from new.operator_id)
+  execute function private.import_row_refresh_refs();
+
 revoke execute on function private.gtfs_source_refresh_refs() from public;
 revoke execute on function private.operator_refresh_refs() from public;
+revoke execute on function private.import_row_refresh_refs() from public;
 
 select private.refresh_import_refs(null);
 update public.follow_notice set operator_id = operator_id;
@@ -484,7 +527,7 @@ $$;
 comment on function public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean) is
   'follow_stop for an imported stop, its routes and trip by ref (server#174). The same checks and limits as follow_stop.';
 
-revoke execute on function public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean) from public;
+revoke execute on function public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean) from public, anon;
 grant execute on function public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean)
   to authenticated;
 
@@ -504,7 +547,7 @@ $$;
 comment on function public.join_public_route_ref(text) is
   'join_public_route for an imported route by ref (server#174). Leave it by deleting the public_route_member row (route_ref).';
 
-revoke execute on function public.join_public_route_ref(text) from public;
+revoke execute on function public.join_public_route_ref(text) from public, anon;
 grant execute on function public.join_public_route_ref(text) to authenticated;
 
 create function public.resolve_public_code_ref(p_code text)
@@ -526,7 +569,7 @@ as $$
 $$;
 
 comment on function public.resolve_public_code_ref(text) is
-  'resolve_public_code with refs (server#174): ref, feed_key and route_refs for imported operators (null for Office ones, which keep id and operator_id).';
+  'resolve_public_code with refs (server#174): ref, feed_key and route_refs for imported operators (null for Office ones, which keep id and operator_id). Like resolve_public_code it answers live codes only; a tombstone''s stored ref (public_code.ref) is used from server#174 step 3.';
 
 revoke execute on function public.resolve_public_code_ref(text) from public;
 grant execute on function public.resolve_public_code_ref(text) to anon, authenticated;
