@@ -21,6 +21,8 @@ export interface FeedSpec {
   /** The pattern's shape ([lon, lat] points), if any. */
   shape?: { gtfsId: string; pgId: string; points: [number, number][] };
   trips: { gtfsId: string; pgId: string; startTime: number }[];
+  /** A feed whose rows are gone from Postgres (server#175): no Postgres ids in the file. */
+  withoutRows?: boolean;
 }
 
 /** One feed's file at `path`, its rows carrying the given Postgres ids. */
@@ -46,7 +48,9 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
   writeFeedFile(path, {
     key: f.key, organizationId: 'test', feedId: 'feed', prefId: 28, versionId: 'v1', fileUid: 'uid', name: { ja: 'test' },
     timezone: 'Asia/Tokyo', operatorPgId: f.operatorId,
-  }, model, {
+  }, model, f.withoutRows ? {
+    routes: new Map(), stops: new Map(), shapes: new Map(), calendars: new Map(), patterns: new Map(), trips: new Map(),
+  } : {
     routes: new Map([[f.route.gtfsId, f.route.pgId]]),
     stops: new Map(f.stops.map((s) => [s.gtfsId, s.pgId])),
     shapes: new Map(f.shape ? [[f.shape.gtfsId, f.shape.pgId]] : []),

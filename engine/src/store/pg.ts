@@ -479,7 +479,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       feed_key: string | null; stop_ref: string | null;
     };
     const sql = this.sql;
-    const [ofStops, ofTrips, ofAudiences, routes] = await Promise.all([
+    const [ofStops, ofTrips, ofAudiences, ofRefs, routes] = await Promise.all([
       sql<Row[]>`
         with visible as (
           select f.device_id, r.id as route_id
@@ -587,13 +587,36 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                         where m.audience_id = s.audience_id
                           and m.device_id = s.device_id
                           and m.revoked_at is null)`,
+      // Follows by ref (server#174): an imported feed without rows, matched to
+      // the timetable file by ref. Imported timetables are public: scopes stop
+      // and trip may alert for every route, routes for the chosen ones, while
+      // the operator stays public. The stop's name comes from the file.
+      sql<Row[]>`
+        select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_ref as stop_id, s.trip_ref as trip_id,
+               null::uuid as trip_instance_id, null::integer as stop_sequence,
+               coalesce((select array_agg(sr.route_ref order by sr.route_ref) from public.subscription_route sr
+                          where sr.subscription_id = s.id and sr.route_ref is not null), '{}') as route_ids,
+               null::uuid as audience_id, '{}'::uuid[] as live_trip_ids,
+               s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
+               s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
+               coalesce(d.push_token, '') as push_token, d.language, o.timezone, '{}'::jsonb as stop_name,
+               s.feed_key, s.stop_ref
+          from public.subscription s
+          join public.device d on d.id = s.device_id
+          join public.operator o on o.id = s.operator_id
+         where s.stop_id is null and s.trip_instance_id is null and s.scope in ('stop', 'routes', 'trip')
+           and s.feed_key is not null and s.stop_ref is not null
+           and o.default_visibility = 'public'
+           and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))`,
       sql<{ id: string; name: I18nText; short_name: string | null }[]>`
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
     ]);
+    const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
+    const isRef = new Set(byRef);
     return {
-      subscriptions: [...ofStops, ...ofTrips, ...ofAudiences].map((r) => ({
+      subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef].map((r) => ({
         id: r.id, operatorId: r.operator_id, deviceId: r.device_id, scope: r.scope, stopId: r.stop_id, tripId: r.trip_id,
         tripInstanceId: r.trip_instance_id, stopSequence: r.stop_sequence, routeIds: new Set(r.route_ids ?? []),
         audienceId: r.audience_id, liveTripIds: new Set(r.live_trip_ids),
@@ -603,6 +626,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         stopName: r.stop_name,
         ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
         ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
+        ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
       })),
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
     };
@@ -612,7 +636,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   async loadNotices(): Promise<FollowNotice[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; device_id: string; subscription_id: string; kind: FollowNotice['kind'];
-      reason: FollowNotice['reason']; scope: FollowScope; stop_id: string; stop_name: I18nText | null; trip_id: string | null;
+      reason: FollowNotice['reason']; scope: FollowScope; stop_id: string | null; stop_name: I18nText | null; trip_id: string | null;
       audience_name: I18nText | null;
       trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
       push_token: string; language: string | null;
@@ -653,8 +677,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       // Live alerts are once per run of the trip instance (server#9): the run
       // the alert was worked out for, not the database's current one.
       const rows = await this.sql<{ id: string }[]>`
-        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, run, trip_id, service_date, stop_sequence, kind, result)
-        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.run ?? 0}, ${c.timetable?.tripId ?? null},
+        insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, run, trip_id, trip_ref, service_date, stop_sequence, kind, result)
+        values (${c.operatorId}, ${c.subscriptionId}, ${c.tripInstanceId}, ${c.run ?? 0},
+                ${c.timetable?.tripRef === undefined ? (c.timetable?.tripId ?? null) : null}, ${c.timetable?.tripRef ?? null},
                 ${c.timetable?.serviceDate ?? null}::date, ${c.stopSequence}, ${c.kind}::public.alert_kind, 'pending')
         on conflict do nothing
         returning id`;

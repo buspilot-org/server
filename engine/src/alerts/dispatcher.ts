@@ -547,7 +547,7 @@ export class AlertDispatcher implements TripObserver {
       try {
         id = await this.#store.claimDelivery({
           operatorId: p.sub.operatorId, subscriptionId: p.sub.id, tripInstanceId: p.instance?.id ?? null, run: p.run,
-          ...(pass ? { timetable: { tripId: pass.tripId, serviceDate: pass.serviceDate } } : {}),
+          ...(pass ? { timetable: { tripId: pass.tripId, serviceDate: pass.serviceDate, ...(p.sub.byRef && pass.tripRef ? { tripRef: pass.tripRef } : {}) } } : {}),
           stopSequence: p.sequence, kind,
         });
       } catch (err) {
@@ -700,8 +700,14 @@ export class AlertDispatcher implements TripObserver {
       firstStop: p.firstStop, departure: p.departure, stopped: p.stopped, planned: p.planned === true,
     };
     if (p.pass !== null) {
+      // A follow by ref (server#174): the stop's and route's names from the timetable file.
+      const idx = p.sub.byRef ? this.#timetableIndex(p.sub.operatorId) : undefined;
+      const stopName = idx?.stopNames.get(p.sub.stopId);
       return buildPayload({
-        ...common, route: this.#routes.get(p.pass.routeId) ?? null, patternId: p.pass.patternId,
+        ...common, ...(stopName === undefined ? {} : { sub: { ...p.sub, stopName } }),
+        route: this.#routes.get(p.pass.routeId) ?? idx?.routes.get(p.pass.routeId) ?? null,
+        // A file key, not a pattern the app can look up: none for a follow by ref.
+        patternId: p.sub.byRef === true ? null : p.pass.patternId,
         tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true, scheduledArrival: p.pass.arrival,
         ...(p.pass.tripRef === undefined ? {} : { tripRef: p.pass.tripRef }),
         ...(p.pass.routeRef === undefined ? {} : { routeRef: p.pass.routeRef }),

@@ -8,6 +8,7 @@
  *   others get English, no language Japanese), so Android shows it while the
  *   app is in the background without any app code.
  */
+import { createHash } from 'node:crypto';
 import type { TripKind } from '../core/types.ts';
 import type { AlertVariant, FollowNotice, I18nText, PostDelivery, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
 
@@ -186,12 +187,20 @@ export function channelOf(variant: AlertVariant): string {
   return variant === 'cancelled' || variant === 'delayed' ? 'trip_changes' : 'arrival_alerts';
 }
 
+/**
+ * APNs refuses a collapse id over 64 bytes. A trip ref (server#174) with a
+ * Japanese GTFS id is longer: such a tag is hashed, still one per trip and stop.
+ */
+export function collapseId(tag: string): string {
+  return Buffer.byteLength(tag) <= 64 ? tag : `h:${createHash('sha256').update(tag).digest('hex').slice(0, 40)}`;
+}
+
 export function buildPayload(m: MessageInput): PushPayload {
   const ttlS = Math.max(60, Math.round(m.ttlS));
   // One notification per trip and stop on the phone: "the bus is at your
   // stop" replaces "arrives in 5 min".
   const trip = m.tripInstanceId ?? `${m.tripId ?? ''}:${m.serviceDate}`;
-  const tag = `${trip}:${m.sequence}`;
+  const tag = collapseId(`${trip}:${m.sequence}`);
   return {
     data: {
       v: '1',
@@ -236,7 +245,7 @@ export function buildPayload(m: MessageInput): PushPayload {
         'apns-expiration': String(Math.floor(m.now.getTime() / 1000) + ttlS),
         'apns-collapse-id': tag,
       },
-      payload: { aps: { 'thread-id': trip, sound: 'default' } },
+      payload: { aps: { 'thread-id': collapseId(trip), sound: 'default' } },
     },
   };
 }
@@ -445,7 +454,7 @@ function noticeData(n: FollowNotice): Record<string, string> {
       scope: n.scope,
       operator_id: n.operatorId,
       subscription_id: n.subscriptionId,
-      stop_id: n.stopId,
+      stop_id: n.stopId ?? '',
       trip_id: n.tripId ?? '',
       trip_instance_id: n.tripInstanceId ?? '',
       route_ids: n.routeIds.join(','),

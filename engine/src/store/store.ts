@@ -190,6 +190,14 @@ export interface ImportedTimetable {
   calendars: readonly CalendarRow[];
   /** National holidays (YYYY-MM-DD) in the range of the calendars that skip them (imports never do: their files list holidays). */
   holidays: readonly string[];
+  /**
+   * A feed without rows (server#174): its stops, routes, patterns, trips
+   * and calendars are keyed by ref (stops, routes, trips) or by a file key,
+   * and their names come from the file: of the followed stops, and of the
+   * routes. Absent while the feed's rows are in Postgres.
+   */
+  stopNames?: ReadonlyMap<string, Record<string, string>>;
+  routes?: readonly { id: string; name: Record<string, string>; shortName: string | null }[];
 }
 
 export interface SnapshotRows {

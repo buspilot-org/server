@@ -200,6 +200,7 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
         from public.subscription s
         left join public.trip t on t.id = s.trip_id
        where s.scope <> 'live_trip'
+         and s.stop_id is not null -- follows by ref (server#174) have no live alerts
          and (s.scope = 'audience' or exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id))
       union all
       select s.device_id, tis.stop_id, s.scope::text, '{}'::uuid[], null::uuid, null::uuid, s.trip_instance_id, null::uuid, false
