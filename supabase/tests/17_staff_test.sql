@@ -6,7 +6,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 -- The quota counts the last hour; start from an empty log (rolled back).
 delete from private.staff_invite_log;
-select plan(79);
+select plan(80);
 
 -- Operator A: owner O (a1), editor E (e1), drivers D (d1) and P (d2, also drives for B).
 -- Operator B: owner X (b1).
@@ -110,9 +110,9 @@ select results_eq(
        from public.list_staff('a1500000-0000-4000-8000-000000000001') $$,
   $$ values
        ('b1500000-0000-4000-8000-0000000000a1', 'owner', 'Owner Ota'::text, 'owner-staff@example.test'::text, true, true, true),
-       ('b1500000-0000-4000-8000-0000000000e1', 'editor', 'Editor Endo', 'editor-staff@example.test', false, true, false),
-       ('b1500000-0000-4000-8000-0000000000d2', 'driver', 'Both Baba', 'both-staff@example.test', false, true, false),
-       ('b1500000-0000-4000-8000-0000000000d1', 'driver', null, 'driver-staff@example.test', false, false, false) $$,
+       ('b1500000-0000-4000-8000-0000000000e1', 'editor', 'Editor Endo', 'editor-staff@example.test', false, true, null),
+       ('b1500000-0000-4000-8000-0000000000d2', 'driver', 'Both Baba', 'both-staff@example.test', false, true, null),
+       ('b1500000-0000-4000-8000-0000000000d1', 'driver', null, 'driver-staff@example.test', false, false, null) $$,
   'owners see everyone with their own names, emails and sign-in state; can_rename only for themselves (server#202)'
 );
 select throws_ok(
@@ -218,13 +218,13 @@ set local role authenticated;
 select results_eq(
   $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
-  $$ values (null::text, false, false) $$,
+  $$ values (null::text, false, null::boolean) $$,
   'a suggested name is never shown to others'
 );
 select results_eq(
   $$ select display_name, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000d2' $$,
-  $$ values ('Both Baba'::text, false) $$,
+  $$ values ('Both Baba'::text, null::boolean) $$,
   'people who have used the operator show their own name'
 );
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000b1", "role": "authenticated"}', true);
@@ -233,6 +233,10 @@ select throws_ok(
   '42501', null, 'no owner names anyone, at any operator'
 );
 select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+select throws_ok(
+  $$ select public.set_staff_display_name(null, 'Nobody') $$,
+  '42501', null, 'a name needs a person'
+);
 select results_eq(
   $$ select display_name from public.staff_role where user_id = 'b1500000-0000-4000-8000-0000000000d1' $$,
   $$ values ('Doi'::text) $$,
@@ -328,8 +332,8 @@ select results_eq(
   $$ select user_id::text, display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id in ('b1500000-0000-4000-8000-0000000000c1', 'b1500000-0000-4000-8000-0000000000c3')
       order by user_id $$,
-  $$ values ('b1500000-0000-4000-8000-0000000000c1', null::text, false, false),
-            ('b1500000-0000-4000-8000-0000000000c3', null::text, false, false) $$,
+  $$ values ('b1500000-0000-4000-8000-0000000000c1', null::text, false, null::boolean),
+            ('b1500000-0000-4000-8000-0000000000c3', null::text, false, null::boolean) $$,
   'with or without a name of their own and earlier sign-ins, added people look the same: no name yet'
 );
 -- A sign-in elsewhere does not count; opening this operator does.
@@ -340,7 +344,7 @@ select set_config('request.jwt.claims', '{"sub": "b1500000-0000-4000-8000-000000
 select results_eq(
   $$ select display_name, signed_in, can_rename from public.list_staff('a1500000-0000-4000-8000-000000000001')
       where user_id = 'b1500000-0000-4000-8000-0000000000c3' $$,
-  $$ values ('Private Name'::text, true, false) $$,
+  $$ values ('Private Name'::text, true, null::boolean) $$,
   'after they have used this operator, their own name shows'
 );
 reset role;

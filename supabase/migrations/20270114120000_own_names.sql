@@ -13,16 +13,19 @@
 -- * staff_role.display_name stays, as a suggestion only: the name the owner
 --   typed when inviting (invite-staff), and the names operators gave so far.
 --   The person's apps offer it to prefill their own name when they have
---   none; it is never shown to others. Not dropped yet, so app versions in
+--   none. list_staff never returns it; the operator's owners and editors can
+--   still read the row (names their operator typed itself). Not dropped yet, so app versions in
 --   use keep working.
 -- * Copies of the name in records (checklist_record.user_name) are
 --   unchanged: they already hold the person's own name at the time of the
 --   check, and stay when the person renames or leaves.
 -- * list_staff keeps its columns, so Office versions in use keep working:
---   can_rename is now true only for oneself (owners), null otherwise.
+--   can_rename is now true only for oneself (owners) and null for everyone
+--   else, so Office versions in use show neither a rename button nor the
+--   "they set this name themselves" note for others.
 
 comment on column public.staff_role.display_name is
-  'Suggested name only (server#202): what the owner typed when inviting this person, or a name the operator gave before server#202. The person''s apps offer it to prefill their own name (staff_profile) when they have none. Never shown to others.';
+  'Suggested name only (server#202): what the owner typed when inviting this person, or a name the operator gave before server#202. The person''s apps offer it to prefill their own name (staff_profile) when they have none. list_staff never returns it.';
 
 comment on column public.staff_role.seen_at is
   'When the person first used this operator (opened it in Office, joined a shift or ran a checklist). Until then list_staff shows no name for them.';
@@ -85,7 +88,8 @@ comment on function public.set_staff_display_name(uuid, text, uuid) is
 -- - Drivers: only themselves.
 -- display_name: the person's own name once they have used this operator
 -- (always for oneself); otherwise null.
--- can_rename (owners only): true for oneself; kept for Office versions in use.
+-- can_rename: true for an owner's own row, else null; kept for Office versions
+-- in use.
 -- Not staff of the operator: 42501.
 create or replace function public.list_staff(p_operator_id uuid)
 returns table (
@@ -140,7 +144,7 @@ begin
          case when v_role = 'owner' or s.me then s.email end,
          s.me,
          case when v_role = 'owner' then s.active_here end,
-         case when v_role = 'owner' then s.me end,
+         case when v_role = 'owner' and s.me then true end,
          s.created_at
     from shown s
    order by array_position(array['owner', 'editor', 'driver']::public.staff_role_kind[], s.role),
