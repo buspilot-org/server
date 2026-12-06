@@ -46,6 +46,8 @@ COPY package.json sources.json ./
 COPY src ./src
 RUN mkdir -p /var/lib/buspilot-gtfs/work && chown node:node /var/lib/buspilot-gtfs/work
 ENV GTFS_WORK_DIR=/var/lib/buspilot-gtfs/work
+# SQLite's own temp files (the merged build's VACUUM copies it) go there too, not to the tmpfs.
+ENV SQLITE_TMPDIR=/var/lib/buspilot-gtfs/work
 
 USER node
 CMD ["node", "src/main.ts", "run"]

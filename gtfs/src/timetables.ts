@@ -189,12 +189,13 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       let got = await deps.storage.getToFile(f.timetable_file.key, path);
       if (!got || got.sha256 !== f.timetable_file.sha256) {
         // Recorded but gone or changed in the bucket: build it again (its sha, and so the build id, may change).
-        log.warn('timetable file missing in the bucket: built again', { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
+        log.warn(got ? 'timetable file changed in the bucket: built again' : 'timetable file missing in the bucket: built again',
+          { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
         try {
           f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
           got = await deps.storage.getToFile(f.timetable_file.key, path);
-          if (!got) throw new Error(`${f.timetable_file.key} not readable after writing it`);
+          if (got?.sha256 !== f.timetable_file.sha256) throw new Error(`${f.timetable_file.key} not readable as written`);
         } catch (err) {
           summary.feedFilesFailed++;
           log.error('timetable file not built', { feed: `${f.organization_id}/${f.feed_id}`, error: errorMessage(err) });
@@ -245,7 +246,14 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
  * aren't locked) keeps its folder.
  */
 export async function dropStaleWork(workDir: string, now: Date, log: Logger): Promise<void> {
-  for (const name of await readdir(workDir)) {
+  let names: string[];
+  try {
+    names = await readdir(workDir);
+  } catch (err) {
+    log.warn('timetable work folder not readable for cleanup', { error: errorMessage(err) });
+    return;
+  }
+  for (const name of names) {
     if (!name.startsWith('timetables-')) continue;
     const path = join(workDir, name);
     try {

@@ -75,7 +75,12 @@ async function streamToFile(body: Readable, path: string): Promise<{ bytes: numb
       done(null, chunk);
     },
   });
-  await pipeline(body, tap, createWriteStream(path));
+  try {
+    await pipeline(body, tap, createWriteStream(path));
+  } catch (err) {
+    await rm(path, { force: true }); // no partial file left behind
+    throw err;
+  }
   return { bytes, sha256: hash.digest('hex') };
 }
 
@@ -113,8 +118,13 @@ export class FsStorage implements Storage {
     const p = this.path(key);
     await mkdir(dirname(p), { recursive: true });
     const tmp = `${p}.${String(process.pid)}.tmp`;
-    await copyFile(path, tmp);
-    await rename(tmp, p);
+    try {
+      await copyFile(path, tmp);
+      await rename(tmp, p);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
   }
 
   async get(key: string): Promise<Buffer | null> {
@@ -212,7 +222,8 @@ export class S3Storage implements Storage {
   }
 
   async getToFile(key: string, path: string): Promise<{ bytes: number; sha256: string } | null> {
-    const res = await this.send(this.url(key), { method: 'GET' });
+    // Feed files are small, a merged build is not: ten minutes for the whole body.
+    const res = await this.send(this.url(key), { method: 'GET' }, 600_000);
     if (res.status === 404) {
       await res.body?.cancel();
       return null;
