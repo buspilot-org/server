@@ -263,6 +263,25 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     }
   });
 
+  it('builds a feed file that changed in the bucket again (server#160)', async () => {
+    const one = await fileOf('one');
+    assert.ok(one);
+    const bad = Buffer.from('not the file');
+    await storage.put(one.key, bad, sha256Hex(bad));
+    const [stop] = await sql<{ ref: string }[]>`
+      select ref from public.public_code where feed_key = ${KEYS.one} and kind = 'stop' and revoked_at is null order by ref limit 1`;
+    assert.ok(stop);
+    await sql`update public.public_code set revoked_at = now() where ref = ${stop.ref} and kind = 'stop' and revoked_at is null`;
+    const summary = await build();
+    assert.equal(summary.feedFilesFailed, 0);
+    assert.equal(summary.feedFilesBuilt, 1, 'the changed feed file, built again');
+    assert.ok(summary.build);
+    const again = await fileOf('one');
+    assert.ok(again);
+    const body = await storage.get(again.key);
+    assert.ok(body && sha256Hex(body) === again.sha256, 'the bucket holds the file as recorded');
+  });
+
   it('keeps the current build when a feed file fails', async () => {
     const before = await readManifest(storage);
     // A file of the active version that can't be built (its copy is gone): no new build.

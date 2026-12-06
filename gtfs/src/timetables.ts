@@ -23,7 +23,7 @@
  * The engine reads the build and serves the area files (server#173).
  */
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
@@ -43,7 +43,7 @@ import { buildModel } from './model.ts';
 import type { PgIds } from './sqlite.ts';
 import { SCHEMA_VERSION, countRows, writeFeedFile } from './sqlite.ts';
 import type { Storage } from './storage.ts';
-import { checkKey, sha256Hex } from './storage.ts';
+import { checkKey, sha256File, sha256Hex } from './storage.ts';
 
 /** Imported rows have no Postgres ids since server#175. */
 const NO_PG_IDS: PgIds = {
@@ -140,6 +140,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
      order by s.feed_key, s.id`;
   const summary: TimetableSummary = { feeds: 0, feedFilesBuilt: 0, feedFilesFailed: 0, withoutKey: 0, build: null };
   await mkdir(deps.workDir, { recursive: true });
+  await dropStaleWork(deps.workDir, now(), log);
   const work = await mkdtemp(join(deps.workDir, 'timetables-'));
   try {
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
@@ -184,39 +185,39 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const started = Date.now();
     const local: { path: string; attribution: unknown; prefId: number | null }[] = [];
     for (const [i, f] of ready.entries()) {
-      let body = await deps.storage.get(f.timetable_file.key);
-      if (!body || sha256Hex(body) !== f.timetable_file.sha256) {
+      const path = join(work, `feed-${String(i)}.sqlite`);
+      let got = await deps.storage.getToFile(f.timetable_file.key, path);
+      if (!got || got.sha256 !== f.timetable_file.sha256) {
         // Recorded but gone or changed in the bucket: build it again (its sha, and so the build id, may change).
-        log.warn('timetable file missing in the bucket: built again', { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
+        log.warn(got ? 'timetable file changed in the bucket: built again' : 'timetable file missing in the bucket: built again',
+          { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
         try {
           f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
-          body = await deps.storage.get(f.timetable_file.key);
-          if (!body) throw new Error(`${f.timetable_file.key} not readable after writing it`);
+          got = await deps.storage.getToFile(f.timetable_file.key, path);
+          if (got?.sha256 !== f.timetable_file.sha256) throw new Error(`${f.timetable_file.key} not readable as written`);
         } catch (err) {
           summary.feedFilesFailed++;
           log.error('timetable file not built', { feed: `${f.organization_id}/${f.feed_id}`, error: errorMessage(err) });
           return summary;
         }
       }
-      const path = join(work, `feed-${String(i)}.sqlite`);
-      await writeFile(path, body);
       local.push({ path, attribution: f.attribution, prefId: f.pref_id });
     }
     const build = buildId();
     const builtAt = now().toISOString();
     const mergedPath = join(work, 'merged.sqlite');
     mergeFeedFiles(mergedPath, local, { build, built_at: builtAt, schema: String(SCHEMA_VERSION), feeds: String(ready.length) }, extras);
-    const merged = await readFile(mergedPath);
     const file = checkKey(`timetables/builds/${build}.sqlite`);
-    const sha = sha256Hex(merged);
-    await deps.storage.put(file, merged, sha);
+    const sha = await sha256File(mergedPath);
+    const mergedBytes = (await stat(mergedPath)).size;
+    await deps.storage.putFile(file, mergedPath, sha);
     const areas = await publishAreas({ path: mergedPath, storage: deps.storage, log });
     // Before the manifest: riders never see a build whose follows are still to end. If writing the
     // manifest fails, the next run publishes the same build (the follows are already ended).
     await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
     const next: Manifest = {
-      v: 1, schema: SCHEMA_VERSION, build, file, bytes: merged.length, sha256: sha, builtAt,
+      v: 1, schema: SCHEMA_VERSION, build, file, bytes: mergedBytes, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
       areas,
       previous: replacedBuilds(manifest, file, builtAt),
@@ -230,11 +231,38 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     } finally {
       db.close();
     }
-    log.info('timetable build published', { build, feeds: ready.length, bytes: merged.length, ms: Date.now() - started, ...counts });
+    log.info('timetable build published', { build, feeds: ready.length, bytes: mergedBytes, ms: Date.now() - started, ...counts });
     await dropOldBuilds(deps, next, now());
     return summary;
   } finally {
     await rm(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Removes work folders of runs that ended without cleaning up (a crash, a
+ * stop): the work folder is a volume since server#160, not a tmpfs that a
+ * restart empties. Only those older than a day, so a run going on now (runs
+ * aren't locked) keeps its folder.
+ */
+export async function dropStaleWork(workDir: string, now: Date, log: Logger): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(workDir);
+  } catch (err) {
+    log.warn('timetable work folder not readable for cleanup', { error: errorMessage(err) });
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith('timetables-')) continue;
+    const path = join(workDir, name);
+    try {
+      if (now.getTime() - (await stat(path)).mtimeMs < 24 * 3600_000) continue;
+      await rm(path, { recursive: true, force: true });
+      log.info('stale timetable work folder removed', { folder: name });
+    } catch (err) {
+      log.warn('stale timetable work folder not removed', { folder: name, error: errorMessage(err) });
+    }
   }
 }
 
@@ -268,11 +296,11 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
     timezone: IMPORT_TIMEZONE,
     operatorPgId: f.operator_id,
   }, model, NO_PG_IDS, { stops: new Map() });
-  const body = await readFile(path);
-  await rm(path, { force: true });
-  const sha256 = sha256Hex(body);
+  const sha256 = await sha256File(path);
+  const bytes = (await stat(path)).size;
   const key = checkKey(`timetables/feeds/${feedKey}/${sha256.slice(0, 16)}.sqlite`);
-  await deps.storage.put(key, body, sha256);
+  await deps.storage.putFile(key, path, sha256);
+  await rm(path, { force: true });
   // Codes by ref of its routes and of the stops on them; codes whose target left are marked gone (server#174).
   const routeRefs = model.routes.map((r) => refOf(feedKey, r.gtfsId));
   const stopRefs = [...new Set(model.patterns.flatMap((p) => p.stops.map((s) => s.stopGtfsId)))].map((id) => refOf(feedKey, id));
@@ -284,12 +312,12 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   } catch (err) {
     deps.log.error('public codes by ref not synced', { feed: name, error: errorMessage(err) });
   }
-  const record: FeedFileRecord = { key, sha256, bytes: body.length, schema: SCHEMA_VERSION, builtAt: now.toISOString() };
+  const record: FeedFileRecord = { key, sha256, bytes, schema: SCHEMA_VERSION, builtAt: now.toISOString() };
   // Only if the version is still active: a run that applied a newer one meanwhile builds its own.
   await deps.sql`
     update public.gtfs_source_version set timetable_file = ${deps.sql.json(record)}
      where id = ${f.version_id} and status = 'active'`;
-  deps.log.info('timetable file built', { feed: name, bytes: body.length });
+  deps.log.info('timetable file built', { feed: name, bytes });
   return record;
 }
 

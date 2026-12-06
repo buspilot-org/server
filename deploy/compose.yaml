@@ -73,6 +73,10 @@ services:
     tmpfs:
       # Each feed is unpacked and validated here (largest measured: 8 MB unzipped).
       - /tmp:size=512m
+    volumes:
+      # Timetable files are built here (GTFS_WORK_DIR): on disk, not in the
+      # tmpfs, which would count against mem_limit (server#160).
+      - gtfs-work:/var/lib/buspilot-gtfs/work
     cap_drop:
       - ALL
     security_opt:
@@ -106,3 +110,5 @@ services:
 volumes:
   # Created on first start, owned by the engine's user (the image's folder).
   engine-timetables:
+  # The gtfs service's work folder, owned by its user (the image's folder).
+  gtfs-work:

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -340,6 +341,20 @@ describe('config and schedule', () => {
   it('requires a reason for every excluded feed', () => {
     assert.throws(() => parseSources(JSON.stringify({ provider: 'gtfs-data.jp', prefectures: [28], exclude: [{ organization_id: 'a', feed_id: 'b' }] })));
     assert.throws(() => parseSources(JSON.stringify({ provider: 'gtfs-data.jp', prefectures: [99], exclude: [] })));
+  });
+
+  it('reads "all" prefectures and refuses a prefecture listed twice (server#160)', () => {
+    const all = parseSources(JSON.stringify({ provider: 'gtfs-data.jp', prefectures: 'all', exclude: [] }));
+    assert.equal(all.prefectures.length, 47);
+    assert.deepEqual([all.prefectures[0], all.prefectures[46]], [1, 47]);
+    assert.throws(() => parseSources(JSON.stringify({ provider: 'gtfs-data.jp', prefectures: 'some', exclude: [] })));
+    assert.throws(() => parseSources(JSON.stringify({ provider: 'gtfs-data.jp', prefectures: [28, 28], exclude: [] })));
+  });
+
+  it('reads the repository\'s sources.json', () => {
+    const s = parseSources(readFileSync(new URL('../../sources.json', import.meta.url), 'utf8'));
+    assert.ok(s.prefectures.length > 0);
+    assert.ok(s.exclude.every((e) => !s.feed_keys.some((k) => k.organization_id === e.organization_id && k.feed_id === e.feed_id)));
   });
 
   it('runs at the next hour in Japan time', () => {

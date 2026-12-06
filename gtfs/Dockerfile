@@ -38,10 +38,16 @@ ENV PATH="/opt/gtfs-jp-kit/bin:${PATH}"
 WORKDIR /app
 
 # Owned by root and read-only for the `node` user the service runs as. It
-# writes only to /tmp (a tmpfs in Compose): each feed while it is checked.
+# writes to /tmp (a tmpfs in Compose) for each feed while it is checked, and
+# builds timetable files in GTFS_WORK_DIR (a volume in Compose: all of Japan
+# needs a few hundred MB there, server#160).
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json sources.json ./
 COPY src ./src
+RUN mkdir -p /var/lib/buspilot-gtfs/work && chown node:node /var/lib/buspilot-gtfs/work
+ENV GTFS_WORK_DIR=/var/lib/buspilot-gtfs/work
+# SQLite's own temp files (the merged build's VACUUM copies it) go there too, not to the tmpfs.
+ENV SQLITE_TMPDIR=/var/lib/buspilot-gtfs/work
 
 USER node
 CMD ["node", "src/main.ts", "run"]

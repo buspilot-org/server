@@ -262,6 +262,8 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
     // half the feeds of a prefecture vanishing in one day: then nothing is
     // marked, and the anomaly is logged for a person to look at.
     const before = await deps.store.countListed(sources.provider, pref);
+    // A prefecture without feeds (7 of 47 in 2026-12): nothing to mark, nothing odd.
+    if (before === 0 && files.length === 0) continue;
     if (files.length === 0 || listed.length < before / 2) {
       deps.log.warn('feed listing much shorter than before: nothing marked gone', { pref, listed: listed.length, before });
       continue;

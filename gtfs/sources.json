@@ -1,7 +1,7 @@
 {
-  "$comment": "Which feeds of the GTFS data repository (gtfs-data.jp) are imported. prefectures: JIS codes (28 Hyogo, 16 Toyama). exclude: feeds left out on purpose, with the reason shown in the database. feed_keys: stable feed names (<corporate number>-<feed name>, server#171) for feeds whose agency_id doesn't give one; a city's corporate number is its check digit, 000020 and its local government code.",
+  "$comment": "Which feeds of the GTFS data repository (gtfs-data.jp) are imported. prefectures: \"all\" or a list of JIS codes (e.g. 28 Hyogo, 16 Toyama). exclude: feeds left out on purpose, with the reason shown in the database. feed_keys: stable feed names (<corporate number>-<feed name>, server#171) for feeds whose agency_id doesn't give one; a city's corporate number is its check digit, 000020 and its local government code.",
   "provider": "gtfs-data.jp",
-  "prefectures": [28, 16],
+  "prefectures": "all",
   "exclude": [
     {
       "organization_id": "chitetsu",
@@ -12,6 +12,46 @@
       "organization_id": "oyabecity",
       "feed_id": "oyabecitybus",
       "reason": "Licence unclear: listed as CC0 1.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-02)."
+    },
+    {
+      "organization_id": "otonekotu",
+      "feed_id": "otonekotubus",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "nikkocity",
+      "feed_id": "nikkocity",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "chikuma-bus",
+      "feed_id": "rosenbus",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "toshinkanko-bus",
+      "feed_id": "rosenbus",
+      "reason": "Licence unclear: listed as CC0 1.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "uedabus",
+      "feed_id": "noriai_bus",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "kakegawacity",
+      "feed_id": "kakegawa6",
+      "reason": "Licence unclear: listed as CC BY, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "kotosan",
+      "feed_id": "sakaide-local",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
+    },
+    {
+      "organization_id": "kotosan",
+      "feed_id": "marugame-community",
+      "reason": "Licence unclear: listed as CC BY 4.0, but feed_info.feed_version restricts who may use the data and asks for the bus company's permission before guiding riders. Left out until the publisher confirms the terms (decided 2026-12-06)."
     }
   ],
   "feed_keys": [
@@ -32,6 +72,66 @@
       "feed_id": "junkai",
       "feed_key": "9000020162043-junkai",
       "reason": "agency_id 90000020162043 has one 0 too many; Uozu City's corporate number is 9000020162043."
+    },
+    {
+      "organization_id": "tsuruokacity",
+      "feed_id": "TsuruokaCity",
+      "feed_key": "6000020062031-tsuruokacity",
+      "reason": "agency_id is not a corporate number; the publisher is Tsuruoka City (local government code 062031), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "inzaicity",
+      "feed_id": "rosenbus",
+      "feed_key": "1000020122319-rosenbus",
+      "reason": "agency_id is not a corporate number; the publisher is Inzai City (local government code 122319), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "samukawatown",
+      "feed_id": "mokusei-go_kuramiomuraroute",
+      "feed_key": "7000020143219-mokusei-go_kuramiomuraroute",
+      "reason": "agency_id is not a corporate number; the publisher is Samukawa Town (local government code 143219), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "kosugevillage",
+      "feed_id": "kosugesoneibus",
+      "feed_key": "9000020194425-kosugesoneibus",
+      "reason": "agency_id is not a corporate number; the publisher is Kosuge Village (local government code 194425), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "minamishinshu",
+      "feed_id": "Minamishinshu-takagi-1",
+      "feed_key": "6000020204153-minamishinshu-takagi-1",
+      "reason": "agency_id is not a corporate number; the publisher is Takagi Village (local government code 204153), which the feed serves, checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "takayamacity",
+      "feed_id": "takanego",
+      "feed_key": "6000020212032-takanego",
+      "reason": "agency_id is not a corporate number; the publisher is Takayama City (local government code 212032), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "kochi-seinan-kotsu",
+      "feed_id": "GTFS-Seinan_Expressbus",
+      "feed_key": "5490001004905-gtfs-seinan_expressbus",
+      "reason": "agency_id is not a corporate number; the publisher is Kochi Seinan Kotsu Co., Ltd. (corporate number 5490001004905), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "kitakyushucity",
+      "feed_id": "oma-dobaru",
+      "feed_key": "8000020401005-oma-dobaru",
+      "reason": "agency_id is not a corporate number; the publisher is Kitakyushu City (local government code 401005), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "kitakyushucity",
+      "feed_id": "hiraodai",
+      "feed_key": "8000020401005-hiraodai",
+      "reason": "agency_id is not a corporate number; the publisher is Kitakyushu City (local government code 401005), checked in the corporate number register on 2026-12-06."
+    },
+    {
+      "organization_id": "munakatacity",
+      "feed_id": "MunakataCityFureaiBus",
+      "feed_key": "3000020402206-munakatacityfureaibus",
+      "reason": "agency_id is not a corporate number; the publisher is Munakata City (local government code 402206), checked in the corporate number register on 2026-12-06."
     }
   ]
 }
