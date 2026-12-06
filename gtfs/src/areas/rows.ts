@@ -24,8 +24,10 @@ export interface Attribution {
   asOf: string | null;
   timetableStartsOn: string | null;
   timetableEndsOn: string | null;
-  /** The repository the feed came from, and its metadata licence. */
-  provider: { name: I18nText; url: string; licenceId: string };
+  /** When Buspilot fetched the file in use (ISO 8601, UTC); the ODPT guideline asks apps to show it (server#161). */
+  obtainedAt: string | null;
+  /** The source the feed came from (gtfs-data.jp, ODPT), and its catalogue licence if any. */
+  provider: { name: I18nText; url: string; licenceId: string | null };
 }
 
 /** feed.attribution as the gtfs service writes it (timetables.ts, like public.gtfs_attribution). */
@@ -40,9 +42,10 @@ export interface AttributionRow {
   timetable_starts_on: string | null;
   timetable_ends_on: string | null;
   publisher_has_realtime?: boolean | null;
+  obtained_at?: string | null;
   provider_name: I18nText;
   provider_url: string;
-  provider_licence_id: string;
+  provider_licence_id: string | null;
 }
 
 export function attributionOf(a: AttributionRow): Attribution {
@@ -57,6 +60,7 @@ export function attributionOf(a: AttributionRow): Attribution {
     asOf: a.as_of ? new Date(a.as_of).toISOString() : null,
     timetableStartsOn: a.timetable_starts_on,
     timetableEndsOn: a.timetable_ends_on,
+    obtainedAt: a.obtained_at ? new Date(a.obtained_at).toISOString() : null,
     provider: { name: a.provider_name, url: a.provider_url, licenceId: a.provider_licence_id },
   };
 }

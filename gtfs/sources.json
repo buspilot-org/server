@@ -133,5 +133,323 @@
       "feed_key": "3000020402206-munakatacityfureaibus",
       "reason": "agency_id is not a corporate number; the publisher is Munakata City (local government code 402206), checked in the corporate number register on 2026-12-06."
     }
-  ]
+  ],
+  "odpt": {
+    "$comment": "Feeds of the Public Transportation Open Data Center (ODPT, server#161) imported on purpose. Only these are fetched, from api-public.odpt.org (no key). Many ODPT datasets are copies of gtfs-data.jp feeds under another name (importing them would show every route twice), and GTFS-RU or ODPT Basic License data needs a decision first. dated: files are <path>?date=YYYYMMDD, one per resource in the catalogue; otherwise the one fixed file. left_out lists datasets we decided against, with the reason; it is not read.",
+    "feeds": [
+      {
+        "dataset": "b_bus_gtfs_jp-toei",
+        "organization_id": "Toei",
+        "organization_name": "東京都交通局",
+        "feed_name": "東京都交通局 バス関連情報",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "Toei/data/ToeiBus-GTFS.zip",
+        "dated": false,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "kan_etsu_transportation_all_lines",
+        "organization_id": "Kan_etsuTransportation",
+        "organization_name": "関越交通株式会社",
+        "feed_name": "関越交通バス",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/Kan_etsuTransportation/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "gunma_bus_all_lines",
+        "organization_id": "GunmaBus",
+        "organization_name": "株式会社群馬バス",
+        "feed_name": "株式会社群馬バス",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/GunmaBus/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "aomori_city_all_lines",
+        "organization_id": "AomoriCity",
+        "organization_name": "青森市企業局交通部",
+        "feed_name": "青森市営バス路線情報",
+        "pref_id": 2,
+        "licence": "CC BY 4.0",
+        "path": "odpt/AomoriCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "keifuku_bus_keifuku_rosen",
+        "organization_id": "KeifukuBus",
+        "organization_name": "京福バス株式会社",
+        "feed_name": "京福バス（路線バス）",
+        "pref_id": 18,
+        "licence": "CC BY 4.0",
+        "path": "odpt/KeifukuBus/keifuku_rosen.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "nippon_chuo_bus_maebashi_area",
+        "organization_id": "NipponChuoBus",
+        "organization_name": "日本中央バス株式会社",
+        "feed_name": "日本中央バス 全線 (2025.9/30までは奥多野線を除く)",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/NipponChuoBus/Maebashi_Area.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "nishitokyo_city_all_lines",
+        "organization_id": "NishitokyoCity",
+        "organization_name": "西東京市",
+        "feed_name": "西東京市はなバス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/NishitokyoCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "joshin_kanko_bus_all_lines",
+        "organization_id": "JoshinKankoBus",
+        "organization_name": "株式会社上信観光バス",
+        "feed_name": "株式会社上信観光バス 乗合事業課",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/JoshinKankoBus/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "shodoshima_olive_bus_alllines",
+        "organization_id": "ShodoshimaOliveBus",
+        "organization_name": "小豆島オリーブバス株式会社",
+        "feed_name": "小豆島オリーブバス",
+        "pref_id": 37,
+        "licence": "CC BY 4.0",
+        "path": "odpt/ShodoshimaOliveBus/alllines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "tokyo_taito_city_megurin_ccby40",
+        "organization_id": "TokyoTaitoCity",
+        "organization_name": "台東区",
+        "feed_name": "台東区コミュニティバス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/TokyoTaitoCity/megurinCCBY40.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "urban_development_aomori_city_all_lines",
+        "organization_id": "UrbanDevelopment_AomoriCity",
+        "organization_name": "青森市",
+        "feed_name": "青森県青森市 コミュニティバス",
+        "pref_id": 2,
+        "licence": "CC BY 4.0",
+        "path": "odpt/UrbanDevelopment_AomoriCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "gunmachuo_bus_all_lines",
+        "organization_id": "GunmachuoBus",
+        "organization_name": "群馬中央バス株式会社",
+        "feed_name": "群馬中央バス株式会社",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/GunmachuoBus/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "machida_city_all_lines",
+        "organization_id": "MachidaCity",
+        "organization_name": "町田市",
+        "feed_name": "東京都町田市 コミュニティバス、市民バス",
+        "pref_id": 13,
+        "licence": "CC0 1.0",
+        "path": "odpt/MachidaCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC0 1.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "higashi_murayama_city_alllines",
+        "organization_id": "HigashiMurayamaCity",
+        "organization_name": "東村山市",
+        "feed_name": "東村山市コミュニティバス グリーンバス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/HigashiMurayamaCity/Alllines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "kokubunji_city_kokubunji_city_bunbus",
+        "organization_id": "KokubunjiCity",
+        "organization_name": "国分寺市",
+        "feed_name": "東京都国分寺市地域バスぶんバス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/KokubunjiCity/kokubunji_city_bunbus.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "akaiwa_city_all_lines",
+        "organization_id": "AkaiwaCity",
+        "organization_name": "赤磐市",
+        "feed_name": "赤磐市広域路線バス・市民バス",
+        "pref_id": 33,
+        "licence": "CC0 1.0",
+        "path": "odpt/AkaiwaCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC0 1.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "higashiyamato_city_all_lines_cc0",
+        "organization_id": "HigashiyamatoCity",
+        "organization_name": "東大和市",
+        "feed_name": "東大和市コミュニティバス「ちょこバス」",
+        "pref_id": 13,
+        "licence": "CC0 1.0",
+        "path": "odpt/HigashiyamatoCity/AllLines_CC0.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC0 1.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "joshin_hire_all_lines",
+        "organization_id": "JoshinHire",
+        "organization_name": "上信ハイヤー株式会社",
+        "feed_name": "上信ハイヤー株式会社",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/JoshinHire/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "takasaki_city_yosiibus",
+        "organization_id": "TakasakiCity",
+        "organization_name": "高崎市",
+        "feed_name": "よしいバス",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/TakasakiCity/yosiibus.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "kiyose_city_kiyo_bus",
+        "organization_id": "KiyoseCity",
+        "organization_name": "清瀬市",
+        "feed_name": "きよバス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/KiyoseCity/KiyoBus.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "tokyo_cruise_ship_all_lines",
+        "organization_id": "TokyoCruiseShip",
+        "organization_name": "東京都観光汽船株式会社",
+        "feed_name": "TOKYO CRUISE",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/TokyoCruiseShip/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "midori_city_all_lines",
+        "organization_id": "MidoriCity",
+        "organization_name": "みどり市",
+        "feed_name": "群馬県みどり市路線バス",
+        "pref_id": 10,
+        "licence": "CC BY 4.0",
+        "path": "odpt/MidoriCity/AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "miyake_vill_all_line",
+        "organization_id": "MiyakeVill",
+        "organization_name": "三宅村",
+        "feed_name": "三宅村営バス",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/MiyakeVill/AllLine.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "tokyo_suginami_city_green_slow_mobility",
+        "organization_id": "TokyoSuginamiCity",
+        "organization_name": "杉並区",
+        "feed_name": "杉並区グリーンスローモビリティ",
+        "pref_id": 13,
+        "licence": "CC BY 4.0",
+        "path": "odpt/TokyoSuginamiCity/GreenSlowMobility.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      },
+      {
+        "dataset": "nagoya_housing_city_planning_bureau_nagoya_srt_all_lines",
+        "organization_id": "NagoyaHousingCityPlanningBureau",
+        "organization_name": "名古屋市住宅都市局",
+        "feed_name": "名古屋市 SRT",
+        "pref_id": 23,
+        "licence": "CC BY 4.0",
+        "path": "odpt/NagoyaHousingCityPlanningBureau/NagoyaSRT_AllLines.zip",
+        "dated": true,
+        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
+      }
+    ],
+    "left_out": [
+      {
+        "dataset": "b_bus_gtfs_jp-town_shodoshima_kagawa",
+        "reason": "Timetable expired (2022-01-01 to 2025-03-31); no newer file (checked 2026-12-06)."
+      },
+      {
+        "dataset": "inagi_city_ibas_a_course",
+        "reason": "Timetable expired (2023-04-01 to 2025-03-31); no newer file (checked 2026-12-06)."
+      },
+      {
+        "dataset": "nippon_chuo_bus_okutano_area",
+        "reason": "Timetable expired (to 2025-09-30); since 2025-10 the Okutano line is in nippon_chuo_bus_maebashi_area (checked 2026-12-06)."
+      },
+      {
+        "dataset": "higashiyamato_city_all_lines_ccby4",
+        "reason": "The same feed is published under CC0 1.0 as higashiyamato_city_all_lines_cc0, which we import."
+      },
+      {
+        "dataset": "uno_bus_all_lines",
+        "reason": "GTFS-RU licence: guiding riders needs the bus company's permission first."
+      },
+      {
+        "dataset": "shimoden_shimoden_gtfs_static",
+        "reason": "GTFS-RU licence: guiding riders needs the bus company's permission first."
+      },
+      {
+        "dataset": "hakodate_city_alllines",
+        "reason": "GTFS-RU licence: guiding riders needs the bus company's permission first."
+      },
+      {
+        "dataset": "otone_kotsu_all_lines",
+        "reason": "Same file as the excluded gtfs-data.jp feed otonekotu/otonekotubus, including the restriction in feed_info.feed_version."
+      },
+      {
+        "dataset": "(24 datasets)",
+        "reason": "Exact copies of feeds we import from gtfs-data.jp (same stops, routes and trips under another name), e.g. Tosaden, Keisei Transit, Nagai, Tachikawa, Kunitachi, the Kochi operators. See the survey on server#161."
+      }
+    ]
+  }
 }

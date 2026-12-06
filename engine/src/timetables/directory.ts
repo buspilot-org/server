@@ -41,9 +41,10 @@ export interface AttributionRow {
   as_of: string | null;
   timetable_starts_on: string | null;
   timetable_ends_on: string | null;
+  obtained_at?: string | null;
   provider_name: I18nText;
   provider_url: string;
-  provider_licence_id: string;
+  provider_licence_id: string | null;
 }
 
 export function attributionOf(a: AttributionRow): Attribution {
@@ -58,6 +59,7 @@ export function attributionOf(a: AttributionRow): Attribution {
     asOf: a.as_of ? new Date(a.as_of).toISOString() : null,
     timetableStartsOn: a.timetable_starts_on,
     timetableEndsOn: a.timetable_ends_on,
+    obtainedAt: a.obtained_at ? new Date(a.obtained_at).toISOString() : null,
     provider: { name: a.provider_name, url: a.provider_url, licenceId: a.provider_licence_id },
   };
 }

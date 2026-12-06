@@ -17,11 +17,45 @@ export interface SourceList {
   exclude: { organization_id: string; feed_id: string; reason: string }[];
   /** Feed keys set by hand where the feed's agency ids don't give one (server#171). */
   feed_keys: { organization_id: string; feed_id: string; feed_key: string; reason: string }[];
+  /** Feeds of the Public Transportation Open Data Center imported on purpose (server#161). */
+  odpt: OdptFeed[];
 }
 
-/** The feed key sources.json sets for a feed, if any. */
+/**
+ * One ODPT dataset we import. Only feeds listed here are fetched: many ODPT
+ * datasets are copies of gtfs-data.jp feeds under another name, or have
+ * licences we can't use, so each one is a decision (with its reason).
+ */
+export interface OdptFeed {
+  /** The catalogue's dataset name (ckan.odpt.org/dataset/<dataset>); also our feed id. */
+  dataset: string;
+  /** The publisher's folder on the file server, e.g. AomoriCity; our organisation id. */
+  organization_id: string;
+  organization_name: string;
+  feed_name: string;
+  pref_id: number;
+  licence: 'CC BY 4.0' | 'CC0 1.0';
+  /**
+   * The file on api-public.odpt.org (no key needed). With `dated`, the path
+   * without the date (files are `<path>?date=YYYYMMDD`, one per resource in
+   * the catalogue); without, the one fixed file.
+   */
+  path: string;
+  dated: boolean;
+  /** Set where the feed's agency ids don't give a feed key (as feed_keys). */
+  feed_key?: string;
+  reason: string;
+}
+
+export const ODPT_LICENCES: Record<OdptFeed['licence'], string> = {
+  'CC BY 4.0': 'https://creativecommons.org/licenses/by/4.0/deed.ja',
+  'CC0 1.0': 'https://creativecommons.org/publicdomain/zero/1.0/deed.ja',
+};
+
+/** The feed key sources.json sets for a feed, if any (gtfs-data.jp's and ODPT's ids don't overlap). */
 export function mappedFeedKey(sources: SourceList, organizationId: string, feedId: string): string | undefined {
-  return sources.feed_keys.find((k) => k.organization_id === organizationId && k.feed_id === feedId)?.feed_key;
+  return sources.feed_keys.find((k) => k.organization_id === organizationId && k.feed_id === feedId)?.feed_key
+    ?? sources.odpt.find((f) => f.organization_id === organizationId && f.dataset === feedId)?.feed_key;
 }
 
 export interface Config {
@@ -41,7 +75,7 @@ export interface Config {
 }
 
 export function parseSources(json: string): SourceList {
-  const data = JSON.parse(json) as Omit<Partial<SourceList>, 'prefectures'> & { prefectures?: unknown };
+  const data = JSON.parse(json) as Omit<Partial<SourceList>, 'prefectures' | 'odpt'> & { prefectures?: unknown; odpt?: unknown };
   if (data.provider !== 'gtfs-data.jp') throw new Error('sources: unknown provider');
   // "all": every prefecture, 1 (Hokkaido) to 47 (Okinawa) (server#160).
   let prefectures: unknown[];
@@ -72,7 +106,39 @@ export function parseSources(json: string): SourceList {
     seen.add(k.feed_key);
     feeds.add(`${k.organization_id}/${k.feed_id}`);
   }
-  return { provider: 'gtfs-data.jp', prefectures, exclude, feed_keys: feedKeys };
+  return { provider: 'gtfs-data.jp', prefectures, exclude, feed_keys: feedKeys, odpt: parseOdpt(data.odpt, seen) };
+}
+
+// Letters, digits, _ . - (not only dots: they become parts of storage keys).
+const ODPT_ID = /^(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
+// A path on the file server: folders and a .zip name; no query, no "..".
+const ODPT_PATH = /^(?:[A-Za-z0-9_.~-]+\/)+[A-Za-z0-9_.~-]+\.zip$/;
+
+function parseOdpt(raw: unknown, feedKeys: Set<string>): OdptFeed[] {
+  if (raw === undefined) return [];
+  const list: unknown = typeof raw === 'object' && raw !== null && 'feeds' in raw ? raw.feeds : undefined;
+  if (!Array.isArray(list)) throw new Error('sources: odpt.feeds must be a list');
+  const datasets = new Set<string>();
+  return list.map((f: Partial<OdptFeed>) => {
+    const name = String(f.dataset);
+    if (typeof f.dataset !== 'string' || !ODPT_ID.test(f.dataset)) throw new Error(`sources: odpt ${name}: dataset must be a catalogue dataset name`);
+    if (typeof f.organization_id !== 'string' || !ODPT_ID.test(f.organization_id)) throw new Error(`sources: odpt ${name}: bad organization_id`);
+    for (const k of ['organization_name', 'feed_name', 'reason'] as const) {
+      if (typeof f[k] !== 'string' || f[k] === '') throw new Error(`sources: odpt ${name}: ${k} is required`);
+    }
+    if (!Number.isInteger(f.pref_id) || (f.pref_id as number) < 1 || (f.pref_id as number) > 47) throw new Error(`sources: odpt ${name}: pref_id must be a JIS code 1–47`);
+    if (f.licence !== 'CC BY 4.0' && f.licence !== 'CC0 1.0') throw new Error(`sources: odpt ${name}: licence must be CC BY 4.0 or CC0 1.0 (other licences need a decision first)`);
+    if (typeof f.path !== 'string' || !ODPT_PATH.test(f.path) || f.path.split('/').some((p) => p === '..' || p === '.')) throw new Error(`sources: odpt ${name}: path must be a .zip path on the file server`);
+    if (typeof f.dated !== 'boolean') throw new Error(`sources: odpt ${name}: dated must be true or false`);
+    if (f.feed_key !== undefined) {
+      if (!isFeedKey(f.feed_key)) throw new Error(`sources: odpt ${name}: feed_key must be <corporate number>-<name> (lowercase a-z, 0-9, . _ ~ -)`);
+      if (feedKeys.has(f.feed_key)) throw new Error(`sources: feed_key ${f.feed_key} is used twice`);
+      feedKeys.add(f.feed_key);
+    }
+    if (datasets.has(f.dataset)) throw new Error(`sources: odpt ${name} is listed twice`);
+    datasets.add(f.dataset);
+    return f as OdptFeed;
+  });
 }
 
 function int(env: NodeJS.ProcessEnv, name: string, def: number, min: number, max: number): number {

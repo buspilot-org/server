@@ -78,9 +78,14 @@ describe('attribution of imported timetables', () => {
     const rows = await sql`select * from public.gtfs_attribution where operator_id = ${OP}`;
     assert.equal(rows.length, 1, 'the staged next file is not shown');
     assert.deepEqual(Object.keys(rows[0] ?? {}).sort(), [
-      'as_of', 'feed_name', 'feed_page_url', 'licence_id', 'licence_url', 'operator_id', 'provider', 'provider_licence_id',
+      'as_of', 'feed_name', 'feed_page_url', 'licence_id', 'licence_url', 'obtained_at', 'operator_id', 'provider', 'provider_licence_id',
       'provider_name', 'provider_url', 'publisher_has_realtime', 'publisher_name', 'publisher_url', 'timetable_ends_on', 'timetable_starts_on',
     ]);
+    // The source's credit comes from gtfs_provider (server#161).
+    const [row] = rows;
+    assert.ok(row);
+    assert.deepEqual(row.provider_name, { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' });
+    assert.equal(row.provider_url, 'https://gtfs-data.jp/');
   });
 
   it('disappears when the feed is excluded or gone, or the operator no longer an import', async () => {

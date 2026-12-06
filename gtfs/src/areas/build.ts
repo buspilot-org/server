@@ -41,7 +41,8 @@ interface FileOperator {
   realtime: boolean;
   publisherHasRealtime: boolean;
   fare: null;
-  attribution: Omit<Attribution, 'provider'>;
+  /** With its own provider (server#161): an area can mix gtfs-data.jp and ODPT feeds. */
+  attribution: Attribution;
 }
 
 interface FileRoute {
@@ -57,6 +58,7 @@ interface FileTrip { id: string; ref?: string; gtfsId?: string; pattern: number;
 export interface AreaFileBody {
   v: number;
   area: { id: string; name: Text };
+  /** One operator's provider, for apps that read only this; each operator's attribution has its own (server#161). */
   provider: Attribution['provider'];
   processedBy: Text;
   operators: FileOperator[];
@@ -189,6 +191,7 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
     const attribution: FileOperator['attribution'] = {
       publisherName: a.publisherName, publisherUrl: a.publisherUrl, feedName: a.feedName, feedPageUrl: a.feedPageUrl,
       licenceId: a.licenceId, licenceUrl: a.licenceUrl, asOf: a.asOf, timetableStartsOn: a.timetableStartsOn, timetableEndsOn: a.timetableEndsOn,
+      obtainedAt: a.obtainedAt, provider: a.provider,
     };
     const operator: FileOperator = {
       id: o.id, slug: o.slug, name: nameOf(o.name, SHORT_LANGS), timeZone: o.timezone, source: 'import',
