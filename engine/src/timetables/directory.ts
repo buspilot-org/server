@@ -166,11 +166,12 @@ export class ImportedLookup {
                  join feed f on f.id = s.feed
            where s.pg_id = ? and r.pg_id is not null and p.pg_id is not null`),
         code: db.prepare(`
-          select c.kind, c.revoked, f.operator_pg_id, f.key as feed_key, coalesce(r.pg_id, s.pg_id) as target_pg_id,
+          select c.kind, c.revoked, f.operator_pg_id, tf.key as feed_key, coalesce(r.pg_id, s.pg_id) as target_pg_id,
                  coalesce(r.gtfs_id, s.gtfs_id) as target_gtfs_id
             from public_code c join feed f on f.id = c.feed
                  left join route r on c.kind = 'route' and r.id = c.target
                  left join stop s on c.kind = 'stop' and s.id = c.target
+                 left join feed tf on tf.id = coalesce(r.feed, s.feed)
            where c.code = ?`),
         oldSlug: db.prepare(`
           select coalesce(r.pg_id, s.pg_id) as pg_id
@@ -191,29 +192,29 @@ export class ImportedLookup {
             from route r join pattern p on p.route = r.id join shape sh on sh.id = p.shape join feed f on f.id = sh.feed
            where r.pg_id = ?
            group by sh.id order by sh.gtfs_id`),
-        // Feeds without rows: by GTFS id in the feed, rows without a Postgres id only.
-        stopRef: db.prepare(`${STOP} where f.key = ? and s.gtfs_id = ? and s.pg_id is null and f.operator_pg_id is not null`),
+        // Feeds without rows (byRefFeeds decides): by GTFS id in the feed.
+        stopRef: db.prepare(`${STOP} where f.key = ? and s.gtfs_id = ? and f.operator_pg_id is not null`),
         tripRef: db.prepare(`
           select t.start_time, t.headsign, p.key as pattern_key, f.operator_pg_id
             from trip t join pattern p on p.id = t.pattern join feed f on f.id = t.feed
-           where f.key = ? and t.gtfs_id = ? and t.pg_id is null`),
+           where f.key = ? and t.gtfs_id = ?`),
         patternRouteKey: db.prepare(`
           select r.gtfs_id, f.operator_pg_id from pattern p join route r on r.id = p.route join feed f on f.id = p.feed
-           where f.key = ? and p.key = ? and p.pg_id is null`),
+           where f.key = ? and p.key = ?`),
         patternStopsKey: db.prepare(`
           select ps.seq, s.gtfs_id as stop_gtfs_id, ps.arrival, ps.departure, f.operator_pg_id
             from pattern p join pattern_stop ps on ps.pattern = p.id join stop s on s.id = ps.stop join feed f on f.id = p.feed
-           where f.key = ? and p.key = ? and p.pg_id is null order by ps.seq`),
+           where f.key = ? and p.key = ? order by ps.seq`),
         stopRoutesRef: db.prepare(`
           select distinct r.gtfs_id, f.operator_pg_id
             from stop s join pattern_stop ps on ps.stop = s.id join pattern p on p.id = ps.pattern join route r on r.id = p.route
                  join feed f on f.id = s.feed
-           where f.key = ? and s.gtfs_id = ? and s.pg_id is null`),
+           where f.key = ? and s.gtfs_id = ?`),
         shapesRef: db.prepare(`
           select sh.gtfs_id, f.key as feed_key, sh.points, f.operator_pg_id,
                  json_group_array(distinct p.direction) filter (where p.direction is not null) as directions
             from route r join pattern p on p.route = r.id join shape sh on sh.id = p.shape join feed f on f.id = sh.feed
-           where f.key = ? and r.gtfs_id = ? and r.pg_id is null
+           where f.key = ? and r.gtfs_id = ?
            group by sh.id order by sh.gtfs_id`),
         byRefFeeds: byRefFeedsOf(db),
       };
@@ -324,10 +325,11 @@ export class ImportedLookup {
       code(code) {
         const s = st();
         const row = s?.code.get(code) as
-          { kind: 'route' | 'stop'; revoked: number; operator_pg_id: string | null; feed_key: string; target_pg_id: string | null; target_gtfs_id: string | null } | undefined;
+          { kind: 'route' | 'stop'; revoked: number; operator_pg_id: string | null; feed_key: string | null; target_pg_id: string | null; target_gtfs_id: string | null } | undefined;
         if (!s || !row || !ok(row)) return undefined;
-        // A feed without rows: the target by ref.
-        const targetId = s.byRefFeeds.has(row.feed_key)
+        // A target in a feed without rows: by ref, with its own feed's key (a
+        // code may be filed under another feed of its operator).
+        const targetId = row.feed_key !== null && s.byRefFeeds.has(row.feed_key)
           ? (row.target_gtfs_id === null ? null : stableRef(row.feed_key, row.target_gtfs_id) ?? null)
           : row.target_pg_id;
         return { code, kind: row.kind, operatorId: row.operator_pg_id, targetId, revoked: row.revoked === 1 };
@@ -344,7 +346,7 @@ export class ImportedLookup {
           { pg_id: string | null; operator_pg_id: string | null } | undefined;
         if (!row || !ok(row)) return undefined;
         // A feed without rows answers by ref: the canonical ref is the id.
-        if (s.byRefFeeds.has(parsed.feedKey)) return row.pg_id === null ? stableRef(parsed.feedKey, parsed.gtfsId) : undefined;
+        if (s.byRefFeeds.has(parsed.feedKey)) return stableRef(parsed.feedKey, parsed.gtfsId);
         return row.pg_id ?? undefined;
       },
       shapes: (routeId) => {
@@ -441,7 +443,7 @@ function readHead(db: DatabaseSync): ImportedHead {
     const ref = stableRef(r.feed_key, r.gtfs_id);
     // A feed without rows: by ref, its slug too (routes have no slug without a row), shown by the operator's default.
     if (byRef.has(r.feed_key)) {
-      if (ref === undefined || r.pg_id !== null) return [];
+      if (ref === undefined) return [];
       return [{
         id: ref, operatorId: r.operator_pg_id, slug: ref, name: parseName(r.name) ?? {}, shortName: r.short_name,
         color: r.color, textColor: r.text_color, visibility: null, active: true, ref,
@@ -459,11 +461,16 @@ function readHead(db: DatabaseSync): ImportedHead {
 }
 
 /** Keys of the file's feeds that have no Postgres rows (none of their stops has a Postgres id). */
+const byRefCache = new WeakMap<DatabaseSync, Set<string>>();
 function byRefFeedsOf(db: DatabaseSync): Set<string> {
+  const cached = byRefCache.get(db);
+  if (cached) return cached;
   const rows = db.prepare(`
     select f.key from feed f
      where f.operator_pg_id is not null and not exists (select 1 from stop s where s.feed = f.id and s.pg_id is not null)`).all() as { key: string }[];
-  return new Set(rows.map((r) => r.key));
+  const keys = new Set(rows.map((r) => r.key));
+  byRefCache.set(db, keys);
+  return keys;
 }
 
 function stopRow(r: StopRow): LiveStopRow {

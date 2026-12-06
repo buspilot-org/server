@@ -119,6 +119,29 @@ describe('an imported feed without Postgres rows in the live directory (server#1
     assert.equal(invited.publicOperator('refbus'), undefined);
   });
 
+  it('one operator with a feed without rows and a feed with rows: each by its own ids, codes too', () => {
+    const rows: FeedSpec = {
+      ...feed, key: `${KEY}-b`, withoutRows: false,
+      stops: [{ gtfsId: 'S1', pgId: 'stop-b1', slug: 'minato', name: { ja: '港' }, lat: 34.72, lon: 135.22 }],
+      route: { ...feed.route, pgId: 'route-b' },
+      pattern: { key: 'p', pgId: 'pattern-b', stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }] },
+      trips: [{ gtfsId: 'T1', pgId: 'trip-b', startTime: 30_000 }],
+      shape: undefined,
+    };
+    const x = extras();
+    const mixed = open({
+      ...x,
+      routes: new Map([['route-b', { slug: 'minato-sen', visibility: null, active: true, sortOrder: 0 }]]),
+      // By Postgres id and without a feed key: filed under the operator's first feed (the one without rows).
+      codes: [...x.codes, { code: 'minatob', kind: 'stop', operatorId: OP, targetId: 'stop-b1', revoked: false }],
+    }, [feed, rows]);
+    const dir = new Directory(snapshot(), mixed);
+    assert.equal(dir.routes.get(`${KEY}:R1`)?.id, `${KEY}:R1`);
+    assert.equal(dir.routes.get('route-b')?.ref, `${KEY}-b:R1`);
+    assert.equal(dir.byCode('stop', 'minatob')?.id, 'stop-b1', 'the target\'s own feed decides, not the feed the code is filed under');
+    assert.equal(dir.byCode('stop', 'k7q2ref')?.id, S2);
+  });
+
   it('a feed with rows next to it keeps its Postgres ids', () => {
     const rows: FeedSpec = {
       ...feed, key: `${KEY}-b`, operatorId: 'op-rows', withoutRows: false,
