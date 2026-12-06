@@ -30,6 +30,10 @@ const out = (line: string): void => { process.stdout.write(`${line}\n`); };
 
 if (child === undefined) {
   const counts = (arg ?? '100,500,2000,10000').split(',').map(Number);
+  if (counts.some((n) => !Number.isInteger(n) || n < 1)) {
+    process.stderr.write('counts are whole numbers of 1 or more, comma-separated\n');
+    process.exit(2);
+  }
   out('stops | operators | patterns | trips | peak RSS MB | kept heap MB | ms');
   for (const n of counts) {
     const r = spawnSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), file, String(n), 'child'], { encoding: 'utf8' });

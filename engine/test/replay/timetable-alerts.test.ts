@@ -171,15 +171,21 @@ describe('timetable alerts (server#94)', () => {
     // A failing file: the previous timetables were let go before loading (server#211), so
     // no timetable alerts until the next subscription reload loads them again.
     fail = true;
+    s.clock.set(at('2026-12-02T07:54:30'));
     s.alerts.refreshTimetables(true);
     assert.equal(s.alerts.metrics.timetableOperators, 0);
     await evaluate(s, '2026-12-02T08:00:10');
     assert.deepEqual(s.sender.kinds(), []);
     fail = false;
     await s.alerts.reloadSubscriptions();
-    assert.equal(asked.length, 5, 'same stops, but the last load failed: asked again');
+    assert.equal(asked.length, 4, 'same stops, failed just now: not asked again at every reload');
+    s.clock.set(at('2026-12-02T08:04:40'));
+    await s.alerts.reloadSubscriptions();
+    assert.equal(asked.length, 5, 'asked again after the retry wait');
     assert.equal(s.alerts.metrics.timetableOperators, 1);
-    await evaluate(s, '2026-12-02T08:00:20');
+    s.alerts.refreshTimetables(true);
+    assert.equal(asked.length, 6, 'a changed file (forced) is always asked');
+    await evaluate(s, '2026-12-02T08:04:50');
     assert.deepEqual(s.sender.kinds(), ['approaching@2']);
   });
 

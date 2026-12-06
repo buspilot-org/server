@@ -68,11 +68,11 @@ interface PatternInfo {
   trips: { id: string; startTimeS: number; calendarId: string; ref?: string }[];
 }
 
-/** One operator's timetable, indexed for alerts: built once per timetable object (version). */
+/** One operator's timetable, indexed for alerts: built once per load; the dispatcher keeps only this (server#211). */
 export interface TimetableIndex {
   operatorId: string;
   timezone: string;
-  /** Pattern stops by stop: pattern and index of the stop in the pattern. */
+  /** Pattern stops by stop (followed stops only: other pattern stops have no stop id, server#211): pattern and index of the stop in the pattern. */
   byStop: ReadonlyMap<string, readonly { patternId: string; index: number }[]>;
   patterns: ReadonlyMap<string, PatternInfo>;
   calendars: ReadonlyMap<string, CalendarRow>;

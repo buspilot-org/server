@@ -65,9 +65,12 @@ import type { ImportedTimetable } from '../store/store.ts';
 /**
  * Imported operators' timetables for these followed stops, one per operator;
  * none while there is no timetable file. Read lazily (server#211): each is
- * indexed and its rows let go before the next is asked for.
+ * indexed and its rows let go before the next is asked for. Consumed
+ * synchronously (the file may be swapped and closed across an await).
  */
 export type AlertTimetables = (stopIds: readonly string[]) => Iterable<ImportedTimetable>;
+/** After a failed timetable load, the same followed stops are tried again at most this often (ms), unless forced. */
+export const TIMETABLE_RETRY_MS = 10 * 60_000;
 import type { DueConfig } from './due.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
@@ -188,8 +191,10 @@ export class AlertDispatcher implements TripObserver {
   #timetableSource: AlertTimetables | null = null;
   /** True for an operator with its own (Office) timetable: claimed after the file was built, its imported one is ignored. */
   #ownTimetable: (operatorId: string) => boolean = () => false;
-  /** The followed stops the current timetables were loaded for. */
+  /** The followed stops the current timetables were loaded for (or failed to load for). */
   #timetableKey = '';
+  /** When loading the timetables for `#timetableKey` last failed: tried again only after TIMETABLE_RETRY_MS, unless forced. */
+  #timetableFailedAt: number | null = null;
   /** `trip_id:service_date` of the trip instances the engine has: those trips get live alerts, not timetable ones. */
   #instanceTrips = new Set<string>();
   /** Trips that have not started (planned), from the last cache reload until they start (server#133). */
@@ -397,16 +402,20 @@ export class AlertDispatcher implements TripObserver {
       .filter((s) => s.scope !== 'live_trip' && s.scope !== 'audience')
       .map((s) => s.stopId))].sort();
     const key = stops.join(',');
-    if (!force && key === this.#timetableKey) return;
+    const failedAt = this.#timetableFailedAt;
+    if (!force && key === this.#timetableKey && (failedAt === null || this.#clock.now().getTime() - failedAt < TIMETABLE_RETRY_MS)) return;
     // Let the previous timetables go first, so the old and the new are not in memory together (server#211).
     this.#timetables = new Map();
     this.metrics.timetableOperators = 0;
     try {
       this.timetablesReloaded(source(stops));
       this.#timetableKey = key;
+      this.#timetableFailedAt = null;
     } catch (err) {
-      // The previous timetables are gone (let go before loading): no timetable alerts until a reload succeeds.
-      this.#timetableKey = '';
+      // The previous timetables are gone (let go before loading): no timetable alerts until a load succeeds,
+      // tried again when the file or the followed stops change, else after TIMETABLE_RETRY_MS.
+      this.#timetableKey = key;
+      this.#timetableFailedAt = this.#clock.now().getTime();
       this.#log.error('timetables for alerts not loaded', { error: errorMessage(err) });
     }
   }
