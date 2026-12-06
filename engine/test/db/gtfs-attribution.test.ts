@@ -1,9 +1,9 @@
 /**
- * Attribution of imported timetables (server#46, view public.gtfs_attribution,
- * migration 20261216120000): riders can read the view but not the tables
- * behind it. The engine takes an imported operator's attribution from the
- * timetable file (server#173, test/unit/live-imported.test.ts), not from the
- * view.
+ * Attribution of imported timetables (server#46): the engine takes an imported
+ * operator's attribution from the timetable file (server#173,
+ * test/unit/live-imported.test.ts), and the rider app from the area files.
+ * Riders cannot read the tables behind them; the view public.gtfs_attribution
+ * is gone (server#214).
  *
  * Needs `supabase start` (or DATABASE_URL). Creates its own rows with IDs
  * e6600000-… and deletes them afterwards.
@@ -32,19 +32,15 @@ describe('attribution of imported timetables', () => {
     await cleanup();
     await sql`insert into public.operator (id, slug, name, default_visibility, source)
               values (${OP}, 'gtfs-e66-town-loop', ${sql.json({ ja: 'テスト町' })}, 'public', 'import')`;
-    await sql`insert into public.route (operator_id, gtfs_id, name) values (${OP}, 'R1', ${sql.json({ ja: '循環線' })})`;
     await sql`insert into public.operator (id, slug, name, default_visibility) values (${OFFICE}, 'e66-school', ${sql.json({ ja: '学校' })}, 'public')`;
     await sql`insert into public.route (operator_id, name) values (${OFFICE}, ${sql.json({ ja: '朝便' })})`;
     await sql`insert into public.gtfs_source (id, organization_id, feed_id, pref_id, operator_id, organization_name, organization_url,
                 feed_name, feed_page_url, licence_id, licence_url, realtime, status)
               values (${SOURCE}, 'e66-town', 'loop', 28, ${OP}, 'テスト町', 'https://example.org/',
                 '循環バス', 'https://gtfs-data.jp/search?target_feed=e66-town*loop', 'CC BY 4.0',
-                'https://creativecommons.org/licenses/by/4.0/deed.ja', ${sql.json({ vehicle_position_url: 'https://example.org/vp' })}, 'ok')`;
+                'https://creativecommons.org/licenses/by/4.0/deed.ja', ${sql.json({})}, 'ok')`;
     await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on, last_updated_at, applied_at)
-              values (${SOURCE}, 'old', 'current', 'superseded', 'k0', ${'b'.repeat(64)}, '2026-04-01', '2026-11-30', '2026-03-01T10:00:00+09:00', now()),
-                     (${SOURCE}, 'uid', 'current', 'active', 'k', ${'a'.repeat(64)}, '2026-12-01', '2027-03-31', '2026-10-04T15:16:46+09:00', now())`;
-    await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on)
-              values (${SOURCE}, 'next', 'next', 'staged', 'k2', ${'c'.repeat(64)}, '2027-04-01', '2028-03-31')`;
+              values (${SOURCE}, 'uid', 'current', 'active', 'k', ${'a'.repeat(64)}, '2026-12-01', '2027-03-31', '2026-10-04T15:16:46+09:00', now())`;
   });
 
   after(async () => {
@@ -61,46 +57,17 @@ describe('attribution of imported timetables', () => {
     assert.equal(office.attribution, undefined, 'office operators have none');
   });
 
-  it('is readable by riders, unlike the tables behind it', async () => {
-    const rows = await sql.begin(async (tx) => {
-      await tx`set local role anon`;
-      return tx<{ publisher_name: string; publisher_has_realtime: boolean }[]>`
-        select publisher_name, publisher_has_realtime from public.gtfs_attribution where operator_id = ${OP}`;
-    });
-    assert.deepEqual(rows.map((r) => ({ ...r })), [{ publisher_name: 'テスト町', publisher_has_realtime: true }]);
-    await assert.rejects(sql.begin(async (tx) => {
-      await tx`set local role anon`;
-      await tx`select 1 from public.gtfs_source`;
-    }), /permission denied/);
-  });
-
-  it('shows only these columns, from the active file only', async () => {
-    const rows = await sql`select * from public.gtfs_attribution where operator_id = ${OP}`;
-    assert.equal(rows.length, 1, 'the staged next file is not shown');
-    assert.deepEqual(Object.keys(rows[0] ?? {}).sort(), [
-      'as_of', 'feed_name', 'feed_page_url', 'licence_id', 'licence_url', 'obtained_at', 'operator_id', 'provider', 'provider_licence_id',
-      'provider_name', 'provider_url', 'publisher_has_realtime', 'publisher_name', 'publisher_url', 'timetable_ends_on', 'timetable_starts_on',
-    ]);
-    // The source's credit comes from gtfs_provider (server#161).
-    const [row] = rows;
-    assert.ok(row);
-    assert.deepEqual(row.provider_name, { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' });
-    assert.equal(row.provider_url, 'https://gtfs-data.jp/');
-  });
-
-  it('disappears when the feed is excluded or gone, or the operator no longer an import', async () => {
-    const count = async () => (await sql<{ n: number }[]>`select count(*)::int as n from public.gtfs_attribution where operator_id = ${OP}`)[0]?.n;
-    try {
-      await sql`update public.gtfs_source set status = 'gone' where id = ${SOURCE}`;
-      assert.equal(await count(), 0, 'gone');
-      await sql`update public.gtfs_source set status = 'excluded', excluded_reason = 'test' where id = ${SOURCE}`;
-      assert.equal(await count(), 0, 'excluded');
-      await sql`update public.gtfs_source set status = 'ok', excluded_reason = null where id = ${SOURCE}`;
-      await sql`update public.operator set source = 'office' where id = ${OP}`;
-      assert.equal(await count(), 0, 'claimed');
-    } finally {
-      await sql`update public.gtfs_source set status = 'ok', excluded_reason = null where id = ${SOURCE}`;
-      await sql`update public.operator set source = 'import' where id = ${OP}`;
+  it('keeps the import tables closed to riders', async () => {
+    for (const table of ['gtfs_source', 'gtfs_source_version', 'gtfs_provider']) {
+      await assert.rejects(sql.begin(async (tx) => {
+        await tx`set local role anon`;
+        await tx`select 1 from ${tx('public.' + table)}`;
+      }), /permission denied/, table);
     }
+  });
+
+  it('has no attribution view any more (server#214)', async () => {
+    const [row] = await sql<{ name: string | null }[]>`select to_regclass('public.gtfs_attribution')::text as name`;
+    assert.equal(row?.name, null);
   });
 });

@@ -16,8 +16,8 @@ export type StaffRole = 'owner' | 'editor' | 'driver';
 export type Level = 0 | 1 | 2 | 3;
 
 /**
- * Who published an imported operator's timetable (server#46, view
- * public.gtfs_attribution). Shown wherever its routes and stops are.
+ * Who published an imported operator's timetable (server#46), from its
+ * timetable file (server#173). Shown wherever its routes and stops are.
  */
 export interface Attribution {
   publisherName: string | null;
