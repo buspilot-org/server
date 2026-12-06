@@ -16,15 +16,23 @@
  * only object that is replaced.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream, openAsBlob } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { AwsClient } from 'aws4fetch';
 
 export interface Storage {
   /** Stores bytes under key; sha256 is the hex hash of body, checked by the backend. */
   put(key: string, body: Buffer, sha256: string): Promise<void>;
+  /** Stores the file at path under key without reading it into memory (large timetable files, server#160). */
+  putFile(key: string, path: string, sha256: string): Promise<void>;
   /** The bytes, or null if there is no such object. */
   get(key: string): Promise<Buffer | null>;
+  /** Writes the object to path without holding it in memory; its size and hash, or null if there is no such object. */
+  getToFile(key: string, path: string): Promise<{ bytes: number; sha256: string } | null>;
   /** Removes an object; no error if there is none. */
   delete(key: string): Promise<void>;
 }
@@ -47,6 +55,28 @@ export function checkKey(key: string): string {
 
 export function sha256Hex(body: Buffer): string {
   return createHash('sha256').update(body).digest('hex');
+}
+
+/** The hex hash of a file, read as a stream. */
+export async function sha256File(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/** Writes a stream to path, hashing it on the way. */
+async function streamToFile(body: Readable, path: string): Promise<{ bytes: number; sha256: string }> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  const tap = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      hash.update(chunk);
+      bytes += chunk.length;
+      done(null, chunk);
+    },
+  });
+  await pipeline(body, tap, createWriteStream(path));
+  return { bytes, sha256: hash.digest('hex') };
 }
 
 export function feedKey(provider: string, organizationId: string, feedId: string, fileUid: string): string {
@@ -78,11 +108,32 @@ export class FsStorage implements Storage {
     await rename(tmp, p);
   }
 
+  async putFile(key: string, path: string, sha256: string): Promise<void> {
+    if ((await sha256File(path)) !== sha256) throw new Error(`storage put ${key}: sha256 does not match`);
+    const p = this.path(key);
+    await mkdir(dirname(p), { recursive: true });
+    const tmp = `${p}.${String(process.pid)}.tmp`;
+    await copyFile(path, tmp);
+    await rename(tmp, p);
+  }
+
   async get(key: string): Promise<Buffer | null> {
     try {
       return await readFile(this.path(key));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async getToFile(key: string, path: string): Promise<{ bytes: number; sha256: string } | null> {
+    try {
+      return await streamToFile(createReadStream(this.path(key)), path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        await rm(path, { force: true });
+        return null;
+      }
       throw err;
     }
   }
@@ -125,8 +176,8 @@ export class S3Storage implements Storage {
     this.base = `${url.origin}${url.pathname.replace(/\/+$/, '')}/${config.bucket}`;
   }
 
-  private async send(url: string, init: RequestInit): Promise<Response> {
-    return this.fetchImpl(await this.client.sign(url, { ...init, signal: AbortSignal.timeout(120_000) }));
+  private async send(url: string, init: RequestInit, timeoutMs = 120_000): Promise<Response> {
+    return this.fetchImpl(await this.client.sign(url, { ...init, signal: AbortSignal.timeout(timeoutMs) }));
   }
 
   private url(key: string): string {
@@ -141,6 +192,33 @@ export class S3Storage implements Storage {
     });
     if (!res.ok) throw new Error(`storage put ${key}: HTTP ${res.status}`);
     await res.body?.cancel();
+  }
+
+  /**
+   * One PUT streamed from disk: a file-backed Blob has a known length, so it
+   * is sent with Content-Length (S3 and R2 take up to 5 GB in one PUT), and
+   * the hash in the header means the body is never read for signing.
+   */
+  async putFile(key: string, path: string, sha256: string): Promise<void> {
+    const size = (await stat(path)).size;
+    const body = await openAsBlob(path, { type: contentType(key) });
+    const res = await this.send(this.url(key), {
+      method: 'PUT',
+      body,
+      headers: { 'content-type': contentType(key), 'content-length': String(size), 'x-amz-content-sha256': sha256 },
+    }, 120_000 + Math.ceil(size / 1_000_000) * 1_000); // two minutes, plus a second a MB
+    if (!res.ok) throw new Error(`storage put ${key}: HTTP ${res.status}`);
+    await res.body?.cancel();
+  }
+
+  async getToFile(key: string, path: string): Promise<{ bytes: number; sha256: string } | null> {
+    const res = await this.send(this.url(key), { method: 'GET' });
+    if (res.status === 404) {
+      await res.body?.cancel();
+      return null;
+    }
+    if (!res.ok || !res.body) throw new Error(`storage get ${key}: HTTP ${res.status}`);
+    return streamToFile(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), path);
   }
 
   async get(key: string): Promise<Buffer | null> {

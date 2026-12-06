@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { GtfsDataJp, RepoError, userAgent } from '../../src/gtfsdatajp.ts';
-import { feedKey, FsStorage, S3Storage, sha256Hex } from '../../src/storage.ts';
+import { feedKey, FsStorage, S3Storage, sha256File, sha256Hex } from '../../src/storage.ts';
 
 interface Call { url: string; method: string; headers: Headers }
 
@@ -137,6 +139,71 @@ describe('storage', () => {
     const s = new S3Storage({ endpoint: 'http://127.0.0.1:9000/storage/v1/s3/', bucket: 'bucket', accessKeyId: 'a', secretAccessKey: 'b', region: 'local' }, fetch);
     await s.get('k.zip');
     assert.equal(calls[0]?.url, 'http://127.0.0.1:9000/storage/v1/s3/bucket/k.zip');
+  });
+
+  it('streams files to and from a folder (server#160)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfs-stream-'));
+    try {
+      const s = new FsStorage(join(dir, 'bucket'));
+      const src = join(dir, 'build.sqlite');
+      const body = Buffer.alloc(3_000_000, 7);
+      await writeFile(src, body);
+      const sha = await sha256File(src);
+      assert.equal(sha, sha256Hex(body));
+      await assert.rejects(s.putFile('timetables/builds/b.sqlite', src, sha256Hex(Buffer.from('x'))), /sha256 does not match/);
+      await s.putFile('timetables/builds/b.sqlite', src, sha);
+      const out = join(dir, 'out.sqlite');
+      assert.deepEqual(await s.getToFile('timetables/builds/b.sqlite', out), { bytes: body.length, sha256: sha });
+      assert.ok((await readFile(out)).equals(body));
+      assert.equal(await s.getToFile('timetables/builds/none.sqlite', join(dir, 'none.sqlite')), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('puts a file in one streamed PUT with its length, and streams it back (server#160)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfs-s3-'));
+    const objects = new Map<string, Buffer>();
+    const seen: { method: string; length: string | undefined; chunked: boolean; sha: string | undefined }[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        seen.push({
+          method: req.method ?? '', length: req.headers['content-length'],
+          chunked: req.headers['transfer-encoding'] === 'chunked', sha: req.headers['x-amz-content-sha256'] as string | undefined,
+        });
+        const path = req.url ?? '';
+        if (req.method === 'PUT') {
+          objects.set(path, Buffer.concat(chunks));
+          res.end();
+        } else if (objects.has(path)) {
+          res.end(objects.get(path));
+        } else {
+          res.statusCode = 404;
+          res.end();
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const s = new S3Storage({ endpoint: `http://127.0.0.1:${String(port)}`, bucket: 'bucket', accessKeyId: 'a', secretAccessKey: 'b', region: 'auto' });
+      const src = join(dir, 'build.sqlite');
+      const body = Buffer.alloc(5_000_000, 3);
+      await writeFile(src, body);
+      const sha = sha256Hex(body);
+      await s.putFile('timetables/builds/b.sqlite', src, sha);
+      assert.deepEqual(seen[0], { method: 'PUT', length: String(body.length), chunked: false, sha });
+      assert.ok(objects.get('/bucket/timetables/builds/b.sqlite')?.equals(body));
+      const out = join(dir, 'out.sqlite');
+      assert.deepEqual(await s.getToFile('timetables/builds/b.sqlite', out), { bytes: body.length, sha256: sha });
+      assert.ok((await readFile(out)).equals(body));
+      assert.equal(await s.getToFile('timetables/builds/none.sqlite', join(dir, 'none.sqlite')), null);
+    } finally {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('refuses plain http endpoints except localhost', () => {

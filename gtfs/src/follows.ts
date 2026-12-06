@@ -19,7 +19,6 @@
  * where most followed stops left at once is held (a broken file, not a
  * timetable change): logged, and checked again with the next build.
  */
-import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
@@ -271,12 +270,11 @@ async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: str
     return;
   }
   // The previous file only for the names of what left.
-  const body = oldFile === null ? null : await deps.storage.get(oldFile);
+  const path = join(work, `previous-${key}.sqlite`);
+  const got = oldFile === null ? null : await deps.storage.getToFile(oldFile, path);
   let old: DatabaseSync | null = null;
   try {
-    if (body) {
-      const path = join(work, `previous-${key}.sqlite`);
-      await writeFile(path, body);
+    if (got) {
       old = new DatabaseSync(path, { readOnly: true });
       found = followChanges(follows, joined, now, new FeedView(old, key));
     }

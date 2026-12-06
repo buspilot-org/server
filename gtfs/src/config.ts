@@ -41,10 +41,18 @@ export interface Config {
 }
 
 export function parseSources(json: string): SourceList {
-  const data = JSON.parse(json) as Partial<SourceList>;
+  const data = JSON.parse(json) as Omit<Partial<SourceList>, 'prefectures'> & { prefectures?: unknown };
   if (data.provider !== 'gtfs-data.jp') throw new Error('sources: unknown provider');
-  const prefectures = Array.isArray(data.prefectures) ? data.prefectures : [];
-  if (!prefectures.every((p) => Number.isInteger(p) && p >= 1 && p <= 47)) throw new Error('sources: bad prefecture code');
+  // "all": every prefecture, 1 (Hokkaido) to 47 (Okinawa) (server#160).
+  let prefectures: unknown[];
+  if (data.prefectures === 'all') prefectures = Array.from({ length: 47 }, (_, i) => i + 1);
+  else if (data.prefectures === undefined) prefectures = [];
+  else if (Array.isArray(data.prefectures)) prefectures = data.prefectures;
+  else throw new Error('sources: prefectures must be "all" or JIS codes 1–47');
+  if (!prefectures.every((p): p is number => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 47)) {
+    throw new Error('sources: prefectures must be "all" or JIS codes 1–47');
+  }
+  if (new Set(prefectures).size !== prefectures.length) throw new Error('sources: a prefecture is listed twice');
   const exclude = Array.isArray(data.exclude) ? data.exclude : [];
   for (const e of exclude) {
     if (typeof e.organization_id !== 'string' || typeof e.feed_id !== 'string' || typeof e.reason !== 'string' || e.reason === '') {

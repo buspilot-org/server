@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { openFeed } from '../../src/feed.ts';
+import { silentLogger } from '../../src/log.ts';
 import { mergeFeedFiles } from '../../src/merge.ts';
+import { dropStaleWork } from '../../src/timetables.ts';
 import { buildModel } from '../../src/model.ts';
 import type { ImportModel } from '../../src/model.ts';
 import type { FeedMeta, PgIds } from '../../src/sqlite.ts';
@@ -168,5 +170,25 @@ describe('timetable files (server#172)', () => {
       { build: 'A', file: f('A'), replacedAt: 't3' }, { build: 'B', file: f('B'), replacedAt: 't2' },
     ]);
     assert.deepEqual(replacedBuilds(null, f('A'), 't0'), []);
+  });
+});
+
+describe('timetable work folder (server#160)', () => {
+  it('removes work folders of earlier runs older than a day, and nothing else', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gtfs-work-'));
+    try {
+      const old = join(root, 'timetables-old');
+      const fresh = join(root, 'timetables-fresh');
+      const other = join(root, 'keep-me');
+      for (const d of [old, fresh, other]) mkdirSync(d);
+      const now = new Date();
+      const twoDaysAgo = new Date(now.getTime() - 2 * 24 * 3600_000);
+      utimesSync(old, twoDaysAgo, twoDaysAgo);
+      utimesSync(other, twoDaysAgo, twoDaysAgo);
+      await dropStaleWork(root, now, silentLogger);
+      assert.deepEqual([existsSync(old), existsSync(fresh), existsSync(other)], [false, true, true]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

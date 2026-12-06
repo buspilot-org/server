@@ -6,7 +6,7 @@ It runs as its own process next to the engine, so a slow import never delays pos
 
 ## What it does
 
-Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefectures in [`sources.json`](sources.json):
+Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefectures in [`sources.json`](sources.json) (`"all"`, or a list of JIS codes; all of Japan since server#160):
 
 1. **List** the feeds: `GET /v2/feeds` (GTFS-RT addresses, discontinued feeds) and `GET /v2/files?pref=<n>` per prefecture (current file, licence, publisher). Each feed becomes a row in `gtfs_source`, with what riders will see as attribution.
 2. **Look for changes** without downloading: the current file's uid comes from `/files`; the next timetable's from a `HEAD` on the feed's fixed `rid=next` address (its redirect names the file). If no uid can be read there, the next timetable is not fetched (a warning is logged): it is picked up when it becomes the current file. Nothing is ever downloaded just to compare.
@@ -17,7 +17,7 @@ Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefect
 7. **Record** the version in `gtfs_source_version`: file uid, `current` or `next`, our copy and its sha256, `feed_version`, the period it covers (`feed_info`, else the calendars; none if they can't be parsed, noted), the repository's publish and update times, and the validation. A file with the same content as one we have, under a new uid (e.g. the next file once it becomes current), is recorded as `duplicate` and not stored or validated again.
 8. **Validate again** from our copy, on the next day's run, any version where a validator failed (timeout, crash, unreadable output): no download.
 
-A feed that the repository no longer lists, or marks discontinued, becomes `gone`; one that comes back starts over. If a prefecture's listing comes back empty or with less than half the feeds it had, nothing is marked: that is more likely a problem of the (beta) API, and it is logged instead. Feeds on the exclude list in `sources.json` are recorded with their reason and never fetched.
+A feed that the repository no longer lists, or marks discontinued, becomes `gone`; one that comes back starts over. If a prefecture's listing comes back empty or with less than half the feeds it had, nothing is marked (an empty listing of a prefecture that never had feeds is quiet): that is more likely a problem of the (beta) API, and it is logged instead. Feeds on the exclude list in `sources.json` are recorded with their reason and never fetched.
 
 Then each feed is **settled** (below): the right file becomes the feed's active version, and its timetable goes into the timetable files.
 
@@ -69,7 +69,9 @@ Step 2 of server#159 ([`src/timetables.ts`](src/timetables.ts), server#172): aft
 - **Area files** ([`src/areas/`](src/areas/), server#173; format in [docs/area-files.md](../docs/area-files.md)): the rider app's search data, built from the merged file one prefecture at a time. Operator slugs and names and whether a route is shown are the Postgres values the merge filled in; a feed without rows (server#175) shows its routes while its operator is public, keyed by ref. Uploaded gzipped and content-addressed as `timetables/areas/<area id>/<version>.json.gz` with the catalogue `timetables/areas/catalogue-<sha256 prefix>.json`; an area whose data didn't change keeps its key.
 - **Manifest:** `timetables/manifest.json`: build id, file, size, sha256, the feeds (key, version, file uid, prefecture, file), the area files (`areas`: format, catalogue and files with key, size and sha256) and the replaced builds. Replaced builds are deleted 3 days after they were replaced, with their area files unless the current or a kept build still names them.
 
-Builds are written in `GTFS_WORK_DIR` (default the system temp folder): it needs room for all feed files and the merged one. Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, the merged build 11.4 MB (3.7 MB gzipped), all built from scratch in under 2 s, against 24 MB for the same rows in Postgres. Runs are not locked against each other: don't run `apply` while the daily check runs (both build, and the later manifest wins).
+Builds are written in `GTFS_WORK_DIR` (default the system temp folder; in the image a folder that Compose puts on a volume, not the tmpfs, which would count against the container's memory): it needs room for all feed files and the merged one. Files go to and come from the bucket streamed (`putFile`, `getToFile`): one PUT with its length, never whole in memory.
+
+Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, the merged build 11.4 MB (3.7 MB gzipped), all built from scratch in under 2 s, against 24 MB for the same rows in Postgres. Measured locally on all of Japan (server#160, the files of 2026-12-06, without validators): 529 feeds, 95,626 stops, 84,519 trips, 703,099 pattern stops; feed files 194 MB in all, the merged build 124 MB, area files 6.2 MB gzipped (40 prefectures, largest 0.75 MB); building every feed file took 15 s, merging 3 s, the area files 2.6 s. Runs are not locked against each other: don't run `apply` while the daily check runs (both build, and the later manifest wins).
 
 **Tables** ([`src/sqlite.ts`](src/sqlite.ts), schema version in `PRAGMA user_version`, now 5: server#173 added `feed.timezone` (2), `stop.slug` (3) and the Postgres values of the merged file (4); 5 builds every file again without Postgres ids (server#175); `stop.slug` is the stop's Postgres slug when its feed file was built, which imports never change). Rows point at each other by integer ids valid only in their file; a row's stable id is `feed.key || ':' || gtfs_id` (server#171). Names and headsigns are JSON objects by language tag. `feed.operator_pg_id` is the operator's Postgres id; `pg_id` columns are null since server#175 (kept so the readers still handle older files); columns marked "merged file only" are filled in from Postgres when files are merged (null or empty in a per-feed file); `code` is the active public code as of the build. `pg_id` of routes, stops, patterns and trips is indexed.
 
@@ -118,7 +120,7 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
 | `GTFS_REQUEST_PAUSE_MS` | `2000` | between two requests to the repository |
-| `GTFS_WORK_DIR` | system temp folder | where timetable files are built |
+| `GTFS_WORK_DIR` | system temp folder (image: `/var/lib/buspilot-gtfs/work`) | where timetable files are built |
 | `LOG_LEVEL` | `info` | |
 
 ## The bucket (Cloudflare R2)

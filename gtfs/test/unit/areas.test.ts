@@ -293,6 +293,8 @@ describe('area files from the merged timetable file (server#173)', () => {
     const storage: Storage = {
       put: (key, body) => { stored.set(key, body); return Promise.resolve(); },
       get: (key) => Promise.resolve(stored.get(key) ?? null),
+      putFile: () => Promise.reject(new Error('not used')),
+      getToFile: () => Promise.reject(new Error('not used')),
       delete: (key) => { stored.delete(key); return Promise.resolve(); },
     };
     const areas = await publishAreas({ path: merged, storage, log: silentLogger });
@@ -339,6 +341,8 @@ describe('area files from the merged timetable file (server#173)', () => {
       const storage: Storage = {
         put: (key, body) => { stored.set(key, body); return Promise.resolve(); },
         get: (key) => Promise.resolve(stored.get(key) ?? null),
+        putFile: () => Promise.reject(new Error('not used')),
+        getToFile: () => Promise.reject(new Error('not used')),
         delete: (key) => { stored.delete(key); return Promise.resolve(); },
       };
       const areas = await publishAreas({ path: merged, storage, log: silentLogger });
