@@ -16,7 +16,7 @@ const unavailable = { ok: false as const, code: 'UNAVAILABLE', retryable: true, 
 /** An imported operator only: no vehicles' trips, the timetable from the timetable file (here a stand-in). */
 async function imported(subs = [subscription('A', 2)]): Promise<Scenario> {
   const s = await Scenario.create(exampleRoute([]), {}, { subscriptions: subs });
-  s.alerts.useTimetables(() => new Map([[OPERATOR, timetable()]]));
+  s.alerts.useTimetables(() => [timetable()]);
   s.clock.set(at('2026-12-02T07:50:00'));
   await s.engine.reload();
   return s;
@@ -57,7 +57,7 @@ describe('timetable alerts (server#94)', () => {
     await evaluate(s, '2026-12-02T08:02:00');
     await s.restart();
     // As main.ts does on every start: the timetables come from the file again.
-    s.alerts.useTimetables(() => new Map([[OPERATOR, timetable()]]));
+    s.alerts.useTimetables(() => [timetable()]);
     await evaluate(s, '2026-12-02T08:03:00');
     assert.deepEqual(s.sender.kinds(), ['approaching@2']);
     assert.equal(s.store.deliveries.length, 1);
@@ -73,9 +73,9 @@ describe('timetable alerts (server#94)', () => {
     // A follow of stop 1, where T0800 starts; here the bus waits there from 07:58 to 08:00.
     const s = await imported([subscription('A', 1, { language: 'ja' })]);
     const t = timetable();
-    s.alerts.useTimetables(() => new Map([[OPERATOR, {
+    s.alerts.useTimetables(() => [{
       ...t, patternStops: t.patternStops.map((x) => (x.patternId === 'P1' && x.sequence === 1 ? { ...x, arrivalOffsetS: -120 } : x)),
-    }]]));
+    }]);
     await s.engine.reload();
     await evaluate(s, '2026-12-02T07:54:30');
     assert.deepEqual(s.sender.kinds(), [], 'not 5 min before the arrival (07:58)');
@@ -111,7 +111,7 @@ describe('timetable alerts (server#94)', () => {
     s.clock.set(at('2026-12-02T08:01:00'));
     s.alerts.evaluateTimetables();
     // Applied while the alert is being claimed.
-    s.alerts.timetablesReloaded(new Map([[OPERATOR, { ...t, trips: t.trips.map((x) => (x.id === 'T0800' ? { ...x, startTimeS: hhmm('08:30') } : x)) }]]));
+    s.alerts.timetablesReloaded([{ ...t, trips: t.trips.map((x) => (x.id === 'T0800' ? { ...x, startTimeS: hhmm('08:30') } : x)) }]);
     await s.alerts.idle();
     assert.deepEqual(s.sender.kinds(), []);
     assert.deepEqual(s.store.deliveries.map((d) => d.result), ['expired']);
@@ -136,7 +136,7 @@ describe('timetable alerts (server#94)', () => {
 
   it('an operator that is no longer imported: no more timetable alerts', async () => {
     const s = await imported();
-    s.alerts.useTimetables(() => new Map());
+    s.alerts.useTimetables(() => []);
     await s.engine.reload();
     await evaluate(s, '2026-12-02T08:01:00');
     assert.deepEqual(s.sender.kinds(), []);
@@ -145,7 +145,7 @@ describe('timetable alerts (server#94)', () => {
 
   it('an operator claimed since the file was built: its own timetable wins, the imported one is ignored (server#173)', async () => {
     const s = await imported();
-    s.alerts.useTimetables(() => new Map([[OPERATOR, timetable()]]), (id) => id === OPERATOR);
+    s.alerts.useTimetables(() => [timetable()], (id) => id === OPERATOR);
     await evaluate(s, '2026-12-02T08:01:00');
     assert.deepEqual(s.sender.kinds(), []);
   });
@@ -157,7 +157,7 @@ describe('timetable alerts (server#94)', () => {
     s.alerts.useTimetables((stops) => {
       asked.push([...stops]);
       if (fail) throw new Error('file closed');
-      return new Map([[OPERATOR, timetable()]]);
+      return [timetable()];
     });
     assert.deepEqual(asked, [['stop-2']]);
     await s.alerts.reloadSubscriptions();
@@ -168,11 +168,18 @@ describe('timetable alerts (server#94)', () => {
     s.alerts.refreshTimetables(true);
     assert.equal(asked.length, 3);
 
-    // A failing file keeps the timetables the dispatcher has.
+    // A failing file: the previous timetables were let go before loading (server#211), so
+    // no timetable alerts until the next subscription reload loads them again.
     fail = true;
     s.alerts.refreshTimetables(true);
-    assert.equal(s.alerts.metrics.timetableOperators, 1);
+    assert.equal(s.alerts.metrics.timetableOperators, 0);
     await evaluate(s, '2026-12-02T08:00:10');
+    assert.deepEqual(s.sender.kinds(), []);
+    fail = false;
+    await s.alerts.reloadSubscriptions();
+    assert.equal(asked.length, 5, 'same stops, but the last load failed: asked again');
+    assert.equal(s.alerts.metrics.timetableOperators, 1);
+    await evaluate(s, '2026-12-02T08:00:20');
     assert.deepEqual(s.sender.kinds(), ['approaching@2']);
   });
 
@@ -182,13 +189,13 @@ describe('timetable alerts (server#94)', () => {
     // same time has none.
     const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }]), {}, { subscriptions: [subscription('A', 2)] });
     const t = timetable();
-    s.alerts.useTimetables(() => new Map([[OPERATOR, {
+    s.alerts.useTimetables(() => [{
       ...t,
       trips: [
         { id: 'trip-T1', patternId: 'P1', startTimeS: hhmm('07:30'), calendarId: 'daily' },
         { id: 'X', patternId: 'P1', startTimeS: hhmm('07:30'), calendarId: 'daily' },
       ],
-    }]]));
+    }]);
     await s.engine.reload();
     await evaluate(s, '2026-11-24T07:31:00');
     assert.deepEqual(s.sender.sent.map((m) => m.payload.data.trip_id), ['X']);

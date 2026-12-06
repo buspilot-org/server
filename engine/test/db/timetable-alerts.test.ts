@@ -19,7 +19,7 @@ import postgres from 'postgres';
 import { AlertDispatcher, defaultAlertConfig } from '../../src/alerts/dispatcher.ts';
 import { silentLogger } from '../../src/log.ts';
 import { PgStore } from '../../src/store/pg.ts';
-import { timetablesForStops } from '../../src/timetables/alerts.ts';
+import { operatorTimetables, timetablesForStops } from '../../src/timetables/alerts.ts';
 import { writeTimetableFile } from '../timetable-file.ts';
 import { FakeClock, FakeSender } from '../replay/harness.ts';
 
@@ -129,7 +129,7 @@ describe('timetable alerts against the database (server#94)', () => {
     const sender = new FakeSender(clock);
     const engines = [dispatcher(clock, sender), dispatcher(clock, sender)];
     for (const d of engines) {
-      d.useTimetables((stops) => timetablesForStops(file, stops));
+      d.useTimetables((stops) => operatorTimetables(file, stops));
       await d.reloadSubscriptions();
       d.tripsReloaded([]);
     }

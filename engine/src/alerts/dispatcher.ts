@@ -62,8 +62,12 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
 
-/** Imported operators' timetables (by operator) for these followed stops; empty while there is no timetable file. */
-export type AlertTimetables = (stopIds: readonly string[]) => ReadonlyMap<string, ImportedTimetable>;
+/**
+ * Imported operators' timetables for these followed stops, one per operator;
+ * none while there is no timetable file. Read lazily (server#211): each is
+ * indexed and its rows let go before the next is asked for.
+ */
+export type AlertTimetables = (stopIds: readonly string[]) => Iterable<ImportedTimetable>;
 import type { DueConfig } from './due.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
@@ -179,9 +183,8 @@ export class AlertDispatcher implements TripObserver {
   readonly #claimed = new Map<string, Set<string>>();
   /** Timetable alerts claimed (or being claimed) by this process: `subscription:trip:service_date:stop_sequence:kind` → forget after. */
   readonly #timetableClaimed = new Map<string, Date>();
-  /** Imported operators' timetables (server#94), by operator, and their indexes (built once per timetable version). */
-  #timetables: ReadonlyMap<string, ImportedTimetable> = new Map();
-  readonly #indexes = new WeakMap<ImportedTimetable, TimetableIndex>();
+  /** Imported operators' timetables (server#94), indexed, by operator: only the index is kept, not the rows (server#211). */
+  #timetables: ReadonlyMap<string, TimetableIndex> = new Map();
   #timetableSource: AlertTimetables | null = null;
   /** True for an operator with its own (Office) timetable: claimed after the file was built, its imported one is ignored. */
   #ownTimetable: (operatorId: string) => boolean = () => false;
@@ -368,9 +371,12 @@ export class AlertDispatcher implements TripObserver {
     }
   }
 
-  timetablesReloaded(timetables: ReadonlyMap<string, ImportedTimetable>): void {
-    this.#timetables = timetables;
-    this.metrics.timetableOperators = timetables.size;
+  /** Replaces the timetables: each is indexed as it comes, so only one operator's rows are in memory at a time (server#211). */
+  timetablesReloaded(timetables: Iterable<ImportedTimetable>): void {
+    const indexes = new Map<string, TimetableIndex>();
+    for (const t of timetables) indexes.set(t.operatorId, indexTimetable(t));
+    this.#timetables = indexes;
+    this.metrics.timetableOperators = indexes.size;
   }
 
   /**
@@ -392,23 +398,21 @@ export class AlertDispatcher implements TripObserver {
       .map((s) => s.stopId))].sort();
     const key = stops.join(',');
     if (!force && key === this.#timetableKey) return;
+    // Let the previous timetables go first, so the old and the new are not in memory together (server#211).
+    this.#timetables = new Map();
+    this.metrics.timetableOperators = 0;
     try {
       this.timetablesReloaded(source(stops));
       this.#timetableKey = key;
     } catch (err) {
+      // The previous timetables are gone (let go before loading): no timetable alerts until a reload succeeds.
+      this.#timetableKey = '';
       this.#log.error('timetables for alerts not loaded', { error: errorMessage(err) });
     }
   }
 
   #timetableIndex(operatorId: string): TimetableIndex | undefined {
-    const t = this.#timetables.get(operatorId);
-    if (t === undefined || this.#ownTimetable(operatorId)) return undefined;
-    let idx = this.#indexes.get(t);
-    if (idx === undefined) {
-      idx = indexTimetable(t);
-      this.#indexes.set(t, idx);
-    }
-    return idx;
+    return this.#ownTimetable(operatorId) ? undefined : this.#timetables.get(operatorId);
   }
 
   /**

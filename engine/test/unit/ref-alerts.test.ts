@@ -47,7 +47,7 @@ describe('timetable alerts by ref (server#174)', () => {
     assert.ok(t);
     assert.deepEqual(t.patterns, [{ id: `${KEY}#pattern:p`, routeId: ref('R/1'), routeRef: ref('R/1') }]);
     assert.deepEqual(t.trips, [{ id: ref('T1'), patternId: `${KEY}#pattern:p`, startTimeS: 32_400, calendarId: `${KEY}#calendar:wd`, ref: ref('T1') }]);
-    assert.deepEqual(t.patternStops.map((s) => s.stopId), [ref('S1'), ref('S 2')]);
+    assert.deepEqual(t.patternStops.map((s) => s.stopId), [undefined, ref('S 2')], 'stop ids of the followed stops only (server#211)');
     assert.deepEqual([...(t.stopNames ?? [])], [[ref('S 2'), { ja: '病院前', en: 'Hospital' }]], 'names of the followed stops only');
     assert.deepEqual(t.routes, [{ id: ref('R/1'), name: { ja: '本線' }, shortName: '1' }]);
   });
@@ -104,5 +104,9 @@ describe('timetable alerts by ref (server#174)', () => {
     const trip = { ...stopFollow, scope: 'trip' as const, tripId: ref('T1') };
     assert.equal(duePasses(trip, idx, now, new Set()).length, 1);
     assert.equal(duePasses({ ...trip, tripId: ref('T2') }, idx, now, new Set()).length, 0, 'another trip');
+
+    // "1 stop before" still has the times of the stop before, which has no stop id (server#211).
+    const [early] = duePasses({ ...stopFollow, trigger: 'stops', triggerValue: 1 }, idx, now, new Set());
+    assert.equal(early?.triggerAt.toISOString(), new Date(Date.UTC(2027, 0, 4, 0, 0) + (t.patternStops[0]?.departureOffsetS ?? NaN) * 1000).toISOString());
   });
 });
