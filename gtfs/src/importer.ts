@@ -1,6 +1,8 @@
 /**
- * Puts the right file of each feed into the schedule tables (versions.ts
- * decides which, apply.ts writes it), from our own copy in the bucket.
+ * Settles the right file of each feed (versions.ts decides which) from our
+ * own copy in the bucket: checks it, pins the feed key and marks it active
+ * (apply.ts). Its timetable goes into the feed's timetable file
+ * (timetables.ts), not into Postgres (server#175).
  */
 import type postgres from 'postgres';
 import { applyModel } from './apply.ts';
@@ -15,9 +17,7 @@ import { planVersions, todayJst } from './versions.ts';
 
 export interface Importer {
   /** Applies, stages or withdraws versions of a feed. offered: uids the repository offers today. */
-  settle(sourceId: string, offered: Set<string> | null, options?: { force?: boolean; now?: Date }): Promise<void>;
-  /** A feed is gone or excluded: its routes are hidden (follows end with a notice). */
-  deactivate(sourceId: string): Promise<void>;
+  settle(sourceId: string, offered: Set<string> | null, options?: { now?: Date }): Promise<void>;
 }
 
 /**
@@ -54,7 +54,7 @@ export class PgImporter implements Importer {
     this.mappedFeedKey = mappedFeedKey;
   }
 
-  async settle(sourceId: string, offered: Set<string> | null, options: { force?: boolean; now?: Date } = {}): Promise<void> {
+  async settle(sourceId: string, offered: Set<string> | null, options: { now?: Date } = {}): Promise<void> {
     const sql = this.sql;
     const [source] = await sql<SourceState[]>`
       select organization_id, feed_id, feed_name, operator_id, feed_key, status from public.gtfs_source where id = ${sourceId}`;
@@ -77,12 +77,7 @@ export class PgImporter implements Importer {
       const staged = rows.find((r) => r.id === plan.stage);
       this.log.info('next timetable staged', { feed: name, uid: staged?.file_uid, starts_on: staged?.starts_on });
     }
-    if (plan.apply) await this.apply(sourceId, name, source, rows.find((r) => r.id === plan.apply), options.force ?? false);
-
-    // Routes of a feed that is listed again are shown again.
-    if (source.operator_id) {
-      await sql`update public.route set active = true where operator_id = ${source.operator_id} and not active`;
-    }
+    if (plan.apply) await this.apply(sourceId, name, source, rows.find((r) => r.id === plan.apply));
 
     // A feed imported before feed keys (server#171): its key from the file in
     // use. Last, so a copy that can't be read doesn't stop the steps above.
@@ -106,7 +101,6 @@ export class PgImporter implements Importer {
     name: string,
     source: SourceState,
     version: { id: string; file_uid: string; storage_key: string | null } | undefined,
-    force: boolean,
   ): Promise<void> {
     if (!version?.storage_key) return;
     const sql = this.sql;
@@ -134,53 +128,38 @@ export class PgImporter implements Importer {
       this.log.warn('timetable not imported', { feed: name, uid: version.file_uid, blocking: decision.blocking.map((b) => b.code).join(',') });
       return;
     }
-    // A feed needs its key before its first import: rider data will refer to
-    // its rows by it (server#171). Without one it waits, like a held file.
-    // The key is pinned in the transaction that applies the file, so a file
-    // that isn't applied (held, failed) pins nothing.
+    // A feed needs its key: its timetable file and rider data are keyed by it
+    // (server#171, server#175). Without one it waits, like a held file. The
+    // key is pinned in the transaction that applies the file, so a file that
+    // isn't applied (held, failed) pins nothing.
     const key = await this.resolveFeedKey(source, agencyIdsOf(feed));
     if ('missing' in key) {
-      if (source.operator_id === null) {
-        await sql`update public.gtfs_source set status = 'held', last_error = ${`feed-key-missing: ${key.missing}`} where id = ${sourceId}`;
-        this.log.warn('timetable held: no feed key', { feed: name, uid: version.file_uid, reason: key.missing });
-        return;
-      }
-      this.log.warn('feed has no feed key', { feed: name, uid: version.file_uid, reason: key.missing });
-    } else if (key.kept !== undefined) {
+      await sql`update public.gtfs_source set status = 'held', last_error = ${`feed-key-missing: ${key.missing}`} where id = ${sourceId}`;
+      this.log.warn('timetable held: no feed key', { feed: name, uid: version.file_uid, reason: key.missing });
+      return;
+    }
+    if (key.kept !== undefined) {
       this.log.warn('feed key would change: kept', { feed: name, uid: version.file_uid, feed_key: key.key, derived: key.kept });
     }
-    const feedKey = 'missing' in key
-      ? { missing: key.missing }
-      : { key: key.key, ...(key.kept !== undefined ? { changed: key.kept } : {}) };
-    // The version is marked active in the same transaction as its rows: the
-    // engine reloads an imported operator only when its active version
-    // changes (server#104), so the two must never be apart.
+    const feedKey = { key: key.key, ...(key.kept !== undefined ? { changed: key.kept } : {}) };
+    // The version is marked active with its operator and feed key, in one transaction.
     const result = await applyModel(sql, {
       sourceId, organizationId: source.organization_id, feedId: source.feed_id, feedName: source.feed_name, operatorId: source.operator_id,
     }, model, {
-      force,
-      onApplied: async (tx, applied) => {
-        if (!('missing' in key) && key.pin) await this.pinFeedKey(tx, sourceId, name, source, key);
+      onApplied: async (tx) => {
+        if (key.pin) await this.pinFeedKey(tx, sourceId, name, source, key);
         await tx`update public.gtfs_source_version set status = 'superseded' where source_id = ${sourceId} and status = 'active'`;
         await tx`
           update public.gtfs_source_version
           set status = 'active', applied_at = now(),
-              validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, deleted: applied.deleted, feedKey })}::jsonb)
+              validation = validation || jsonb_build_object('import', ${json(tx, { ...summary, feedKey })}::jsonb)
           where id = ${version.id}`;
         await tx`
           update public.gtfs_source set status = 'ok', last_error = null
           where id = ${sourceId} and status in ('new', 'ok', 'held', 'failed')`;
       },
     });
-    if (result.status === 'held') {
-      await sql`update public.gtfs_source set status = 'held', last_error = ${result.reason ?? 'held'} where id = ${sourceId}`;
-      this.log.warn('timetable held: too much would be deleted', { feed: name, uid: version.file_uid, reason: result.reason });
-      return;
-    }
-    this.log.info('timetable imported', {
-      feed: name, uid: version.file_uid, trips: result.counts.trips, stops: result.counts.stops,
-      deleted_trips: result.deleted.trips, deleted_stops: result.deleted.stops,
-    });
+    this.log.info('timetable imported', { feed: name, uid: version.file_uid, trips: result.counts.trips, stops: result.counts.stops });
   }
 
   /**
@@ -207,11 +186,5 @@ export class PgImporter implements Importer {
     if (rows.length === 0) return;
     source.feed_key = key.key;
     this.log.info('feed key set', { feed: name, feed_key: key.key });
-  }
-
-  async deactivate(sourceId: string): Promise<void> {
-    await this.sql`
-      update public.route set active = false
-      where active and operator_id = (select operator_id from public.gtfs_source where id = ${sourceId})`;
   }
 }
