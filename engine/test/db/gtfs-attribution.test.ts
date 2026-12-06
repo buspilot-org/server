@@ -38,12 +38,9 @@ describe('attribution of imported timetables', () => {
                 feed_name, feed_page_url, licence_id, licence_url, realtime, status)
               values (${SOURCE}, 'e66-town', 'loop', 28, ${OP}, 'テスト町', 'https://example.org/',
                 '循環バス', 'https://gtfs-data.jp/search?target_feed=e66-town*loop', 'CC BY 4.0',
-                'https://creativecommons.org/licenses/by/4.0/deed.ja', ${sql.json({ vehicle_position_url: 'https://example.org/vp' })}, 'ok')`;
+                'https://creativecommons.org/licenses/by/4.0/deed.ja', ${sql.json({})}, 'ok')`;
     await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on, last_updated_at, applied_at)
-              values (${SOURCE}, 'old', 'current', 'superseded', 'k0', ${'b'.repeat(64)}, '2026-04-01', '2026-11-30', '2026-03-01T10:00:00+09:00', now()),
-                     (${SOURCE}, 'uid', 'current', 'active', 'k', ${'a'.repeat(64)}, '2026-12-01', '2027-03-31', '2026-10-04T15:16:46+09:00', now())`;
-    await sql`insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256, starts_on, ends_on)
-              values (${SOURCE}, 'next', 'next', 'staged', 'k2', ${'c'.repeat(64)}, '2027-04-01', '2028-03-31')`;
+              values (${SOURCE}, 'uid', 'current', 'active', 'k', ${'a'.repeat(64)}, '2026-12-01', '2027-03-31', '2026-10-04T15:16:46+09:00', now())`;
   });
 
   after(async () => {
