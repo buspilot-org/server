@@ -117,7 +117,7 @@ const hex16 = (s: string): string => createHash('sha256').update(s).digest('hex'
 export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSummary> {
   const { sql, log } = deps;
   const now = deps.now ?? (() => new Date());
-  // The feeds riders see: listed, imported, with an active version (as public.gtfs_attribution).
+  // The feeds riders see: listed, imported, with an active version.
   const feeds = await sql<ActiveFeed[]>`
     select s.id as source_id, s.organization_id, s.feed_id, s.feed_name, s.pref_id, s.operator_id, s.feed_key,
            v.id as version_id, v.file_uid, v.storage_key, v.timetable_file,

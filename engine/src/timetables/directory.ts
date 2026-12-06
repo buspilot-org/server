@@ -30,7 +30,7 @@ import { errorMessage } from '../log.ts';
 import { parseRef, stableRef } from '../ref.ts';
 import { unpackPoints } from './points.ts';
 
-/** feed.attribution as the gtfs service writes it (like the view public.gtfs_attribution). */
+/** feed.attribution as the gtfs service writes it (gtfs/src/timetables.ts). */
 export interface AttributionRow {
   publisher_name: string | null;
   publisher_url: string | null;
