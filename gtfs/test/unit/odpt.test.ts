@@ -65,14 +65,42 @@ describe('ODPT catalogue and files (server#161)', () => {
       if (u.startsWith('https://api-public.odpt.org/')) {
         return Promise.resolve(new Response(null, { status: 302, headers: { location: 'https://files.example/Toei/data/ToeiBus-GTFS.zip?sig=1' } }));
       }
-      return Promise.resolve(new Response(null, { status: 200, headers: { 'content-md5': 'jx31RJONv5JuBHXpa3b6XQ==', 'last-modified': 'Sat, 05 Dec 2026 19:36:28 GMT' } }));
+      return Promise.resolve(new Response(init?.method === 'HEAD' ? null : 'zip', { status: 200, headers: { 'content-md5': 'jx31RJONv5JuBHXpa3b6XQ==', 'last-modified': 'Sat, 05 Dec 2026 19:36:28 GMT' } }));
     };
-    const client = new OdptClient({ fetch: fake as unknown as typeof fetch, pauseMs: 0 });
+    const client = new OdptClient({ fetch: fake as unknown as typeof fetch, pauseMs: 0, fileHosts: ['files.example'] });
     const v = await client.fixedFileVersion({ path: 'Toei/data/ToeiBus-GTFS.zip' });
     assert.deepEqual(v, { uid: 'md5-8f1df544938dbf926e0475e96b76fa5d', lastModified: '2026-12-05T19:36:28.000Z' });
     assert.deepEqual(calls, ['GET https://api-public.odpt.org/api/v4/files/Toei/data/ToeiBus-GTFS.zip', 'HEAD https://files.example/Toei/data/ToeiBus-GTFS.zip?sig=1']);
+    calls.length = 0;
+    await client.download('https://api-public.odpt.org/api/v4/files/Toei/data/ToeiBus-GTFS.zip');
+    assert.deepEqual(calls, ['GET https://api-public.odpt.org/api/v4/files/Toei/data/ToeiBus-GTFS.zip', 'GET https://files.example/Toei/data/ToeiBus-GTFS.zip?sig=1']);
     await assert.rejects(client.download('https://example.org/x.zip'), /only from the ODPT file server/);
     assert.equal(client.fileUrl({ path: 'odpt/AomoriCity/AllLines.zip' }, '20261201'), 'https://api-public.odpt.org/api/v4/files/odpt/AomoriCity/AllLines.zip?date=20261201');
+  });
+});
+
+describe('ODPT redirects (server#161)', () => {
+  const redirectTo = (location: string) => {
+    const fetched: string[] = [];
+    const fake = (url: string): Promise<Response> => {
+      fetched.push(url);
+      return Promise.resolve(url.startsWith('https://api-public.odpt.org/')
+        ? new Response(null, { status: 302, headers: { location } })
+        : new Response('zip', { status: 200, headers: { 'content-md5': 'jx31RJONv5JuBHXpa3b6XQ==' } }));
+    };
+    return { fetched, client: new OdptClient({ fetch: fake as unknown as typeof fetch, pauseMs: 0 }) };
+  };
+
+  it('follows a redirect only to the file storage, over https', async () => {
+    const url = 'https://api-public.odpt.org/api/v4/files/odpt/AomoriCity/AllLines.zip?date=20261201';
+    for (const location of ['https://evil.example/x.zip', 'http://dataodpt.blob.core.windows.net/x.zip', 'https://127.0.0.1/x.zip']) {
+      const t = redirectTo(location);
+      await assert.rejects(t.client.download(url), /unexpected host/);
+      await assert.rejects(t.client.fixedFileVersion({ path: 'Toei/data/ToeiBus-GTFS.zip' }), /unexpected host/);
+      assert.equal(t.fetched.some((u) => !u.startsWith('https://api-public.odpt.org/')), false, location);
+    }
+    const ok = redirectTo('https://dataodpt.blob.core.windows.net/files-open/odpt/AomoriCity/AllLines-20261201.zip?sig=x');
+    assert.equal((await ok.client.download(url)).toString(), 'zip');
   });
 });
 
@@ -91,6 +119,7 @@ describe('ODPT feeds in sources.json (server#161)', () => {
     assert.throws(() => parse([feed(), feed()]), /listed twice/);
     assert.throws(() => parse([feed({ pref_id: 0 })]), /pref_id/);
     assert.throws(() => parse([feed({ feed_key: 'Bad' })]), /feed_key/);
+    assert.throws(() => parse([feed({ organization_id: '..' })]), /organization_id/);
   });
 
   it('the repository\'s list is valid and names no dataset twice', () => {
@@ -182,6 +211,11 @@ describe('ODPT daily check (server#161)', () => {
     await runOdptCheck(t.deps, [dated, fixed], s); // no dated files to download
     assert.equal(s.failed, 1);
     assert.equal(s.fetched, 1);
+    // A failure before anything is fetched (e.g. the catalogue page) is recorded on the feed, too.
+    t.odpt.catalogueDates = () => Promise.reject(new Error('catalogue page lists no resources'));
+    s = summary();
+    await runOdptCheck(t.deps, [dated], s);
+    assert.match(t.store.sources.get('Kan_etsuTransportation/kan_etsu_transportation_all_lines')?.error ?? '', /no resources/);
     s = summary();
     await runOdptCheck(t.deps, [fixed], s);
     assert.deepEqual(s.gone, ['Kan_etsuTransportation/kan_etsu_transportation_all_lines']);

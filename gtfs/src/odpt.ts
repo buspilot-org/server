@@ -25,9 +25,13 @@ import { todayJst } from './versions.ts';
 export const PROVIDER = 'odpt';
 export const fileBase = 'https://api-public.odpt.org/api/v4/files';
 export const catalogueBase = 'https://ckan.odpt.org';
+/** Where the file server's redirects may lead (its storage, 2026-12); anything else is refused. */
+export const fileHosts: readonly string[] = ['dataodpt.blob.core.windows.net'];
 
 export interface OdptOptions {
   fetch?: typeof fetch;
+  /** Hosts a file redirect may lead to (default fileHosts; tests only). */
+  fileHosts?: readonly string[];
   pauseMs?: number;
   maxDownloadBytes?: number;
   timeoutMs?: number;
@@ -41,6 +45,7 @@ export class OdptClient {
   private readonly pauseMs: number;
   private readonly maxDownloadBytes: number;
   private readonly timeoutMs: number;
+  private readonly hosts: readonly string[];
   private last = 0;
 
   constructor(options: OdptOptions = {}) {
@@ -48,6 +53,19 @@ export class OdptClient {
     this.pauseMs = options.pauseMs ?? 2000;
     this.maxDownloadBytes = options.maxDownloadBytes ?? 50 * 1024 * 1024;
     this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.hosts = options.fileHosts ?? fileHosts;
+  }
+
+  /** The stored file a file-server address redirects to: https, on an expected host. */
+  private async target(url: string, what: string): Promise<string> {
+    const res = await this.request(url, { redirect: 'manual' });
+    await res.body?.cancel();
+    if (res.status === 404) throw new RepoError('not-found', `${what}: not found`);
+    const location = res.headers.get('location');
+    if (res.status < 300 || res.status >= 400 || !location) throw new RepoError('http', `${what}: HTTP ${res.status}, no redirect`);
+    const target = new URL(location, url);
+    if (target.protocol !== 'https:' || !this.hosts.includes(target.hostname)) throw new RepoError('bad-url', `${what}: redirect to an unexpected host`);
+    return target.toString();
   }
 
   /** One request at a time, at least pauseMs apart. */
@@ -81,14 +99,8 @@ export class OdptClient {
 
   /** The version of a fixed file: its MD5 (else ETag) and last change, without downloading it. */
   async fixedFileVersion(feed: Pick<OdptFeed, 'path'>): Promise<{ uid: string; lastModified: string | null }> {
-    const res = await this.request(this.fileUrl(feed), { redirect: 'manual' });
-    await res.body?.cancel();
-    if (res.status === 404) throw new RepoError('not-found', `${feed.path}: not found`);
-    const location = res.headers.get('location');
-    if (res.status < 300 || res.status >= 400 || !location) throw new RepoError('http', `${feed.path}: HTTP ${res.status}, no redirect`);
-    const target = new URL(location, this.fileUrl(feed));
-    if (target.protocol !== 'https:') throw new RepoError('bad-url', `${feed.path}: redirect is not https`);
-    const head = await this.request(target.toString(), { method: 'HEAD' });
+    const target = await this.target(this.fileUrl(feed), feed.path);
+    const head = await this.request(target, { method: 'HEAD', redirect: 'error' });
     await head.body?.cancel();
     if (!head.ok) throw new RepoError('http', `${feed.path}: file HTTP ${head.status}`);
     const uid = versionUid(head.headers.get('content-md5'), head.headers.get('etag'));
@@ -98,10 +110,11 @@ export class OdptClient {
     return { uid, lastModified: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null };
   }
 
-  /** Downloads a feed file (following the redirect), at most maxDownloadBytes. */
+  /** Downloads a feed file (through its redirect, checked), at most maxDownloadBytes. */
   async download(url: string): Promise<Buffer> {
     if (new URL(url).origin !== new URL(fileBase).origin) throw new RepoError('bad-url', 'downloads only from the ODPT file server');
-    return readLimited(await this.request(url, { redirect: 'follow' }), this.maxDownloadBytes);
+    const target = await this.target(url, 'download');
+    return readLimited(await this.request(target, { redirect: 'error' }), this.maxDownloadBytes);
   }
 }
 
@@ -212,10 +225,10 @@ export async function runOdptCheck(deps: OdptDeps, feeds: readonly OdptFeed[], s
     if (only?.feed !== undefined && only.feed !== name) continue;
     if (only?.prefId !== undefined && only.prefId !== f.pref_id) continue;
     summary.feeds++;
-    let source;
+    // Everything the row needs is in sources.json: written first, so a failed check is recorded on it.
+    const source = await store.upsertSource(PROVIDER, odptRepoFile(f, deps.odpt.fileUrl(f)), undefined, null);
     try {
       const wanted = await wantedFiles(deps, f);
-      source = await store.upsertSource(PROVIDER, odptRepoFile(f, deps.odpt.fileUrl(f)), undefined, null);
       const known = await store.knownVersions(source.id);
       await fetchVersions(deps, (url) => deps.odpt.download(url), PROVIDER, source, name, known, wanted, summary);
       await store.markChecked(source.id, null);
@@ -223,17 +236,18 @@ export async function runOdptCheck(deps: OdptDeps, feeds: readonly OdptFeed[], s
     } catch (err) {
       summary.failed++;
       log.warn('feed check failed', { feed: name, error: errorMessage(err) });
-      if (source) {
-        await store.markChecked(source.id, errorMessage(err));
-        await settle(deps, source.id, name, null, settled);
-      }
+      await store.markChecked(source.id, errorMessage(err));
+      // A next timetable due today is switched in even when ODPT can't be reached.
+      await settle(deps, source.id, name, null, settled);
     }
   }
-  if (only?.feed !== undefined || only?.prefId !== undefined) return;
-  const all = Array.from({ length: 47 }, (_, i) => i + 1);
-  const gone = await store.markGone(PROVIDER, all, feeds.map((f) => ({ organizationId: f.organization_id, feedId: f.dataset })));
-  for (const g of gone) log.warn('feed no longer listed', { feed: g.key });
-  summary.gone.push(...gone.map((g) => g.key));
-  // Feeds whose check failed before their row was read still switch to a next timetable that is due.
+  if (only?.feed !== undefined) return;
+  if (only?.prefId === undefined) {
+    const all = Array.from({ length: 47 }, (_, i) => i + 1);
+    const gone = await store.markGone(PROVIDER, all, feeds.map((f) => ({ organizationId: f.organization_id, feedId: f.dataset })));
+    for (const g of gone) log.warn('feed no longer listed', { feed: g.key });
+    summary.gone.push(...gone.map((g) => g.key));
+  }
+  // As runCheck: feeds not reached today still switch to a next timetable that is due.
   for (const p of await store.pendingSources(PROVIDER)) await settle(deps, p.id, p.key, null, settled);
 }

@@ -27,7 +27,7 @@ ODPT's catalogue (ckan.odpt.org) has no API, so, per feed and run:
 - **dated** feeds (`<path>?date=YYYYMMDD`): one catalogue page; its GTFS resources are the files by date ("…-20261201"). The newest date up to today (Japan time) is the current file, the first later one the next. The date is the file uid.
 - **fixed** files: one request for the redirect and a HEAD on the stored file; its MD5 (else ETag) is the uid.
 
-Then a download only for a uid we don't have, and the same guards, validation and settling as above. Our copies are `odpt/<organisation>/<dataset>/<uid>.zip`. A feed taken off the list becomes `gone`. Locally, the 25 feeds took 94 s (26 files: Kan-etsu's next timetable too) and gave 25 operators.
+Then a download only for a uid we don't have, and the same guards, validation and settling as above. Our copies are `odpt/<organisation>/<dataset>/<uid>.zip`. A feed taken off the list becomes `gone`. Locally, the 25 feeds took about 2½ minutes (26 files: Kan-etsu's next timetable too) and gave 25 operators. Redirects are followed only to the file storage (`fileHosts` in `src/odpt.ts`), over https.
 
 ODPT's developer guideline asks apps to show that the data comes from the center, that its accuracy isn't guaranteed, a contact address, and when the data was obtained: the area files carry each operator's source and `obtainedAt` for that (rider-app#134).
 

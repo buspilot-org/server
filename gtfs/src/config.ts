@@ -109,7 +109,8 @@ export function parseSources(json: string): SourceList {
   return { provider: 'gtfs-data.jp', prefectures, exclude, feed_keys: feedKeys, odpt: parseOdpt(data.odpt, seen) };
 }
 
-const ODPT_ID = /^[A-Za-z0-9_.-]{1,100}$/;
+// Letters, digits, _ . - (not only dots: they become parts of storage keys).
+const ODPT_ID = /^(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
 // A path on the file server: folders and a .zip name; no query, no "..".
 const ODPT_PATH = /^(?:[A-Za-z0-9_.~-]+\/)+[A-Za-z0-9_.~-]+\.zip$/;
 

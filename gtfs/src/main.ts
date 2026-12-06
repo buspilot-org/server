@@ -102,9 +102,11 @@ async function main(): Promise<void> {
     if (!org || !feed) throw new Error('apply needs --feed <organization_id>/<feed_id>');
     const store = new PgSourceStore(config.databaseUrl);
     try {
-      const [src] = await store.sql<{ id: string }[]>`
+      const rows = await store.sql<{ id: string }[]>`
         select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
+      const [src] = rows;
       if (!src) throw new Error(`no feed ${org}/${feed}`);
+      if (rows.length > 1) throw new Error(`${org}/${feed} is a feed of more than one source`);
       const storage = storageFor(config);
       await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
       if (!(await timetablesOnce(config, store, storage, log))) process.exitCode = 1;
