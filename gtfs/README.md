@@ -19,6 +19,18 @@ Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefect
 
 A feed that the repository no longer lists, or marks discontinued, becomes `gone`; one that comes back starts over. If a prefecture's listing comes back empty or with less than half the feeds it had, nothing is marked (an empty listing of a prefecture that never had feeds is quiet): that is more likely a problem of the (beta) API, and it is logged instead. Feeds on the exclude list in `sources.json` are recorded with their reason and never fetched.
 
+### Second source: ODPT (server#161)
+
+After gtfs-data.jp, the run checks the feeds of the Public Transportation Open Data Center (ODPT) listed in `sources.json` (`odpt.feeds`, with a reason each). Only listed feeds are fetched: many ODPT datasets are copies of gtfs-data.jp feeds under another name (the feed key can't tell, since the names differ, and every route would show twice), and GTFS-RU or ODPT Basic License data needs a decision first. `odpt.left_out` records the datasets we decided against; it isn't read. Files come from `api-public.odpt.org`, which needs no key.
+
+ODPT's catalogue (ckan.odpt.org) has no API, so, per feed and run:
+- **dated** feeds (`<path>?date=YYYYMMDD`): one catalogue page; its GTFS resources are the files by date ("…-20261201"). The newest date up to today (Japan time) is the current file, the first later one the next. The date is the file uid.
+- **fixed** files: one request for the redirect and a HEAD on the stored file; its MD5 (else ETag) is the uid.
+
+Then a download only for a uid we don't have, and the same guards, validation and settling as above. Our copies are `odpt/<organisation>/<dataset>/<uid>.zip`. A feed taken off the list becomes `gone`. Locally, the 25 feeds took 94 s (26 files: Kan-etsu's next timetable too) and gave 25 operators.
+
+ODPT's developer guideline asks apps to show that the data comes from the center, that its accuracy isn't guaranteed, a contact address, and when the data was obtained: the area files carry each operator's source and `obtainedAt` for that (rider-app#134).
+
 Then each feed is **settled** (below): the right file becomes the feed's active version, and its timetable goes into the timetable files.
 
 **Not yet:** the attribution view for riders (part 3). Before any of it reaches the hosted project: server#93.
@@ -56,9 +68,9 @@ Each feed gets **one read-only operator** (`operator.source = 'import'`, public,
 
 Measured locally on the 58 current Hyogo and Toyama files (2026-12-02, before server#175): 55 imported (新温泉 rejected: its calendar files are named `.csv`; two excluded), 7,953 stops and 5,244 trips, then about 27 MB in the database, under 2 minutes with both validators; the next day's run downloads nothing.
 
-### The repository's terms
+### The sources' terms
 
-[gtfs-data.jp](https://gtfs-data.jp)'s terms of use apply to every fetch: no disturbing its servers, each feed under its publisher's licence, the repository's metadata under CC BY 4.0. Hence: server side only, at most daily, one request at a time, a plain User-Agent, a download only when a file changed, our own copy, and attribution of each publisher and licence wherever imported data is shown.
+[gtfs-data.jp](https://gtfs-data.jp)'s terms of use apply to every fetch: no disturbing its servers, each feed under its publisher's licence, the repository's metadata under CC BY 4.0. Hence: server side only, at most daily, one request at a time, a plain User-Agent, a download only when a file changed, our own copy, and attribution of each publisher and licence wherever imported data is shown. The same applies to ODPT (each dataset under its own licence; we import only CC BY 4.0 and CC0 1.0 datasets so far).
 
 ## Timetable files
 

@@ -128,11 +128,12 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
              'as_of', coalesce(v.last_updated_at, v.published_at, v.fetched_at),
              'timetable_starts_on', v.starts_on, 'timetable_ends_on', v.ends_on,
              'publisher_has_realtime', coalesce(s.realtime ? 'vehicle_position_url' or s.realtime ? 'trip_update_url', false),
+             'obtained_at', v.fetched_at,
              'provider', s.provider,
-             -- The repository's own attribution, as in the view.
-             'provider_name', '{"ja": "GTFSデータリポジトリ", "en": "GTFS data repository"}'::jsonb,
-             'provider_url', 'https://gtfs-data.jp/', 'provider_licence_id', 'CC BY 4.0') as attribution
+             -- The source's own credit, as in the view (server#161).
+             'provider_name', p.name, 'provider_url', p.url, 'provider_licence_id', p.licence_id) as attribution
       from public.gtfs_source s
+      join public.gtfs_provider p on p.id = s.provider
       join public.operator o on o.id = s.operator_id and o.source = 'import'
       join public.gtfs_source_version v on v.source_id = s.id and v.status = 'active'
      where s.status not in ('excluded', 'gone')

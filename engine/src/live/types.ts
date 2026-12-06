@@ -31,7 +31,10 @@ export interface Attribution {
   timetableStartsOn: string | null;
   timetableEndsOn: string | null;
   /** The repository the feed came from, and its metadata licence. */
-  provider: { name: I18nText; url: string; licenceId: string };
+  /** The source (gtfs-data.jp, ODPT) and its catalogue licence; ODPT states none (server#161). */
+  provider: { name: I18nText; url: string; licenceId: string | null };
+  /** When Buspilot fetched the file in use (server#161). */
+  obtainedAt?: string | null;
 }
 
 export interface LiveOperatorRow {

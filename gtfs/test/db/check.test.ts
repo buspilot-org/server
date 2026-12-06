@@ -15,11 +15,14 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import type { CheckSummary } from '../../src/check.ts';
 import { runCheck } from '../../src/check.ts';
+import type { OdptFeed } from '../../src/config.ts';
 import { parseSources } from '../../src/config.ts';
 import { PgSourceStore } from '../../src/db.ts';
 import { GtfsDataJp } from '../../src/gtfsdatajp.ts';
 import { silentLogger } from '../../src/log.ts';
+import { OdptClient, runOdptCheck } from '../../src/odpt.ts';
 import type { Storage } from '../../src/storage.ts';
 import { FsStorage, S3Storage } from '../../src/storage.ts';
 import { minimalFeed } from '../zipbuilder.ts';
@@ -170,5 +173,63 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     await runCheck(deps(), sources);
     const [src] = await store.sql<{ status: string }[]>`select status from public.gtfs_source where organization_id = 'test-town'`;
     assert.equal(src?.status, 'ok', 'listed again and checked');
+  });
+});
+
+describe('daily check of ODPT feeds (database, server#161)', { skip: databaseUrl ? false : 'DATABASE_URL not set' }, () => {
+  let store: PgSourceStore;
+  let dir = '';
+  const feed: OdptFeed = {
+    dataset: 'test_city_all_lines', organization_id: 'TestCity', organization_name: 'テスト市', feed_name: 'テスト市コミュニティバス',
+    pref_id: 13, licence: 'CC0 1.0', path: 'odpt/TestCity/AllLines.zip', dated: true, reason: 'test',
+  };
+  const url = 'https://api-public.odpt.org/api/v4/files/odpt/TestCity/AllLines.zip?date=20261201';
+  const odpt = {
+    catalogueDates: () => Promise.resolve(['20261201']),
+    fixedFileVersion: () => Promise.reject(new Error('not used')),
+    fileUrl: (f: Pick<OdptFeed, 'path'>, date?: string) => new OdptClient().fileUrl(f, date),
+    download: (u: string) => (u === url ? Promise.resolve(current) : Promise.reject(new Error(`no file ${u}`))),
+  };
+
+  before(async () => {
+    store = new PgSourceStore(databaseUrl ?? '');
+    await store.sql`delete from public.gtfs_source where provider = 'odpt' and organization_id = 'TestCity'`;
+    dir = await mkdtemp(join(tmpdir(), 'gtfs-db-odpt-'));
+  });
+  after(async () => {
+    await store.sql`delete from public.gtfs_source where provider = 'odpt' and organization_id = 'TestCity'`;
+    await store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('records the feed under the ODPT provider, with its licence and catalogue page, and marks it gone once off the list', async () => {
+    const deps = {
+      odpt, store, storage: new FsStorage(dir), log: silentLogger, now: () => new Date('2026-12-06T03:00:00Z'),
+      tools: { gtfsJpKit: null, mobilityDataJar: null, java: 'java', timeoutMs: 1000, memoryMb: 256 },
+    };
+    const s: CheckSummary = { feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] };
+    await runOdptCheck(deps, [feed], s);
+    assert.deepEqual({ fetched: s.fetched, failed: s.failed }, { fetched: 1, failed: 0 });
+    const [src] = await store.sql<{ provider: string; provider_url: string; licence_url: string; feed_page_url: string; pref_id: number; status: string }[]>`
+      select s.provider, p.url as provider_url, s.licence_url, s.feed_page_url, s.pref_id, s.status
+        from public.gtfs_source s join public.gtfs_provider p on p.id = s.provider
+       where s.provider = 'odpt' and s.organization_id = 'TestCity'`;
+    assert.deepEqual({ ...src }, {
+      provider: 'odpt', provider_url: 'https://www.odpt.org/', licence_url: 'https://creativecommons.org/publicdomain/zero/1.0/deed.ja',
+      feed_page_url: 'https://ckan.odpt.org/dataset/test_city_all_lines', pref_id: 13, status: 'ok',
+    });
+    const [v] = await store.sql<{ file_uid: string; storage_key: string; published_at: Date }[]>`
+      select v.file_uid, v.storage_key, v.published_at from public.gtfs_source_version v join public.gtfs_source s on s.id = v.source_id
+       where s.provider = 'odpt' and s.organization_id = 'TestCity'`;
+    assert.equal(v?.file_uid, '20261201');
+    assert.equal(v.storage_key, 'odpt/TestCity/test_city_all_lines/20261201.zip');
+    assert.equal(v.published_at.toISOString(), '2026-11-30T15:00:00.000Z');
+    const s2: CheckSummary = { feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] };
+    await runOdptCheck(deps, [], s2);
+    assert.deepEqual(s2.gone, ['TestCity/test_city_all_lines']);
+  });
+
+  it('refuses a provider that isn\'t in gtfs_provider', async () => {
+    await assert.rejects(store.sql`insert into public.gtfs_source (provider, organization_id, feed_id, pref_id) values ('nowhere', 'x', 'y', 13)`, /gtfs_source_provider_fkey/);
   });
 });

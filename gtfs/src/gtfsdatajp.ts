@@ -216,20 +216,24 @@ export class GtfsDataJp {
   async download(url: string): Promise<Buffer> {
     const u = new URL(url);
     if (u.origin !== new URL(this.base).origin) throw new RepoError('bad-url', 'downloads only from the repository API');
-    const res = await this.request(url, { redirect: 'follow' });
-    if (!res.ok || !res.body) throw new RepoError('http', `download: HTTP ${res.status}`);
-    const declared = Number(res.headers.get('content-length') ?? '0');
-    if (declared > this.maxDownloadBytes) {
-      await res.body.cancel();
-      throw new RepoError('too-large', `download is ${declared} bytes, limit ${this.maxDownloadBytes}`);
-    }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of res.body) {
-      size += (chunk as Uint8Array).length;
-      if (size > this.maxDownloadBytes) throw new RepoError('too-large', `download exceeds ${this.maxDownloadBytes} bytes`);
-      chunks.push(Buffer.from(chunk as Uint8Array));
-    }
-    return Buffer.concat(chunks);
+    return readLimited(await this.request(url, { redirect: 'follow' }), this.maxDownloadBytes);
   }
+}
+
+/** A download's body, at most maxBytes (by the declared length and as read). */
+export async function readLimited(res: Response, maxBytes: number): Promise<Buffer> {
+  if (!res.ok || !res.body) throw new RepoError('http', `download: HTTP ${res.status}`);
+  const declared = Number(res.headers.get('content-length') ?? '0');
+  if (declared > maxBytes) {
+    await res.body.cancel();
+    throw new RepoError('too-large', `download is ${declared} bytes, limit ${maxBytes}`);
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += (chunk as Uint8Array).length;
+    if (size > maxBytes) throw new RepoError('too-large', `download exceeds ${maxBytes} bytes`);
+    chunks.push(Buffer.from(chunk as Uint8Array));
+  }
+  return Buffer.concat(chunks);
 }

@@ -25,7 +25,7 @@ const provider: Attribution['provider'] = { name: { ja: 'GTFSデータリポジ�
 const attribution = (startsOn: string, endsOn: string): Attribution => ({
   publisherName: '神河町', publisherUrl: 'https://example.jp/', feedName: 'コミュニティバス', feedPageUrl: 'https://gtfs-data.jp/x',
   licenceId: 'CC BY 2.1 JP', licenceUrl: 'https://creativecommons.org/licenses/by/2.1/jp/', asOf: '2026-10-04T00:00:00.000Z',
-  timetableStartsOn: startsOn, timetableEndsOn: endsOn, provider,
+  timetableStartsOn: startsOn, timetableEndsOn: endsOn, obtainedAt: '2026-10-05T03:00:00.000Z', provider,
 });
 
 /** An imported operator with one public route (two poles named 駅前, one other stop), plus things that must not appear. */
@@ -105,7 +105,9 @@ describe('area files: build', () => {
     assert.equal(o1.publisherHasRealtime, true);
     assert.equal(o0.fare, null);
     assert.equal(o0.attribution.licenceId, 'CC BY 2.1 JP');
-    assert.equal('provider' in o0.attribution, false);
+    // Each operator carries its own source (server#161); the area's provider stays for older apps.
+    assert.deepEqual(o0.attribution.provider, provider);
+    assert.equal(o0.attribution.obtainedAt, '2026-10-05T03:00:00.000Z');
     assert.deepEqual(f.provider, provider);
     // One route per operator: not the invite-only one (102) nor the one without trips (103).
     assert.deepEqual(f.routes.map((r) => [r.op, r.gtfsId, r.color, r.textColor, r.shortName]), [[0, 'R1', 'E60012', 'FFFFFF', '1'], [1, 'R1', 'E60012', 'FFFFFF', '1']]);

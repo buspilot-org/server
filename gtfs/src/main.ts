@@ -3,7 +3,8 @@
  *
  *   node src/main.ts run                        daily check at GTFS_DAILY_HOUR_JST, until stopped
  *   node src/main.ts check [--pref 28] [--feed <organization_id>/<feed_id>]
- *                                               one check now, then exit
+ *                                               one check now (gtfs-data.jp, then
+ *                                               the ODPT feeds), then exit
  *   node src/main.ts apply --feed <organization_id>/<feed_id>
  *                                               settle a feed now and build the
  *                                               timetable files
@@ -17,6 +18,7 @@ import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
+import { OdptClient, runOdptCheck } from './odpt.ts';
 import { buildTimetables } from './timetables.ts';
 import type { Logger } from './log.ts';
 import { createLogger, errorMessage } from './log.ts';
@@ -31,14 +33,19 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
   const store = new PgSourceStore(config.databaseUrl);
   const storage = storageFor(config);
   try {
-    const summary = await runCheck({
-      repo: new GtfsDataJp({ pauseMs: config.pauseMs, ...(config.apiBase ? { apiBase: config.apiBase } : {}) }),
+    const base = {
       store,
       storage,
       tools: config.tools,
       log,
       importer: new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)),
+    };
+    const summary = await runCheck({
+      ...base,
+      repo: new GtfsDataJp({ pauseMs: config.pauseMs, ...(config.apiBase ? { apiBase: config.apiBase } : {}) }),
     }, config.sources, only);
+    // The second source, after the first (server#161).
+    await runOdptCheck({ ...base, odpt: new OdptClient({ pauseMs: config.pauseMs }) }, config.sources.odpt, summary, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
     const timetables = await timetablesOnce(config, store, storage, log);
     return summary.failed === 0 && timetables;
@@ -96,7 +103,7 @@ async function main(): Promise<void> {
     const store = new PgSourceStore(config.databaseUrl);
     try {
       const [src] = await store.sql<{ id: string }[]>`
-        select id from public.gtfs_source where provider = ${config.sources.provider} and organization_id = ${org} and feed_id = ${feed}`;
+        select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
       if (!src) throw new Error(`no feed ${org}/${feed}`);
       const storage = storageFor(config);
       await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
@@ -126,7 +133,7 @@ async function main(): Promise<void> {
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
-  log.info('gtfs service started', { daily_hour_jst: config.dailyHourJst, prefectures: config.sources.prefectures.join(',') });
+  log.info('gtfs service started', { daily_hour_jst: config.dailyHourJst, prefectures: config.sources.prefectures.join(','), odpt_feeds: config.sources.odpt.length });
   schedule();
 }
 
