@@ -8,6 +8,7 @@
  * until server#175; a row without one is left out.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { refOf } from '../refs.ts';
 
 export type I18nText = Record<string, string>;
 
@@ -186,24 +187,29 @@ export function areaPrefectures(db: DatabaseSync): (number | null)[] {
  * The area rows of the feeds filed under `prefId` (null: those without a
  * prefecture), by operator. An operator Postgres had no row for at the
  * merge (claimed or deleted since) is left out.
+ *
+ * A feed whose rows are in Postgres is keyed by their ids, as before. A
+ * feed without rows (server#175: none of its stops has a Postgres id) is
+ * keyed by refs (routes, stops, trips) and file ids (patterns, calendars),
+ * and its routes are shown when its operator is public.
  */
 export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<string, AreaOperatorRows> {
   const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, attribution, operator_slug, operator_name, default_visibility from feed
                              where operator_pg_id is not null and operator_slug is not null and pref_id is ? order by id`).all(prefId) as unknown as FeedRow[];
   const q = {
+    hasRows: db.prepare('select exists (select 1 from stop where feed = ? and pg_id is not null) as yes'),
     routes: db.prepare(`select pg_id, gtfs_id, name, short_name, color, text_color, route_type, visibility, active, sort_order from route
-                         where feed = ? and pg_id is not null`),
-    stops: db.prepare('select pg_id, gtfs_id, name, lon, lat, platform_code from stop where feed = ? and pg_id is not null'),
-    patterns: db.prepare(`select p.id, p.pg_id, r.pg_id as route_pg_id, p.direction from pattern p join route r on r.id = p.route
-                           where p.feed = ? and r.pg_id is not null`),
-    patternStops: db.prepare(`select ps.pattern, ps.seq, s.pg_id as stop_pg_id, ps.arrival, ps.departure
+                         where feed = ?`),
+    stops: db.prepare('select pg_id, gtfs_id, name, lon, lat, platform_code from stop where feed = ?'),
+    patterns: db.prepare(`select p.id, p.pg_id, r.pg_id as route_pg_id, r.gtfs_id as route_gtfs_id, p.direction from pattern p join route r on r.id = p.route
+                           where p.feed = ?`),
+    patternStops: db.prepare(`select ps.pattern, ps.seq, s.pg_id as stop_pg_id, s.gtfs_id as stop_gtfs_id, ps.arrival, ps.departure
                                 from pattern p join pattern_stop ps on ps.pattern = p.id join stop s on s.id = ps.stop
                                where p.feed = ? order by ps.pattern, ps.seq`),
     calendars: db.prepare('select id, pg_id, gtfs_id, weekdays, start_date, end_date from calendar where feed = ?'),
     exceptions: db.prepare(`select e.calendar, e.start_date, e.end_date, e.type from calendar_exception e join calendar c on c.id = e.calendar
                              where c.feed = ?`),
-    trips: db.prepare(`select pg_id, gtfs_id, pattern, calendar, start_time, headsign from trip
-                        where feed = ? and pg_id is not null`),
+    trips: db.prepare('select pg_id, gtfs_id, pattern, calendar, start_time, headsign from trip where feed = ?'),
   };
   const by = new Map<string, AreaOperatorRows>();
   for (const f of feeds) {
@@ -214,36 +220,46 @@ export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<strin
       id: f.operator_pg_id, slug: f.operator_slug, name: text(f.operator_name) ?? {}, timezone: f.timezone, prefId: f.pref_id, feedKey: f.key,
       attribution: a ? attributionOf(a) : null, publisherHasRealtime: a?.publisher_has_realtime === true,
     };
+    const byRef = (q.hasRows.get(f.id) as { yes: number }).yes !== 1;
+    // A row's id: its ref in a feed without rows, else its Postgres id (none: left out).
+    const idOf = (pgId: string | null, gtfsId: string): string | null => (byRef ? refOf(f.key, gtfsId) : pgId);
     // Patterns and calendars by their id in the file (a pattern without a Postgres id still groups its trips).
     const patternId = (id: number, pgId: string | null): string => pgId ?? `file:${String(id)}`;
     const patternIds = new Map<number, string>();
     for (const r of q.routes.all(f.id) as {
-      pg_id: string; gtfs_id: string; name: string; short_name: string | null; color: string | null; text_color: string | null; route_type: number;
+      pg_id: string | null; gtfs_id: string; name: string; short_name: string | null; color: string | null; text_color: string | null; route_type: number;
       visibility: string | null; active: number | null; sort_order: number | null;
     }[]) {
-      // Shown: active and public (the route's own visibility, else the operator's default). Unknown to Postgres: hidden.
-      const shown = r.active === 1 && (r.visibility ?? f.default_visibility) === 'public';
+      const id = idOf(r.pg_id, r.gtfs_id);
+      if (id === null) continue;
+      // Shown: active and public (the route's own visibility, else the operator's default).
+      // A feed without rows: every route, while its operator is public.
+      const shown = byRef ? f.default_visibility === 'public' : r.active === 1 && (r.visibility ?? f.default_visibility) === 'public';
       rows.routes.push({
-        id: r.pg_id, gtfsId: r.gtfs_id, name: text(r.name) ?? {}, shortName: r.short_name, color: r.color, textColor: r.text_color,
+        id, gtfsId: r.gtfs_id, name: text(r.name) ?? {}, shortName: r.short_name, color: r.color, textColor: r.text_color,
         type: r.route_type, sortOrder: r.sort_order ?? 0, shown,
       });
     }
-    for (const s of q.stops.all(f.id) as { pg_id: string; gtfs_id: string; name: string; lon: number; lat: number; platform_code: string | null }[]) {
-      rows.stops.push({ id: s.pg_id, gtfsId: s.gtfs_id, name: text(s.name) ?? {}, lon: s.lon, lat: s.lat, platform: s.platform_code });
+    for (const s of q.stops.all(f.id) as { pg_id: string | null; gtfs_id: string; name: string; lon: number; lat: number; platform_code: string | null }[]) {
+      const id = idOf(s.pg_id, s.gtfs_id);
+      if (id === null) continue;
+      rows.stops.push({ id, gtfsId: s.gtfs_id, name: text(s.name) ?? {}, lon: s.lon, lat: s.lat, platform: s.platform_code });
     }
-    for (const p of q.patterns.all(f.id) as { id: number; pg_id: string | null; route_pg_id: string; direction: number | null }[]) {
-      const id = patternId(p.id, p.pg_id);
+    for (const p of q.patterns.all(f.id) as { id: number; pg_id: string | null; route_pg_id: string | null; route_gtfs_id: string; direction: number | null }[]) {
+      const routeId = idOf(p.route_pg_id, p.route_gtfs_id);
+      if (routeId === null) continue;
+      const id = patternId(p.id, byRef ? null : p.pg_id);
       patternIds.set(p.id, id);
-      rows.patterns.push({ id, routeId: p.route_pg_id, direction: p.direction, archived: false });
+      rows.patterns.push({ id, routeId, direction: p.direction, archived: false });
     }
-    for (const ps of q.patternStops.all(f.id) as { pattern: number; seq: number; stop_pg_id: string | null; arrival: number; departure: number }[]) {
+    for (const ps of q.patternStops.all(f.id) as { pattern: number; seq: number; stop_pg_id: string | null; stop_gtfs_id: string; arrival: number; departure: number }[]) {
       const id = patternIds.get(ps.pattern);
-      // A stop without a Postgres id: the pattern can't be shown (build.ts drops patterns with unknown stops).
-      if (id !== undefined) rows.patternStops.push({ patternId: id, sequence: ps.seq, stopId: ps.stop_pg_id ?? '', arrivalS: ps.arrival, departureS: ps.departure });
+      // A stop without an id: the pattern can't be shown (build.ts drops patterns with unknown stops).
+      if (id !== undefined) rows.patternStops.push({ patternId: id, sequence: ps.seq, stopId: idOf(ps.stop_pg_id, ps.stop_gtfs_id) ?? '', arrivalS: ps.arrival, departureS: ps.departure });
     }
     const calendarIds = new Map<number, string>();
     for (const c of q.calendars.all(f.id) as { id: number; pg_id: string | null; gtfs_id: string; weekdays: number; start_date: string; end_date: string }[]) {
-      const id = c.pg_id ?? `file:${String(c.id)}`;
+      const id = (byRef ? null : c.pg_id) ?? `file:${String(c.id)}`;
       calendarIds.set(c.id, id);
       // Imported GTFS-JP calendars list holidays themselves.
       rows.calendars.push({ id, gtfsId: c.gtfs_id, weekdays: c.weekdays, start: c.start_date, end: c.end_date, skipNationalHolidays: false });
@@ -252,11 +268,12 @@ export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<strin
       const id = calendarIds.get(e.calendar);
       if (id !== undefined) rows.exceptions.push({ calendarId: id, start: e.start_date, end: e.end_date, type: e.type });
     }
-    for (const t of q.trips.all(f.id) as { pg_id: string; gtfs_id: string; pattern: number; calendar: number; start_time: number; headsign: string | null }[]) {
+    for (const t of q.trips.all(f.id) as { pg_id: string | null; gtfs_id: string; pattern: number; calendar: number; start_time: number; headsign: string | null }[]) {
+      const id = idOf(t.pg_id, t.gtfs_id);
       const pattern = patternIds.get(t.pattern);
       const calendar = calendarIds.get(t.calendar);
-      if (pattern === undefined || calendar === undefined) continue;
-      rows.trips.push({ id: t.pg_id, gtfsId: t.gtfs_id, patternId: pattern, calendarId: calendar, startS: t.start_time, headsign: text(t.headsign) });
+      if (id === null || pattern === undefined || calendar === undefined) continue;
+      rows.trips.push({ id, gtfsId: t.gtfs_id, patternId: pattern, calendarId: calendar, startS: t.start_time, headsign: text(t.headsign) });
     }
   }
   return by;
