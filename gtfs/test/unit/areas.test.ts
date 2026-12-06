@@ -248,9 +248,10 @@ describe('area files from the merged timetable file (server#173)', () => {
     provider_name: { ja: 'GTFSデータリポジトリ', en: 'GTFS data repository' }, provider_url: 'https://gtfs-data.jp/', provider_licence_id: 'CC BY 4.0',
   };
 
-  function write(key: string, prefId: number | null): string {
+  function write(key: string, prefId: number | null, withoutRows = false): string {
     const m = buildModel(openFeed(minimalFeed(feed)));
-    const ids = {
+    const none = { routes: new Map(), stops: new Map(), shapes: new Map(), calendars: new Map(), patterns: new Map(), trips: new Map() };
+    const ids = withoutRows ? none : {
       routes: new Map(m.routes.map((r) => [r.gtfsId, `${key}-r-${r.gtfsId}`])),
       stops: new Map(m.stops.map((s) => [s.gtfsId, `${key}-s-${s.gtfsId}`])),
       shapes: new Map<string, string>(),
@@ -326,6 +327,33 @@ describe('area files from the merged timetable file (server#173)', () => {
     // The same file gives the same keys.
     const again = await publishAreas({ path: merged, storage, log: silentLogger });
     assert.deepEqual(again, areas);
+  });
+
+  it('keys a feed without Postgres rows by ref, and shows its routes while its operator is public (server#175)', async () => {
+    const op = (visibility: 'public' | 'invited_eta') => ({ slug: 'gtfs-c', name: { ja: '町 c' }, defaultVisibility: visibility });
+    const publish = async (visibility: 'public' | 'invited_eta'): Promise<AreaFileBody | null> => {
+      const merged = join(dir, `merged-refs-${visibility}.sqlite`);
+      mergeFeedFiles(merged, [{ path: write('9000020281000-c', 28, true), attribution: attributionRow, prefId: 28 }], { build: `b-${visibility}` },
+        { operators: new Map([['op-9000020281000-c', op(visibility)]]), routes: new Map(), slugHistory: [], codes: [] });
+      const stored = new Map<string, Buffer>();
+      const storage: Storage = {
+        put: (key, body) => { stored.set(key, body); return Promise.resolve(); },
+        get: (key) => Promise.resolve(stored.get(key) ?? null),
+        delete: (key) => { stored.delete(key); return Promise.resolve(); },
+      };
+      const areas = await publishAreas({ path: merged, storage, log: silentLogger });
+      const file = areas.files.find((x) => x.id === 'jp-28');
+      return file ? parse(gunzipSync(stored.get(file.key) ?? Buffer.alloc(0)).toString('utf8')) : null;
+    };
+    const f = await publish('public');
+    assert.ok(f);
+    const ref = (id: string) => `9000020281000-c:${id}`;
+    assert.deepEqual(f.routes.map((r) => [r.id, r.ref]), [[ref('R1'), ref('R1')]], 'shown: no Postgres row says otherwise');
+    assert.deepEqual(f.stops.map((s) => [s.id, s.ref]), [[ref('S1'), ref('S1')], [ref('S2'), ref('S2')]]);
+    assert.deepEqual(f.trips.map((t) => [t.id, t.ref]), [[ref('T1'), ref('T1')], [ref('T2'), ref('T2')]], 'every trip of the file');
+    assert.deepEqual(f.patterns.map((p) => p.stops), [[0, 1], [1, 0]]);
+    assert.equal(f.calendars.length, 1);
+    assert.equal(await publish('invited_eta'), null, 'an operator that is not public shows no routes: no area file');
   });
 
   it('extras in a fixed order for the build id', () => {
