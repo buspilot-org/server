@@ -177,9 +177,10 @@ export interface TimetableTripRow {
 /**
  * An imported operator's timetable for timetable-based alerts (server#94):
  * patterns, trips and service calendars, from which the engine works out
- * when a trip is at a stop without trip instances (server#93). Cached with
- * the operator's other imported rows and loaded again only when its version
- * changes (server#104): the same object while unchanged.
+ * when a trip is at a stop without trip instances (server#93). Read from the
+ * timetable file for the followed stops, one operator at a time (server#173,
+ * server#211); only pattern stops at followed stops have a `stopId` (the
+ * others give their times only).
  */
 export interface ImportedTimetable {
   operatorId: string;

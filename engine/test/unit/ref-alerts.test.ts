@@ -10,10 +10,10 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { duePasses, indexTimetable, stillDue } from '../../src/alerts/timetable.ts';
-import { timetablesForStops } from '../../src/timetables/alerts.ts';
+import { operatorTimetables, timetablesForStops } from '../../src/timetables/alerts.ts';
 import { subscription } from '../replay/harness.ts';
 import type { FeedSpec } from '../timetable-file.ts';
-import { writeTimetableFile } from '../timetable-file.ts';
+import { writeMergedFeeds, writeTimetableFile } from '../timetable-file.ts';
 
 const KEY = '9000020282031-byref';
 const ref = (id: string): string => `${KEY}:${encodeURIComponent(id)}`;
@@ -47,7 +47,7 @@ describe('timetable alerts by ref (server#174)', () => {
     assert.ok(t);
     assert.deepEqual(t.patterns, [{ id: `${KEY}#pattern:p`, routeId: ref('R/1'), routeRef: ref('R/1') }]);
     assert.deepEqual(t.trips, [{ id: ref('T1'), patternId: `${KEY}#pattern:p`, startTimeS: 32_400, calendarId: `${KEY}#calendar:wd`, ref: ref('T1') }]);
-    assert.deepEqual(t.patternStops.map((s) => s.stopId), [ref('S1'), ref('S 2')]);
+    assert.deepEqual(t.patternStops.map((s) => s.stopId), [undefined, ref('S 2')], 'stop ids of the followed stops only (server#211)');
     assert.deepEqual([...(t.stopNames ?? [])], [[ref('S 2'), { ja: '病院前', en: 'Hospital' }]], 'names of the followed stops only');
     assert.deepEqual(t.routes, [{ id: ref('R/1'), name: { ja: '本線' }, shortName: '1' }]);
   });
@@ -104,5 +104,40 @@ describe('timetable alerts by ref (server#174)', () => {
     const trip = { ...stopFollow, scope: 'trip' as const, tripId: ref('T1') };
     assert.equal(duePasses(trip, idx, now, new Set()).length, 1);
     assert.equal(duePasses({ ...trip, tripId: ref('T2') }, idx, now, new Set()).length, 0, 'another trip');
+
+    // "1 stop before" still has the times of the stop before, which has no stop id (server#211).
+    const [early] = duePasses({ ...stopFollow, trigger: 'stops', triggerValue: 1 }, idx, now, new Set());
+    assert.equal(early?.triggerAt.toISOString(), new Date(Date.UTC(2027, 0, 4, 0, 0) + (t.patternStops[0]?.departureOffsetS ?? NaN) * 1000).toISOString());
+  });
+});
+
+describe('timetable alerts, one operator at a time (server#211)', () => {
+  const KEY2 = '9000020282032-second';
+  const second: FeedSpec = {
+    ...spec(true), key: KEY2, operatorId: 'op-2',
+    calendar: { gtfsId: 'we', pgId: 'cal-2', weekdays: 96, startDate: '2027-01-01', endDate: '2027-12-31', removed: [['2027-05-01', '2027-05-01']] },
+    trips: [{ gtfsId: 'T7', pgId: 'trip-7', startTime: 10 * 3600 }, { gtfsId: 'T8', pgId: 'trip-8', startTime: 11 * 3600 }],
+  };
+  const path = join(dir, 'two.sqlite');
+  writeMergedFeeds(path, [spec(true), second], {
+    operators: new Map([['op-1', { slug: 'one', name: { ja: '一' }, defaultVisibility: 'public' }], ['op-2', { slug: 'two', name: { ja: '二' }, defaultVisibility: 'public' }]]),
+    routes: new Map(), slugHistory: [], codes: [],
+  });
+  const db = new DatabaseSync(path, { readOnly: true });
+  after(() => { db.close(); });
+
+  it('gives each operator only its own patterns, trips, calendars and names', () => {
+    const all = [...operatorTimetables(db, [ref('S 2'), `${KEY2}:S1`])];
+    assert.deepEqual(all.map((t) => t.operatorId).sort(), ['op-1', 'op-2']);
+    const one = all.find((t) => t.operatorId === 'op-1');
+    const two = all.find((t) => t.operatorId === 'op-2');
+    assert.ok(one && two);
+    assert.deepEqual(one.trips.map((t) => t.id), [ref('T1')]);
+    assert.deepEqual(one.calendars.map((c) => [c.id, c.removed.length]), [[`${KEY}#calendar:wd`, 0]]);
+    assert.deepEqual([...(one.stopNames?.keys() ?? [])], [ref('S 2')]);
+    assert.deepEqual(two.trips.map((t) => t.id).sort(), [`${KEY2}:T7`, `${KEY2}:T8`]);
+    assert.deepEqual(two.calendars.map((c) => [c.id, c.weekdays, c.removed]), [[`${KEY2}#calendar:we`, 96, [{ start: '2027-05-01', end: '2027-05-01' }]]]);
+    assert.deepEqual(two.patternStops.map((s) => s.stopId), [`${KEY2}:S1`, undefined]);
+    assert.deepEqual([...(two.stopNames?.keys() ?? [])], [`${KEY2}:S1`]);
   });
 });

@@ -19,7 +19,7 @@ import postgres from 'postgres';
 import { AlertDispatcher, defaultAlertConfig } from '../../src/alerts/dispatcher.ts';
 import { silentLogger } from '../../src/log.ts';
 import { PgStore } from '../../src/store/pg.ts';
-import { timetablesForStops } from '../../src/timetables/alerts.ts';
+import { operatorTimetables, timetablesForStops } from '../../src/timetables/alerts.ts';
 import { writeTimetableFile } from '../timetable-file.ts';
 import { FakeClock, FakeSender } from '../replay/harness.ts';
 
@@ -110,7 +110,7 @@ describe('timetable alerts against the database (server#94)', () => {
     assert.ok(t, 'the imported operator has a timetable');
     assert.equal(t.timezone, 'Asia/Tokyo');
     assert.deepEqual(t.patterns, [{ id: PATTERN, routeId: ROUTE, routeRef: '9000020282031-e094:R1' }]);
-    assert.deepEqual(t.patternStops.map((p) => [p.sequence, p.stopId]), [[1, id('201')], [2, STOP_2]]);
+    assert.deepEqual(t.patternStops.map((p) => [p.sequence, p.stopId]), [[1, undefined], [2, STOP_2]], 'a stop id for the followed stop only; the stop before gives its times (server#211)');
     assert.deepEqual(t.trips.map((x) => ({ id: x.id, patternId: x.patternId, startTimeS: x.startTimeS, calendarId: x.calendarId })), [{ id: TRIP, patternId: PATTERN, startTimeS: 8 * 3600, calendarId: CALENDAR }]);
     assert.match(t.trips[0]?.ref ?? '', /^9000020282031-e094:/, 'the trip\'s ref (server#174)');
     assert.deepEqual(t.calendars.map((c) => ({ ...c, added: c.added, removed: c.removed })), [{
@@ -129,7 +129,7 @@ describe('timetable alerts against the database (server#94)', () => {
     const sender = new FakeSender(clock);
     const engines = [dispatcher(clock, sender), dispatcher(clock, sender)];
     for (const d of engines) {
-      d.useTimetables((stops) => timetablesForStops(file, stops));
+      d.useTimetables((stops) => operatorTimetables(file, stops));
       await d.reloadSubscriptions();
       d.tripsReloaded([]);
     }

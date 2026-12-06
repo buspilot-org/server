@@ -20,7 +20,7 @@ import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
-import { timetablesForStops } from './timetables/alerts.ts';
+import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
 import { TimetableFile } from './timetables/file.ts';
@@ -69,7 +69,7 @@ if (timetableFile === null) {
 }
 if (alerts && timetableFile) {
   alerts.useTimetables(
-    (stops) => (timetableFile.db ? timetablesForStops(timetableFile.db, stops) : new Map()),
+    (stops) => (timetableFile.db ? operatorTimetables(timetableFile.db, stops) : []),
     // An operator claimed since the file was built has its own timetable now.
     (operatorId) => engineRef?.hasOperator(operatorId) ?? false,
   );
