@@ -40,7 +40,7 @@ describe('names over the database limits (database)', { skip: databaseUrl ? fals
     await sql.end();
   });
 
-  it('imports a feed whose names are over the limits, cut, instead of rolling it back', async () => {
+  it('imports a feed whose names are over the limits, cut, instead of rolling it back (the operator name in Postgres)', async () => {
     const langs = ['en', 'ja-Hrkt', 'ko', 'zh-Hans', 'zh-Hant', 'fr', 'de', 'es', 'it', 'pt', 'th'];
     const files: Record<string, string> = {
       'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\nA,${'町'.repeat(600)},https://example.org,Asia/Tokyo\n`,
@@ -58,19 +58,9 @@ describe('names over the database limits (database)', { skip: databaseUrl ? fals
     assert.equal(model.cuts.length, 16);
     assert.deepEqual(model.findings.find((f) => f.code === 'languages-cut')?.sample, ['stops.txt:stop_name:S1']);
     const result = await applyModel(sql, { sourceId, organizationId: 'test-limits', feedId: 'long', feedName: '長い名前', operatorId: null }, model);
-    assert.equal(result.status, 'applied');
-    const op = result.operatorId;
-    const [r] = await sql<{ op: number; stop: number; langs: number; pc: number; atLimit: number; route: number; short: number; head: number; pattern: number; cal: number }[]>`
-      select (select char_length(name->>'ja') from public.operator where id = ${op})::int as op,
-             (select char_length(name->>'ja') from public.stop where operator_id = ${op} and gtfs_id = 'S1')::int as stop,
-             (select count(*) from public.stop s, jsonb_object_keys(s.name) where s.operator_id = ${op} and s.gtfs_id = 'S1')::int as langs,
-             (select char_length(platform_code) from public.stop where operator_id = ${op} and gtfs_id = 'S1')::int as pc,
-             (select char_length(name->>'ja') from public.stop where operator_id = ${op} and gtfs_id = 'S2')::int as "atLimit",
-             (select char_length(name->>'ja') from public.route where operator_id = ${op})::int as route,
-             (select char_length(short_name) from public.route where operator_id = ${op})::int as short,
-             (select char_length(headsign->>'ja') from public.trip where operator_id = ${op})::int as head,
-             (select char_length(name) from public.trip_pattern where operator_id = ${op})::int as pattern,
-             (select char_length(name) from public.service_calendar where operator_id = ${op})::int as cal`;
-    assert.deepEqual({ ...r }, { op: 500, stop: 500, langs: 10, pc: 50, atLimit: 500, route: 500, short: 100, head: 500, pattern: 200, cal: 200 });
+    // The rest lives in the timetable file only (server#175): the operator's name is all Postgres keeps.
+    const [r] = await sql<{ op: number }[]>`
+      select char_length(name->>'ja')::int as op from public.operator where id = ${result.operatorId}`;
+    assert.equal(r?.op, 500);
   });
 });

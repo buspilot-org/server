@@ -11,7 +11,7 @@ import type { ImportModel } from '../../src/model.ts';
 import type { FeedMeta, PgIds } from '../../src/sqlite.ts';
 import { SCHEMA_VERSION, countRows, packPoints, unpackPoints, writeFeedFile } from '../../src/sqlite.ts';
 import type { Manifest } from '../../src/timetables.ts';
-import { compare, replacedBuilds } from '../../src/timetables.ts';
+import { replacedBuilds } from '../../src/timetables.ts';
 import { minimalFeed } from '../zipbuilder.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'sqlite-test-'));
@@ -151,16 +151,6 @@ describe('timetable files (server#172)', () => {
     db.exec('pragma user_version = 99');
     db.close();
     assert.throws(() => { mergeFeedFiles(join(dir, 'bad.sqlite'), [{ path, attribution: null, prefId: null }], {}); }, /schema 99/);
-  });
-
-  it('compares the model with the Postgres rows', () => {
-    const m = model();
-    const ids = pgIdsOf(m, 'x');
-    const counts = { routes: 1, stops: 2, shapes: 1, calendars: 1, patterns: 2, trips: 2 };
-    assert.deepEqual(compare(m, { ids, counts }), { missing: 0, extra: 0 });
-    ids.trips.delete('T2');
-    // A trip kept for a running trip instance: one row more in Postgres.
-    assert.deepEqual(compare(m, { ids, counts: { ...counts, trips: 2, stops: 3 } }), { missing: 1, extra: 2 });
   });
 
   it('lists each replaced build once and never the new one (a build id that comes back)', () => {

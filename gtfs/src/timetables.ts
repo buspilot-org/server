@@ -1,12 +1,11 @@
 /**
  * Timetable files in the bucket (server#172, step 2 of server#159), built
- * after each run, while Postgres is still written as before:
+ * after each run. They are the only copy of imported timetables: Postgres
+ * holds none since server#175.
  *
  * 1. Every active version of a listed feed with a feed key gets its own file
- *    (sqlite.ts), built once from our copy of the zip and the Postgres ids of
- *    the rows the importer wrote. A check compares the two: rows of the file
- *    without a Postgres row (`missing`, never expected) and Postgres rows not
- *    in the file (`extra`: rows kept for a running trip until the next run).
+ *    (sqlite.ts), built once from our copy of the zip. Its rows have no
+ *    Postgres ids, so readers key them by ref (server#174).
  * 2. The files are merged into one build (merge.ts), named by a hash of what
  *    went in, so a run without changes builds nothing.
  *    What can change without a new feed version (operator and route slugs,
@@ -41,11 +40,15 @@ import { errorMessage } from './log.ts';
 import { mergeFeedFiles } from './merge.ts';
 import { refOf } from './refs.ts';
 import { buildModel } from './model.ts';
-import type { ImportModel } from './model.ts';
-import type { PgIds, PgSlugs } from './sqlite.ts';
+import type { PgIds } from './sqlite.ts';
 import { SCHEMA_VERSION, countRows, writeFeedFile } from './sqlite.ts';
 import type { Storage } from './storage.ts';
 import { checkKey, sha256Hex } from './storage.ts';
+
+/** Imported rows have no Postgres ids since server#175. */
+const NO_PG_IDS: PgIds = {
+  routes: new Map(), stops: new Map(), shapes: new Map(), calendars: new Map(), patterns: new Map(), trips: new Map(),
+};
 
 export const MANIFEST_KEY = 'timetables/manifest.json';
 export const KEEP_BUILDS_MS = 3 * 24 * 3600_000;
@@ -56,7 +59,6 @@ export interface FeedFileRecord {
   sha256: string;
   bytes: number;
   schema: number;
-  check: { missing: number; extra: number };
   builtAt: string;
 }
 
@@ -258,17 +260,14 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   if (!zip) throw new Error(`our copy ${f.storage_key} is missing`);
   // The same model the importer applied: buildModel is pure.
   const model = buildModel(openFeed(zip));
-  const pg = await readPgIds(deps.sql, f.operator_id);
-  const check = compare(model, pg);
   const name = `${f.organization_id}/${f.feed_id}`;
-  if (check.missing > 0) deps.log.warn('timetable file has rows Postgres lacks', { feed: name, missing: check.missing });
   const path = join(work, `${f.version_id}.sqlite`);
   writeFeedFile(path, {
     key: feedKey, organizationId: f.organization_id, feedId: f.feed_id, prefId: f.pref_id, versionId: f.version_id,
     fileUid: f.file_uid, name: operatorName(model, { feedName: f.feed_name, organizationId: f.organization_id, feedId: f.feed_id }),
     timezone: IMPORT_TIMEZONE,
     operatorPgId: f.operator_id,
-  }, model, pg.ids, pg.slugs);
+  }, model, NO_PG_IDS, { stops: new Map() });
   const body = await readFile(path);
   await rm(path, { force: true });
   const sha256 = sha256Hex(body);
@@ -285,55 +284,13 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   } catch (err) {
     deps.log.error('public codes by ref not synced', { feed: name, error: errorMessage(err) });
   }
-  const record: FeedFileRecord = { key, sha256, bytes: body.length, schema: SCHEMA_VERSION, check, builtAt: now.toISOString() };
+  const record: FeedFileRecord = { key, sha256, bytes: body.length, schema: SCHEMA_VERSION, builtAt: now.toISOString() };
   // Only if the version is still active: a run that applied a newer one meanwhile builds its own.
   await deps.sql`
     update public.gtfs_source_version set timetable_file = ${deps.sql.json(record)}
      where id = ${f.version_id} and status = 'active'`;
-  deps.log.info('timetable file built', { feed: name, bytes: body.length, extra: check.extra, missing: check.missing });
+  deps.log.info('timetable file built', { feed: name, bytes: body.length });
   return record;
-}
-
-/** Postgres ids of an imported operator's rows, by GTFS id (pattern: import key). */
-export async function readPgIds(sql: postgres.Sql, operatorId: string): Promise<{ ids: PgIds; slugs: PgSlugs; counts: Record<keyof PgIds, number> }> {
-  const [routes, stops, shapes, calendars, patterns, trips] = await Promise.all([
-    sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.route where operator_id = ${operatorId} and gtfs_id is not null`,
-    sql<{ k: string; id: string; slug: string }[]>`select gtfs_id as k, id, slug from public.stop where operator_id = ${operatorId} and gtfs_id is not null`,
-    sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.shape where operator_id = ${operatorId} and gtfs_id is not null`,
-    sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.service_calendar where operator_id = ${operatorId} and gtfs_id is not null`,
-    sql<{ k: string; id: string }[]>`select import_key as k, id from public.trip_pattern where operator_id = ${operatorId} and import_key is not null`,
-    sql<{ k: string; id: string }[]>`select gtfs_id as k, id from public.trip where operator_id = ${operatorId} and gtfs_id is not null`,
-  ]);
-  const byKey = (rows: { k: string; id: string }[]) => new Map(rows.map((r) => [r.k, r.id]));
-  const ids: PgIds = {
-    routes: byKey(routes), stops: byKey(stops), shapes: byKey(shapes), calendars: byKey(calendars), patterns: byKey(patterns), trips: byKey(trips),
-  };
-  return {
-    ids,
-    slugs: { stops: new Map(stops.map((s) => [s.k, s.slug])) },
-    counts: { routes: routes.length, stops: stops.length, shapes: shapes.length, calendars: calendars.length, patterns: patterns.length, trips: trips.length },
-  };
-}
-
-/** Rows of the model without a Postgres row, and Postgres rows not in the model. */
-export function compare(model: ImportModel, pg: Pick<Awaited<ReturnType<typeof readPgIds>>, 'ids' | 'counts'>): { missing: number; extra: number } {
-  const lists: [keyof PgIds, string[]][] = [
-    ['routes', model.routes.map((r) => r.gtfsId)],
-    ['stops', model.stops.map((s) => s.gtfsId)],
-    ['shapes', model.shapes.map((s) => s.gtfsId)],
-    ['calendars', model.calendars.map((c) => c.gtfsId)],
-    ['patterns', model.patterns.map((p) => p.key)],
-    ['trips', model.trips.map((t) => t.gtfsId)],
-  ];
-  let missing = 0;
-  let extra = 0;
-  for (const [table, keys] of lists) {
-    const have = pg.ids[table];
-    const found = keys.filter((k) => have.has(k)).length;
-    missing += keys.length - found;
-    extra += pg.counts[table] - found;
-  }
-  return { missing, extra };
 }
 
 export async function readManifest(storage: Storage): Promise<Manifest | null> {

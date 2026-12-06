@@ -157,8 +157,8 @@ async function checkFeed(deps: CheckDeps, sources: SourceList, file: RepoFile, f
   const name = `${file.organizationId}/${file.feedId}`;
   if (excluded) {
     summary.excluded++;
+    // Left out of the next timetable build (timetables.ts).
     log.info('feed excluded', { feed: name });
-    await deps.importer?.deactivate(source.id);
     return;
   }
   try {
@@ -267,10 +267,8 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
       continue;
     }
     const gone = await deps.store.markGone(sources.provider, [pref], listed);
-    for (const g of gone) {
-      deps.log.warn('feed no longer listed', { feed: g.key });
-      await deps.importer?.deactivate(g.id);
-    }
+    // Left out of the next timetable build (timetables.ts).
+    for (const g of gone) deps.log.warn('feed no longer listed', { feed: g.key });
     summary.gone.push(...gone.map((g) => g.key));
   }
   // Feeds not reached today (a listing failed) still switch to a next

@@ -22,7 +22,8 @@ import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { ImportModel } from './model.ts';
 
-export const SCHEMA_VERSION = 4;
+/** 5: imported rows without Postgres ids (server#175); every feed's file is built again. */
+export const SCHEMA_VERSION = 5;
 
 const SCHEMA = `
 create table build (
@@ -163,7 +164,7 @@ create table public_code (
   revoked integer not null
 ) without rowid;
 
--- Lookups by Postgres id while follows and trip instances use them (until server#175).
+-- Lookups by Postgres id, for files built before server#175 (empty since: no row has one).
 create index route_pg_id on route (pg_id) where pg_id is not null;
 create index stop_pg_id on stop (pg_id) where pg_id is not null;
 -- Public links (/o/<operator>/s/<slug>) of the live API (server#173).

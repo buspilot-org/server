@@ -1,7 +1,7 @@
 /**
- * Importing a feed into the schedule tables, against a local database:
- * first import, a refresh that keeps follows, the brake, a next timetable
- * switched on its date, a feed that disappears.
+ * Importing a feed against a local database (server#175: the timetable
+ * goes into the timetable file, not the schedule tables): first import, a
+ * new file, a next timetable switched on its date, feed keys.
  *
  *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
  */
@@ -63,7 +63,7 @@ const twelve = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S1
 const trips = (n: number, stops = twelve): Record<string, [string, string[]]> =>
   Object.fromEntries(Array.from({ length: n }, (_, i) => [`T${String(i + 1)}`, [`${String(7 + i).padStart(2, '0')}:00`, stops]]));
 
-describe('import into the schedule tables (database)', { skip: databaseUrl ? false : 'DATABASE_URL not set' }, () => {
+describe('import of a feed (database)', { skip: databaseUrl ? false : 'DATABASE_URL not set' }, () => {
   let sql: postgres.Sql;
   let dir = '';
   let storage: FsStorage;
@@ -116,7 +116,16 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     await rm(dir, { recursive: true, force: true });
   });
 
-  it('imports a feed into a new read-only public operator', async () => {
+  /** Rows of the operator in the schedule tables: none since server#175. */
+  const scheduleRows = async (op: string | null): Promise<number> => (await sql<{ n: number }[]>`
+    select ((select count(*) from public.route where operator_id = ${op})
+          + (select count(*) from public.stop where operator_id = ${op})
+          + (select count(*) from public.shape where operator_id = ${op})
+          + (select count(*) from public.trip_pattern where operator_id = ${op})
+          + (select count(*) from public.trip where operator_id = ${op})
+          + (select count(*) from public.service_calendar where operator_id = ${op}))::int as n`)[0]?.n ?? -1;
+
+  it('imports a feed: a new read-only public operator, its key, and no schedule rows (server#175)', async () => {
     const uid = await receive(feed({ stops: twelve, trips: trips(12) }), 'current', '2026-12-01');
     await importer.settle(sourceId, null, { now: new Date('2026-12-02T00:00:00Z') });
     assert.equal(await status(uid), 'active');
@@ -127,23 +136,11 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     assert.deepEqual({ ...o }, { source: 'import', default_visibility: 'public', name: { ja: 'テスト町' }, slug: 'gtfs-test-import-loop' });
     const [k] = await sql<{ feed_key: string | null }[]>`select feed_key from public.gtfs_source where id = ${sourceId}`;
     assert.equal(k?.feed_key, LOOP_KEY, 'the feed key from sources.json, pinned on the first import (server#171)');
-    const [c] = await sql<{ stops: number; trips: number; patterns: number; ps: number; ex: number; route_type: number; color: string; skip: boolean }[]>`
-      select (select count(*)::int from public.stop where operator_id = ${op}) as stops,
-             (select count(*)::int from public.trip where operator_id = ${op}) as trips,
-             (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
-             (select count(*)::int from public.pattern_stop where operator_id = ${op}) as ps,
-             (select count(*)::int from public.calendar_exception where operator_id = ${op}) as ex,
-             (select route_type from public.route where operator_id = ${op}) as route_type,
-             (select color from public.route where operator_id = ${op}) as color,
-             (select skip_national_holidays from public.service_calendar where operator_id = ${op}) as skip`;
-    assert.deepEqual({ ...c }, { stops: 12, trips: 12, patterns: 1, ps: 12, ex: 1, route_type: 3, color: '1B6EC2', skip: false });
-    const [{ runs } = { runs: null }] = await sql<{ runs: boolean }[]>`
-      select private.calendar_runs_on(c.id, c.weekdays, c.start_date, c.end_date, c.skip_national_holidays, '2026-12-30') as runs
-        from public.service_calendar c where c.operator_id = ${op}`;
-    assert.equal(runs, false, 'the removed dates are one range and apply');
-    const [code] = await sql<{ n: number }[]>`
-      select count(*)::int as n from public.public_code pc join public.route r on r.id = pc.route_id where r.operator_id = ${op} and pc.revoked_at is null`;
-    assert.equal(code?.n, 1, 'a public route gets its short code');
+    assert.equal(await scheduleRows(op), 0, 'the timetable goes into the timetable file only');
+    const [v] = await sql<{ counts: number[] }[]>`
+      select array[(c ->> 'stops')::int, (c ->> 'trips')::int, (c ->> 'routes')::int, (c ->> 'patterns')::int] as counts
+        from (select validation -> 'import' -> 'counts' as c from public.gtfs_source_version where file_uid = ${uid} and source_id = ${sourceId}) x`;
+    assert.deepEqual(v?.counts, [12, 12, 1, 1], 'the counts in the version\'s validation');
   });
 
   it('nobody can be staff of an imported operator', async () => {
@@ -156,117 +153,45 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     }
   });
 
-  it('a refresh keeps stops, routes and follows; a removed trip ends its follow with a notice', async () => {
+  it('a new file supersedes the active one, whatever it removes (no brake: nothing in Postgres to lose)', async () => {
     const op = await operatorId();
-    assert.ok(op);
-    const [s1] = await sql<{ id: string }[]>`select id from public.stop where operator_id = ${op} and gtfs_id = 'S1'`;
-    const [t12] = await sql<{ id: string }[]>`select id from public.trip where operator_id = ${op} and gtfs_id = 'T12'`;
-    const [route] = await sql<{ id: string }[]>`select id from public.route where operator_id = ${op}`;
-    assert.ok(s1 && t12 && route);
-    await sql`insert into public.subscription (operator_id, device_id, scope, stop_id) values (${op}, ${device}, 'stop', ${s1.id})`;
-    await sql`insert into public.subscription (operator_id, device_id, scope, stop_id, trip_id) values (${op}, ${device}, 'trip', ${s1.id}, ${t12.id})`;
-
-    // Today: T3 is running, T1 is planned (inserted here: after server#93 the
-    // scheduler makes no planned instances for imported operators).
-    const today = sql`(now() at time zone 'Asia/Tokyo')::date`;
-    await sql`delete from public.trip_instance where operator_id = ${op}`;
-    const [running] = await sql<{ id: string; pattern_id: string }[]>`
-      insert into public.trip_instance (operator_id, service_date, kind, trip_id, status, started_at)
-      select ${op}, ${today}, 'scheduled', t.id, 'active', now() from public.trip t where t.operator_id = ${op} and t.gtfs_id = 'T3'
-      returning id, pattern_id`;
-    await sql`
-      insert into public.trip_instance (operator_id, service_date, kind, trip_id)
-      select ${op}, ${today}, 'scheduled', t.id from public.trip t where t.operator_id = ${op} and t.gtfs_id = 'T1'`;
-    assert.ok(running);
-
-    // New timetable: S12 no longer served (every trip gets a new pattern),
-    // T12 gone, T1 earlier, S2 renamed.
-    const eleven = twelve.slice(0, 11);
-    const next = trips(11, eleven);
-    next.T1 = ['06:30', eleven];
-    const uid = await receive(feed({ stops: eleven, trips: next, stopNames: { S2: '新しい名前' } }), 'current', '2026-12-01');
+    const uid = await receive(feed({ stops: ['S1', 'S2', 'S3'], trips: trips(11, ['S1', 'S2', 'S3']) }), 'current', '2026-12-01');
     await importer.settle(sourceId, null, { now: new Date('2026-12-03T00:00:00Z') });
     assert.equal(await status(uid), 'active');
     assert.equal(await status('uid-1'), 'superseded');
-
-    const [s1after] = await sql<{ id: string }[]>`select id from public.stop where operator_id = ${op} and gtfs_id = 'S1'`;
-    assert.equal(s1after?.id, s1.id, 'same stop row');
-    const [routeAfter] = await sql<{ id: string }[]>`select id from public.route where operator_id = ${op}`;
-    assert.equal(routeAfter?.id, route.id, 'same route row');
-    const follows = await sql<{ scope: string }[]>`select scope from public.subscription where device_id = ${device}`;
-    assert.deepEqual(follows.map((f) => f.scope), ['stop'], 'the stop follow stays');
-    const notices = await sql<{ reason: string; kind: string }[]>`select reason, kind from public.follow_notice where device_id = ${device}`;
-    assert.deepEqual(notices.map((x) => ({ ...x })), [{ reason: 'trip_removed', kind: 'ended' }]);
-
-    // The running trip is not cut: its instance, old pattern and stop S12 stay until the next run.
-    const [still] = await sql<{ status: string; pattern_id: string }[]>`select status, pattern_id from public.trip_instance where id = ${running.id}`;
-    assert.deepEqual({ ...still }, { status: 'active', pattern_id: running.pattern_id });
-    const [s12] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op} and gtfs_id = 'S12'`;
-    assert.equal(s12?.n, 1);
-    // A planned instance of a moved trip never keeps the old pattern (it is
-    // created again from the new one where the scheduler makes instances).
-    const [t1] = await sql<{ stale: number }[]>`
-      select count(*)::int as stale from public.trip_instance ti join public.trip t on t.id = ti.trip_id
-       where t.operator_id = ${op} and t.gtfs_id = 'T1' and ti.pattern_id is distinct from t.pattern_id`;
-    assert.equal(t1?.stale, 0);
-    const [c] = await sql<{ trips: number; patterns: number; name: unknown }[]>`
-      select (select count(*)::int from public.trip where operator_id = ${op}) as trips,
-             (select count(*)::int from public.trip_pattern where operator_id = ${op}) as patterns,
-             (select name from public.stop where operator_id = ${op} and gtfs_id = 'S2') as name`;
-    assert.deepEqual({ ...c }, { trips: 11, patterns: 2, name: { ja: '新しい名前' } }, 'the old pattern stays while T3 runs');
-    await sql`update public.trip_instance set status = 'completed', ended_at = now() where id = ${running.id}`;
-  });
-
-  it('holds a file that would delete most stops, and applies it only when forced', async () => {
-    const uid = await receive(feed({ stops: ['S1', 'S2', 'S3'], trips: trips(11, ['S1', 'S2', 'S3']) }), 'current', '2026-12-01');
-    await importer.settle(sourceId, null, { now: new Date('2026-12-04T00:00:00Z') });
-    assert.equal(await status(uid), 'received');
-    const [src] = await sql<{ status: string; last_error: string }[]>`select status, last_error from public.gtfs_source where id = ${sourceId}`;
-    assert.ok(src);
-    assert.equal(src.status, 'held');
-    assert.match(src.last_error, /would delete 9 of 12 stops/);
-    const op = await operatorId();
-    const [before] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(before?.n, 12, 'nothing changed');
-    await importer.settle(sourceId, null, { now: new Date('2026-12-04T00:00:00Z'), force: true });
-    assert.equal(await status(uid), 'active');
-    const [afterForce] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(afterForce?.n, 3);
+    assert.equal(await operatorId(), op, 'the same operator');
+    assert.equal(await scheduleRows(op), 0);
   });
 
   it('stages a next timetable and switches to it on its start date', async () => {
-    const op = await operatorId();
     const uid = await receive(feed({ stops: ['S1', 'S2', 'S3', 'S4'], trips: trips(11, ['S1', 'S2', 'S3', 'S4']), startsOn: '20261210' }), 'next', '2026-12-10');
-    await importer.settle(sourceId, new Set(['uid-3', uid]), { now: new Date('2026-12-05T00:00:00Z') });
+    await importer.settle(sourceId, new Set(['uid-2', uid]), { now: new Date('2026-12-05T00:00:00Z') });
     assert.equal(await status(uid), 'staged');
-    const [a] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(a?.n, 3, 'the current timetable stays until the start date');
+    assert.equal(await status('uid-2'), 'active', 'the current timetable stays until the start date');
     // 2026-12-10 04:00 JST
-    await importer.settle(sourceId, new Set(['uid-3', uid]), { now: new Date('2026-12-09T19:00:00Z') });
+    await importer.settle(sourceId, new Set(['uid-2', uid]), { now: new Date('2026-12-09T19:00:00Z') });
     assert.equal(await status(uid), 'active');
-    const [b] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(b?.n, 4);
+    assert.equal(await status('uid-2'), 'superseded');
   });
 
-  it('writes the rows and marks the version active in one transaction (server#104)', async () => {
-    const op = await operatorId();
-    const [src] = await sql<{ organization_id: string; feed_id: string }[]>`select organization_id, feed_id from public.gtfs_source where id = ${sourceId}`;
-    assert.ok(src);
-    const model = buildModel(openFeed(feed({ stops: ['S1', 'S2', 'S3', 'S4', 'S5'], trips: trips(11, ['S1', 'S2', 'S3', 'S4', 'S5']) })));
-    const info = { sourceId, organizationId: src.organization_id, feedId: src.feed_id, feedName: null, operatorId: op };
-    // The engine loads an imported operator again only when its active
-    // version changes: if marking the version fails, no rows may change.
-    await assert.rejects(applyModel(sql, info, model, { onApplied: () => Promise.reject(new Error('lost the connection')) }), /lost the connection/);
-    const [a] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(a?.n, 4, 'nothing written');
-    let seen = -1;
+  it('creates the operator and marks the version active in one transaction (server#104)', async () => {
+    const id = (await sql<{ id: string }[]>`
+      insert into public.gtfs_source (organization_id, feed_id, pref_id) values ('test-import', 'tx', 28) returning id`)[0]?.id ?? '';
+    const model = buildModel(openFeed(feed({ stops: ['S1', 'S2'], trips: trips(2, ['S1', 'S2']) })));
+    const info = { sourceId: id, organizationId: 'test-import', feedId: 'tx', feedName: null, operatorId: null };
+    let seen: string | null = null;
     await assert.rejects(applyModel(sql, info, model, {
-      onApplied: async (tx) => {
-        seen = (await tx<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`)[0]?.n ?? -1;
+      onApplied: async (tx, result) => {
+        seen = (await tx<{ operator_id: string | null }[]>`select operator_id from public.gtfs_source where id = ${id}`)[0]?.operator_id ?? null;
+        assert.equal(seen, result.operatorId);
         throw new Error('rolled back on purpose');
       },
     }), /on purpose/);
-    assert.equal(seen, 5, 'runs after the rows are written, in the same transaction');
+    assert.ok(seen, 'runs after the operator is created, in the same transaction');
+    const [after] = await sql<{ operator_id: string | null }[]>`select operator_id from public.gtfs_source where id = ${id}`;
+    assert.equal(after?.operator_id, null, 'no operator without its version');
+    const [o] = await sql<{ n: number }[]>`select count(*)::int as n from public.operator where id = ${seen}`;
+    assert.equal(o?.n, 0);
   });
 
   it('rejects a file that the policy blocks, and keeps the last good one', async () => {
@@ -274,22 +199,9 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
     const uid = await receive(zip, 'current', '2026-12-11');
     await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
     assert.equal(await status(uid), 'rejected');
-    const op = await operatorId();
-    const [b] = await sql<{ n: number }[]>`select count(*)::int as n from public.stop where operator_id = ${op}`;
-    assert.equal(b?.n, 4);
+    assert.equal(await status('uid-3'), 'active');
   });
 
-  it('hides the routes of a feed that is gone, and shows them when it is back', async () => {
-    const op = await operatorId();
-    await sql`update public.gtfs_source set status = 'gone' where id = ${sourceId}`;
-    await importer.deactivate(sourceId);
-    const [r1] = await sql<{ active: boolean }[]>`select active from public.route where operator_id = ${op}`;
-    assert.equal(r1?.active, false);
-    await sql`update public.gtfs_source set status = 'ok' where id = ${sourceId}`;
-    await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
-    const [r2] = await sql<{ active: boolean }[]>`select active from public.route where operator_id = ${op}`;
-    assert.equal(r2?.active, true);
-  });
   describe('feed keys (server#171)', () => {
     /** Stores a file of a feed as received (as the daily check would). */
     async function addFile(id: string, organizationId: string, feedId: string, uid: string, agencyId: string, tripCount = 3): Promise<Buffer> {
@@ -385,16 +297,16 @@ describe('import into the schedule tables (database)', { skip: databaseUrl ? fal
       assert.equal(row.status, 'ok');
     });
 
-    it('keeps importing a feed in use that has no key, noting why', async () => {
+    it('holds a new file of a feed in use that has no key (server#175: no timetable without a key)', async () => {
       const id = await legacy('legacy-nokey', 'A');
       await importer.settle(id, null, day);
       assert.equal((await sourceRow(id)).feed_key, null, 'nothing to take a key from');
       await addFile(id, 'test-import', 'legacy-nokey', 'legacy-nokey-2', 'A', 4);
       await importer.settle(id, null, day);
       const row = await sourceRow(id);
-      assert.equal(row.status, 'ok', 'not held: riders use it already');
-      assert.equal(await status('legacy-nokey-2', id), 'active');
-      assert.deepEqual(await importNote(id), { missing: 'agency_id "A" is not a corporate number' });
+      assert.equal(row.status, 'held');
+      assert.match(row.last_error ?? '', /^feed-key-missing: agency_id "A" is not a corporate number/);
+      assert.equal(await status('legacy-nokey-2', id), 'received');
     });
 
     it('keeps the pinned key when a later file would give another, and notes it', async () => {

@@ -1,12 +1,13 @@
 /**
  * Timetable files (server#172) against a local database: a feed imported by
- * the importer gets its file with the Postgres ids of its rows, the files are
+ * the importer gets its file, without Postgres ids (server#175: its rows are
+ * only in the file, keyed by ref), the files are
  * merged into a build named in the manifest, a run without changes builds
  * nothing, a new version gives a new build, old builds are deleted after
  * KEEP_BUILDS_MS, a feed file missing in the bucket is built again, a
  * changed public code gives a new build, and a feed file that fails keeps
  * the current build. Each build has its area files (server#173): built from
- * the merged file with operator slugs and route visibility from Postgres,
+ * the merged file with operator slugs and visibility from Postgres,
  * deleted with their build unless a newer one still names them.
  *
  *   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run test:db
@@ -48,6 +49,12 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await sql`delete from public.gtfs_source where organization_id = ${ORG}`;
     for (const o of ops) await sql`delete from public.operator where id = ${o.operator_id}`;
     await sql`delete from public.operator_slug_history where slug like 'gtfs-test-timetables-%'`;
+    // Codes by ref outlive their operator (operator_id set null), and a second run would find them taken.
+    // Codes are never deleted (a trigger refuses): only a test, on its own local rows, turns that off.
+    await sql.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`delete from public.public_code where feed_key like '9000020282031-tt-%'`;
+    });
   }
 
   async function receiveAndApply(feed: string, zip: Buffer): Promise<void> {
@@ -107,7 +114,7 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await rm(dir, { recursive: true, force: true });
   });
 
-  it('builds a file per feed with the Postgres ids, and one merged build in the manifest', async () => {
+  it('builds a file per feed by ref, and one merged build in the manifest', async () => {
     await receiveAndApply('one', minimalFeed());
     await receiveAndApply('two', minimalFeed());
     const summary = await build();
@@ -116,7 +123,6 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     const one = await fileOf('one');
     assert.ok(one);
     assert.equal(one.schema, SCHEMA_VERSION);
-    assert.deepEqual(one.check, { missing: 0, extra: 0 }, 'the file has exactly the rows Postgres has');
     assert.match(one.key, /^timetables\/feeds\/9000020282031-tt-one\/[0-9a-f]{16}\.sqlite$/);
 
     const m = await readManifest(storage);
@@ -127,17 +133,17 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
 
     const db = await openBuild();
     try {
-      // Every trip's Postgres id is the row the importer wrote, found by its ref.
-      const trips = db.prepare(`select f.key || ':' || t.gtfs_id as ref, t.pg_id from trip t join feed f on f.id = t.feed order by ref`).all() as { ref: string; pg_id: string }[];
-      const pgTrips = await sql<{ ref: string; id: string }[]>`
-        select s.feed_key || ':' || t.gtfs_id as ref, t.id from public.trip t join public.gtfs_source s on s.operator_id = t.operator_id
-         where s.organization_id = ${ORG} order by ref`;
-      assert.deepEqual(trips.map((t) => [t.ref, t.pg_id]), pgTrips.map((t) => [t.ref, t.id]));
-      // Public codes come along (stops get one on insert).
+      // No Postgres ids: the rows are in the file only (server#175).
+      const withIds = db.prepare(`select (select count(*) from trip where pg_id is not null) + (select count(*) from stop where pg_id is not null)
+                                        + (select count(*) from route where pg_id is not null) as n`).get() as { n: number };
+      assert.equal(withIds.n, 0);
+      assert.equal((db.prepare('select count(*) as n from trip').get() as { n: number }).n, 2);
+      // Codes by ref (issued at the feed file's build) come along.
       const codes = db.prepare('select count(*) as n from stop where code is not null').get() as { n: number };
       const pgCodes = await sql<{ n: number }[]>`
-        select count(*)::int as n from public.public_code c join public.stop s on s.id = c.stop_id
-          join public.gtfs_source g on g.operator_id = s.operator_id where g.organization_id = ${ORG} and c.revoked_at is null`;
+        select count(*)::int as n from public.public_code c where c.kind = 'stop' and c.feed_key in ${sql([KEYS.one, KEYS.two])}
+           and c.revoked_at is null and c.gone_at is null`;
+      assert.ok(codes.n > 0);
       assert.equal(codes.n, pgCodes[0]?.n);
       const attribution = db.prepare('select attribution from feed where key = ?').get(KEYS.one) as { attribution: string };
       assert.equal((JSON.parse(attribution.attribution) as { licence_id: string }).licence_id, 'CC BY 4.0');
@@ -148,11 +154,9 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
         select o.id, o.slug, o.name, o.default_visibility::text from public.operator o join public.gtfs_source s on s.operator_id = o.id
          where s.organization_id = ${ORG} order by o.slug`;
       assert.deepEqual(fileOps, pgOps.map((o) => ({ ...o })));
-      const fileRoutes = db.prepare('select pg_id as id, slug, visibility, active, sort_order from route order by pg_id').all().map((r) => ({ ...r }));
-      const pgRoutes = await sql`
-        select r.id, r.slug, r.visibility::text, r.active::int as active, r.sort_order from public.route r
-          join public.gtfs_source s on s.operator_id = r.operator_id where s.organization_id = ${ORG} order by r.id`;
-      assert.deepEqual(fileRoutes, pgRoutes.map((r) => ({ ...r })));
+      const [pgRoutes] = await sql<{ n: number }[]>`
+        select count(*)::int as n from public.route r join public.gtfs_source s on s.operator_id = r.operator_id where s.organization_id = ${ORG}`;
+      assert.equal(pgRoutes?.n, 0, 'no route rows in Postgres');
       const fileCodes = db.prepare('select count(*) as n from public_code').get() as { n: number };
       const pgAllCodes = await sql<{ n: number }[]>`
         select count(*)::int as n from public.public_code c join public.gtfs_source g on g.operator_id = c.operator_id where g.organization_id = ${ORG}`;
@@ -170,9 +174,7 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.deepEqual(area.operators.map((o) => [o.id, o.slug, o.feedKey]).sort(), ops.map((o) => [o.id, o.slug, o.slug.endsWith('one') ? KEYS.one : KEYS.two]).sort());
     assert.equal(area.trips.length, 2);
     assert.deepEqual(area.trips.map((t) => t.ref).sort(), [`${KEYS.one}:T1`, `${KEYS.two}:T1`]);
-    const pgTripIds = await sql<{ id: string }[]>`
-      select t.id from public.trip t join public.gtfs_source s on s.operator_id = t.operator_id where s.organization_id = ${ORG}`;
-    assert.deepEqual(area.trips.map((t) => t.id).sort(), pgTripIds.map((t) => t.id).sort());
+    assert.deepEqual(area.trips.map((t) => t.id).sort(), [`${KEYS.one}:T1`, `${KEYS.two}:T1`], 'trips by ref');
     const catalogue = JSON.parse((await storage.get(m.areas.catalogue.key))?.toString('utf8') ?? '') as { areas: { id: string; version: string }[] };
     assert.deepEqual(catalogue.areas.map((a) => [a.id, a.version]), m.areas.files.map((f) => [f.id, f.version]));
   });
@@ -217,15 +219,15 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.deepEqual((await readManifest(storage))?.previous, []);
   });
 
-  it('builds again when a route is no longer public, and leaves its operator out of the area file', async () => {
+  it('builds again when an operator is no longer public, and leaves it out of the area file', async () => {
     const before = await readManifest(storage);
-    await sql`update public.route set visibility = 'invited_eta'
-               where operator_id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
+    await sql`update public.operator set default_visibility = 'invited_eta'
+               where id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
     const summary = await build();
     assert.ok(summary.build && summary.build !== before?.build);
     assert.deepEqual((await toyama()).operators.map((o) => o.feedKey), [KEYS.one]);
-    await sql`update public.route set visibility = null
-               where operator_id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
+    await sql`update public.operator set default_visibility = 'public'
+               where id = (select operator_id from public.gtfs_source where id = ${sources.two ?? ''})`;
     assert.ok((await build()).build);
     assert.equal((await toyama()).operators.length, 2);
   });
@@ -237,10 +239,11 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await storage.delete(one.key);
     assert.equal((await build()).build, null, 'the inputs are the same: the current build still stands');
 
-    const [stop] = await sql<{ id: string }[]>`
-      select s.id from public.stop s join public.gtfs_source g on g.operator_id = s.operator_id
-       where g.id = ${sources.one ?? ''} order by s.gtfs_id limit 1`;
-    await sql`update public.public_code set revoked_at = now() where stop_id = ${stop?.id ?? ''} and revoked_at is null`;
+    const [stop] = await sql<{ ref: string }[]>`
+      select ref from public.public_code where feed_key = ${KEYS.one} and kind = 'stop' and revoked_at is null order by ref limit 1`;
+    assert.ok(stop);
+    await sql`update public.public_code set revoked_at = now() where ref = ${stop.ref} and kind = 'stop' and revoked_at is null`;
+    const gtfsId = decodeURIComponent(stop.ref.slice(KEYS.one.length + 1));
     const summary = await build();
     assert.equal(summary.feedFilesFailed, 0);
     assert.equal(summary.feedFilesBuilt, 1, 'the missing feed file, built again for the new build');
@@ -250,9 +253,10 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.equal((await readManifest(storage))?.feeds.find((f) => f.key === KEYS.one)?.file, again.key);
     const db = await openBuild();
     try {
-      const row = db.prepare('select code from stop where pg_id = ?').get(stop?.id ?? '') as { code: string | null };
+      const row = db.prepare('select s.code from stop s join feed f on f.id = s.feed where f.key = ? and s.gtfs_id = ?').get(KEYS.one, gtfsId) as { code: string | null };
       assert.equal(row.code, null, 'the revoked code is gone from the build');
-      const revoked = db.prepare('select c.revoked from public_code c join stop s on s.id = c.target where s.pg_id = ? and c.revoked = 1').all(stop?.id ?? '');
+      const revoked = db.prepare(`select c.revoked from public_code c join stop s on s.id = c.target join feed f on f.id = s.feed
+                                   where f.key = ? and s.gtfs_id = ? and c.revoked = 1`).all(KEYS.one, gtfsId);
       assert.equal(revoked.length, 1, 'kept as revoked, for the "not shown here any more" page');
     } finally {
       db.close();

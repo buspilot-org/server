@@ -4,8 +4,8 @@
  * from Postgres (extras.ts): the operator's slug and name, and whether a
  * route is shown (active, public) and its sort order.
  *
- * Row ids are the Postgres ids (`pg_id`), which follows and the live API use
- * until server#175; a row without one is left out.
+ * Row ids are refs for a feed without Postgres rows (every feed since
+ * server#175), else the Postgres ids (`pg_id`) of an older file.
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { refOf } from '../refs.ts';

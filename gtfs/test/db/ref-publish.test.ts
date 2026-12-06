@@ -41,6 +41,12 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
     // Codes are never deleted: they stay as tombstones.
     for (const o of ops) await sql`delete from public.operator where id = ${o.operator_id}`;
     await sql`delete from public.operator_slug_history where slug like 'gtfs-test-ref-publish-%'`;
+    // Codes by ref outlive their operator (operator_id set null), and a second run would find them taken.
+    // Codes are never deleted (a trigger refuses): only a test, on its own local rows, turns that off.
+    await sql.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`delete from public.public_code where feed_key like '9000020282031-rp-%'`;
+    });
     await sql`delete from auth.users where id = ${DEVICE}`;
   }
 
@@ -107,12 +113,8 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
   });
 
   it('ends a follow by ref whose stop left, with its name from the previous build', async () => {
-    // As server#175 will: the rows go, codes become tombstones, follows are by ref.
-    await sql`delete from public.trip where operator_id = ${operator}`;
-    await sql`delete from public.trip_pattern where operator_id = ${operator}`;
-    await sql`delete from public.route where operator_id = ${operator}`;
-    await sql`delete from public.stop where operator_id = ${operator}`;
-    assert.equal((await sql`select 1 from public.public_code where feed_key = ${KEY} and gone_at is null`).length, 0, 'codes of deleted rows are gone');
+    // No rows in Postgres (server#175): follows are by ref.
+    assert.equal((await sql`select 1 from public.stop where operator_id = ${operator}`).length, 0, 'no stop rows');
     await sql`
       insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref, trip_ref) values
         ('a5130000-0000-4000-8000-000000000001', ${operator}, ${DEVICE}, 'stop', ${KEY}, ${`${KEY}:S2`}, null),

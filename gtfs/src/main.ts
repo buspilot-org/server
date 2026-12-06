@@ -4,10 +4,9 @@
  *   node src/main.ts run                        daily check at GTFS_DAILY_HOUR_JST, until stopped
  *   node src/main.ts check [--pref 28] [--feed <organization_id>/<feed_id>]
  *                                               one check now, then exit
- *   node src/main.ts apply --feed <organization_id>/<feed_id> [--force]
- *                                               put the due file of a feed into the
- *                                               schedule tables now; --force releases
- *                                               a feed held by the brake
+ *   node src/main.ts apply --feed <organization_id>/<feed_id>
+ *                                               settle a feed now and build the
+ *                                               timetable files
  *
  * Configuration: environment variables (src/config.ts, README.md).
  */
@@ -74,7 +73,7 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
 async function main(): Promise<void> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { pref: { type: 'string' }, feed: { type: 'string' }, force: { type: 'boolean' } },
+    options: { pref: { type: 'string' }, feed: { type: 'string' } },
   });
   const command = positionals[0] ?? 'run';
   const config = loadConfig();
@@ -99,9 +98,8 @@ async function main(): Promise<void> {
       const [src] = await store.sql<{ id: string }[]>`
         select id from public.gtfs_source where provider = ${config.sources.provider} and organization_id = ${org} and feed_id = ${feed}`;
       if (!src) throw new Error(`no feed ${org}/${feed}`);
-      if (values.force) await store.sql`update public.gtfs_source set status = 'ok' where id = ${src.id} and status = 'held'`;
       const storage = storageFor(config);
-      await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null, { force: values.force ?? false });
+      await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
       if (!(await timetablesOnce(config, store, storage, log))) process.exitCode = 1;
     } finally {
       await store.close();
