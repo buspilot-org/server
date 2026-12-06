@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { after, describe, it } from 'node:test';
 import { silentLogger } from '../../src/log.ts';
 import { timetablesForStops } from '../../src/timetables/alerts.ts';
+import { SCHEMA_VERSION as GTFS_SCHEMA_VERSION } from '../../../gtfs/src/sqlite.ts';
 import { MANIFEST_KEY, SCHEMA_VERSION, TimetableFile } from '../../src/timetables/file.ts';
 import { FsSource, S3Source, checkKey, streamTo } from '../../src/timetables/source.ts';
 import type { FeedSpec } from '../timetable-file.ts';
@@ -43,6 +44,12 @@ const startOf = (f: TimetableFile): number | undefined => {
   if (!f.db) return undefined;
   return (f.db.prepare('select start_time from trip').get() as { start_time: number }).start_time;
 };
+
+describe('timetable schema', () => {
+  it('matches the gtfs service\'s schema version (server#204)', () => {
+    assert.equal(SCHEMA_VERSION, GTFS_SCHEMA_VERSION);
+  });
+});
 
 describe('timetable file sync (server#173)', () => {
   const bucket = join(root, 'bucket');
