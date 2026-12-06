@@ -1,5 +1,5 @@
 -- Staff names and invitations (20261203100000_staff.sql): staff_profile (own
--- names) and staff_role.display_name (names an operator gives), list_staff,
+-- names) and staff_role.display_name (a suggested name, server#202), list_staff,
 -- set_staff_display_name, add_staff_by_email with the invitation quotas, the
 -- staff_role column privileges, the copy of metadata names and the clean-up.
 begin;
@@ -211,7 +211,7 @@ select throws_ok(
   $$ select public.set_staff_display_name('b1500000-0000-4000-8000-0000000000d1', 'Doi') $$,
   '42501', null, 'owners cannot name their staff either'
 );
--- A suggested name (typed when inviting, or given before server#202).
+-- A suggested name (typed when inviting).
 reset role;
 update public.staff_role set display_name = 'Doi'
  where operator_id = 'a1500000-0000-4000-8000-000000000001' and user_id = 'b1500000-0000-4000-8000-0000000000d1';
