@@ -138,17 +138,6 @@
     "$comment": "Feeds of the Public Transportation Open Data Center (ODPT, server#161) imported on purpose. Only these are fetched, from api-public.odpt.org (no key). Many ODPT datasets are copies of gtfs-data.jp feeds under another name (importing them would show every route twice), and GTFS-RU or ODPT Basic License data needs a decision first. dated: files are <path>?date=YYYYMMDD, one per resource in the catalogue; otherwise the one fixed file. left_out lists datasets we decided against, with the reason; it is not read.",
     "feeds": [
       {
-        "dataset": "b_bus_gtfs_jp-toei",
-        "organization_id": "Toei",
-        "organization_name": "東京都交通局",
-        "feed_name": "東京都交通局 バス関連情報",
-        "pref_id": 13,
-        "licence": "CC BY 4.0",
-        "path": "Toei/data/ToeiBus-GTFS.zip",
-        "dated": false,
-        "reason": "New on ODPT, not on gtfs-data.jp; licence CC BY 4.0; no key needed (server#161 survey, 2026-12-06)."
-      },
-      {
         "dataset": "kan_etsu_transportation_all_lines",
         "organization_id": "Kan_etsuTransportation",
         "organization_name": "関越交通株式会社",
@@ -414,6 +403,10 @@
       }
     ],
     "left_out": [
+      {
+        "dataset": "b_bus_gtfs_jp-toei",
+        "reason": "For now: reading its 79 MB stop_times.txt needs about 1.35 GB of heap, more than the service has, and the daily run crashed (server#218). Back on the list once the memory fix is in. Licence CC BY 4.0, no key needed."
+      },
       {
         "dataset": "b_bus_gtfs_jp-town_shodoshima_kagawa",
         "reason": "Timetable expired (2022-01-01 to 2025-03-31); no newer file (checked 2026-12-06)."
