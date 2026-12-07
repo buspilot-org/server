@@ -128,10 +128,13 @@ export async function drive(bus: Bus, o: DriveOptions): Promise<void> {
         id: bus.deviceId, lat: p.lat.toFixed(6), lon: p.lon.toFixed(6), timestamp: String(Math.floor(now)),
         speed: ((speedMs * 3.6) / 1.852).toFixed(1), bearing: p.bearing.toFixed(0), accuracy: '8', batt: '80',
       });
-      const res = await o.slots.run(() => o.metrics.time('engine POST /v1/positions', () => fetch(`${o.engineUrl}/v1/positions`, {
-        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([o.signal, AbortSignal.timeout(15_000)]),
-      }), o.signal), o.signal);
-      await discard(res);
+      const res = await o.slots.run(async () => {
+        const r = await o.metrics.time('engine POST /v1/positions', () => fetch(`${o.engineUrl}/v1/positions`, {
+          method: 'POST', body, redirect: 'error', signal: AbortSignal.any([o.signal, AbortSignal.timeout(15_000)]),
+        }), o.signal);
+        await discard(r);
+        return r;
+      }, o.signal);
       last = { at: now, dist: pos.dist, trip: pos.trip.instanceId };
       waitS = res?.status === 429 ? retryAfterS(res.headers.get('retry-after')) : pos.moving ? o.everyS : IDLE_EVERY_S;
     }

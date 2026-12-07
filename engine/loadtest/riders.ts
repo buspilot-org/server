@@ -91,42 +91,47 @@ export class Rider {
 
   async #rest(label: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<unknown> {
     const c = this.#c;
-    const res = await c.slots.run(() => c.metrics.time(`rest ${label}`, () => fetch(`${c.supabaseUrl}/rest/v1/${path}`, {
-      method,
-      headers: {
-        apikey: c.publishableKey, Authorization: `Bearer ${this.token()}`, Accept: 'application/json',
-        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-      },
-      ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
-      redirect: 'error',
-      signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
-    }), c.signal), c.signal);
-    if (res === null) return null;
-    if (!res.ok) {
-      await discard(res);
-      return null;
-    }
-    try {
-      return await res.json();
-    } catch {
-      return null;
-    }
+    // The body is read inside the slot: its socket is busy until then.
+    return c.slots.run(async () => {
+      const res = await c.metrics.time(`rest ${label}`, () => fetch(`${c.supabaseUrl}/rest/v1/${path}`, {
+        method,
+        headers: {
+          apikey: c.publishableKey, Authorization: `Bearer ${this.token()}`, Accept: 'application/json',
+          ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        redirect: 'error',
+        signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
+      }), c.signal);
+      if (res === null) return null;
+      if (!res.ok) {
+        await discard(res);
+        return null;
+      }
+      try {
+        return await res.json();
+      } catch {
+        return null;
+      }
+    }, c.signal);
   }
 
   async #engine(label: string, path: string): Promise<void> {
     const c = this.#c;
     const url = `${c.engineUrl}${path}`;
     const etag = this.#etags.get(url);
-    const res = await c.slots.run(() => c.metrics.time(`engine ${label}`, () => fetch(url, {
-      headers: { Authorization: `Bearer ${this.token()}`, Accept: 'application/json', ...(etag ? { 'If-None-Match': etag } : {}) },
-      redirect: 'error',
-      signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
-    }), c.signal), c.signal);
-    if (res === null) return;
-    const next = res.headers.get('etag');
-    await res.arrayBuffer().catch(() => undefined);
-    if (res.status === 200 && next) this.#etags.set(url, next);
-    else if (res.status !== 304) this.#etags.delete(url);
+    await c.slots.run(async () => {
+      const res = await c.metrics.time(`engine ${label}`, () => fetch(url, {
+        headers: { Authorization: `Bearer ${this.token()}`, Accept: 'application/json', ...(etag ? { 'If-None-Match': etag } : {}) },
+        redirect: 'error',
+        signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
+      }), c.signal);
+      if (res === null) return;
+      const next = res.headers.get('etag');
+      await res.arrayBuffer().catch(() => undefined);
+      if (res.status === 200 && next) this.#etags.set(url, next);
+      else if (res.status !== 304) this.#etags.delete(url);
+    }, c.signal);
   }
 
   /** One home refresh, as the app does it every 30 s. */

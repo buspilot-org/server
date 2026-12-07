@@ -151,7 +151,8 @@ async function main(): Promise<void> {
   const rampS = num(values.ramp, '--ramp', 0, 3600);
   const durationS = num(values.duration, '--duration', 10, 7 * 86400);
   const reportS = num(values['report-every'], '--report-every', 5, 3600);
-  const slots = new Slots(num(values['max-requests'], '--max-requests', 1, 10_000));
+  const maxRequests = num(values['max-requests'], '--max-requests', 1, 10_000);
+  const slots = new Slots(maxRequests);
   const vehiclesWanted = values.vehicles === undefined ? Infinity : num(values.vehicles, '--vehicles', 0, 100_000);
   const engineUrl = values.engine.replace(/\/+$/, '');
   const supabaseUrl = values.supabase.replace(/\/+$/, '');
@@ -252,7 +253,7 @@ async function main(): Promise<void> {
   process.stdout.write(`\nWhole run:\n${table(total)}\n`);
   if (values.out) {
     writeFileSync(values.out, JSON.stringify({
-      settings: { buses: buses.length, riders: ridersOpen, streaming, installsPerMinute, everyS, refreshS, rampS, durationS },
+      settings: { buses: buses.length, riders: ridersOpen, streaming, installsPerMinute, everyS, refreshS, rampS, durationS, maxRequests },
       total, windows, samples,
     }, null, 1));
     process.stdout.write(`Report written to ${values.out}.\n`);

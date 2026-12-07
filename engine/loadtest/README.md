@@ -57,7 +57,7 @@ Seeds and a load generator for server#210: how many vehicles, riders and follows
 
    It prints a table per endpoint every `--report-every` seconds and for the whole run, and writes everything to `--out`. Ctrl-C ends it early with the same report.
 
-   At most `--max-requests` (default 256) requests are in flight at once; the streams are not counted. Without a limit, Node's fetch opens a new connection for each waiting request, and once the server slows down the client machine runs out of ports and every request fails on the client side. A request waits for a free place before its time starts; the status line shows how many wait and the longest wait (`client queue`). A long queue means the server does not keep up with the load asked for.
+   At most `--max-requests` (default 256) requests are in flight at once; the streams are not counted. Without a limit, Node's fetch opens a new connection for each waiting request, and once the server slows down the client machine runs out of ports and every request fails on the client side. A request waits for a free place before its time starts; the status line shows how many wait and the longest wait since the last report (`client queue`). Area file downloads for new installs are not limited. A long queue means the server does not keep up with the load asked for.
 
    Each bus starts its next trip within 12 minutes of the start (the engine starts a trip only within its first kilometre, inside the trip's window; a bus waits at the first stop before each trip), so measure after the first 12 minutes, or look at "active trips" in the reports. The buses' trips (yesterday to tomorrow) are read again every 30 minutes, so a run may go past midnight.
 
