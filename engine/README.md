@@ -658,6 +658,10 @@ DATABASE_URL=… node tools/crew-demo.ts --dry-run             # only print the 
 - **Lead time:** the default start is at least 3 minutes ahead (`--in` changes it), time to sign in and start the shift. The engine hears of the new trip at once (LISTEN); if that connection is down, its 5-minute reload (`CACHE_RELOAD_SECONDS`) catches up, so allow more.
 - `adb` from `PATH` or `ADB`; `--serial` when more than one emulator runs (it stops at once if adb can't reach one). Each fix carries the speed: at speed 0 the crew app's tracker takes the bus for standing and pauses (server#231). It also pauses after standing 5 minutes, so keep `--in` short enough for the bus not to wait at the hotel that long. `--no-gps` only writes the trip.
 
+## Load test
+
+[`loadtest/`](loadtest/README.md) (server#210): seeds synthetic operators, buses and riders into a separate local stack and drives them against the engine and PostgREST, with latency per endpoint, the engine's memory against its limit and the database connections. Local only: it refuses any other host unless one is named on the command line.
+
 ## Area files
 
 The rider app searches and plans trips on the phone over the timetable of a whole area (a prefecture) that it downloads (server#95, rider-app#68). The gtfs service builds these files with each timetable build (server#173) and the engine serves them: the catalogue `GET /v1/public/areas` (5 minutes, ETag) and one file per area `GET /v1/public/areas/<id>/<version>.json` (gzip, immutable; the current version answers, and a replaced one for 11 minutes). Anyone may fetch them; nothing in a request depends on the rider. Format, rules, attribution and measured sizes: [docs/area-files.md](../docs/area-files.md). Code: `src/timetables/areas.ts`, `src/http/areas.ts`; the build in `../gtfs/src/areas/`.
