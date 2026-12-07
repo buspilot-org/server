@@ -72,3 +72,81 @@ describe('per-IP keys', () => {
     assert.equal(ipKey('203.0.113.7'), '203.0.113.7');
   });
 });
+
+describe('route streams send changed trips only (server#224)', () => {
+  /** A reading client, a hub whose changes the test fires, and the content build() returns. */
+  function setup() {
+    const writes: string[] = [];
+    let listener: ((c: unknown) => void) | null = null;
+    const changeHub = {
+      onChange: (fn: (c: unknown) => void) => { listener = fn; return () => { listener = null; }; },
+    } as unknown as LiveHub;
+    let abort: (() => void) | null = null;
+    const stream = {
+      aborted: false,
+      write: (text: string) => { writes.push(text); return Promise.resolve(); },
+      onAbort: (fn: () => void) => { abort = fn; },
+    } as unknown as SSEStreamingApi;
+    const state = { content: {} as object };
+    const registry = new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0 });
+    const slot = registry.reserve('user');
+    assert.ok(slot);
+    const messages = (): Record<string, unknown>[] => writes
+      .filter((w) => w.startsWith('event: route'))
+      .map((w) => JSON.parse(w.slice(w.indexOf('data: ') + 6)) as Record<string, unknown>);
+    const fire = async (content: object): Promise<void> => {
+      state.content = content;
+      listener?.({});
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    const start = (first: object): Promise<void> => {
+      state.content = first;
+      return runStream(stream, {
+        event: 'route', tripsOnly: true, build: () => state.content, relevant: () => true,
+        expiresAt: Date.now() + 3600_000, drop: () => undefined,
+      }, first, changeHub, slot, registry.limits, silentLogger);
+    };
+    return { messages, fire, start, stop: () => { abort?.(); } };
+  }
+
+  const view = (at: string, access: string, trips: object[]) => ({ v: 1, generatedAt: at, route: { id: 'r' }, access, trips });
+  const trip = (id: string, eta: string) => ({ id, stops: [{ sequence: 1, eta }] });
+
+  it('first the whole view, then only changed and removed trips, nothing when only the time changed', async () => {
+    const t = setup();
+    const running = t.start(view('t0', 'map', [trip('a', '10:00'), trip('b', '11:00'), trip('c', '12:00')]));
+    await new Promise((r) => setTimeout(r, 5));
+    await t.fire(view('t1', 'map', [trip('a', '10:00'), trip('b', '11:00'), trip('c', '12:00')]));
+    await t.fire(view('t2', 'map', [trip('a', '10:00'), trip('b', '11:02'), trip('c', '12:00')]));
+    await t.fire(view('t3', 'map', [trip('a', '10:00'), trip('b', '11:02'), trip('d', '13:00')]));
+    t.stop();
+    await running;
+    const m = t.messages();
+    assert.equal(m.length, 3, 'an unchanged view (only generatedAt) sends nothing');
+    const [m0, m1, m2] = m as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    assert.deepEqual((m0.trips as { id: string }[]).map((x) => x.id), ['a', 'b', 'c']);
+    assert.equal(m0.partial, undefined);
+    assert.equal(m1.partial, true);
+    assert.deepEqual(m1.trips, [trip('b', '11:02')]);
+    assert.equal(m1.removed, undefined);
+    assert.equal(m1.generatedAt, 't2');
+    assert.deepEqual(m1.route, { id: 'r' }, 'the route part comes with every message');
+    assert.deepEqual(m2.trips, [trip('d', '13:00')]);
+    assert.deepEqual(m2.removed, ['c']);
+  });
+
+  it('sends the whole view again when the route part changes (e.g. access)', async () => {
+    const t = setup();
+    const running = t.start(view('t0', 'map', [trip('a', '10:00'), trip('b', '11:00')]));
+    await new Promise((r) => setTimeout(r, 5));
+    await t.fire(view('t1', 'arrival_times', [trip('a', '10:00'), trip('b', '11:00')]));
+    t.stop();
+    await running;
+    const m = t.messages();
+    assert.equal(m.length, 2);
+    const m1 = m[1] as Record<string, unknown>;
+    assert.equal(m1.partial, undefined);
+    assert.equal(m1.access, 'arrival_times');
+    assert.deepEqual((m1.trips as { id: string }[]).map((x) => x.id), ['a', 'b']);
+  });
+});
