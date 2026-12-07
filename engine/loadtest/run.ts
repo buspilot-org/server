@@ -153,6 +153,8 @@ async function main(): Promise<void> {
   const reportS = num(values['report-every'], '--report-every', 5, 3600);
   const maxRequests = num(values['max-requests'], '--max-requests', 1, 10_000);
   const slots = new Slots(maxRequests);
+  // The buses get their own places: behind a long rider queue their positions would be late or missing.
+  const busSlots = new Slots(32);
   const vehiclesWanted = values.vehicles === undefined ? Infinity : num(values.vehicles, '--vehicles', 0, 100_000);
   const engineUrl = values.engine.replace(/\/+$/, '');
   const supabaseUrl = values.supabase.replace(/\/+$/, '');
@@ -188,7 +190,7 @@ async function main(): Promise<void> {
   const stopped = (): boolean => stop.signal.aborted;
   const tasks: Promise<void>[] = [];
   for (const bus of buses) {
-    tasks.push(drive(bus, { engineUrl, everyS, metrics, slots, signal: stop.signal, delayS: Math.random() * Math.min(everyS, rampS || everyS) }));
+    tasks.push(drive(bus, { engineUrl, everyS, metrics, slots: busSlots, signal: stop.signal, delayS: Math.random() * Math.min(everyS, rampS || everyS) }));
   }
   // The buses' trips again every 30 minutes (a run past midnight needs the next day's).
   tasks.push((async () => {
