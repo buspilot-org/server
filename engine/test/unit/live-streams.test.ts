@@ -135,6 +135,23 @@ describe('route streams send changed trips only (server#224)', () => {
     assert.deepEqual(m2.removed, ['c']);
   });
 
+  it('a trip that leaves the view and comes back is sent again', async () => {
+    const t = setup();
+    const running = t.start(view('t0', 'map', [trip('a', '10:00'), trip('b', '11:00')]));
+    await new Promise((r) => setTimeout(r, 5));
+    await t.fire(view('t1', 'map', [trip('a', '10:00')]));
+    await t.fire(view('t2', 'map', [trip('a', '10:00'), trip('b', '11:00')]));
+    t.stop();
+    await running;
+    const m = t.messages();
+    assert.equal(m.length, 3);
+    const [, m1, m2] = m as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    assert.deepEqual(m1.trips, []);
+    assert.deepEqual(m1.removed, ['b']);
+    assert.deepEqual(m2.trips, [trip('b', '11:00')]);
+    assert.equal(m2.removed, undefined);
+  });
+
   it('sends the whole view again when the route part changes (e.g. access)', async () => {
     const t = setup();
     const running = t.start(view('t0', 'map', [trip('a', '10:00'), trip('b', '11:00')]));

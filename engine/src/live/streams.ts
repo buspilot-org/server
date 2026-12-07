@@ -243,6 +243,7 @@ export async function runStream(
     const changed: unknown[] = [];
     for (const t of trips) {
       const h = hashOf(t);
+      // Trip views always have an id (views.ts); the hash only guards the type.
       const id = typeof t.id === 'string' ? t.id : h;
       next.set(id, h);
       if (lastTrips?.get(id) !== h) changed.push(t);
