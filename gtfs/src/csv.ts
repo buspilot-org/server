@@ -43,24 +43,23 @@ export interface CsvOptions {
   skipBadRows?: boolean;
 }
 
-interface RawRecord {
-  fields: string[];
-  /** Line the record starts on. */
-  line: number;
-}
-
-interface Records {
-  records: RawRecord[];
+interface Scan {
   skippedLines: number[];
   /** Why the first skipped row was skipped. */
   firstSkipReason: string | null;
 }
 
-/** Splits CSV text into records of raw fields, with the line each starts on. */
-function readRecords(text: string, skipBadRows: boolean): Records {
-  const records: RawRecord[] = [];
-  const skippedLines: number[] = [];
-  let firstSkipReason: string | null = null;
+/**
+ * Splits CSV text into records of raw fields and hands each to `onRecord`
+ * with the line it starts on, keeping none: a big file (stop_times.txt) is
+ * never held as records (server#218). Blank lines are left out.
+ */
+function scanRecords(text: string, skipBadRows: boolean, onRecord: (fields: string[], line: number) => void, scan: Scan = { skippedLines: [], firstSkipReason: null }): Scan {
+  const emit = (fields: string[], line: number): void => {
+    if (!(fields.length === 1 && fields[0] === '')) onRecord(fields, line);
+  };
+  // Filled as the scan goes, so onRecord can see rows skipped so far.
+  const { skippedLines } = scan;
   let record: string[] = [];
   let field = '';
   let i = 0;
@@ -83,7 +82,7 @@ function readRecords(text: string, skipBadRows: boolean): Records {
     }
     if (quotes % 2 !== 0) throw new CsvError(line, `${message}, and the rest of the line leaves a quote open`);
     skippedLines.push(recordLine);
-    firstSkipReason ??= message;
+    scan.firstSkipReason ??= message;
     i = end;
     if (text.charAt(i) === '\r' && text.charAt(i + 1) === '\n') i++;
     i++;
@@ -131,7 +130,7 @@ function readRecords(text: string, skipBadRows: boolean): Records {
     }
     if (c === '\r' || c === '\n') {
       record.push(field);
-      records.push({ fields: record, line: recordLine });
+      emit(record, recordLine);
       record = [];
       field = '';
       fieldStarted = false;
@@ -148,47 +147,71 @@ function readRecords(text: string, skipBadRows: boolean): Records {
   if (quoted) throw new CsvError(line, 'unterminated quoted field');
   if (fieldStarted || field !== '' || record.length > 0) {
     record.push(field);
-    records.push({ fields: record, line: recordLine });
+    emit(record, recordLine);
   }
-  // Blank lines (a record with one empty field) carry nothing.
-  return { records: records.filter((r) => !(r.fields.length === 1 && r.fields[0] === '')), skippedLines, firstSkipReason };
+  return scan;
 }
 
 /** Splits CSV text into records of raw fields. */
 export function parseRecords(text: string): string[][] {
-  return readRecords(text, false).records.map((r) => r.fields);
+  const records: string[][] = [];
+  scanRecords(text, false, (fields) => records.push(fields));
+  return records;
 }
 
 export function parseCsv(text: string, options: CsvOptions = {}): CsvTable {
-  const { records: all, skippedLines, firstSkipReason } = readRecords(text, options.skipBadRows ?? false);
-  const records = all.map((r) => r.fields);
-  const notes: string[] = [];
-  // A skipped row before the first kept one was the header: no columns to map rows to.
-  const firstSkipped = skippedLines[0];
-  if (firstSkipped !== undefined && firstSkipped < (all[0]?.line ?? Infinity)) {
-    throw new CsvError(firstSkipped, `the header row is broken: ${firstSkipReason ?? ''}`);
-  }
-  const first = records[0];
-  if (!first) return { header: [], rows: [], notes, skippedLines };
-  const header = first.map((h) => h.trim());
-  if (header.some((h, j) => h !== first[j])) notes.push('header-spaces');
-  const seen = new Set<string>();
-  for (const h of header) {
-    if (h !== '' && seen.has(h)) throw new CsvError(1, `duplicate column ${h}`);
-    seen.add(h);
-  }
   const rows: Record<string, string>[] = [];
-  let long = false;
-  for (let r = 1; r < records.length; r++) {
-    const rec = records[r] ?? [];
-    if (rec.length > header.length && rec.slice(header.length).some((v) => v.trim() !== '')) long = true;
+  const t = eachCsvRow(text, options, (row) => rows.push(row));
+  return { ...t, rows };
+}
+
+/**
+ * Like parseCsv, but hands each row to `onRow` instead of keeping it, for
+ * files too big to hold as row objects (stop_times.txt, server#218). Same
+ * header checks, notes and skipped lines; on an error `onRow` may already
+ * have seen rows before it.
+ */
+export function eachCsvRow(text: string, options: CsvOptions, onRow: (row: Record<string, string>) => void): Omit<CsvTable, 'rows'> {
+  const notes: string[] = [];
+  // Changed by the callback below; an object, so the checks after it see that.
+  const state: { header: string[] | null; long: boolean; headerBroken: boolean; duplicate: string | null } = { header: null, long: false, headerBroken: false, duplicate: null };
+  const scan: Scan = { skippedLines: [], firstSkipReason: null };
+  scanRecords(text, options.skipBadRows ?? false, (fields) => {
+    if (state.headerBroken) return;
+    const h = state.header;
+    if (h === null) {
+      // A row skipped before the header: no columns to map rows to. Reported
+      // after the scan, so an unterminated quote is reported first, as before.
+      if (scan.skippedLines.length > 0) {
+        state.headerBroken = true;
+        return;
+      }
+      const header = fields.map((f) => f.trim());
+      if (header.some((name, j) => name !== fields[j])) notes.push('header-spaces');
+      const seen = new Set<string>();
+      for (const name of header) {
+        // Reported after the scan, so a broken row later in the file is reported first, as before.
+        if (name !== '' && seen.has(name)) state.duplicate ??= name;
+        seen.add(name);
+      }
+      state.header = header;
+      return;
+    }
+    if (fields.length > h.length && fields.slice(h.length).some((v) => v.trim() !== '')) state.long = true;
     // No prototype: a column named __proto__ is just a column.
     const row = Object.create(null) as Record<string, string>;
-    header.forEach((h, j) => {
-      if (h !== '') row[h] = (rec[j] ?? '').trim();
-    });
-    rows.push(row);
+    for (let j = 0; j < h.length; j++) {
+      const name = h[j] ?? '';
+      if (name !== '') row[name] = (fields[j] ?? '').trim();
+    }
+    onRow(row);
+  }, scan);
+  const { skippedLines, firstSkipReason } = scan;
+  if (state.duplicate !== null) throw new CsvError(1, `duplicate column ${state.duplicate}`);
+  // Also when every row was skipped, the header among them.
+  if (state.headerBroken || (state.header === null && skippedLines.length > 0)) {
+    throw new CsvError(skippedLines[0] ?? 1, `the header row is broken: ${firstSkipReason ?? ''}`);
   }
-  if (long) notes.push('extra-fields');
-  return { header, rows, notes, skippedLines };
+  if (state.long) notes.push('extra-fields');
+  return { header: state.header ?? [], notes, skippedLines };
 }

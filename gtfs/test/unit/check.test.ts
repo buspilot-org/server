@@ -103,6 +103,24 @@ describe('daily check', () => {
     assert.equal(repo.downloads.length, 1);
   });
 
+  it('fails only the feed whose file is too big to read, and reads it again on the next run (server#218)', async () => {
+    setup();
+    const big = file('bigcity', 'bigbus', 'uid-big');
+    const small = file('akashicity', 'tacobus', 'uid-1');
+    repo.files = [big, small];
+    repo.zips.set(big.fileUrl, minimalFeed({ 'feed_info.txt': 'feed_publisher_name,feed_publisher_url,feed_lang,feed_version\nT,https://example.org,ja,big\n' }));
+    repo.zips.set(small.fileUrl, minimalFeed());
+    const bigZip = repo.zips.get(big.fileUrl);
+    const { inspectZip } = await import('../../src/inspect.ts');
+    deps.inspect = (zip) => Promise.resolve(zip === bigZip ? { kind: 'too-big', maxHeapMb: 640 } : inspectZip(zip));
+    let s = await runCheck(deps, sources);
+    assert.equal(s.failed, 1);
+    assert.deepEqual(store.versions.map((v) => [v.fileUid, v.status]), [['uid-1', 'received']]);
+    s = await runCheck(deps, sources);
+    assert.equal(s.failed, 1);
+    assert.equal(repo.downloads.filter((u) => u === big.fileUrl).length, 2);
+  });
+
   it('fetches a next timetable when next differs from current', async () => {
     setup();
     const f = file('tateyamatown', 'tateyama', 'uid-current');

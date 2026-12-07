@@ -124,7 +124,7 @@ describe('ODPT feeds in sources.json (server#161)', () => {
 
   it('the repository\'s list is valid and names no dataset twice', () => {
     const s = parseSources(readFileSync(new URL('../../sources.json', import.meta.url), 'utf8'));
-    assert.ok(s.odpt.length >= 24);
+    assert.ok(s.odpt.length >= 25);
     assert.ok(s.odpt.every((f) => f.reason !== ''));
   });
 });

@@ -27,8 +27,11 @@ import { CsvError, parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
 import { charLength, cutText, limitLanguages, limits } from './limits.ts';
 import { gtfsDate } from './period.ts';
+import { readStopTimes } from './stop-times.ts';
 import type { Texts } from './translations.ts';
 import { Translations } from './translations.ts';
+
+export { parseTime } from './stop-times.ts';
 
 export interface ModelFinding {
   code: string;
@@ -95,13 +98,6 @@ class Findings {
     this.map.set(code, f);
   }
   list(): ModelFinding[] { return [...this.map.values()]; }
-}
-
-/** "8:05:00" or "25:10:00" → seconds; null if not a time. */
-export function parseTime(s: string): number | null {
-  const m = /^(\d{1,2}):([0-5]\d):([0-5]\d)$/.exec(s);
-  if (!m) return null;
-  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
 /** Dates (YYYY-MM-DD) → ranges of consecutive days. */
@@ -214,7 +210,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
   const stopsT = table('stops.txt', true);
   const routesT = table('routes.txt', true);
   const tripsT = table('trips.txt', true);
-  const stopTimesT = table('stop_times.txt', true);
+  const stopTimes = readStopTimes(feed.text.get('stop_times.txt'), findings, fatal);
   const calendarT = table('calendar.txt', false);
   const datesT = table('calendar_dates.txt', false);
   const shapesT = table('shapes.txt', false);
@@ -351,13 +347,6 @@ export function buildModel(feed: FeedFiles): ImportModel {
   }
 
   // Trips and patterns.
-  const byTrip = new Map<string, { seq: number; stop: string; arr: string; dep: string }[]>();
-  for (const r of stopTimesT?.rows ?? []) {
-    const id = r.trip_id ?? '';
-    const list = byTrip.get(id) ?? [];
-    list.push({ seq: r.stop_sequence === undefined || r.stop_sequence === '' ? Number.NaN : Number(r.stop_sequence), stop: r.stop_id ?? '', arr: r.arrival_time ?? '', dep: r.departure_time ?? '' });
-    byTrip.set(id, list);
-  }
   const patterns = new Map<string, PatternRow>();
   const trips: TripRow[] = [];
   const seenTrips = new Set<string>();
@@ -376,7 +365,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
     const serviceId = t.service_id ?? '';
     if (!routes.has(routeId)) { findings.add('trip-unknown-route', id); continue; }
     if (!calendars.has(serviceId)) { findings.add('trip-unknown-service', id); continue; }
-    const st = (byTrip.get(id) ?? []).sort((a, b) => a.seq - b.seq);
+    const st = stopTimes.of(id).sort((a, b) => a.seq - b.seq);
     if (st.length < 2) { findings.add('trip-without-stop-times', id); continue; }
     if (st.length > limits.patternStops) { findings.add('trip-too-many-stops', id); continue; }
     if (st.some((s) => !Number.isInteger(s.seq) || s.seq < 0) || new Set(st.map((s) => s.seq)).size !== st.length) {
@@ -384,9 +373,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
       continue;
     }
     if (st.some((s) => !stops.has(s.stop))) { findings.add('trip-unknown-or-dropped-stop', id); continue; }
-    // Empty: allowed (filled in). Present but unreadable: NaN, so the trip is dropped.
-    const time = (v: string): number | null => (v === '' ? null : (parseTime(v) ?? Number.NaN));
-    const times = fillTimes(st.map((s) => [time(s.arr), time(s.dep)]));
+    const times = fillTimes(st.map((s) => [s.arr, s.dep]));
     if (!times) { findings.add('trip-without-times', id); continue; }
     if (times.interpolated) findings.add('times-interpolated', id);
     // The trip starts at its first arrival, so no offset is negative when a
