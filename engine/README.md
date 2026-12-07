@@ -640,6 +640,24 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 - **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
 - **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
 - Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
+- **On the host** it can run all day as the Compose service `demo-drive` (profile `demo`): [deploy/README.md](../deploy/README.md#demo-drive-service).
+
+### Crew-app demo
+
+`tools/crew-demo.ts` (server#226) shows the other side: a bus driven with the crew app. ホテルあさぎ神戸 has a third bus, シャトル3, that needs sign-in (so demo-drive leaves it alone) and has no trips of its own. The tool gives it one trip of the Sannomiya shuttle a few minutes ahead and moves an Android emulator's GPS along it; the crew app on the emulator, in a shift on シャトル3, shows the road screen and sends the positions, and riders follow the bus in the rider app.
+
+```bash
+DATABASE_URL=… node tools/crew-demo.ts                       # trip in about 6 minutes, then drive the emulator
+DATABASE_URL=… node tools/crew-demo.ts --in 10 --serial emulator-5558
+DATABASE_URL=… node tools/crew-demo.ts --dry-run             # only print the trip
+```
+
+1. Run it; it prints when the trip leaves.
+2. In the crew app (signed in with an account that is staff of ホテルあさぎ神戸; see the script's header), start a shift on シャトル3. The emulator stands at the hotel stop until the start, then drives the loop (about 10 minutes) on the real clock.
+
+- **Writes** one trip and its instance for today (fixed IDs by start time, on a calendar that runs on no day, so the scheduler never adds more), and cancels earlier crew-demo trips of today that never started. It refuses on a database without the demo data. Needs a login that may write those tables.
+- **Lead time:** the engine reads timetable changes every 5 minutes (`CACHE_RELOAD_SECONDS`), so the default start is at least 6 minutes ahead; `--in` changes it.
+- `adb` from `PATH` or `ADB`; `--serial` when more than one emulator runs. `--no-gps` only writes the trip.
 
 ## Area files
 
