@@ -5,24 +5,27 @@
  * シャトル3, shows the road screen and sends the bus's positions to the
  * engine; riders follow the bus live in the rider app.
  *
- *   DATABASE_URL=… node tools/crew-demo.ts [--in 6] [--serial emulator-5558] [--dry-run] [--no-gps]
+ *   DATABASE_URL=… node tools/crew-demo.ts [--in 3] [--serial emulator-5558] [--dry-run] [--no-gps]
  *
  * - Writes one trip (`trip` and today's `trip_instance` with its upcoming
  *   stop events) for the demo operator hotel-asagi-kobe on the demo plan,
  *   on the calendar that runs on no day (the scheduler never adds one), and
- *   cancels earlier crew-demo trips of today that never started. Nothing
- *   else; it refuses if the demo data of supabase/scripts/demo-operators.sql
- *   is not there. `--dry-run` rolls the write back and only prints.
+ *   deletes earlier crew-demo trip instances that never started (deleted,
+ *   not cancelled: a cancelled trip pushes a cancellation to riders who
+ *   follow the route). Nothing else; it refuses if the demo data of
+ *   supabase/scripts/demo-operators.sql is not there. `--dry-run` rolls the
+ *   write back and only prints.
  * - The trip starts at the next full minute at least `--in` minutes ahead
- *   (default 6): the engine picks up timetable changes within 5 minutes
- *   (CACHE_RELOAD_SECONDS), so a sooner trip may start unseen.
+ *   (default 3, time to sign in and start the shift). The engine hears of
+ *   the new trip at once (LISTEN on timetable changes); if that connection
+ *   is down, its 5-minute reload (CACHE_RELOAD_SECONDS) catches up.
  * - Then moves the emulator's GPS (`adb emu geo fix`) along the trip's
  *   shape on the real clock, the way demo-drive moves its buses: at the
  *   first stop until the start, at an even speed between stops, standing at
  *   stops. Ends a minute after the last stop. `--serial` picks the emulator
  *   (default: adb's own choice); `ADB` the adb binary.
  *
- * Stop it with Ctrl-C (the trip stays; the next run cancels it if it never
+ * Stop it with Ctrl-C (the trip stays; the next run deletes it if it never
  * started).
  */
 import { execFile } from 'node:child_process';
@@ -66,7 +69,7 @@ interface Planned {
   startMs: number;
   stops: TimedStop[];
   path: Path;
-  cancelled: number;
+  removed: number;
 }
 
 async function putTrip(sql: postgres.Sql, start: ReturnType<typeof tripStart>, dryRun: boolean): Promise<Planned> {
@@ -83,16 +86,17 @@ async function putTrip(sql: postgres.Sql, start: ReturnType<typeof tripStart>, d
     if (ok?.n !== 1) throw new Error('No crew-demo setup: run supabase/scripts/demo-operators.sql (server#226) on this database first.');
     const [started] = await tx<{ status: string }[]>`
       select ti.status::text as status from public.trip_instance ti
-       where ti.trip_id = ${tripId} and ti.service_date = ${start.serviceDate}::date and ti.status <> 'planned'`;
-    if (started !== undefined) throw new Error(`The ${start.hhmm} crew-demo trip is already ${started.status}; try again in a minute.`);
+       where ti.trip_id = ${tripId} and ti.service_date = ${start.serviceDate}::date and ti.started_at is not null`;
+    if (started !== undefined) throw new Error(`The ${start.hhmm} crew-demo trip has already run (${started.status}); try again in a minute.`);
 
-    // Earlier crew-demo trips of today that never started: cancelled, so
-    // riders and the crew app don't see them as due.
-    const cancelled = await tx`
-      update public.trip_instance ti set status = 'cancelled'
-       where ti.operator_id = ${OPERATOR} and ti.service_date = ${start.serviceDate}::date
-         and ti.trip_id::text like ${TRIP_PREFIX + '%'} and ti.trip_id <> ${tripId}
-         and ti.status = 'planned' and ti.started_at is null`;
+    // Crew-demo trip instances that never started, of any day (this start's
+    // own included, so it is made afresh): deleted, so riders and the crew
+    // app don't see them as due. Not cancelled: that would push "cancelled"
+    // to riders following the route. Their stop events go with them.
+    const removed = await tx`
+      delete from public.trip_instance ti
+       where ti.operator_id = ${OPERATOR} and ti.trip_id::text like ${TRIP_PREFIX + '%'}
+         and ti.started_at is null and ti.status in ('planned', 'cancelled')`;
 
     await tx`
       insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, headsign, vehicle_id)
@@ -128,7 +132,7 @@ async function putTrip(sql: postgres.Sql, start: ReturnType<typeof tripStart>, d
       startMs: start.startMs,
       stops: stops.map((s) => ({ arrival: s.arrival, departure: s.departure, dist: s.dist ?? 0 })),
       path: buildPath(parseLineString(row.shape_wkt)),
-      cancelled: cancelled.count,
+      removed: removed.count,
     };
     if (dryRun) throw new DryRun();
   });
@@ -149,7 +153,7 @@ const clock = (ms: number): string =>
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
-      in: { type: 'string', default: '6' },
+      in: { type: 'string', default: '3' },
       serial: { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
       'no-gps': { type: 'boolean', default: false },
@@ -161,8 +165,20 @@ async function main(): Promise<void> {
   if (databaseUrl === undefined || databaseUrl === '') throw new Error('Set DATABASE_URL (it writes one trip).');
   const dryRun = values['dry-run'];
   const log = (msg: string): void => { process.stdout.write(`${clock(Date.now())} ${msg}\n`); };
-  if (leadMin < 6) log(`Note: the engine sees new trips within 5 minutes; a trip in ${leadMin} min may start before it knows it.`);
 
+  const gps = !dryRun && !values['no-gps'];
+  const adb = process.env.ADB ?? 'adb';
+  const serial = values.serial === undefined ? [] : ['-s', values.serial];
+  const run = promisify(execFile);
+  // Fail now, not every 2 s for the whole trip: no adb, no emulator, or
+  // several devices without --serial.
+  if (gps) {
+    try {
+      await run(adb, [...serial, 'get-state'], { timeout: 5000 });
+    } catch (e) {
+      throw new Error(`adb can't reach the emulator (${(e as Error).message.split('\n')[0] ?? ''}). Start it, or pass --serial; ADB for another adb. Nothing was written.`, { cause: e });
+    }
+  }
   const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined, connection: { application_name: 'buspilot-crew-demo' } });
   let trip: Planned;
   try {
@@ -171,13 +187,10 @@ async function main(): Promise<void> {
     await sql.end();
   }
   const endMs = trip.startMs + (trip.stops[trip.stops.length - 1]?.arrival ?? 0) * 1000;
-  log(`${dryRun ? '[dry run, nothing written] ' : ''}シャトル3, Sannomiya shuttle: leaves ${clock(trip.startMs)}, back ${clock(endMs)} (trip ${trip.tripId}, instance ${trip.instanceId}${trip.cancelled > 0 ? `; ${trip.cancelled} earlier crew-demo trip(s) cancelled` : ''}).`);
-  if (dryRun || values['no-gps']) return;
+  log(`${dryRun ? '[dry run, nothing written] ' : ''}シャトル3, Sannomiya shuttle: leaves ${clock(trip.startMs)}, back ${clock(endMs)} (trip ${trip.tripId}, instance ${trip.instanceId}${trip.removed > 0 ? `; ${trip.removed} unstarted crew-demo trip(s) replaced` : ''}).`);
+  if (!gps) return;
 
   log('In the crew app: sign in, start a shift on シャトル3. The emulator waits at the hotel until the start.');
-  const adb = process.env.ADB ?? 'adb';
-  const serial = values.serial === undefined ? [] : ['-s', values.serial];
-  const run = promisify(execFile);
   const stopping = { now: false };
   process.on('SIGINT', () => { stopping.now = true; });
   process.on('SIGTERM', () => { stopping.now = true; });
@@ -186,7 +199,8 @@ async function main(): Promise<void> {
     const t = (Date.now() - trip.startMs) / 1000;
     const p = pointAt(trip.path, distAt(trip.stops, t));
     try {
-      await run(adb, [...serial, 'emu', 'geo', 'fix', p.lon.toFixed(6), p.lat.toFixed(6)], { timeout: 5000 });
+      const { stdout } = await run(adb, [...serial, 'emu', 'geo', 'fix', p.lon.toFixed(6), p.lat.toFixed(6)], { timeout: 5000 });
+      if (!stdout.includes('OK')) log(`adb: ${stdout.trim().split('\n')[0] ?? 'no answer'}`);
     } catch (e) {
       log(`adb: ${(e as Error).message.split('\n')[0] ?? ''}`);
     }
