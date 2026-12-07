@@ -95,19 +95,24 @@ services:
     profiles: ["demo"]
     image: ${ENGINE_IMAGE:-buspilot-engine:local}
     command: ["node", "tools/demo-drive.ts"]
-    env_file:
-      - .env
+    # Only what the script reads; Compose fills these from .env. Not the
+    # whole env file: the engine's other keys stay with the engine.
     environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
       ENGINE_URL: http://engine:8080
+      DEMO_OPERATORS: ${DEMO_OPERATORS:-yamabuki-driving-school,hotel-asagi-kobe}
+      DEMO_INTERVAL_SECONDS: ${DEMO_INTERVAL_SECONDS:-5}
     depends_on:
       engine:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 15s
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The image's check is the engine's port; this service has none.
     healthcheck:
       disable: true
     mem_limit: 128m

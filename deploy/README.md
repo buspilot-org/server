@@ -271,7 +271,9 @@ docker compose --profile demo stop demo-drive     # off
 docker compose --profile demo rm -f demo-drive    # and remove the container
 ```
 
-It runs the engine's image (manual or automatic updates alike; `engine-update.sh` restarts it on the new image when it runs) and reads `DATABASE_URL` from `.env`. It only reads the database and sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot. `DEMO_OPERATORS` and `DEMO_INTERVAL_SECONDS` (see the script) can go in `compose.override.yaml`.
+It runs the engine's image. With automatic updates, `engine-update.sh` restarts it on the new image after each engine update (if that fails, it logs a warning and the service follows at the next engine update). With manual updates, include the profile so it is rebuilt and restarted too: `git pull && docker compose --profile demo up -d --build` (and `docker compose --profile demo down` to stop everything).
+
+It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's other keys. That is the engine's database login: the script only runs `select`s, but the login itself could write. For a tighter setup, point it at a role that may only read the tables it needs, in `compose.override.yaml`. It sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot. `DEMO_OPERATORS` and `DEMO_INTERVAL_SECONDS` (see the script) can be set in `.env`.
 
 ## Logs and status
 

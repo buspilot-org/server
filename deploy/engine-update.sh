@@ -100,8 +100,9 @@ start_and_wait() {
 # if it runs, restart it on the same image. Its failure doesn't fail the update.
 follow_demo_drive() {
   [ -n "$(compose --profile demo ps --quiet demo-drive 2>/dev/null)" ] || return 0
-  compose --profile demo up --detach --no-deps --no-build --pull never --force-recreate demo-drive >/dev/null 2>&1 \
-    || log "warning: demo-drive not restarted on the new image"
+  local out
+  out=$(compose --profile demo up --detach --no-deps --no-build --pull never --force-recreate demo-drive 2>&1) \
+    || log "warning: demo-drive not restarted on the new image (it follows at the next engine update): ${out##*$'\n'}"
 }
 
 show_logs() {
