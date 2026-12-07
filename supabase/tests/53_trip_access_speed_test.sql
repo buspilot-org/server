@@ -22,14 +22,21 @@
 --   live 965  route 104 (inactive), audience 601 without map
 -- Operator B, public: route 151, pattern 351, calendar 551, trip 851
 -- (scheduled instance 951) and live 966 without audience.
+-- Operator C, default visibility invited_map: route 171 (visibility from the
+-- default), audience 671 with map, pattern 371, trip 871 (scheduled
+-- instance 971). Operator B also has audience 652 (with map) on live 966.
+-- The member rider is also in audience 602 (route 102 without map), 671 and
+-- 652. B also has a support grant that ran out (not ended).
+-- Scheduled instances are 20 days ahead (the engine may have made today's).
 -- Every instance has a stop event; the live ones a trip_instance_stop.
 -- Users: anonymous (role anon), riders in audience 601, in 602, with a
 -- revoked membership in 601 and without membership, editor of A, a driver of
 -- A with vehicle 701, a driver of A without a vehicle, owner of B, and a
--- support agent with open support access to A (and ended access to B).
+-- support agent with open support access to A (and ended or run-out access
+-- to B), and a signed-in role without a user id. Unknown ids are compared too.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(58);
+select plan(65);
 
 -- -----------------------------------------------------------------------------
 -- Previous definitions (20261123111629_row_level_security.sql,
@@ -162,44 +169,59 @@ insert into public.driver_vehicle (operator_id, user_id, vehicle_id) values
 insert into private.support_agent (user_id) values ('e5300000-0000-4000-8000-000000000005');
 insert into public.support_access (operator_id, granted_at, valid_until, ended_at) values
   ('d0000000-0000-4000-8000-000000000001', now() - interval '1 day', now() + interval '6 days', null),
-  ('d5300000-0000-4000-8000-000000000002', now() - interval '2 days', now() + interval '5 days', now() - interval '1 hour');
+  ('d5300000-0000-4000-8000-000000000002', now() - interval '2 days', now() + interval '5 days', now() - interval '1 hour'),
+  ('d5300000-0000-4000-8000-000000000002', now() - interval '9 days', now() - interval '2 days', null);
+insert into public.operator (id, slug, name, timezone, languages, default_visibility) values
+  ('d5300000-0000-4000-8000-000000000003', 'test-map-c53', '{"en": "Map C", "ja": "地図C"}', 'Asia/Tokyo', '{ja,en}', 'invited_map');
+insert into public.audience (id, operator_id, name) values
+  ('d5300000-0000-4000-8000-000000000671', 'd5300000-0000-4000-8000-000000000003', '{"en": "Map", "ja": "地図"}'),
+  ('d5300000-0000-4000-8000-000000000652', 'd5300000-0000-4000-8000-000000000002', '{"en": "Tour", "ja": "ツアー"}');
 
 insert into public.membership (operator_id, device_id, audience_id, revoked_at) values
   ('d0000000-0000-4000-8000-000000000001', 'f5300000-0000-4000-8000-00000000000a', 'd0000000-0000-4000-8000-000000000601', null),
   ('d0000000-0000-4000-8000-000000000001', 'f5300000-0000-4000-8000-00000000000c', 'd0000000-0000-4000-8000-000000000601', now()),
-  ('d0000000-0000-4000-8000-000000000001', 'f5300000-0000-4000-8000-00000000000d', 'd5300000-0000-4000-8000-000000000602', null);
+  ('d0000000-0000-4000-8000-000000000001', 'f5300000-0000-4000-8000-00000000000d', 'd5300000-0000-4000-8000-000000000602', null),
+  ('d0000000-0000-4000-8000-000000000001', 'f5300000-0000-4000-8000-00000000000a', 'd5300000-0000-4000-8000-000000000602', null),
+  ('d5300000-0000-4000-8000-000000000003', 'f5300000-0000-4000-8000-00000000000a', 'd5300000-0000-4000-8000-000000000671', null),
+  ('d5300000-0000-4000-8000-000000000002', 'f5300000-0000-4000-8000-00000000000a', 'd5300000-0000-4000-8000-000000000652', null);
 
 insert into public.route (id, operator_id, name, short_name, visibility, active) values
   ('d5300000-0000-4000-8000-000000000102', 'd0000000-0000-4000-8000-000000000001', '{"en": "Map line", "ja": "地図線"}', 'M', 'invited_map', true),
   ('d5300000-0000-4000-8000-000000000103', 'd0000000-0000-4000-8000-000000000001', '{"en": "Staff line", "ja": "職員線"}', 'S', null, true),
   ('d5300000-0000-4000-8000-000000000104', 'd0000000-0000-4000-8000-000000000001', '{"en": "Old line", "ja": "旧線"}', 'O', null, false),
-  ('d5300000-0000-4000-8000-000000000151', 'd5300000-0000-4000-8000-000000000002', '{"en": "Public line", "ja": "公開線"}', 'P', null, true);
+  ('d5300000-0000-4000-8000-000000000151', 'd5300000-0000-4000-8000-000000000002', '{"en": "Public line", "ja": "公開線"}', 'P', null, true),
+  ('d5300000-0000-4000-8000-000000000171', 'd5300000-0000-4000-8000-000000000003', '{"en": "Default line", "ja": "既定線"}', 'D', null, true);
 insert into public.audience_route (operator_id, audience_id, route_id, can_see_map) values
   ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601', 'd5300000-0000-4000-8000-000000000102', true),
   ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601', 'd5300000-0000-4000-8000-000000000104', true),
-  ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000602', 'd5300000-0000-4000-8000-000000000102', false);
+  ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000602', 'd5300000-0000-4000-8000-000000000102', false),
+  ('d5300000-0000-4000-8000-000000000003', 'd5300000-0000-4000-8000-000000000671', 'd5300000-0000-4000-8000-000000000171', true);
 
 insert into public.trip_pattern (id, operator_id, route_id, name) values
   ('d5300000-0000-4000-8000-000000000312', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000102', 'Map'),
   ('d5300000-0000-4000-8000-000000000313', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000103', 'Staff'),
   ('d5300000-0000-4000-8000-000000000314', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000104', 'Old'),
-  ('d5300000-0000-4000-8000-000000000351', 'd5300000-0000-4000-8000-000000000002', 'd5300000-0000-4000-8000-000000000151', 'Public');
+  ('d5300000-0000-4000-8000-000000000351', 'd5300000-0000-4000-8000-000000000002', 'd5300000-0000-4000-8000-000000000151', 'Public'),
+  ('d5300000-0000-4000-8000-000000000371', 'd5300000-0000-4000-8000-000000000003', 'd5300000-0000-4000-8000-000000000171', 'Default');
 insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
   ('d5300000-0000-4000-8000-000000000511', 'd0000000-0000-4000-8000-000000000001', 'All days', 127, '2026-04-01', '2027-12-31'),
-  ('d5300000-0000-4000-8000-000000000551', 'd5300000-0000-4000-8000-000000000002', 'All days', 127, '2026-04-01', '2027-12-31');
+  ('d5300000-0000-4000-8000-000000000551', 'd5300000-0000-4000-8000-000000000002', 'All days', 127, '2026-04-01', '2027-12-31'),
+  ('d5300000-0000-4000-8000-000000000571', 'd5300000-0000-4000-8000-000000000003', 'All days', 127, '2026-04-01', '2027-12-31');
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, vehicle_id) values
   ('d5300000-0000-4000-8000-000000000812', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000312', 'd5300000-0000-4000-8000-000000000511', 3600, null),
   ('d5300000-0000-4000-8000-000000000813', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000313', 'd5300000-0000-4000-8000-000000000511', 3600, null),
   ('d5300000-0000-4000-8000-000000000814', 'd0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000314', 'd5300000-0000-4000-8000-000000000511', 3600, 'd0000000-0000-4000-8000-000000000701'),
-  ('d5300000-0000-4000-8000-000000000851', 'd5300000-0000-4000-8000-000000000002', 'd5300000-0000-4000-8000-000000000351', 'd5300000-0000-4000-8000-000000000551', 3600, null);
+  ('d5300000-0000-4000-8000-000000000851', 'd5300000-0000-4000-8000-000000000002', 'd5300000-0000-4000-8000-000000000351', 'd5300000-0000-4000-8000-000000000551', 3600, null),
+  ('d5300000-0000-4000-8000-000000000871', 'd5300000-0000-4000-8000-000000000003', 'd5300000-0000-4000-8000-000000000371', 'd5300000-0000-4000-8000-000000000571', 3600, null);
 
 insert into public.trip_instance (id, operator_id, service_date, kind, trip_id) values
-  ('d5300000-0000-4000-8000-000000000901', 'd0000000-0000-4000-8000-000000000001', current_date, 'scheduled', 'd0000000-0000-4000-8000-000000000801'),
-  ('d5300000-0000-4000-8000-000000000902', 'd0000000-0000-4000-8000-000000000001', current_date, 'scheduled', 'd0000000-0000-4000-8000-000000000802'),
-  ('d5300000-0000-4000-8000-000000000912', 'd0000000-0000-4000-8000-000000000001', current_date, 'scheduled', 'd5300000-0000-4000-8000-000000000812'),
-  ('d5300000-0000-4000-8000-000000000913', 'd0000000-0000-4000-8000-000000000001', current_date, 'scheduled', 'd5300000-0000-4000-8000-000000000813'),
-  ('d5300000-0000-4000-8000-000000000914', 'd0000000-0000-4000-8000-000000000001', current_date, 'scheduled', 'd5300000-0000-4000-8000-000000000814'),
-  ('d5300000-0000-4000-8000-000000000951', 'd5300000-0000-4000-8000-000000000002', current_date, 'scheduled', 'd5300000-0000-4000-8000-000000000851');
+  ('d5300000-0000-4000-8000-000000000901', 'd0000000-0000-4000-8000-000000000001', current_date + 20, 'scheduled', 'd0000000-0000-4000-8000-000000000801'),
+  ('d5300000-0000-4000-8000-000000000902', 'd0000000-0000-4000-8000-000000000001', current_date + 20, 'scheduled', 'd0000000-0000-4000-8000-000000000802'),
+  ('d5300000-0000-4000-8000-000000000912', 'd0000000-0000-4000-8000-000000000001', current_date + 20, 'scheduled', 'd5300000-0000-4000-8000-000000000812'),
+  ('d5300000-0000-4000-8000-000000000913', 'd0000000-0000-4000-8000-000000000001', current_date + 20, 'scheduled', 'd5300000-0000-4000-8000-000000000813'),
+  ('d5300000-0000-4000-8000-000000000914', 'd0000000-0000-4000-8000-000000000001', current_date + 20, 'scheduled', 'd5300000-0000-4000-8000-000000000814'),
+  ('d5300000-0000-4000-8000-000000000951', 'd5300000-0000-4000-8000-000000000002', current_date + 20, 'scheduled', 'd5300000-0000-4000-8000-000000000851'),
+  ('d5300000-0000-4000-8000-000000000971', 'd5300000-0000-4000-8000-000000000003', current_date + 20, 'scheduled', 'd5300000-0000-4000-8000-000000000871');
 insert into public.trip_instance (id, operator_id, service_date, kind, route_id, status, visible_until) values
   ('d5300000-0000-4000-8000-000000000961', 'd0000000-0000-4000-8000-000000000001', current_date, 'live', 'd5300000-0000-4000-8000-000000000103', 'active', null),
   ('d5300000-0000-4000-8000-000000000962', 'd0000000-0000-4000-8000-000000000001', current_date, 'live', 'd0000000-0000-4000-8000-000000000101', 'active', null),
@@ -212,7 +234,8 @@ insert into public.trip_instance_audience (operator_id, trip_instance_id, audien
   ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000962', 'd0000000-0000-4000-8000-000000000601', true),
   ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000963', 'd0000000-0000-4000-8000-000000000601', true),
   ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000964', 'd5300000-0000-4000-8000-000000000602', true),
-  ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000965', 'd0000000-0000-4000-8000-000000000601', false);
+  ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000965', 'd0000000-0000-4000-8000-000000000601', false),
+  ('d5300000-0000-4000-8000-000000000002', 'd5300000-0000-4000-8000-000000000966', 'd5300000-0000-4000-8000-000000000652', true);
 
 insert into public.stop_event (operator_id, trip_instance_id, stop_sequence)
 select operator_id, id, 1 from public.trip_instance where id::text like 'd5300000-%'
@@ -229,13 +252,17 @@ set constraints all deferred;
 -- The fixture's rows, read as postgres (no RLS). Other operators' rows are
 -- left out of the comparison.
 create temp table all_route as select id from public.route
- where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000002');
+ where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000002',
+                     'd5300000-0000-4000-8000-000000000003');
 create temp table all_ti as select id from public.trip_instance
- where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000002');
+ where operator_id in ('d0000000-0000-4000-8000-000000000001', 'd5300000-0000-4000-8000-000000000002',
+                     'd5300000-0000-4000-8000-000000000003');
 create temp table all_se as select trip_instance_id, stop_sequence from public.stop_event
  where trip_instance_id in (select id from all_ti);
 create temp table all_tis as select trip_instance_id, stop_sequence from public.trip_instance_stop
  where trip_instance_id in (select id from all_ti);
+insert into all_route values ('d5300000-0000-4000-8000-0000000001ff');
+insert into all_ti values ('d5300000-0000-4000-8000-0000000009ff');
 grant select on all_route, all_ti, all_se, all_tis to anon, authenticated;
 
 -- Mismatches between the new and the previous answer, as the current user.
@@ -283,7 +310,7 @@ create function pg_temp.as_user(p_role text, p_sub text) returns void language s
 $$;
 
 -- -----------------------------------------------------------------------------
--- Same answers as before, for each kind of user (5 checks × 10 users)
+-- Same answers as before, for each kind of user (5 checks × 11 users)
 -- -----------------------------------------------------------------------------
 create function pg_temp.same_as_before(p_label text) returns setof text language plpgsql as $$
 declare k text;
@@ -312,6 +339,10 @@ select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000962'), 
   'member rider: a live trip on an invited-ETA route, arrival times only');
 select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000963'), 0::smallint,
   'member rider: nothing of a trip no longer visible');
+select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000971'), 2::smallint,
+  'member rider: map on a route that is invited_map by the operator''s default');
+select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000966'), 2::smallint,
+  'member rider: a live trip with audiences on a public route');
 reset role;
 
 select pg_temp.as_user('authenticated', 'f5300000-0000-4000-8000-00000000000d');
@@ -322,6 +353,10 @@ reset role;
 
 select pg_temp.as_user('authenticated', 'f5300000-0000-4000-8000-00000000000c');
 select * from pg_temp.same_as_before('rider with revoked membership');
+reset role;
+
+select pg_temp.as_user('authenticated', null);
+select * from pg_temp.same_as_before('signed-in role without user id');
 reset role;
 
 select pg_temp.as_user('authenticated', 'f5300000-0000-4000-8000-00000000000b');
@@ -349,7 +384,7 @@ select * from pg_temp.same_as_before('support agent');
 select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000913'), 3::smallint,
   'support agent: staff level while the operator''s support access is open');
 select is(private.trip_instance_access('d5300000-0000-4000-8000-000000000951'), 2::smallint,
-  'support agent: rider level once the support access has ended');
+  'support agent: rider level once the support access has ended or run out');
 reset role;
 
 select * from finish();
