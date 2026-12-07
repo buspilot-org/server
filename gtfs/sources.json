@@ -135,7 +135,7 @@
     }
   ],
   "odpt": {
-    "$comment": "Feeds of the Public Transportation Open Data Center (ODPT, server#161) imported on purpose. Only these are fetched, from api-public.odpt.org (no key). Many ODPT datasets are copies of gtfs-data.jp feeds under another name (importing them would show every route twice), and GTFS-RU or ODPT Basic License data needs a decision first. dated: files are <path>?date=YYYYMMDD, one per resource in the catalogue; otherwise the one fixed file. left_out lists datasets we decided against, with the reason; it is not read.",
+    "$comment": "Feeds of the Public Transportation Open Data Center (ODPT, server#161) imported on purpose. Only these are fetched, from api-public.odpt.org (no key). Many ODPT datasets are copies of gtfs-data.jp feeds under another name (importing them would show every route twice), and GTFS-RU or ODPT Basic License data needs a decision first. dated: files are <path>?date=YYYYMMDD, one per resource in the catalogue; otherwise the one fixed file. left_out lists datasets we decided against or hold back for now, with the reason; it is not read.",
     "feeds": [
       {
         "dataset": "kan_etsu_transportation_all_lines",

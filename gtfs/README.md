@@ -21,13 +21,13 @@ A feed that the repository no longer lists, or marks discontinued, becomes `gone
 
 ### Second source: ODPT (server#161)
 
-After gtfs-data.jp, the run checks the feeds of the Public Transportation Open Data Center (ODPT) listed in `sources.json` (`odpt.feeds`, with a reason each). Only listed feeds are fetched: many ODPT datasets are copies of gtfs-data.jp feeds under another name (the feed key can't tell, since the names differ, and every route would show twice), and GTFS-RU or ODPT Basic License data needs a decision first. `odpt.left_out` records the datasets we decided against; it isn't read. Files come from `api-public.odpt.org`, which needs no key.
+After gtfs-data.jp, the run checks the feeds of the Public Transportation Open Data Center (ODPT) listed in `sources.json` (`odpt.feeds`, with a reason each). Only listed feeds are fetched: many ODPT datasets are copies of gtfs-data.jp feeds under another name (the feed key can't tell, since the names differ, and every route would show twice), and GTFS-RU or ODPT Basic License data needs a decision first. `odpt.left_out` records the datasets we decided against or hold back for now; it isn't read. Files come from `api-public.odpt.org`, which needs no key.
 
 ODPT's catalogue (ckan.odpt.org) has no API, so, per feed and run:
 - **dated** feeds (`<path>?date=YYYYMMDD`): one catalogue page; its GTFS resources are the files by date ("…-20261201"). The newest date up to today (Japan time) is the current file, the first later one the next. The date is the file uid.
 - **fixed** files: one request for the redirect and a HEAD on the stored file; its MD5 (else ETag) is the uid.
 
-Then a download only for a uid we don't have, and the same guards, validation and settling as above. Our copies are `odpt/<organisation>/<dataset>/<uid>.zip`. A feed taken off the list becomes `gone`. Locally, the 25 feeds took about 2½ minutes (26 files: Kan-etsu's next timetable too) and gave 25 operators. Toei Bus is left out for now: its file needs more memory than the service has (server#218). Redirects are followed only to the file storage (`fileHosts` in `src/odpt.ts`), over https.
+Then a download only for a uid we don't have, and the same guards, validation and settling as above. Our copies are `odpt/<organisation>/<dataset>/<uid>.zip`. A feed taken off the list becomes `gone`. Locally, the 25 feeds then listed (Toei Bus included) took about 2½ minutes (26 files: Kan-etsu's next timetable too) and gave 25 operators. Toei Bus is left out for now: its file needs more memory than the service has (server#218). Redirects are followed only to the file storage (`fileHosts` in `src/odpt.ts`), over https.
 
 ODPT's developer guideline asks apps to show that the data comes from the center, that its accuracy isn't guaranteed, a contact address, and when the data was obtained: the area files carry each operator's source and `obtainedAt` for that (rider-app#134).
 
