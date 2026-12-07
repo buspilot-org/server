@@ -28,10 +28,10 @@ import type { FeedFiles } from './feed.ts';
 import { charLength, cutText, limitLanguages, limits } from './limits.ts';
 import { gtfsDate } from './period.ts';
 import { readStopTimes } from './stop-times.ts';
-
-export { parseTime } from './stop-times.ts';
 import type { Texts } from './translations.ts';
 import { Translations } from './translations.ts';
+
+export { parseTime } from './stop-times.ts';
 
 export interface ModelFinding {
   code: string;

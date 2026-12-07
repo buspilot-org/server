@@ -174,7 +174,7 @@ export function parseCsv(text: string, options: CsvOptions = {}): CsvTable {
 export function eachCsvRow(text: string, options: CsvOptions, onRow: (row: Record<string, string>) => void): Omit<CsvTable, 'rows'> {
   const notes: string[] = [];
   // Changed by the callback below; an object, so the checks after it see that.
-  const state: { header: string[] | null; long: boolean; headerBroken: boolean } = { header: null, long: false, headerBroken: false };
+  const state: { header: string[] | null; long: boolean; headerBroken: boolean; duplicate: string | null } = { header: null, long: false, headerBroken: false, duplicate: null };
   const scan: Scan = { skippedLines: [], firstSkipReason: null };
   scanRecords(text, options.skipBadRows ?? false, (fields) => {
     if (state.headerBroken) return;
@@ -190,7 +190,8 @@ export function eachCsvRow(text: string, options: CsvOptions, onRow: (row: Recor
       if (header.some((name, j) => name !== fields[j])) notes.push('header-spaces');
       const seen = new Set<string>();
       for (const name of header) {
-        if (name !== '' && seen.has(name)) throw new CsvError(1, `duplicate column ${name}`);
+        // Reported after the scan, so a broken row later in the file is reported first, as before.
+        if (name !== '' && seen.has(name)) state.duplicate ??= name;
         seen.add(name);
       }
       state.header = header;
@@ -206,6 +207,7 @@ export function eachCsvRow(text: string, options: CsvOptions, onRow: (row: Recor
     onRow(row);
   }, scan);
   const { skippedLines, firstSkipReason } = scan;
+  if (state.duplicate !== null) throw new CsvError(1, `duplicate column ${state.duplicate}`);
   // Also when every row was skipped, the header among them.
   if (state.headerBroken || (state.header === null && skippedLines.length > 0)) {
     throw new CsvError(skippedLines[0] ?? 1, `the header row is broken: ${firstSkipReason ?? ''}`);

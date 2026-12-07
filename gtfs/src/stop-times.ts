@@ -29,9 +29,10 @@ export function readStopTimes(text: string | undefined, findings: { add(code: st
     fatal.add('missing-file', 'stop_times.txt');
     return none;
   }
-  // At most one row a line.
+  // At most one row a line; a line ends with LF, CRLF or a lone CR, as in csv.ts.
   let lines = 1;
   for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) lines++;
+  for (let i = text.indexOf('\r'); i !== -1; i = text.indexOf('\r', i + 1)) if (text.charCodeAt(i + 1) !== 10) lines++;
   const tripOf = new Int32Array(lines);
   const seqs = new Float64Array(lines);
   const stopOf = new Int32Array(lines);
@@ -45,6 +46,7 @@ export function readStopTimes(text: string | undefined, findings: { add(code: st
   const time = (v: string | undefined): number => (v === undefined || v === '' ? NO_TIME : (parseTime(v) ?? BAD_TIME));
   try {
     const t = eachCsvRow(text, {}, (r) => {
+      if (n >= lines) throw new Error('stop_times.txt has more rows than lines');
       const trip = r.trip_id ?? '';
       let ti = tripIndex.get(trip);
       if (ti === undefined) { ti = tripIndex.size; tripIndex.set(trip, ti); }

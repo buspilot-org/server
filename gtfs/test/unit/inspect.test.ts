@@ -41,6 +41,21 @@ describe('reading big files compactly (server#218)', () => {
     assert.deepEqual(fatal.list, []);
   });
 
+  it('readStopTimes reads lines that end with a lone CR, as parseCsv does', () => {
+    const text = 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\rT1,08:00:00,08:00:00,S1,1\rT2,09:00:00,09:00:00,S1,1\rT1,08:10:00,08:10:00,S2,2\rT2,09:10:00,09:10:00,S2,2';
+    const fatal = new Codes();
+    const st = readStopTimes(text, new Codes(), fatal);
+    assert.deepEqual(st.of('T1').map((r) => [r.stop, r.seq]), [['S1', 1], ['S2', 2]]);
+    assert.deepEqual(st.of('T2').map((r) => [r.stop, r.seq]), [['S1', 1], ['S2', 2]]);
+    assert.deepEqual(fatal.list, []);
+  });
+
+  it('reports a broken row before a duplicate column, as before', () => {
+    assert.throws(() => parseCsv('a,a\n1,"2"x\n'), /closing quote/);
+    assert.throws(() => parseCsv('a,a\n1,"2\n'), /unterminated/);
+    assert.throws(() => parseCsv('a,a\n1,2\n'), /duplicate column a/);
+  });
+
   it('readStopTimes reports a missing or unreadable file as fatal', () => {
     const fatal = new Codes();
     readStopTimes(undefined, new Codes(), fatal);

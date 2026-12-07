@@ -85,10 +85,9 @@ export async function receiveFile(
     return base;
   }
   if (read.kind === 'too-big') {
-    // Only this feed's file fails; the run goes on (server#218).
-    deps.log.error('feed file too big to read', { feed: `${source.organizationId}/${source.feedId}`, uid: file.uid, max_heap_mb: read.maxHeapMb });
-    base.validation.guard.push({ tool: 'guard', code: 'too-big-to-read', severity: 'error', count: 1, sample: `reading it needs more than ${String(read.maxHeapMb)} MB` });
-    return base;
+    // A failure of this feed only, not a verdict on the file: no version is
+    // recorded, so it is read again on the next run (server#218).
+    throw new Error(`feed file ${file.uid} too big to read: needs more than ${String(read.maxHeapMb)} MB of heap`);
   }
   const key = feedKey(provider, source.organizationId, source.feedId, file.uid);
   await deps.storage.put(key, zip, sha256);

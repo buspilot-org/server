@@ -6,6 +6,10 @@
  * (server#218): a file too big to read fails as that feed's version, and the
  * run goes on with the other feeds. The model itself stays in the worker, so
  * it is gone before the validators start.
+ *
+ * Only this first read is limited: the importer and the timetable build read
+ * a received file again on the main thread, so the limit stays well below
+ * the service's own heap.
  */
 import { Worker } from 'node:worker_threads';
 import { FeedError, openFeed } from './feed.ts';
