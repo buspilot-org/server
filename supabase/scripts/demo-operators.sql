@@ -49,17 +49,22 @@
 -- Simulated buses: every bus has a fixed device ID (random, set on the
 -- first run, never published) and needs no sign-in, so engine/tools/
 -- demo-drive.ts can drive them along their trips; see engine/README.md.
+-- Except Hotel Asagi's シャトル3 (server#226): it needs sign-in, has no
+-- trips of its own and is driven with the crew app; engine/tools/
+-- crew-demo.ts gives it a trip a few minutes ahead when you demo that.
 --
 -- Staff (none can sign in on the hosted project: their addresses receive no
 -- mail and they have no password; on the local stack every mail lands in
 -- the local mail viewer, so they can sign in there):
 --   Yamabuki: 西村 (owner), 上田 (editor, front desk), 藤田 (driver, bus 1)
---   Asagi:    リー (owner), 佐藤 (editor, front desk), 岡田 (driver, both buses)
+--   Asagi:    リー (owner), 佐藤 (editor, front desk), 岡田 (driver, all three buses)
 -- To present Office from your own account, make it an editor of both:
 --   insert into public.staff_role (operator_id, user_id, role)
 --   select o.id, u.id, 'editor' from auth.users u, public.operator o
 --    where u.email = '<your address>' and o.slug in ('yamabuki-driving-school', 'hotel-asagi-kobe')
 --   on conflict (operator_id, user_id) do nothing;
+-- That account can also drive シャトル3 in the crew app (any staff role may
+-- start a shift; editors pick from all buses), for engine/tools/crew-demo.ts.
 
 
 do $main$
@@ -495,8 +500,10 @@ declare
   c_shape_2 constant uuid := 'd2000000-0000-4000-8000-000000000402';
   c_cal_daily constant uuid := 'd2000000-0000-4000-8000-000000000501';
   c_cal_event constant uuid := 'd2000000-0000-4000-8000-000000000502';
+  c_cal_crew_demo constant uuid := 'd2000000-0000-4000-8000-000000000503';
   c_bus1 constant uuid := 'd2000000-0000-4000-8000-000000000701';
   c_bus2 constant uuid := 'd2000000-0000-4000-8000-000000000702';
+  c_bus3 constant uuid := 'd2000000-0000-4000-8000-000000000703';
   c_owner constant uuid := 'd2000000-0000-4000-8000-000000000a01';
   c_desk constant uuid := 'd2000000-0000-4000-8000-000000000a02';
   c_driver constant uuid := 'd2000000-0000-4000-8000-000000000a03';
@@ -578,7 +585,10 @@ begin
   insert into public.service_calendar as c (id, operator_id, gtfs_id, name, weekdays, start_date, end_date, skip_national_holidays)
   values
     (c_cal_daily, c_op, 'daily', '毎日', 127, '2026-12-01', '2027-12-31', false),
-    (c_cal_event, c_op, 'event-days', 'イベント開催日', 0, '2026-12-01', '2027-12-31', false)
+    (c_cal_event, c_op, 'event-days', 'イベント開催日', 0, '2026-12-01', '2027-12-31', false),
+    -- Runs on no day: the crew-app demo trips (engine/tools/crew-demo.ts)
+    -- get their one instance from that tool, never from the scheduler.
+    (c_cal_crew_demo, c_op, 'crew-demo', 'クルーアプリのデモ', 0, '2026-12-01', '2027-12-31', false)
   on conflict (id) do update
     set gtfs_id = excluded.gtfs_id, name = excluded.name, weekdays = excluded.weekdays, start_date = excluded.start_date,
         end_date = excluded.end_date, skip_national_holidays = excluded.skip_national_holidays
@@ -607,6 +617,14 @@ begin
         traccar_device_id = coalesce(v.traccar_device_id, excluded.traccar_device_id)
     where (v.name, v.capacity, v.active, v.sign_in_required, v.traccar_device_id is null)
           is distinct from (excluded.name, excluded.capacity, true, false, false);
+  -- The crew-app demo bus (server#226): sign-in, so demo-drive leaves it to
+  -- the crew app; no device ID of its own.
+  insert into public.vehicle as v (id, operator_id, name, capacity, active, sign_in_required, traccar_device_id)
+  values (c_bus3, c_op, 'シャトル3', 24, true, true, null)
+  on conflict (id) do update
+    set name = excluded.name, capacity = excluded.capacity, active = true, sign_in_required = true
+    where (v.name, v.capacity, v.active, v.sign_in_required)
+          is distinct from (excluded.name, excluded.capacity, true, true);
 
   -- 1: every 20 minutes 7:00–22:00; on event days also 22:20–23:20.
   -- 2: every 30 minutes 7:00–10:00 and 16:00–20:00, hourly in between.
@@ -636,12 +654,12 @@ begin
                             excluded.published_at, excluded.expires_at, excluded.send_push);
 
   -- Staff (personas.md): general manager, front desk manager, the shuttle
-  -- driver (both buses).
+  -- driver (all three buses).
   perform pg_temp.put_staff(c_op, c_owner, 'lee@hotel-asagi-kobe.invalid', 'owner', 'リー');
   perform pg_temp.put_staff(c_op, c_desk, 'sato@hotel-asagi-kobe.invalid', 'editor', '佐藤');
   perform pg_temp.put_staff(c_op, c_driver, 'okada@hotel-asagi-kobe.invalid', 'driver', '岡田');
   insert into public.driver_vehicle (operator_id, user_id, vehicle_id)
-  values (c_op, c_driver, c_bus1), (c_op, c_driver, c_bus2)
+  values (c_op, c_driver, c_bus1), (c_op, c_driver, c_bus2), (c_op, c_driver, c_bus3)
   on conflict do nothing;
 
   -- The QR sheet for the hotel stop (lobby and room cards).
