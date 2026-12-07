@@ -19,15 +19,15 @@
  * 20 s at the stop), a trip every 12 minutes from about 05:00 to midnight by
  * one bus per route, every day. The routes' timetables are offset from each
  * other, so trips start all the time and every bus is on a trip within 12
- * minutes of the generator's start (the engine starts a trip only near its
- * first stop at its start time). Operators are on the demo plan (no plan
+ * minutes of the generator's start (the engine starts a trip only within
+ * its first kilometre, inside the trip's window). Operators are on the demo plan (no plan
  * limits). Each rider is a member of one operator (all its routes) and
  * follows `--follows` different stops of it, with a fake push token so the
  * engine's alert path has work to do (run the engine with ALERTS_DRY_RUN=1).
  */
 import { parseArgs } from 'node:util';
 import postgres from 'postgres';
-import { assertTargets, redact } from './guard.ts';
+import { assertHosts, assertTargets, redact } from './guard.ts';
 
 export const STOPS_PER_ROUTE = 12;
 export const LEG_SECONDS = 60;
@@ -48,6 +48,11 @@ export function operatorCount(s: SeedSize): number {
   return Math.ceil(s.vehicles / s.routesPerOperator);
 }
 
+/** Routes of the last operator (the others have routesPerOperator). */
+export function smallestOperatorRoutes(s: SeedSize): number {
+  return Math.min(s.routesPerOperator, s.vehicles - (operatorCount(s) - 1) * s.routesPerOperator);
+}
+
 export function checkSize(s: SeedSize): void {
   const whole = (n: number, min: number, max: number, what: string): void => {
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${what} must be a whole number from ${min} to ${max}`);
@@ -55,8 +60,9 @@ export function checkSize(s: SeedSize): void {
   whole(s.vehicles, 1, 5000, '--vehicles');
   whole(s.riders, 0, 1_000_000, '--riders');
   whole(s.routesPerOperator, 1, 100, '--routes-per-operator');
-  // Distinct stops of the rider's operator; the database allows 100 follows.
-  whole(s.follows, 0, Math.min(100, Math.min(s.routesPerOperator, s.vehicles) * STOPS_PER_ROUTE), '--follows');
+  // Distinct stops of the rider's operator, also of the last one, which may
+  // have fewer routes; the database allows 100 follows.
+  whole(s.follows, 0, Math.min(100, smallestOperatorRoutes(s) * STOPS_PER_ROUTE), '--follows');
 }
 
 /** SQL that removes every row an earlier seed wrote. */
@@ -198,7 +204,7 @@ select md5('lt:op:' || lr.o)::uuid, lr.id, 'stop', st.id, 'service_days', 'minut
 `;
 }
 
-export interface SeedCounts { operators: number; routes: number; vehicles: number; tripInstances: number; riders: number; follows: number }
+interface SeedCounts { operators: number; routes: number; vehicles: number; tripInstances: number; riders: number; follows: number }
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -215,6 +221,8 @@ async function main(): Promise<void> {
   if (values.db === undefined) throw new Error('Give the database with --db (the local stack, e.g. postgresql://postgres:postgres@127.0.0.1:55322/postgres).');
   assertTargets({ '--db': values.db }, values['allow-host']);
   const sql = postgres(values.db, { max: 1, onnotice: () => undefined, connection: { application_name: 'buspilot-loadtest-seed' } });
+  // What the client will really connect to (it connects at the first query).
+  assertHosts('--db', sql.options.host, values['allow-host'], values.db);
   try {
     if (values.remove) {
       await sql.begin((tx) => tx.unsafe(REMOVE_SQL));

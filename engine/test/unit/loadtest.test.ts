@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
-import { assertTargets, hostOf, redact, TargetError } from '../../loadtest/guard.ts';
+import postgres from 'postgres';
+import { buildPath } from '../../tools/demo-drive.ts';
+import { assertHosts, assertTargets, hostOf, redact, TargetError } from '../../loadtest/guard.ts';
 import { isFailure, Metrics, percentile, table } from '../../loadtest/metrics.ts';
 import { riderId, tokyoDate } from '../../loadtest/riders.ts';
-import { checkSize, operatorCount, REMOVE_SQL, seedSql } from '../../loadtest/seed.ts';
+import { checkSize, operatorCount, REMOVE_SQL, seedSql, smallestOperatorRoutes } from '../../loadtest/seed.ts';
 import { RiderTokens } from '../../loadtest/tokens.ts';
+import { sleep } from '../../loadtest/util.ts';
+import { busNow, retryAfterS } from '../../loadtest/vehicles.ts';
 import { TokenVerifier } from '../../src/live/auth.ts';
 
 describe('load test target guard', () => {
@@ -31,6 +35,22 @@ describe('load test target guard', () => {
   it('lets a host through that is named on the command line', () => {
     assert.doesNotThrow(() => assertTargets({ '--engine': 'http://loadtest-box:8080' }, ['loadtest-box']));
     assert.throws(() => assertTargets({ '--engine': 'http://other-box:8080' }, ['loadtest-box']), TargetError);
+  });
+
+  it('refuses URLs the database client reads differently', () => {
+    // postgres.js connects to the query's host, and past a '#' to the last '@'.
+    assert.throws(() => assertTargets({ '--db': 'postgres://u:p@127.0.0.1:5432/postgres?host=db.example.supabase.co' }), TargetError);
+    assert.throws(() => assertTargets({ '--db': 'postgres://u:p@127.0.0.1:5432/postgres?hostaddr=192.0.2.1' }), TargetError);
+    assert.throws(() => assertTargets({ '--db': 'postgres://u@127.0.0.1#@evil.example/db' }), TargetError);
+  });
+
+  it('checks the hosts the database client will connect to', () => {
+    // No connection: postgres.js connects at the first query.
+    const local = postgres('postgres://u:p@127.0.0.1:5432/db');
+    assert.doesNotThrow(() => { assertHosts('--db', local.options.host); });
+    assert.throws(() => { assertHosts('--db', ['127.0.0.1', 'db.example.org']); }, TargetError);
+    assert.throws(() => { assertHosts('--db', ['/var/run/postgresql']); }, TargetError);
+    assert.throws(() => { assertHosts('--db', []); }, TargetError);
   });
 
   it('parses hosts and redacts credentials', () => {
@@ -88,6 +108,50 @@ describe('load test metrics', () => {
   });
 });
 
+describe('load test buses', () => {
+  const path = buildPath([[135, 34.7], [135.01, 34.7]]);
+  const stops = [{ arrival: 0, departure: 20, dist: 0 }, { arrival: 600, departure: 600, dist: 900 }];
+  const trip = (id: string, start: number) => ({ instanceId: id, deviceId: 'd', vehicleName: 'Bus', start, stops, path });
+  const trips = [trip('a', 10_000), trip('b', 10_720)];
+
+  it('waits at the first stop before a trip and drives it', () => {
+    assert.equal(busNow(trips, 9_000)?.moving, false);
+    assert.deepEqual([busNow(trips, 9_800)?.trip.instanceId, busNow(trips, 9_800)?.dist, busNow(trips, 9_800)?.moving], ['a', 0, true]);
+    assert.equal(busNow(trips, 10_310)?.dist, 450);
+  });
+
+  it('goes to the next first stop once the last stop is reached', () => {
+    assert.deepEqual([busNow(trips, 10_600)?.trip.instanceId, busNow(trips, 10_600)?.dist], ['a', 900]);
+    assert.deepEqual([busNow(trips, 10_601)?.trip.instanceId, busNow(trips, 10_601)?.dist], ['b', 0]);
+    assert.deepEqual([busNow(trips, 10_740)?.trip.instanceId, busNow(trips, 10_740)?.dist], ['b', 0]);
+  });
+
+  it('stays at the last stop a while after the day\'s last trip', () => {
+    assert.equal(busNow(trips, 11_320 + 120)?.trip.instanceId, 'b');
+    assert.equal(busNow(trips, 11_320 + 121), null);
+  });
+
+  it('waits at least a second after 429', () => {
+    assert.equal(retryAfterS('5'), 5);
+    assert.equal(retryAfterS('soon'), 1);
+    assert.equal(retryAfterS(null), 1);
+    assert.equal(retryAfterS('0'), 1);
+  });
+
+  it('sleeps without leaving a listener on the run\'s signal', async () => {
+    const stop = new AbortController();
+    let added = 0;
+    let removed = 0;
+    const add = stop.signal.addEventListener.bind(stop.signal);
+    const remove = stop.signal.removeEventListener.bind(stop.signal);
+    stop.signal.addEventListener = ((...a: Parameters<typeof add>) => { added++; add(...a); });
+    stop.signal.removeEventListener = ((...a: Parameters<typeof remove>) => { removed++; remove(...a); });
+    await sleep(1, stop.signal);
+    assert.equal(added, 1);
+    assert.equal(removed, 1);
+  });
+});
+
 describe('load test rider tokens', () => {
   it('signs tokens the engine accepts', async () => {
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -129,6 +193,10 @@ describe('load test seed', () => {
     assert.ok(sql.startsWith(`\n${REMOVE_SQL}`));
     assert.match(sql, /generate_series\(1, 2000\) d/);
     assert.throws(() => { checkSize({ ...size, follows: 61 }); }, /--follows/);
+    // The last operator has 2 routes: 24 different stops.
+    assert.equal(smallestOperatorRoutes({ ...size, vehicles: 7 }), 2);
+    assert.doesNotThrow(() => { checkSize({ ...size, vehicles: 7, follows: 24 }); });
+    assert.throws(() => { checkSize({ ...size, vehicles: 7, follows: 25 }); }, /--follows/);
     assert.throws(() => { checkSize({ ...size, vehicles: 0 }); }, /--vehicles/);
     assert.throws(() => { checkSize({ ...size, riders: 1.5 }); }, /--riders/);
   });

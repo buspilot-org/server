@@ -7,6 +7,10 @@
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+function isEs256(k: Record<string, unknown>): boolean {
+  return k.alg === 'ES256' || (k.alg === undefined && k.kty === 'EC' && k.crv === 'P-256');
+}
+
 export class RiderTokens {
   readonly #key: KeyObject;
   readonly #kid: string;
@@ -25,11 +29,11 @@ export class RiderTokens {
     this.#lifetimeS = lifetimeS;
   }
 
-  /** The first ES256 key of a Supabase signing_keys.json file. */
+  /** The first ES256 key of a Supabase signing_keys.json file (`alg` may be left out, as for the engine). */
   static fromFile(path: string, supabaseUrl: string): RiderTokens {
     const keys = JSON.parse(readFileSync(path, 'utf8')) as unknown;
     const list = Array.isArray(keys) ? keys : [keys];
-    const jwk = list.find((k): k is Record<string, unknown> => typeof k === 'object' && k !== null && (k as { alg?: unknown }).alg === 'ES256');
+    const jwk = list.find((k): k is Record<string, unknown> => typeof k === 'object' && k !== null && isEs256(k as Record<string, unknown>));
     if (!jwk) throw new Error(`${path} has no ES256 key`);
     return new RiderTokens(jwk, supabaseUrl);
   }

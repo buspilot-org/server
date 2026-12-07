@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { Metrics } from './metrics.ts';
 import type { RiderTokens } from './tokens.ts';
+import { discard, sleep } from './util.ts';
 
 export interface RiderContext {
   supabaseUrl: string;
@@ -39,17 +40,6 @@ export function riderId(n: number): string {
 /** YYYY-MM-DD in Japan, `daysBack` days before `now`. */
 export function tokyoDate(now: Date, daysBack = 0): string {
   return new Date(now.getTime() + 9 * 3600_000 - daysBack * 86_400_000).toISOString().slice(0, 10);
-}
-
-export function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-  });
 }
 
 const SERVICE_DAYS_EVERY_MS = 6 * 3600_000;
@@ -77,6 +67,7 @@ const CATALOG: readonly { label: string; path: string; method?: 'POST'; own?: bo
 
 export class Rider {
   readonly id: string;
+  readonly #n: number;
   readonly #c: RiderContext;
   #token = { token: '', exp: 0 };
   readonly #etags = new Map<string, string>();
@@ -86,6 +77,7 @@ export class Rider {
 
   constructor(n: number, c: RiderContext) {
     this.id = riderId(n);
+    this.#n = n;
     this.#c = c;
   }
 
@@ -104,11 +96,12 @@ export class Rider {
         ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+      redirect: 'error',
       signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
     }), c.signal);
     if (res === null) return null;
     if (!res.ok) {
-      await res.body?.cancel();
+      await discard(res);
       return null;
     }
     try {
@@ -124,6 +117,7 @@ export class Rider {
     const etag = this.#etags.get(url);
     const res = await c.metrics.time(`engine ${label}`, () => fetch(url, {
       headers: { Authorization: `Bearer ${this.token()}`, Accept: 'application/json', ...(etag ? { 'If-None-Match': etag } : {}) },
+      redirect: 'error',
       signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
     }), c.signal);
     if (res === null) return;
@@ -187,60 +181,86 @@ export class Rider {
     }
   }
 
-  /** One live stream on a route until the run ends, with the app's reconnects. */
+  /**
+   * One live stream on one of the rider's routes until the run ends, with
+   * the app's reconnects. `engine stream connect` times the answer to the
+   * request (15 s at most); `engine stream dropped` counts streams that ended
+   * with an error while open.
+   */
   async stream(delayS: number, stats: StreamStats): Promise<void> {
     const c = this.#c;
     await sleep(delayS * 1000, c.signal);
     const aborted = (): boolean => c.signal.aborted;
     let backoffS = 5;
     let force = false;
-    while (!c.signal.aborted) {
-      const route = this.routes[0];
+    while (!aborted()) {
+      const route = this.routes.length === 0 ? undefined : this.routes[this.#n % this.routes.length];
       if (route === undefined) {
         await sleep(5000, c.signal);
         continue;
       }
       let waitS = 5;
       const t0 = performance.now();
+      const connect = new AbortController();
+      const connectTimer = setTimeout(() => {
+        connect.abort();
+      }, 15_000);
+      let res: Response;
       try {
-        const res = await fetch(`${c.engineUrl}/v1/live/routes/${route}/stream`, {
+        res = await fetch(`${c.engineUrl}/v1/live/routes/${route}/stream`, {
           headers: { Authorization: `Bearer ${this.token(force)}`, Accept: 'text/event-stream' },
-          signal: c.signal,
+          redirect: 'error',
+          signal: AbortSignal.any([c.signal, connect.signal]),
         });
-        force = false;
-        c.metrics.record('engine stream connect', res.status, performance.now() - t0);
-        if (res.status === 200 && res.body !== null) {
-          stats.open++;
-          backoffS = 5;
-          try {
-            const decoder = new TextDecoder();
-            for await (const chunk of res.body) {
-              const text = decoder.decode(chunk as Uint8Array, { stream: true });
-              stats.bytes += text.length;
-              for (const m of text.matchAll(/^(event|data):/gm)) {
-                if (m[1] === 'data') stats.events++;
-              }
-            }
-          } finally {
-            stats.open--;
-          }
-          if (!aborted()) stats.ended++;
-        } else {
-          await res.body?.cancel();
-          if (res.status === 401) {
-            force = true;
-            waitS = 1;
-          } else {
-            waitS = res.status === 503 ? Math.max(15, backoffS) : backoffS;
-            backoffS = Math.min(60, backoffS * 2);
-          }
-        }
       } catch {
+        clearTimeout(connectTimer);
         if (aborted()) break;
         c.metrics.record('engine stream connect', 'error', performance.now() - t0);
-        stats.ended++;
-        waitS = backoffS;
+        await sleep(backoffS * 1000, c.signal);
         backoffS = Math.min(60, backoffS * 2);
+        continue;
+      }
+      clearTimeout(connectTimer);
+      force = false;
+      c.metrics.record('engine stream connect', res.status, performance.now() - t0);
+      if (res.status === 200 && res.body !== null) {
+        stats.open++;
+        backoffS = 5;
+        try {
+          const decoder = new TextDecoder();
+          let pending = '';
+          for await (const chunk of res.body) {
+            const bytes = chunk as Uint8Array;
+            stats.bytes += bytes.byteLength;
+            pending += decoder.decode(bytes, { stream: true });
+            // An event ends with an empty line; count those with data.
+            let end = pending.indexOf('\n\n');
+            while (end >= 0) {
+              if (/^data:/m.test(pending.slice(0, end))) stats.events++;
+              pending = pending.slice(end + 2);
+              end = pending.indexOf('\n\n');
+            }
+          }
+          if (!aborted()) stats.ended++;
+        } catch {
+          if (!aborted()) {
+            stats.ended++;
+            c.metrics.record('engine stream dropped', 'error', performance.now() - t0);
+            waitS = backoffS;
+            backoffS = Math.min(60, backoffS * 2);
+          }
+        } finally {
+          stats.open--;
+        }
+      } else {
+        await discard(res);
+        if (res.status === 401) {
+          force = true;
+          waitS = 1;
+        } else {
+          waitS = res.status === 503 ? Math.max(15, backoffS) : backoffS;
+          backoffS = Math.min(60, backoffS * 2);
+        }
       }
       await sleep(waitS * 1000, c.signal);
     }

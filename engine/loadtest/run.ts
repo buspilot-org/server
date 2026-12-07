@@ -15,11 +15,12 @@ import { execFile } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { parseArgs, promisify } from 'node:util';
 import postgres from 'postgres';
-import { assertTargets, redact } from './guard.ts';
+import { assertHosts, assertTargets, hostOf, redact } from './guard.ts';
 import { Metrics, table, type Summary } from './metrics.ts';
-import { Rider, sleep, type StreamStats } from './riders.ts';
+import { Rider, type StreamStats } from './riders.ts';
 import { RiderTokens } from './tokens.ts';
-import { drive, loadBuses } from './vehicles.ts';
+import { discard, sleep } from './util.ts';
+import { drive, loadBuses, type Bus } from './vehicles.ts';
 
 /** The local stack's publishable key (the same on every local stack). */
 const LOCAL_PUBLISHABLE_KEY = 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH';
@@ -87,20 +88,31 @@ async function sampleContainer(name: string | undefined): Promise<Sample['contai
   }
 }
 
+/** Read now, not as narrowed earlier. */
+const isAborted = (signal: AbortSignal): boolean => signal.aborted;
+
 async function install(engineUrl: string, metrics: Metrics, signal: AbortSignal): Promise<void> {
   const res = await metrics.time('engine GET /v1/public/areas', () =>
-    fetch(`${engineUrl}/v1/public/areas`, { headers: { 'Accept-Encoding': 'gzip' }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }), signal);
+    fetch(`${engineUrl}/v1/public/areas`, { headers: { 'Accept-Encoding': 'gzip' }, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }), signal);
   if (res === null || res.status !== 200) {
-    await res?.body?.cancel();
+    await discard(res);
     return;
   }
   const catalogue = await res.json().catch(() => null) as { areas?: { url?: unknown }[] } | null;
   for (const a of catalogue?.areas ?? []) {
     if (typeof a.url !== 'string' || signal.aborted) continue;
-    const url = a.url;
-    const file = await metrics.time('engine GET area file', () =>
-      fetch(new URL(url, engineUrl), { headers: { 'Accept-Encoding': 'gzip' }, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) }), signal);
-    await file?.arrayBuffer().catch(() => undefined);
+    // Relative to the engine (docs/area-files.md); never another host.
+    const url = new URL(a.url, `${engineUrl}/`);
+    if (hostOf(url.toString()) !== hostOf(engineUrl)) continue;
+    // Timed to the end of the body: the file is what costs.
+    const t0 = performance.now();
+    try {
+      const file = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' }, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) });
+      await file.arrayBuffer();
+      metrics.record('engine GET area file', file.status, performance.now() - t0);
+    } catch {
+      if (!isAborted(signal)) metrics.record('engine GET area file', 'error', performance.now() - t0);
+    }
   }
 }
 
@@ -112,7 +124,7 @@ async function main(): Promise<void> {
       engine: { type: 'string' },
       'signing-keys': { type: 'string' },
       'publishable-key': { type: 'string', default: LOCAL_PUBLISHABLE_KEY },
-      vehicles: { type: 'string', default: '100000' },
+      vehicles: { type: 'string' },
       riders: { type: 'string', default: '400' },
       'stream-share': { type: 'string', default: '0.25' },
       'installs-per-minute': { type: 'string', default: '0' },
@@ -126,8 +138,8 @@ async function main(): Promise<void> {
       'allow-host': { type: 'string', multiple: true, default: [] },
     },
   });
-  if (!values.db || !values.supabase || !values.engine || !values['signing-keys']) {
-    throw new Error('Give --db, --supabase, --engine and --signing-keys (see loadtest/README.md).');
+  if (!values.db || !values.supabase || !values.engine) {
+    throw new Error('Give --db, --supabase and --engine, and --signing-keys for riders (see loadtest/README.md).');
   }
   assertTargets({ '--db': values.db, '--supabase': values.supabase, '--engine': values.engine }, values['allow-host']);
   const ridersWanted = num(values.riders, '--riders', 0, 1_000_000);
@@ -138,12 +150,15 @@ async function main(): Promise<void> {
   const rampS = num(values.ramp, '--ramp', 0, 3600);
   const durationS = num(values.duration, '--duration', 10, 7 * 86400);
   const reportS = num(values['report-every'], '--report-every', 5, 3600);
-  const vehiclesWanted = num(values.vehicles, '--vehicles', 0, 100_000);
+  const vehiclesWanted = values.vehicles === undefined ? Infinity : num(values.vehicles, '--vehicles', 0, 100_000);
   const engineUrl = values.engine.replace(/\/+$/, '');
   const supabaseUrl = values.supabase.replace(/\/+$/, '');
 
   const sql = postgres(values.db, { max: 2, onnotice: () => undefined, connection: { application_name: 'buspilot-loadtest' } });
-  const buses = await loadBuses(sql, vehiclesWanted);
+  // What the client will really connect to (it connects at the first query).
+  assertHosts('--db', sql.options.host, values['allow-host'], values.db);
+  const plan = await loadBuses(sql);
+  const buses: Bus[] = [...plan.keys()].sort().slice(0, vehiclesWanted).map((deviceId) => ({ deviceId, trips: plan.get(deviceId) ?? [] }));
   const [seeded] = await sql<{ n: number }[]>`select count(*)::int as n from auth.users where raw_app_meta_data ->> 'loadtest' = 'true'`;
   const ridersOpen = Math.min(ridersWanted, seeded?.n ?? 0);
   if (ridersOpen < ridersWanted) process.stdout.write(`Only ${seeded?.n ?? 0} seeded riders; running ${ridersOpen}.\n`);
@@ -158,8 +173,8 @@ async function main(): Promise<void> {
   process.once('SIGTERM', stopRun);
   const timer = setTimeout(stopRun, durationS * 1000);
 
-  const tokens = RiderTokens.fromFile(values['signing-keys'], supabaseUrl);
-  const ctx = { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, signal: stop.signal, refreshS };
+  if (ridersOpen > 0 && values['signing-keys'] === undefined) throw new Error('Riders need --signing-keys (the local stack\'s signing_keys.json).');
+  const tokens = ridersOpen > 0 && values['signing-keys'] !== undefined ? RiderTokens.fromFile(values['signing-keys'], supabaseUrl) : null;
   const stats: StreamStats = { open: 0, events: 0, bytes: 0, ended: 0 };
   process.stdout.write(
     `${new Date().toISOString()} ${buses.length} buses every ${everyS} s, ${ridersOpen} riders every ${refreshS} s ` +
@@ -167,11 +182,26 @@ async function main(): Promise<void> {
     `engine ${redact(engineUrl)}, Supabase ${redact(supabaseUrl)}.\n`,
   );
 
+  const stopped = (): boolean => stop.signal.aborted;
   const tasks: Promise<void>[] = [];
   for (const bus of buses) {
     tasks.push(drive(bus, { engineUrl, everyS, metrics, signal: stop.signal, delayS: Math.random() * Math.min(everyS, rampS || everyS) }));
   }
-  for (let n = 1; n <= ridersOpen; n++) {
+  // The buses' trips again every 30 minutes (a run past midnight needs the next day's).
+  tasks.push((async () => {
+    while (!stopped()) {
+      await sleep(30 * 60_000, stop.signal);
+      if (stopped()) break;
+      try {
+        const fresh = await loadBuses(sql);
+        for (const bus of buses) bus.trips = fresh.get(bus.deviceId) ?? bus.trips;
+      } catch (e) {
+        process.stdout.write(`Reloading the buses' trips failed, keeping the last ones: ${(e as Error).message}\n`);
+      }
+    }
+  })());
+  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, signal: stop.signal, refreshS };
+  for (let n = 1; ctx !== null && n <= ridersOpen; n++) {
     const rider = new Rider(n, ctx);
     const delay = Math.random() * rampS;
     tasks.push(rider.home(delay));
@@ -181,7 +211,7 @@ async function main(): Promise<void> {
   if (installsPerMinute > 0) {
     tasks.push((async () => {
       const inFlight = new Set<Promise<void>>();
-      while (!stop.signal.aborted) {
+      while (!stopped()) {
         const p = install(engineUrl, metrics, stop.signal).finally(() => inFlight.delete(p));
         inFlight.add(p);
         await sleep(60_000 / installsPerMinute, stop.signal);
@@ -202,7 +232,6 @@ async function main(): Promise<void> {
       `, positions ${engine?.positionsProcessed ?? '?'}, active trips ${db?.activeTrips ?? '?'}, db connections ${db?.connections ?? '?'} (active ${db?.active ?? '?'})` +
       `${container ? `, engine container ${container.mem} ${container.cpu}` : ''}\n${table(rows)}\n`);
   };
-  const stopped = (): boolean => stop.signal.aborted;
   const reporter = (async () => {
     while (!stopped()) {
       await sleep(reportS * 1000, stop.signal);
@@ -210,7 +239,10 @@ async function main(): Promise<void> {
     }
   })();
 
-  await Promise.all([...tasks, reporter]);
+  // One failed task must not cost the report.
+  for (const r of await Promise.allSettled([...tasks, reporter])) {
+    if (r.status === 'rejected') process.stdout.write(`A task failed: ${(r.reason as Error).message}\n`);
+  }
   clearTimeout(timer);
   await report();
   const total = metrics.total();
