@@ -91,9 +91,18 @@ start_and_wait() {
     cid=$(engine_container)
     [ -n "$cid" ] || continue
     health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)
-    [ "$health" = "healthy" ] && return 0
+    if [ "$health" = "healthy" ]; then follow_demo_drive; return 0; fi
   done
   return 1
+}
+
+# The demo-drive service (profile `demo`, server#225) runs the engine's image:
+# if it runs, restart it on the same image. Its failure doesn't fail the update.
+follow_demo_drive() {
+  [ -n "$(compose --profile demo ps --quiet demo-drive 2>/dev/null)" ] || return 0
+  local out
+  out=$(compose --profile demo up --detach --no-deps --no-build --pull never --force-recreate demo-drive 2>&1) \
+    || log "warning: demo-drive not restarted on the new image (it follows at the next engine update): ${out##*$'\n'}"
 }
 
 show_logs() {
