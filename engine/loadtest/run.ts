@@ -19,7 +19,7 @@ import { assertHosts, assertTargets, hostOf, redact } from './guard.ts';
 import { Metrics, table, type Summary } from './metrics.ts';
 import { Rider, type StreamStats } from './riders.ts';
 import { RiderTokens } from './tokens.ts';
-import { discard, sleep } from './util.ts';
+import { discard, sleep, Slots } from './util.ts';
 import { drive, loadBuses, type Bus } from './vehicles.ts';
 
 /** The local stack's publishable key (the same on every local stack). */
@@ -133,6 +133,7 @@ async function main(): Promise<void> {
       ramp: { type: 'string', default: '60' },
       duration: { type: 'string', default: '600' },
       'report-every': { type: 'string', default: '30' },
+      'max-requests': { type: 'string', default: '256' },
       'engine-container': { type: 'string' },
       out: { type: 'string' },
       'allow-host': { type: 'string', multiple: true, default: [] },
@@ -150,6 +151,7 @@ async function main(): Promise<void> {
   const rampS = num(values.ramp, '--ramp', 0, 3600);
   const durationS = num(values.duration, '--duration', 10, 7 * 86400);
   const reportS = num(values['report-every'], '--report-every', 5, 3600);
+  const slots = new Slots(num(values['max-requests'], '--max-requests', 1, 10_000));
   const vehiclesWanted = values.vehicles === undefined ? Infinity : num(values.vehicles, '--vehicles', 0, 100_000);
   const engineUrl = values.engine.replace(/\/+$/, '');
   const supabaseUrl = values.supabase.replace(/\/+$/, '');
@@ -185,7 +187,7 @@ async function main(): Promise<void> {
   const stopped = (): boolean => stop.signal.aborted;
   const tasks: Promise<void>[] = [];
   for (const bus of buses) {
-    tasks.push(drive(bus, { engineUrl, everyS, metrics, signal: stop.signal, delayS: Math.random() * Math.min(everyS, rampS || everyS) }));
+    tasks.push(drive(bus, { engineUrl, everyS, metrics, slots, signal: stop.signal, delayS: Math.random() * Math.min(everyS, rampS || everyS) }));
   }
   // The buses' trips again every 30 minutes (a run past midnight needs the next day's).
   tasks.push((async () => {
@@ -200,7 +202,7 @@ async function main(): Promise<void> {
       }
     }
   })());
-  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, signal: stop.signal, refreshS };
+  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, slots, signal: stop.signal, refreshS };
   for (let n = 1; ctx !== null && n <= ridersOpen; n++) {
     const rider = new Rider(n, ctx);
     const delay = Math.random() * rampS;
@@ -230,7 +232,8 @@ async function main(): Promise<void> {
     windows.push({ at: s.at, rows });
     process.stdout.write(`\n${s.at}  engine ${engine?.status ?? 'unreachable'}, streams ${engine?.streams ?? '?'} (ours ${stats.open}, events ${stats.events}, ended ${stats.ended})` +
       `, positions ${engine?.positionsProcessed ?? '?'}, active trips ${db?.activeTrips ?? '?'}, db connections ${db?.connections ?? '?'} (active ${db?.active ?? '?'})` +
-      `${container ? `, engine container ${container.mem} ${container.cpu}` : ''}\n${table(rows)}\n`);
+      (container ? `, engine container ${container.mem} ${container.cpu}` : '') +
+      `, client queue ${slots.waiting} (longest wait ${Math.round(slots.takeMaxWait())} ms)\n${table(rows)}\n`);
   };
   const reporter = (async () => {
     while (!stopped()) {

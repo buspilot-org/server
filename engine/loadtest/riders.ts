@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { Metrics } from './metrics.ts';
 import type { RiderTokens } from './tokens.ts';
-import { discard, sleep } from './util.ts';
+import { discard, sleep, type Slots } from './util.ts';
 
 export interface RiderContext {
   supabaseUrl: string;
@@ -27,6 +27,8 @@ export interface RiderContext {
   publishableKey: string;
   tokens: RiderTokens;
   metrics: Metrics;
+  /** Shared limit on requests in flight (not the streams). */
+  slots: Slots;
   signal: AbortSignal;
   refreshS: number;
 }
@@ -89,7 +91,7 @@ export class Rider {
 
   async #rest(label: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<unknown> {
     const c = this.#c;
-    const res = await c.metrics.time(`rest ${label}`, () => fetch(`${c.supabaseUrl}/rest/v1/${path}`, {
+    const res = await c.slots.run(() => c.metrics.time(`rest ${label}`, () => fetch(`${c.supabaseUrl}/rest/v1/${path}`, {
       method,
       headers: {
         apikey: c.publishableKey, Authorization: `Bearer ${this.token()}`, Accept: 'application/json',
@@ -98,7 +100,7 @@ export class Rider {
       ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
       redirect: 'error',
       signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
-    }), c.signal);
+    }), c.signal), c.signal);
     if (res === null) return null;
     if (!res.ok) {
       await discard(res);
@@ -115,11 +117,11 @@ export class Rider {
     const c = this.#c;
     const url = `${c.engineUrl}${path}`;
     const etag = this.#etags.get(url);
-    const res = await c.metrics.time(`engine ${label}`, () => fetch(url, {
+    const res = await c.slots.run(() => c.metrics.time(`engine ${label}`, () => fetch(url, {
       headers: { Authorization: `Bearer ${this.token()}`, Accept: 'application/json', ...(etag ? { 'If-None-Match': etag } : {}) },
       redirect: 'error',
       signal: AbortSignal.any([c.signal, AbortSignal.timeout(TIMEOUT_MS)]),
-    }), c.signal);
+    }), c.signal), c.signal);
     if (res === null) return;
     const next = res.headers.get('etag');
     await res.arrayBuffer().catch(() => undefined);

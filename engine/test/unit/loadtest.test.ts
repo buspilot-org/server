@@ -8,7 +8,7 @@ import { isFailure, Metrics, percentile, table } from '../../loadtest/metrics.ts
 import { riderId, tokyoDate } from '../../loadtest/riders.ts';
 import { checkSize, operatorCount, REMOVE_SQL, seedSql, smallestOperatorRoutes } from '../../loadtest/seed.ts';
 import { RiderTokens } from '../../loadtest/tokens.ts';
-import { sleep } from '../../loadtest/util.ts';
+import { sleep, Slots } from '../../loadtest/util.ts';
 import { busNow, retryAfterS } from '../../loadtest/vehicles.ts';
 import { TokenVerifier } from '../../src/live/auth.ts';
 
@@ -199,5 +199,49 @@ describe('load test seed', () => {
     assert.throws(() => { checkSize({ ...size, vehicles: 7, follows: 25 }); }, /--follows/);
     assert.throws(() => { checkSize({ ...size, vehicles: 0 }); }, /--vehicles/);
     assert.throws(() => { checkSize({ ...size, riders: 1.5 }); }, /--riders/);
+  });
+});
+
+describe('loadtest Slots', () => {
+  it('keeps at most `size` requests in flight and runs the rest in order', async () => {
+    const slots = new Slots(2);
+    const stop = new AbortController();
+    let inFlight = 0;
+    let most = 0;
+    const order: number[] = [];
+    const job = (n: number) => slots.run(async () => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await sleep(5, stop.signal);
+      order.push(n);
+      inFlight--;
+      return n;
+    }, stop.signal);
+    const p = [1, 2, 3, 4, 5].map(job);
+    assert.equal(slots.waiting, 3);
+    assert.deepEqual(await Promise.all(p), [1, 2, 3, 4, 5]);
+    assert.equal(most, 2);
+    assert.deepEqual(order, [1, 2, 3, 4, 5]);
+    assert.ok(slots.takeMaxWait() > 0);
+    assert.equal(slots.takeMaxWait(), 0);
+  });
+
+  it('gives null to a waiting request when the run stops, and frees its place', async () => {
+    const slots = new Slots(1);
+    const stop = new AbortController();
+    const first = slots.run(() => sleep(20, new AbortController().signal).then(() => 'first'), stop.signal);
+    const second = slots.run(() => Promise.resolve('second'), stop.signal);
+    stop.abort();
+    assert.equal(await second, null);
+    assert.equal(slots.waiting, 0);
+    assert.equal(await first, 'first');
+    assert.equal(await slots.run(() => Promise.resolve('again'), new AbortController().signal), 'again');
+  });
+
+  it('frees the slot when the request throws', async () => {
+    const slots = new Slots(1);
+    const signal = new AbortController().signal;
+    await assert.rejects(slots.run(() => Promise.reject(new Error('boom')), signal));
+    assert.equal(await slots.run(() => Promise.resolve(1), signal), 1);
   });
 });
