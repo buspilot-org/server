@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { eachCsvRow, parseCsv } from '../../src/csv.ts';
 import { inspectZip, inspectZipInWorker } from '../../src/inspect.ts';
-import { readStopTimes } from '../../src/model.ts';
+import { readStopTimes } from '../../src/stop-times.ts';
 import { minimalFeed } from '../zipbuilder.ts';
 
 class Codes {
