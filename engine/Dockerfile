@@ -21,6 +21,9 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
+# The demo buses' drive (server#225, compose profile `demo`); nothing in src
+# imports it.
+COPY tools/demo-drive.ts ./tools/demo-drive.ts
 RUN mkdir -p /var/lib/buspilot/timetables && chown node:node /var/lib/buspilot/timetables
 ENV TIMETABLES_DATA_DIR=/var/lib/buspilot/timetables
 

@@ -85,6 +85,34 @@ services:
     mem_limit: 2g
     logging: *logging
 
+  demo-drive:
+    # Moves the buses of the two sales-demo operators along their timetable
+    # (engine/tools/demo-drive.ts, server#81, server#225), so a demo works at
+    # any time. Off until the host opts in (`docker compose --profile demo up
+    # -d demo-drive`): see README.md, "demo-drive service". Only buses on the
+    # demo plan with a fixed device ID and no sign-in; reads the database,
+    # writes nothing but positions to the engine.
+    profiles: ["demo"]
+    image: ${ENGINE_IMAGE:-buspilot-engine:local}
+    command: ["node", "tools/demo-drive.ts"]
+    env_file:
+      - .env
+    environment:
+      ENGINE_URL: http://engine:8080
+    depends_on:
+      engine:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      disable: true
+    mem_limit: 128m
+    logging: *logging
+
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).

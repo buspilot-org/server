@@ -260,6 +260,19 @@ It runs as `node` on a read-only file system with no capabilities, `/tmp` as a 5
 
 **The engine reads the timetables from the same bucket** (server#173): the gtfs service writes `timetables/manifest.json` and the timetable file, the engine downloads it into the volume `engine-timetables` and answers timetable alerts for imported operators from it. Give the engine a second R2 token, scoped to the bucket with **Object Read only**, and set the `TIMETABLES_*` lines in `.env` (see `.env.example`), then `docker compose up -d engine`. Without them the engine runs, logs a warning at start, and imported operators get no timetable alerts. Engines from before server#173 read the imported timetables from Postgres: once one with the timetable file is deployed, set these lines in the same update.
 
+## demo-drive service
+
+The demo-drive service (`../engine/tools/demo-drive.ts`, server#81, server#225) moves the buses of the two sales-demo operators, Yamabuki Driving School and Hotel Asagi Kobe, along their timetable all day, so a demo works whenever you open it. It is in `compose.yaml` under the Compose profile `demo`, so `docker compose up -d` leaves it off.
+
+```bash
+docker compose --profile demo up -d demo-drive    # on; restarts with the host
+docker compose logs -f demo-drive
+docker compose --profile demo stop demo-drive     # off
+docker compose --profile demo rm -f demo-drive    # and remove the container
+```
+
+It runs the engine's image (manual or automatic updates alike; `engine-update.sh` restarts it on the new image when it runs) and reads `DATABASE_URL` from `.env`. It only reads the database and sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot. `DEMO_OPERATORS` and `DEMO_INTERVAL_SECONDS` (see the script) can go in `compose.override.yaml`.
+
 ## Logs and status
 
 ```bash
