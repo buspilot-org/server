@@ -13,14 +13,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SourceList } from './config.ts';
 import type { KnownVersion, SourceRow, SourceStore, VersionWrite } from './db.ts';
-import { FeedError, openFeed } from './feed.ts';
 import type { Importer } from './importer.ts';
-import { buildModel } from './model.ts';
-import { decide } from './policy.ts';
+import type { Inspection } from './inspect.ts';
+import { inspectZipInWorker } from './inspect.ts';
 import type { GtfsDataJp, RepoFeed, RepoFile } from './gtfsdatajp.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
-import { feedPeriod } from './period.ts';
 import type { Storage } from './storage.ts';
 import { feedKey, sha256Hex } from './storage.ts';
 import type { ToolConfig, ToolResult } from './validate.ts';
@@ -34,6 +32,8 @@ export interface CheckDeps {
   log: Logger;
   /** Runs the validators; replaced in tests. */
   validate?: (zipPath: string, tools: ToolConfig) => Promise<ToolResult[]>;
+  /** Reads a new file (guards, model, policy); in a worker with its own heap limit unless replaced in tests. */
+  inspect?: (zip: Buffer) => Promise<Inspection>;
   /** Puts versions into the schedule tables (part 2); without it, versions are only recorded. */
   importer?: Importer;
 }
@@ -79,21 +79,20 @@ export async function receiveFile(
     lastUpdatedAt: file.lastUpdatedAt,
     validation: { guard: [], tools: [], notes: [] },
   };
-  let feed;
-  try {
-    feed = openFeed(zip);
-  } catch (err) {
-    if (!(err instanceof FeedError)) throw err;
-    base.validation.guard.push({ tool: 'guard', code: err.code, severity: 'error', count: 1, sample: err.message.slice(0, 300) });
+  const read = await (deps.inspect ?? inspectZipInWorker)(zip);
+  if (read.kind === 'unreadable') {
+    base.validation.guard.push({ tool: 'guard', code: read.code, severity: 'error', count: 1, sample: read.message.slice(0, 300) });
+    return base;
+  }
+  if (read.kind === 'too-big') {
+    // Only this feed's file fails; the run goes on (server#218).
+    deps.log.error('feed file too big to read', { feed: `${source.organizationId}/${source.feedId}`, uid: file.uid, max_heap_mb: read.maxHeapMb });
+    base.validation.guard.push({ tool: 'guard', code: 'too-big-to-read', severity: 'error', count: 1, sample: `reading it needs more than ${String(read.maxHeapMb)} MB` });
     return base;
   }
   const key = feedKey(provider, source.organizationId, source.feedId, file.uid);
   await deps.storage.put(key, zip, sha256);
-  const period = feedPeriod(feed);
-  const notes = period.unreadable ? [...feed.notes, 'period-unreadable'] : feed.notes;
-  // The import policy, already now: a broken next timetable shows days ahead.
-  const model = buildModel(feed);
-  const decision = decide(model);
+  const { period, decision } = read;
   return {
     ...base,
     status: decision.ok ? 'received' : 'rejected',
@@ -104,13 +103,8 @@ export async function receiveFile(
     validation: {
       guard: [],
       tools: await validateZip(deps, zip),
-      notes,
-      import: {
-        ok: decision.ok,
-        blocking: decision.blocking,
-        findings: model.findings,
-        counts: { ...model.counts, trips: model.trips.length, stops: model.stops.length, routes: model.routes.length, patterns: model.patterns.length },
-      },
+      notes: read.notes,
+      import: { ok: decision.ok, blocking: decision.blocking, findings: read.findings, counts: read.counts },
     },
   };
 }
