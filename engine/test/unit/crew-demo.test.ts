@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { tripStart } from '../../tools/crew-demo.ts';
+import { geoFixArgs, speedSince, tripStart } from '../../tools/crew-demo.ts';
 
 describe('crew-demo tripStart', () => {
   it('starts at the next full minute at least the lead ahead, in Tokyo time', () => {
@@ -22,5 +22,27 @@ describe('crew-demo tripStart', () => {
     assert.equal(s.serviceDate, '2026-12-09');
     assert.equal(s.hhmm, '0904');
     assert.equal(s.startTime, 9 * 3600 + 4 * 60);
+  });
+});
+
+describe('crew-demo geoFixArgs', () => {
+  it('sends the speed in knots, so the crew app sees a moving bus', () => {
+    assert.deepEqual(geoFixArgs({ lon: 135.2038341, lat: 34.6878574 }, 10), ['emu', 'geo', 'fix', '135.203834', '34.687857', '10', '8', '19.4']);
+  });
+
+  it('sends 0 while the bus stands', () => {
+    assert.equal(geoFixArgs({ lon: 135.2, lat: 34.7 }, 0).at(-1), '0.0');
+  });
+});
+
+describe('crew-demo speedSince', () => {
+  it('is distance over time since the last fix', () => {
+    assert.equal(speedSince({ t: 10, dist: 100 }, 12, 120), 10);
+  });
+
+  it('is 0 for the first fix, when standing, and when the clock went back', () => {
+    assert.equal(speedSince(undefined, 5, 50), 0);
+    assert.equal(speedSince({ t: 10, dist: 100 }, 12, 100), 0);
+    assert.equal(speedSince({ t: 10, dist: 100 }, 9, 120), 0);
   });
 });
