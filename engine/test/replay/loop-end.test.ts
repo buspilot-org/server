@@ -1,8 +1,11 @@
 /**
  * A loop whose shape ends on the street it starts on (server#230): the Hotel
  * Asagi Kobe Sannomiya shuttle (supabase/scripts/demo-operators.sql, shape
- * shuttle-1-loop). Its first and last ~330 m are the same street in opposite
- * directions, and the first and last stop are the hotel.
+ * shuttle-1-loop). Its first and last stretch are the same street in opposite
+ * directions, and the first and last stop are the hotel. 28 m before the
+ * end the route turns sharply, so the hotel is 64 m from an earlier point
+ * of the route: every fix there was ambiguous, and a parked bus never
+ * confirmed it.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -66,14 +69,12 @@ describe('replay: a loop ending on its starting street (server#230)', () => {
     const t = new Track(s.shape, new Date(s.tripStart('T0820').getTime() - 3 * MIN));
     t.dwell(60);
     const first = loop(s, t, s.tripStart('T0820'));
-    const waiting = t.fixes.length;
     t.dwell(60);
     await s.feed(t.fixes, { tickEveryS: 30 });
     // Back at the hotel: the last stop is arrived at once, nothing is left to be late for.
     assert.deepEqual(s.states('T0820'), { 1: 'departed', 2: 'departed', 3: 'arrived' });
     const arrived = s.store.transitions.find((x) => x.tripInstanceId === 'T0820' && x.sequence === 3 && x.state === 'arrived');
     assert.ok(arrived && arrived.at.getTime() - first.back.getTime() <= 30_000, 'arrived within 30 s of getting back');
-    assert.ok(t.fixes.length > waiting);
 
     // Waiting at the hotel for the 08:40 trip, then the next loop.
     const t2 = new Track(s.shape, t.time);
@@ -118,5 +119,29 @@ describe('replay: a loop ending on its starting street (server#230)', () => {
     const arrived = s.store.transitions.find((x) => x.tripInstanceId === 'L1' && x.sequence === 3 && x.state === 'arrived');
     assert.ok(arrived && arrived.at.getTime() - run.back.getTime() <= 30_000, 'arrived within 30 s of getting back');
     assert.equal(s.store.instance('L1').status, 'completed');
+  });
+});
+
+describe('replay: the end of the route across the street from an earlier stop', () => {
+  it('a late bus standing at that stop does not arrive at the last stop', async () => {
+    // A turnaround: stop 2 at (860,0), the last stop 8 m across the street.
+    const s = await Scenario.create({
+      shape: [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 8 }, { x: 860, y: 8 }],
+      stops: [
+        { sequence: 1, at: { x: 0, y: 0 }, distM: 0, arrivalOffsetS: 0, departureOffsetS: 0 },
+        { sequence: 2, at: { x: 860, y: 0 }, distM: 860, arrivalOffsetS: 60, departureOffsetS: 90 },
+        { sequence: 3, at: { x: 860, y: 8 }, distM: 948, arrivalOffsetS: 120, departureOffsetS: 120 },
+      ],
+      trips: [{ id: 'T1', serviceDate: DATE, start: '07:30' }],
+    });
+    const t = new Track(s.shape, new Date(s.tripStart('T1').getTime() + 4 * MIN));
+    t.dwell(10);
+    t.drive(858, 30);
+    // Dwell at stop 2, GPS jitter towards the far lane.
+    t.dwell(90);
+    const jitter = t.fixes.map((f, i) => (f.speedKmh === 0 && f.xy.x > 850 && i % 2 === 0 ? { ...f, xy: { x: f.xy.x, y: 5 } } : f));
+    await s.feed(jitter, { tickEveryS: 30 });
+    assert.equal(s.state('T1', 3), 'upcoming');
+    assert.ok(s.store.instance('T1').progressM < 900);
   });
 });

@@ -241,17 +241,18 @@ export function matchPosition(
   // Near the end of the route there may be less line left than the advance.
   const advanceNeeded = Math.min(t.jumpConfirmMinAdvanceM, Math.max(0, shape.length - p.firstM - 1));
   // At the end of the route there is nothing left to drive along, so a bus
-  // standing there can never confirm by moving. Where the route turns back
-  // within offRouteM of itself just before its end (a loop ending on the
-  // street it started on, server#230), the end stays ambiguous for good.
-  // Held fixes there confirm by standing, if continuous with the progress
-  // (not a jump: the bus got here along the route) and nearer the end than
-  // any earlier pass.
-  const standingAtEnd = ambiguous && !isJump && !offRoute
+  // parked there can never confirm by moving. Where the route turns back
+  // within offRouteM of itself shortly before its end (a sharp turn before
+  // the last stop, as on a loop ending on the street it started on,
+  // server#230), the end stays ambiguous for good. A hold there confirms
+  // without the advance if the bus drove into it along the route (no jump,
+  // at least one held fix moving) and the fix is nearer the end than any
+  // earlier pass.
+  const heldAtEnd = !isJump && !offRoute && p.moving >= 1
     && shape.length - chosen.m <= t.arrivedRadiusM
     && all.every((c) => c.m >= chosen.m - t.onRouteM || c.distance > chosen.distance);
   const confirmed = p.count >= needed
-    && (!mustAdvance || standingAtEnd || (chosen.m - p.firstM >= advanceNeeded && p.moving >= needed - 1));
+    && (!mustAdvance || heldAtEnd || (chosen.m - p.firstM >= advanceNeeded && p.moving >= needed - 1));
   if (confirmed) {
     next.m = chosen.m;
     next.progressM = Math.max(prev.progressM, chosen.m);
