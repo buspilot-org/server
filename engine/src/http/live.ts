@@ -206,7 +206,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   const stream = (
     c: Context<Env>, event: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
-    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason,
+    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
   ): Response => {
     const ctx = hub.context();
     if (!ctx) return notReady(c);
@@ -236,6 +236,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
             return now && hub.fresh ? build(now, viewer) : null;
           },
           relevant,
+          tripsOnly,
           isLive: () => hub.fresh,
           goneReason: () => {
             const now = hub.context();
@@ -262,7 +263,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     // A ref is resolved once: the stream follows the route it named at the start.
     const id = idOf(ctx, 'route', raw);
     if (id === undefined) return notFound(c, NO_STORE);
-    return stream(c, 'route', (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id));
+    return stream(c, 'route', (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id), undefined, true);
   });
 
   live.get('/v1/live/trips/:tripInstanceId/stream', (c) => {

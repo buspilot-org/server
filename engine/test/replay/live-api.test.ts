@@ -599,6 +599,8 @@ describe('live API: Server-Sent Events', () => {
     await r.until((x) => (r.events('route').at(-1) as RouteView | undefined)?.trips[0]?.status === 'active' && x.length > 0);
     const states = (r.events('route').at(-1) as RouteView).trips[0]?.stops.map((x) => x.state);
     assert.deepEqual(states, ['departed', 'departed', 'upcoming', 'upcoming', 'upcoming']);
+    const later = r.events('route').slice(1) as (RouteView & { partial?: boolean })[];
+    assert.ok(later.length > 0 && later.every((e) => e.partial === true), 'after the first message, only changed trips (server#224)');
     await r.until((x) => x.includes(': ping'), 2500);
     assert.equal(t.streams.size, 1);
     await r.cancel();

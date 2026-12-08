@@ -5,6 +5,12 @@
  *
  * - First message at once, then on every change of the route or trip, at
  *   most every `minIntervalMs`, and only if the content changed.
+ * - Route streams (`tripsOnly`): after the first message only the trips
+ *   whose JSON changed, with `partial: true` and the ids of trips that left
+ *   the view in `removed`; the whole view again when the route part changes.
+ *   A busy route's view is hundreds of KB (every trip of the day with its
+ *   stops), and each stream used to keep a copy of the last one (server#224).
+ *   Streams keep hashes only.
  * - A comment line (`: ping`) every `heartbeatS`, so proxies keep the
  *   connection open and clients notice a dead one.
  * - Limits: `maxTotal` open streams in all, `maxPerUser` per user and, when
@@ -19,6 +25,7 @@
  *   engine could not reload access data for too long; reconnect later), `shutdown`
  *   (engine restart: reconnect after the `retry` delay).
  */
+import { createHash } from 'node:crypto';
 import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
@@ -145,6 +152,11 @@ export interface StreamSpec {
   goneReason?(): EndReason;
   /** Whether a change concerns this stream. */
   relevant(c: Change): boolean;
+  /**
+   * The content has `trips` (each with an `id`): after the first message,
+   * send only changed trips (`partial: true`, `removed`).
+   */
+  tripsOnly?: boolean;
   /** When the viewer's access token expires (ms since epoch). */
   expiresAt: number;
   /**
@@ -153,6 +165,10 @@ export interface StreamSpec {
    * socket, its buffers and server.close() waiting.
    */
   drop(): void;
+}
+
+function hashOf(value: unknown): string {
+  return createHash('sha1').update(JSON.stringify(value)).digest('base64url');
 }
 
 /** Runs one SSE stream until the client goes away or the stream ends. */
@@ -170,7 +186,10 @@ export async function runStream(
   const isFinished = (): boolean => finished;
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => { resolveDone = r; });
-  let lastBody = '';
+  /** Hash of the last content sent (without generatedAt; for tripsOnly without trips). */
+  let lastHash = '';
+  /** tripsOnly: hash per trip id of the last content sent. */
+  let lastTrips: Map<string, string> | null = null;
   let lastSentAt = 0;
   let pending: NodeJS.Timeout | null = null;
   let writing = false;
@@ -197,14 +216,46 @@ export async function runStream(
   };
 
   const sendContent = async (content: object): Promise<void> => {
-    // Compared without the timestamp: only real changes are sent.
+    const message = spec.tripsOnly ? tripChanges(content) : wholeChange(content);
+    if (message === null) return;
+    lastSentAt = Date.now();
+    await write(`event: ${spec.event}\ndata: ${JSON.stringify(message)}\n\n`);
+  };
+
+  /** The content if it changed (compared without the timestamp), else null. */
+  const wholeChange = (content: object): object | null => {
     const rest: Record<string, unknown> = { ...content };
     delete rest.generatedAt;
-    const body = JSON.stringify(rest);
-    if (body === lastBody) return;
-    lastBody = body;
-    lastSentAt = Date.now();
-    await write(`event: ${spec.event}\ndata: ${JSON.stringify(content)}\n\n`);
+    const h = hashOf(rest);
+    if (h === lastHash) return null;
+    lastHash = h;
+    return content;
+  };
+
+  /** The whole content first and when the route part changed; then only changed and removed trips; null if nothing changed. */
+  const tripChanges = (content: object): object | null => {
+    const head: Record<string, unknown> = { ...content };
+    const trips = Array.isArray(head.trips) ? head.trips as { id?: unknown }[] : [];
+    delete head.generatedAt;
+    delete head.trips;
+    const headHash = hashOf(head);
+    const next = new Map<string, string>();
+    const changed: unknown[] = [];
+    for (const t of trips) {
+      const h = hashOf(t);
+      // Trip views always have an id (views.ts); the hash only guards the type.
+      const id = typeof t.id === 'string' ? t.id : h;
+      next.set(id, h);
+      if (lastTrips?.get(id) !== h) changed.push(t);
+    }
+    const before = lastTrips;
+    lastTrips = next;
+    const whole = before === null || headHash !== lastHash;
+    lastHash = headHash;
+    if (whole) return content;
+    const removed = [...before.keys()].filter((id) => !next.has(id));
+    if (changed.length === 0 && removed.length === 0) return null;
+    return { ...content, partial: true, trips: changed, ...(removed.length > 0 ? { removed } : {}) };
   };
 
   const flush = async (): Promise<void> => {
