@@ -153,6 +153,11 @@ class DryRun extends Error {}
  * tracker then takes the bus for standing and pauses (server#231). Speed in
  * knots, as the emulator console expects; altitude 10 m, 8 satellites.
  */
+/** Metres per second since the last fix; 0 for the first fix or when the clock went back. */
+export function speedSince(prev: { t: number; dist: number } | undefined, t: number, dist: number): number {
+  return prev === undefined || t <= prev.t ? 0 : Math.abs(dist - prev.dist) / (t - prev.t);
+}
+
 export function geoFixArgs(p: { lon: number; lat: number }, speedMs: number): string[] {
   const knots = Math.max(0, speedMs) * 1.943_844;
   return ['emu', 'geo', 'fix', p.lon.toFixed(6), p.lat.toFixed(6), '10', '8', knots.toFixed(1)];
@@ -211,7 +216,7 @@ async function main(): Promise<void> {
     const t = (Date.now() - trip.startMs) / 1000;
     const dist = distAt(trip.stops, t);
     const p = pointAt(trip.path, dist);
-    const speedMs = prev === undefined || t <= prev.t ? 0 : Math.abs(dist - prev.dist) / (t - prev.t);
+    const speedMs = speedSince(prev, t, dist);
     prev = { t, dist };
     try {
       const { stdout } = await run(adb, [...serial, ...geoFixArgs(p, speedMs)], { timeout: 5000 });

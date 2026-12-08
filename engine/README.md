@@ -656,7 +656,7 @@ DATABASE_URL=… node tools/crew-demo.ts --dry-run             # only print the 
 
 - **Writes** one trip and its instance for today (fixed IDs by start time, on a calendar that runs on no day, so the scheduler never adds more), and deletes earlier crew-demo trips that never started (deleted, not cancelled: a cancellation would push an alert to riders following the route). It refuses on a database without the demo data. Needs a login that may write those tables.
 - **Lead time:** the default start is at least 3 minutes ahead (`--in` changes it), time to sign in and start the shift. The engine hears of the new trip at once (LISTEN); if that connection is down, its 5-minute reload (`CACHE_RELOAD_SECONDS`) catches up, so allow more.
-- `adb` from `PATH` or `ADB`; `--serial` when more than one emulator runs (it stops at once if adb can't reach one). Each fix carries the speed: at speed 0 the crew app's tracker takes the bus for standing and pauses (server#231). `--no-gps` only writes the trip.
+- `adb` from `PATH` or `ADB`; `--serial` when more than one emulator runs (it stops at once if adb can't reach one). Each fix carries the speed: at speed 0 the crew app's tracker takes the bus for standing and pauses (server#231). It also pauses after standing 5 minutes, so keep `--in` short enough for the bus not to wait at the hotel that long. `--no-gps` only writes the trip.
 
 ## Area files
 

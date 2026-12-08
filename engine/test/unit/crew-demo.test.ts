@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { geoFixArgs, tripStart } from '../../tools/crew-demo.ts';
+import { geoFixArgs, speedSince, tripStart } from '../../tools/crew-demo.ts';
 
 describe('crew-demo tripStart', () => {
   it('starts at the next full minute at least the lead ahead, in Tokyo time', () => {
@@ -32,5 +32,17 @@ describe('crew-demo geoFixArgs', () => {
 
   it('sends 0 while the bus stands', () => {
     assert.equal(geoFixArgs({ lon: 135.2, lat: 34.7 }, 0).at(-1), '0.0');
+  });
+});
+
+describe('crew-demo speedSince', () => {
+  it('is distance over time since the last fix', () => {
+    assert.equal(speedSince({ t: 10, dist: 100 }, 12, 120), 10);
+  });
+
+  it('is 0 for the first fix, when standing, and when the clock went back', () => {
+    assert.equal(speedSince(undefined, 5, 50), 0);
+    assert.equal(speedSince({ t: 10, dist: 100 }, 12, 100), 0);
+    assert.equal(speedSince({ t: 10, dist: 100 }, 9, 120), 0);
   });
 });
