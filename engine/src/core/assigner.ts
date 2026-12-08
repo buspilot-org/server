@@ -216,6 +216,7 @@ export function releasedProgress(p: TripProgress): TripProgress {
     offRouteSince: null,
     pendingJump: null,
     reachedFinalStop: false,
+    reachedFinalStopAt: null,
     finalLeaveCount: 0,
     // A new run: its alerts are new (server#9), as the database counts it (trip_instance_run).
     run: p.run + 1,

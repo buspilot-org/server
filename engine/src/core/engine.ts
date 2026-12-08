@@ -618,18 +618,19 @@ export class Engine {
 
   /**
    * A trip of a bus that needs a sign-in, at its final stop, whose drive has
-   * ended: no shift of the bus that was open when its last position came is
-   * open any more (the crew ended the drive there, or the engine ended the
-   * shift). The phone stopped sharing, so the bus will never be seen leaving
-   * the final stop (server#235). Buses without sign-in complete when they
-   * leave it, as before.
+   * ended: no shift of the bus that was open when it reached the final stop
+   * is open any more (the crew ended the drive there, or the engine ended
+   * the shift). The phone of that drive stopped sharing, so the bus will
+   * never be seen leaving the final stop (server#235). Positions of a new
+   * drive started right after do not keep it open. Buses without sign-in
+   * complete when they leave it, as before.
    */
   #driveEndedAtFinalStop(tr: TripRuntime): boolean {
     const p = tr.progress;
-    if (!p.reachedFinalStop || p.vehicleId === null || p.lastFixAt === null) return false;
+    if (!p.reachedFinalStop || p.vehicleId === null || p.reachedFinalStopAt === null) return false;
     if (this.#cache?.vehicles.get(p.vehicleId)?.signInRequired !== true) return false;
-    const lastFixAt = p.lastFixAt.getTime();
-    return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && s.startedAt.getTime() <= lastFixAt);
+    const reachedAt = p.reachedFinalStopAt.getTime();
+    return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && s.startedAt.getTime() <= reachedAt);
   }
 
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
@@ -1255,7 +1256,10 @@ export class Engine {
       const lastStop = pattern.stops[pattern.stops.length - 1];
       for (const h of confirmedHeld) {
         heldProgress = Math.max(heldProgress, h.m);
-        if (lastStop && h.m >= lastStop.distM - t.arrivedRadiusM) progress.reachedFinalStop = true;
+        if (lastStop && h.m >= lastStop.distM - t.arrivedRadiusM) {
+          progress.reachedFinalStop = true;
+          progress.reachedFinalStopAt ??= h.at;
+        }
         const r = updateStops(pattern.stops, progress.stops, { m: h.m, progressM: heldProgress, speedKmh: h.speedKmh, at: h.at, leftFinalStop: false }, t);
         progress.stops = r.stops;
         changes.push(...r.changes);
@@ -1268,7 +1272,10 @@ export class Engine {
     }
 
     const finalStop = pattern.stops[pattern.stops.length - 1];
-    if (finalStop && m !== null && m >= finalStop.distM - t.arrivedRadiusM) progress.reachedFinalStop = true;
+    if (finalStop && m !== null && m >= finalStop.distM - t.arrivedRadiusM) {
+      progress.reachedFinalStop = true;
+      progress.reachedFinalStopAt ??= at;
+    }
     if (progress.reachedFinalStop && finalStop !== undefined) {
       progress.finalLeaveCount = distance(xy, finalStop.point) > t.finalLeaveM ? progress.finalLeaveCount + 1 : 0;
     }

@@ -82,6 +82,34 @@ describe('drive ended at the final stop (server#235)', () => {
     assert.equal(s.store.instance('T1').status, 'completed');
   });
 
+  it('a position of the new drive before the tick does not keep it open', async () => {
+    const s = await setup(true);
+    s.store.rows.shifts.push(shiftOf(s));
+    await s.engine.reloadShifts();
+    const lastFix = await driveToEnd(s, PHONE);
+
+    s.store.rows.shifts = [shiftOf(s, { id: 'shift-2', startedAt: later(lastFix, 20) })];
+    await s.engine.reloadShifts();
+    const [again] = parkedAtEnd(s, PHONE).slice(-1).map((f) => ({ ...f, t: later(lastFix, 25) }));
+    assert.ok(again);
+    assert.deepEqual(await s.feed([again]), ['processed']);
+    await s.tickAt(later(lastFix, 30));
+    assert.equal(s.store.instance('T1').status, 'completed');
+  });
+
+  it('after an engine restart, the arrival read back from the database counts', async () => {
+    const s = await setup(true);
+    s.store.rows.shifts.push(shiftOf(s));
+    await s.engine.reloadShifts();
+    const lastFix = await driveToEnd(s, PHONE);
+
+    await s.restart();
+    s.store.rows.shifts = [];
+    await s.engine.reloadShifts();
+    await s.tickAt(later(lastFix, 60));
+    assert.equal(s.store.instance('T1').status, 'completed');
+  });
+
   it('a bus without sign-in keeps waiting to leave the final stop', async () => {
     const s = await setup(false);
     const lastFix = await driveToEnd(s, DEVICE);
