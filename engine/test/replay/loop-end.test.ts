@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LocalPlane } from '../../src/geo/plane.ts';
-import { ORIGIN, Scenario, Track, type RouteDef, type TripDef } from './harness.ts';
+import { ORIGIN, Scenario, Track, type Fix, type RouteDef, type TripDef } from './harness.ts';
 
 const DATE = '2026-12-08';
 
@@ -123,6 +123,22 @@ describe('replay: a loop ending on its starting street (server#230)', () => {
 });
 
 describe('replay: the end of the route across the street from an earlier stop', () => {
+  it('a bus driving into a short turnaround 20 m across the street arrives at the last stop', async () => {
+    const s = await Scenario.create({
+      shape: [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 20 }, { x: 870, y: 20 }],
+      stops: [
+        { sequence: 1, at: { x: 0, y: 0 }, distM: 0, arrivalOffsetS: 0, departureOffsetS: 0 },
+        { sequence: 2, at: { x: 500, y: 0 }, distM: 500, arrivalOffsetS: 60, departureOffsetS: 90 },
+        { sequence: 3, at: { x: 870, y: 20 }, distM: 950, arrivalOffsetS: 150, departureOffsetS: 150 },
+      ],
+      trips: [{ id: 'T1', serviceDate: DATE, start: '07:30' }],
+    });
+    const t = new Track(s.shape, new Date(s.tripStart('T1').getTime() - 30_000));
+    t.dwell(35).drive(500, 25).dwell(30).drive(950, 25).dwell(60);
+    await s.feed(t.fixes, { tickEveryS: 30 });
+    assert.deepEqual(s.states('T1'), { 1: 'departed', 2: 'departed', 3: 'arrived' });
+  });
+
   it('a late bus standing at that stop does not arrive at the last stop', async () => {
     // A turnaround: stop 2 at (860,0), the last stop 8 m across the street.
     const s = await Scenario.create({
@@ -143,5 +159,91 @@ describe('replay: the end of the route across the street from an earlier stop', 
     await s.feed(jitter, { tickEveryS: 30 });
     assert.equal(s.state('T1', 3), 'upcoming');
     assert.ok(s.store.instance('T1').progressM < 900);
+  });
+});
+
+/**
+ * Hosted demo, 2026-12-08 (server#230 reopened): the last moving fix comes
+ * 20–30 m before the end and is accepted at once (not ambiguous yet); the
+ * hold at the end then holds only standing fixes.
+ */
+describe('replay: parked at the end of the loop, no moving fix in the hold (server#230)', () => {
+  /** Fixes `everyS` apart at these (metres from the end, km/h), from the track's time on. */
+  function approach(s: Scenario, t: Track, everyS: number, legs: readonly (readonly [number, number])[]): Fix[] {
+    let at = t.time.getTime();
+    return legs.map(([fromEnd, speedKmh]) => {
+      at += everyS * 1000;
+      const m = s.shape.length - fromEnd;
+      const course = speedKmh > 0 ? (s.shape.nearest(s.shape.pointAt(m), m - 0.5, m)?.bearing ?? null) : null;
+      return { t: new Date(at), xy: s.shape.pointAt(m), speedKmh, course };
+    });
+  }
+
+  it('crew app, a fix every 10 s, three standing fixes and then none: the last stop is arrived', async () => {
+    const s = await Scenario.create(sannomiyaLoop([]));
+    s.addLiveTrip({ id: 'L1', serviceDate: DATE, onPattern: true });
+    await s.reload();
+    const start = new Date('2026-12-08T01:06:00Z'); // 10:06 JST
+    const t = new Track(s.shape, new Date(start.getTime() - MIN), { intervalS: 10 });
+    t.dwell(60);
+    const sannomiyaM = s.shape.nearest(s.def.stops[1]?.at ?? { x: 0, y: 0 })?.m ?? 0;
+    t.drive(sannomiyaM, 20.4).dwell(60);
+    t.drive(s.shape.length - 90, 20.4);
+    // As seen on the demo: 56 m and 20 m before the hotel at 20.4 km/h, then 2 m and 0 m standing; the phone then stops sending.
+    const end = approach(s, t, 10, [[56, 20.4], [20, 20.4], [2, 0], [0, 0], [0, 0]]);
+    await s.feed([...t.fixes, ...end]);
+    assert.deepEqual(s.states('L1'), { 1: 'departed', 2: 'departed', 3: 'arrived' });
+    assert.ok(s.store.instance('L1').progressM > s.shape.length - 5);
+  });
+
+  it('demo-drive, a fix every 5 s, standing at the end: arrived, and the next trip starts on schedule', async () => {
+    const s = await Scenario.create(sannomiyaLoop([
+      { id: 'T0940', serviceDate: DATE, start: '09:40' },
+      { id: 'T1000', serviceDate: DATE, start: '10:00' },
+    ]));
+    const t = new Track(s.shape, new Date(s.tripStart('T0940').getTime() - MIN));
+    t.dwell(65);
+    const sannomiyaM = s.shape.nearest(s.def.stops[1]?.at ?? { x: 0, y: 0 })?.m ?? 0;
+    t.drive(sannomiyaM, 25).dwell(60);
+    t.drive(s.shape.length - 90, 25);
+    // As seen on the demo: the last moving fix accepted at 3,053 m, then standing at the hotel.
+    const end = approach(s, t, 5, [[58, 25], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
+    await s.feed([...t.fixes, ...end], { tickEveryS: 30 });
+    assert.deepEqual(s.states('T0940'), { 1: 'departed', 2: 'departed', 3: 'arrived' });
+
+    const last = end[end.length - 1];
+    assert.ok(last);
+    const t2 = new Track(s.shape, last.t);
+    loop(s, t2, s.tripStart('T1000'));
+    await s.feed(t2.fixes, { tickEveryS: 30 });
+    assert.equal(s.store.instance('T0940').status, 'completed');
+    const next = s.store.instance('T1000');
+    assert.ok(next.startedAt && Math.abs(next.startedAt.getTime() - s.tripStart('T1000').getTime()) <= MIN, 'the next trip started on schedule');
+  });
+
+  it('an engine restart while the bus is parked at the end: arrived, and the next trip starts on schedule', async () => {
+    const s = await Scenario.create(sannomiyaLoop([
+      { id: 'T0940', serviceDate: DATE, start: '09:40' },
+      { id: 'T1000', serviceDate: DATE, start: '10:00' },
+    ]));
+    const t = new Track(s.shape, new Date(s.tripStart('T0940').getTime() - MIN));
+    t.dwell(65);
+    const sannomiyaM = s.shape.nearest(s.def.stops[1]?.at ?? { x: 0, y: 0 })?.m ?? 0;
+    t.drive(sannomiyaM, 25).dwell(60);
+    t.drive(s.shape.length - 50, 20);
+    const end = approach(s, t, 5, [[25, 20], [0, 0]]);
+    await s.feed([...t.fixes, ...end], { tickEveryS: 30 });
+    await s.restart();
+    const parked = new Track(s.shape, end[end.length - 1]?.t ?? t.time, { startM: s.shape.length });
+    parked.dwell(60);
+    await s.feed(parked.fixes, { tickEveryS: 30 });
+    assert.deepEqual(s.states('T0940'), { 1: 'departed', 2: 'departed', 3: 'arrived' });
+
+    const t2 = new Track(s.shape, parked.time);
+    loop(s, t2, s.tripStart('T1000'));
+    await s.feed(t2.fixes, { tickEveryS: 30 });
+    assert.equal(s.store.instance('T0940').status, 'completed');
+    const next = s.store.instance('T1000');
+    assert.ok(next.startedAt && Math.abs(next.startedAt.getTime() - s.tripStart('T1000').getTime()) <= MIN, 'the next trip started on schedule');
   });
 });
