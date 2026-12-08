@@ -193,6 +193,8 @@ export interface TripProgress {
   pendingJump: PendingJump | null;
   /** The bus came within arrivedRadiusM of the final stop. */
   reachedFinalStop: boolean;
+  /** Fix time when it first did (null: not yet, or unknown). */
+  reachedFinalStopAt: Date | null;
   /**
    * The run of the trip instance (`trip_instance.run`, server#9): 0, one more
    * each time a live trip goes back to planned (released). Alerts are once

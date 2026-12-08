@@ -526,17 +526,24 @@ export class Engine {
 
   /**
    * Periodic job: completes active trips whose window has closed (engine.md,
-   * "Close stale trip instances"), even if their vehicle stopped sending.
+   * "Close stale trip instances"), even if their vehicle stopped sending,
+   * and trips at their final stop whose drive has ended (server#235).
    */
   async tick(): Promise<void> {
     const now = this.#clock.now();
     const jobs: Promise<unknown>[] = [];
+    const closeReason = (tr: TripRuntime): 'window_closed' | 'drive_ended_at_final_stop' | null => {
+      if (tr.progress.status !== 'active' || tr.progress.vehicleId === null) return null;
+      if (!windowOpen(tr, now, this.#t)) return 'window_closed';
+      return this.#driveEndedAtFinalStop(tr) ? 'drive_ended_at_final_stop' : null;
+    };
     for (const tr of this.#trips.values()) {
       const vehicleId = tr.progress.vehicleId;
-      if (tr.progress.status !== 'active' || vehicleId === null || windowOpen(tr, now, this.#t)) continue;
+      if (vehicleId === null || closeReason(tr) === null) continue;
       jobs.push(this.#enqueue(vehicleId, async () => {
         const base = tr.progress;
-        if (base.status !== 'active' || windowOpen(tr, now, this.#t)) return;
+        const reason = closeReason(tr);
+        if (reason === null) return;
         const next = complete(base, now);
         const res = await this.#store.persist({ vehicleId, release: null, vehicleState: null, trip: tripWrite(tr, next), stopEvents: [], etas: [] });
         if (!res.tripApplied) {
@@ -545,7 +552,7 @@ export class Engine {
           return;
         }
         this.#commit(tr, { base, next });
-        this.#log.info('trip completed', { tripInstanceId: tr.instance.id, reason: 'window_closed' });
+        this.#log.info('trip completed', { tripInstanceId: tr.instance.id, reason });
       }));
     }
     // Privacy windows: a vehicle whose windows all closed without a new
@@ -607,6 +614,23 @@ export class Engine {
         }
       }));
     }
+  }
+
+  /**
+   * A trip of a bus that needs a sign-in, at its final stop, whose drive has
+   * ended: no shift of the bus that was open when it reached the final stop
+   * is open any more (the crew ended the drive there, or the engine ended
+   * the shift). The phone of that drive stopped sharing, so the bus will
+   * never be seen leaving the final stop (server#235). Positions of a new
+   * drive started right after do not keep it open. Buses without sign-in
+   * complete when they leave it, as before.
+   */
+  #driveEndedAtFinalStop(tr: TripRuntime): boolean {
+    const p = tr.progress;
+    if (!p.reachedFinalStop || p.vehicleId === null || p.reachedFinalStopAt === null) return false;
+    if (this.#cache?.vehicles.get(p.vehicleId)?.signInRequired !== true) return false;
+    const reachedAt = p.reachedFinalStopAt.getTime();
+    return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && s.startedAt.getTime() <= reachedAt);
   }
 
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
@@ -1232,7 +1256,10 @@ export class Engine {
       const lastStop = pattern.stops[pattern.stops.length - 1];
       for (const h of confirmedHeld) {
         heldProgress = Math.max(heldProgress, h.m);
-        if (lastStop && h.m >= lastStop.distM - t.arrivedRadiusM) progress.reachedFinalStop = true;
+        if (lastStop && h.m >= lastStop.distM - t.arrivedRadiusM) {
+          progress.reachedFinalStop = true;
+          progress.reachedFinalStopAt ??= h.at;
+        }
         const r = updateStops(pattern.stops, progress.stops, { m: h.m, progressM: heldProgress, speedKmh: h.speedKmh, at: h.at, leftFinalStop: false }, t);
         progress.stops = r.stops;
         changes.push(...r.changes);
@@ -1245,7 +1272,10 @@ export class Engine {
     }
 
     const finalStop = pattern.stops[pattern.stops.length - 1];
-    if (finalStop && m !== null && m >= finalStop.distM - t.arrivedRadiusM) progress.reachedFinalStop = true;
+    if (finalStop && m !== null && m >= finalStop.distM - t.arrivedRadiusM) {
+      progress.reachedFinalStop = true;
+      progress.reachedFinalStopAt ??= at;
+    }
     if (progress.reachedFinalStop && finalStop !== undefined) {
       progress.finalLeaveCount = distance(xy, finalStop.point) > t.finalLeaveM ? progress.finalLeaveCount + 1 : 0;
     }
