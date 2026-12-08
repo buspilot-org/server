@@ -245,12 +245,19 @@ export function matchPosition(
   // within offRouteM of itself shortly before its end (a sharp turn before
   // the last stop, as on a loop ending on the street it started on,
   // server#230), the end stays ambiguous for good. A hold there confirms
-  // without the advance if the bus drove into it along the route (no jump,
-  // at least one held fix moving) and the fix is nearer the end than any
-  // earlier pass.
-  const heldAtEnd = !isJump && !offRoute && p.moving >= 1
+  // without the advance if the bus got there along the route (no jump) and
+  // either
+  // - no earlier pass is on route for the fix (within onRouteM): the bus
+  //   cannot still be where it was before. The held fixes may all be
+  //   standing (the last moving fix was accepted before the end became
+  //   ambiguous); or
+  // - a held fix was moving into the end and the fix is nearer the end than
+  //   any earlier pass (a short turnaround across the street from it).
+  const earlier = all.filter((c) => c.m < chosen.m - t.onRouteM);
+  const heldAtEnd = !isJump && !offRoute
     && shape.length - chosen.m <= t.arrivedRadiusM
-    && all.every((c) => c.m >= chosen.m - t.onRouteM || c.distance > chosen.distance);
+    && (earlier.every((c) => c.distance > t.onRouteM)
+      || (p.moving >= 1 && earlier.every((c) => c.distance > chosen.distance)));
   const confirmed = p.count >= needed
     && (!mustAdvance || heldAtEnd || (chosen.m - p.firstM >= advanceNeeded && p.moving >= needed - 1));
   if (confirmed) {
