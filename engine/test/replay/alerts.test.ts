@@ -470,7 +470,7 @@ describe('alerts: delayed and cancelled', () => {
     assert.equal(delayed?.payload.android.notification.channel_id, 'trip_changes');
   });
 
-  it('cancelled by staff: one alert per subscriber after the next reload, not for stops already served', async () => {
+  it('cancelled mid-run (staff, or the crew ended it early): one alert per subscriber after the next reload, not for stops already served', async () => {
     const s = await Scenario.create(exampleRoute(T1), {}, {
       subscriptions: [subscription('A', 2), subscription('B', 5), subscription('C', 5, { language: 'ja' })],
     });
@@ -484,8 +484,9 @@ describe('alerts: delayed and cancelled', () => {
     await s.reload();
     const cancelled = s.sender.sent.slice(before);
     assert.deepEqual(cancelled.map((m) => `${m.payload.data.subscription_id ?? ''}:${m.payload.data.kind ?? ''}`).sort(), ['B:cancelled', 'C:cancelled']);
-    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'B')?.payload.notification.body, 'The 07:30 trip on 24/11 is cancelled.');
-    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'C')?.payload.notification.body, '11月24日 07:30発の便は運休です。');
+    // The trip ran: "ended early, the bus won't come", not "cancelled" (server#237).
+    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'B')?.payload.notification.body, "This trip has ended early. The bus won't come to Stop 5.");
+    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'C')?.payload.notification.body, 'この便は途中で運行を終了しました。バスは停留所5には来ません。');
     await s.feed(fixes.slice(at(fixes, minutes(start, 4))));
     assert.equal(s.sender.sent.length, before + 2, 'nothing more for a cancelled trip');
   });

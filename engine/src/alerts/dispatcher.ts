@@ -142,6 +142,8 @@ interface Pending {
   stopped: boolean;
   /** The first stop of a trip that has not started (server#133): from the plan, until the departure. */
   planned?: boolean;
+  /** `cancelled`: the trip ran and ended early (server#237): "the bus won't come", not "cancelled". */
+  endedEarly?: boolean;
 }
 
 /** Runs at most `n` tasks at a time, in FIFO order. */
@@ -514,7 +516,7 @@ export class AlertDispatcher implements TripObserver {
       if (instance.visibleUntil !== null && instance.visibleUntil < expiresAt) expiresAt = instance.visibleUntil;
       this.#dispatch({
         variant: 'cancelled', sub, sequence, instance, run: progress.run, pass: null, eta: null, delayS: null, expiresAt,
-        firstStop: false, departure: null, stopped: false,
+        firstStop: false, departure: null, stopped: false, endedEarly: started,
       });
     }
   }
@@ -711,6 +713,7 @@ export class AlertDispatcher implements TripObserver {
     const common = {
       variant: p.variant, sub: p.sub, sequence: p.sequence, eta: p.eta, delayS: p.delayS, deliveryId, now, ttlS,
       firstStop: p.firstStop, departure: p.departure, stopped: p.stopped, planned: p.planned === true,
+      endedEarly: p.endedEarly === true,
     };
     if (p.pass !== null) {
       // A follow by ref (server#174): the stop's and route's names from the timetable file.

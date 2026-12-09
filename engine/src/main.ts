@@ -209,12 +209,30 @@ async function listenShifts(): Promise<void> {
   );
 }
 
+// A trip ended early by the crew or cancelled in Office (server#237): reload
+// now, so the bus is free and riders are told within seconds, not at the next
+// periodic reload.
+let unlistenTripEnds: (() => Promise<void>) | null = null;
+async function listenTripEnds(): Promise<void> {
+  if (unlistenTripEnds || stopping) return;
+  const reload = (): void => { engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); }); };
+  // (Re)connected: ends may have been missed meanwhile; not on the first connect (start() just loaded).
+  let connected = false;
+  unlistenTripEnds = await store.listenTripEnds(reload, () => { if (connected) reload(); connected = true; });
+}
+
 void start().then(async () => {
   await listenShifts().catch((err: unknown) => {
     log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
   });
+  await listenTripEnds().catch((err: unknown) => {
+    log.error('LISTEN for trip ends failed; relying on the periodic cache reload', { error: errorMessage(err) });
+  });
   timers.push(
-    every('cache reload', config.cacheReloadS, () => engine.reload()),
+    every('cache reload', config.cacheReloadS, async () => {
+      if (!unlistenTripEnds) await listenTripEnds().catch((err: unknown) => { log.warn('LISTEN for trip ends failed', { error: errorMessage(err) }); });
+      await engine.reload();
+    }),
     every('shift reload', config.shiftReloadS, async () => {
       if (!unlistenShifts) await listenShifts().catch((err: unknown) => { log.warn('LISTEN for shift changes failed', { error: errorMessage(err) }); });
       await reloadShifts();
