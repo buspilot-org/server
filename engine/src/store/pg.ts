@@ -141,6 +141,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return () => req.unlisten();
   }
 
+  /** A trip ended early or was cancelled (server#237): the engine reloads at once. */
+  async listenTripEnds(onChange: () => void, onConnect: () => void): Promise<() => Promise<void>> {
+    const req = await this.sql.listen('buspilot_trip_ended', () => { onChange(); }, () => { onConnect(); });
+    return () => req.unlisten();
+  }
+
   async loadSnapshot(now: Date): Promise<SnapshotRows> {
     const shifts = await this.loadShifts();
     return this.sql.begin('isolation level repeatable read read only', async (sql) => {

@@ -341,9 +341,9 @@ Reachability preconditions:
   *(documented, engine/README.md "How a position is processed", step 2)*;
   "far" is 5 minutes in the code (`engine/src/config.ts:169`).
 - **Change notification**: the database tells the Engine about changes on
-  the channels `buspilot_live` and `buspilot_shift`; timers reload
-  everything as a safety net *(documented, README "Database", "The engine";
-  engine/README.md "Shifts", "Reloads")*.
+  the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`;
+  timers reload everything as a safety net *(documented, README "Database",
+  "The engine"; engine/README.md "Shifts", "Reloads", "Ending a trip early")*.
 - **Concurrency**: positions of one vehicle are processed one at a time, in
   order *(documented, engine/README.md "How a position is processed", step
   1)*; races between writers are settled in the database (an optimistic
@@ -467,6 +467,7 @@ are trigger functions or are granted to `service_role` only.
 | `my_routes()`, `delete_my_device()` | none (the caller) | yes | — | none — own rows only; `delete_my_device` deletes only an anonymous caller | *(documented, README "Rider app RPCs")* |
 | `service_days(from, to, operator_id)` | date range, operator | yes: anyone | data, size | none — at most 400 days (`supabase/migrations/20261126100000_national_holidays.sql:153`); calendars by RLS | *(documented, README "National holidays": "`service_days(from, to, operator_id)` returns the dates each visible calendar runs")* |
 | `tracking_shift_open(device_id)` | a phone ID | yes: anyone (anon) | resource-name | none — answers only true or false for an open shift with that phone (`D-SHIFT-OPEN-ORACLE`) | *(documented, `supabase/migrations/20261205100000_system_check.sql` header: "Reveals nothing else: no shift, vehicle or operator.")* |
+| `end_trip_early(trip_instance, reason)` | trip instance, reason | yes: staff of any operator | resource-name | none — crew (not left) of the open shift of the trip's vehicle, for its running trip or one of today's, or owners and editors of its operator; a trip any vehicle may run only by owners and editors through this function (staff may still set `status` directly under the older staff update policy); `ended_by`/`end_reason` only through it (trigger) | *(documented, engine/README.md "Ending a trip early"; `supabase/tests/54_end_trip_early_test.sql`)* |
 | `start_shift`, `join_shift`, `end_shift`, `change_shift_vehicle`, `vehicle_trips_today` | vehicle, phone ID, shift, takeover | yes: staff of any operator | resource-name | none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves | *(documented, engine/README.md "Shifts"; `supabase/migrations/20261130100000_shifts.sql` header: "positions of one operator's phone must never reach another's vehicle")* |
 | `submit_checklist`, `confirm_checklist_record`, `create_alcohol_check_template`, `checklist_prefill`, `record_shift_check` | answers, readings, record id | yes: staff | data | none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check | *(documented, `supabase/migrations/20261130100000_shifts.sql` header)* |
 | `issue_vehicle_phone_id(vehicle, replace)` | vehicle id | yes: staff | resource-name | none — owners and editors of the vehicle's operator | *(documented, README "Bus phones")* |
@@ -477,7 +478,7 @@ are trigger functions or are granted to `service_role` only.
 | `list_staff`, `set_staff_display_name`, `mark_operator_seen` | operator, user, name | yes: staff | resource-name, data | none — what each role sees is fixed; names 1–60 characters | *(documented, README "Staff names")* |
 | `add_staff_by_email(…)` | all | no: `service_role` only (the Edge Function) | data | trusted | *(documented, README "Staff": "which only the service role may run")* |
 | `custom_access_token_hook(event)` | the sign-in method and user | no: Supabase Auth only (`supabase_auth_admin`) | serialized-state | trusted | *(documented, README "Sign-in for app review")* |
-| `pg_notify` channels `buspilot_live`, `buspilot_shift` | table name payload | no: written by triggers | data | trusted | *(documented, README "The engine")* |
+| `pg_notify` channels `buspilot_live`, `buspilot_shift`, `buspilot_trip_ended` | table name or trip instance ID payload (the engine ignores it and reloads) | no: written by triggers and `end_trip_early` | data | trusted | *(documented, README "The engine"; engine/README.md "Ending a trip early")* |
 | FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
 | JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
