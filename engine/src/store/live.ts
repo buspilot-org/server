@@ -147,7 +147,10 @@ async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       arrived_at: Date | null; departed_at: Date | null; passed_at: Date | null;
     }[]>`
       select trip_instance_id, stop_sequence, state, eta, arrived_at, departed_at, passed_at
-        from public.stop_event where trip_instance_id = any(${ids}::uuid[])`,
+        from public.stop_event
+       where trip_instance_id = any(${ids}::uuid[])
+         -- Blank rows (planned trips) read like missing ones (views.ts); skipping them saves most of the rows (server#239).
+         and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
     tx<{ trip_instance_id: string; stop_sequence: number; stop_id: string; planned_arrival: Date | null; planned_departure: Date | null }[]>`
       select trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure
         from public.trip_instance_stop where trip_instance_id = any(${ids}::uuid[])`,

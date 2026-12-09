@@ -235,8 +235,10 @@ export interface AppConfig {
     supabaseUrl: string | null;
     /** Expected `iss` of access tokens; default `<supabaseUrl>/auth/v1`. */
     jwtIssuer: string | null;
-    /** Safety-net reload of the live directory (s); changes are also picked up by LISTEN. */
+    /** Safety-net reload of the live directory's access and follows (s); changes are also picked up by LISTEN. */
     reloadS: number;
+    /** Safety-net reload of the live directory's schedule and trips (s), which are notified on change (server#239). */
+    fullReloadS: number;
     /** Members get 503 when access data could not be reloaded for this long (s). */
     maxAgeS: number;
     /** Header with the client IP set by a trusted proxy (e.g. CF-Connecting-IP); null: no per-IP stream limit. */
@@ -368,6 +370,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       supabaseUrl,
       jwtIssuer: env.SUPABASE_JWT_ISSUER || null,
       reloadS: int(env, 'LIVE_RELOAD_SECONDS', 60),
+      fullReloadS: int(env, 'LIVE_FULL_RELOAD_SECONDS', 900),
       maxAgeS: int(env, 'LIVE_MAX_AGE_SECONDS', 300),
       clientIpHeader: clientIpHeader(env),
       streams: {

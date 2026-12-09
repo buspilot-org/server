@@ -217,6 +217,14 @@ export interface VehicleFix {
 export type LivePart = 'schedule' | 'access' | 'trips' | 'follows';
 export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows'];
 
+/**
+ * Reloaded by the safety net every `LIVE_RELOAD_SECONDS`: access decides who
+ * may see what, follows is not notified. Both are small.
+ */
+export const FAST_PARTS: readonly LivePart[] = ['access', 'follows'];
+/** Notified on change and most of the rows: the safety net reloads them only every `LIVE_FULL_RELOAD_SECONDS` (server#239). */
+export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips'];
+
 /** Which part a notifying table belongs to (payload of buspilot_live). Unknown tables reload everything. */
 export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',

@@ -102,7 +102,9 @@ describe('live trips against the seeded database', () => {
     assert.deepEqual(tour.plannedStops.map((p) => p.sequence), [10, 20, 30]);
     assert.equal(tour.plannedStops[1]?.plannedArrival?.toISOString(), '2027-03-05T00:20:00.000Z');
     assert.ok(tour.plannedStops.every((p) => p.lon > 135 && p.lat > 34));
-    assert.deepEqual(tour.stopEvents.map((e) => e.state), ['upcoming', 'upcoming', 'upcoming'], 'created by the planned-stop trigger');
+    const created = await sql<{ state: string }[]>`select state from public.stop_event where trip_instance_id = ${L_TOUR} order by stop_sequence`;
+    assert.deepEqual(created.map((e) => e.state), ['upcoming', 'upcoming', 'upcoming'], 'created by the planned-stop trigger');
+    assert.equal(tour.stopEvents.length, 0, 'blank stop events are not loaded (server#239)');
     const onPattern = rows.instances.find((i) => i.id === L_PATTERN);
     assert.equal(onPattern?.patternId, PATTERN);
     assert.equal(onPattern.stopEvents.length, 0);

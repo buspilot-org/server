@@ -93,6 +93,7 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
+  slowReloadS: config.live.fullReloadS,
   // A pattern's stops, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
@@ -180,7 +181,7 @@ timers.push(every('sheet scan flush', 60, () => scans.flush()));
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
-  await liveHub.reload();
+  await liveHub.periodicReload();
 }));
 // Shifts decide which phone tracks for which vehicle: reloaded on every
 // change (LISTEN buspilot_shift) and every SHIFT_RELOAD_SECONDS. Changes
