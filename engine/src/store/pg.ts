@@ -224,7 +224,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       }[]>`
         select trip_instance_id, stop_sequence, state, eta, arrived_at, departed_at, passed_at
           from public.stop_event
-         where trip_instance_id = any(${ids}::uuid[])`,
+         where trip_instance_id = any(${ids}::uuid[])
+           -- Blank rows read like missing ones (progressFromRow); skipping them saves most of the rows (server#239).
+           and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
       sql<{
         trip_instance_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
         planned_arrival: Date | null; planned_departure: Date | null;

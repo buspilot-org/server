@@ -83,8 +83,9 @@ if (config.alertsDryRun) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
 // The live API is answered from memory: the engine's trips plus the live
-// directory (names, schedule, access), reloaded on change (LISTEN) and every
-// LIVE_RELOAD_SECONDS.
+// directory (names, schedule, access), reloaded on change (LISTEN) and as a
+// safety net every LIVE_RELOAD_SECONDS (schedule and trips only every
+// LIVE_SLOW_RELOAD_SECONDS while LISTEN works, server#239).
 const liveHub = new LiveHub({
   store,
   clock: systemClock,
@@ -93,6 +94,7 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
+  slowReloadS: config.live.slowReloadS,
   // A pattern's stops, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
@@ -180,7 +182,7 @@ timers.push(every('sheet scan flush', 60, () => scans.flush()));
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
-  await liveHub.reload();
+  await liveHub.periodicReload();
 }));
 // Shifts decide which phone tracks for which vehicle: reloaded on every
 // change (LISTEN buspilot_shift) and every SHIFT_RELOAD_SECONDS. Changes

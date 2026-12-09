@@ -7,12 +7,17 @@
  *
  * Reloads: a change notification (LISTEN buspilot_live, payload = table)
  * reloads only the part of the snapshot that table belongs to, debounced and
- * at most every `minReloadIntervalMs`; everything is reloaded every
- * `LIVE_RELOAD_SECONDS` as a safety net.
+ * at most every `minReloadIntervalMs`. As a safety net (`periodicReload`),
+ * access and follows are reloaded every `LIVE_RELOAD_SECONDS`, schedule and
+ * trips only every `slowReloadS` (`LIVE_SLOW_RELOAD_SECONDS`): they are the
+ * bulk of the rows, their rows and trip status changes are notified, and the
+ * progress of tracked trips comes from the engine (server#239). Everything
+ * is reloaded each time while LISTEN is not set up.
  *
- * Fails closed: if any part could not be loaded for `maxAgeS` (Supabase
- * outage, broken query), `fresh` turns false and member endpoints answer 503
- * rather than serve memberships that may have been revoked meanwhile.
+ * Fails closed: if access or follows could not be loaded for `maxAgeS`, or
+ * schedule or trips for `maxAgeS + slowReloadS` (Supabase outage, broken
+ * query), `fresh` turns false and member endpoints answer 503 rather than
+ * serve memberships that may have been revoked meanwhile.
  *
  * Listeners (SSE streams) are told which routes and trips changed.
  */
@@ -24,7 +29,7 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import { Directory } from './directory.ts';
 import type { LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
-import { LIVE_PARTS, PART_OF_TABLE } from './types.ts';
+import { FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
 import type { ViewContext } from './views.ts';
 
 /** What changed: specific routes and trips, or everything (a reload). */
@@ -47,6 +52,8 @@ export interface HubOptions {
   minReloadIntervalMs?: number;
   /** Access data older than this (s) is not used for members (503). */
   maxAgeS?: number;
+  /** Schedule and trips are reloaded by `periodicReload` only this often (s); default 900. */
+  slowReloadS?: number;
   /**
    * Called (debounced, with the reload it causes) after a change to a table
    * the engine's trips are built from (TIMETABLE_TABLES), or after LISTEN
@@ -72,6 +79,7 @@ export class LiveHub implements TripObserver {
   readonly #debounceMs: number;
   readonly #minReloadIntervalMs: number;
   readonly #maxAgeS: number;
+  readonly #slowReloadS: number;
   readonly #onTimetableChange: () => void;
   /** A timetable table changed since the last debounced reload. */
   #timetableChanged = false;
@@ -100,6 +108,7 @@ export class LiveHub implements TripObserver {
     this.#debounceMs = o.debounceMs ?? 500;
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
     this.#maxAgeS = o.maxAgeS ?? 300;
+    this.#slowReloadS = o.slowReloadS ?? 900;
     this.#onTimetableChange = o.onTimetableChange ?? (() => undefined);
   }
 
@@ -108,20 +117,46 @@ export class LiveHub implements TripObserver {
   }
 
   /**
-   * Age of the oldest part (s), or null before the first load. Every part
-   * feeds the access rules (route visibility, trip visibility, followed
-   * stops), so one part that keeps failing makes the whole directory stale.
+   * Age (s) of the older of access and follows, which the safety net reloads
+   * every `LIVE_RELOAD_SECONDS`; null before the first load. Schedule and
+   * trips are reloaded less often (`fresh` allows for that), so they are not
+   * counted here (server#239).
    */
   get ageS(): number | null {
     if (this.#partLoadedAt.size < LIVE_PARTS.length) return null;
-    const oldest = Math.min(...[...this.#partLoadedAt.values()].map((d) => d.getTime()));
+    const oldest = Math.min(...FAST_PARTS.map((p) => this.#partLoadedAt.get(p)?.getTime() ?? 0));
     return Math.max(0, (this.#clock.now().getTime() - oldest) / 1000);
   }
 
-  /** Loaded, and every part is recent enough to answer members. */
+  /**
+   * Loaded, and every part is recent enough to answer members: access and
+   * follows within `maxAgeS`, schedule and trips (reloaded less often by
+   * `periodicReload`) within `maxAgeS + slowReloadS`.
+   */
   get fresh(): boolean {
-    const age = this.ageS;
-    return age !== null && age <= this.#maxAgeS;
+    if (this.#partLoadedAt.size < LIVE_PARTS.length) return false;
+    const now = this.#clock.now().getTime();
+    for (const [part, at] of this.#partLoadedAt) {
+      const limitS = this.#maxAgeS + (SLOW_PARTS.includes(part) ? this.#slowReloadS : 0);
+      if ((now - at.getTime()) / 1000 > limitS) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The safety-net reload, run every `LIVE_RELOAD_SECONDS`: access and
+   * follows each time, schedule and trips when they were last loaded
+   * `slowReloadS` ago or more (a notification reloads them sooner).
+   * Everything while LISTEN is not set up: no notification would come.
+   */
+  async periodicReload(): Promise<void> {
+    if (!this.listening) { await this.reload(); return; }
+    const now = this.#clock.now().getTime();
+    const due = SLOW_PARTS.filter((p) => {
+      const at = this.#partLoadedAt.get(p);
+      return at === undefined || (now - at.getTime()) / 1000 >= this.#slowReloadS;
+    });
+    await this.reload([...FAST_PARTS, ...due]);
   }
 
   /** A consistent view of the current state for one request. Null until the first load. */

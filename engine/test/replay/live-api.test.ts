@@ -36,7 +36,7 @@ interface Setup {
 }
 
 async function setup(opts: {
-  extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; route?: 'loop'; maxAgeS?: number; clientIpHeader?: string; onTimetableChange?: () => void;
+  extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; route?: 'loop'; maxAgeS?: number; slowReloadS?: number; clientIpHeader?: string; onTimetableChange?: () => void;
 } = {}): Promise<Setup> {
   const trips = [{ id: TRIP, serviceDate: DATE, start: '07:30' }];
   const s = await Scenario.create(opts.route === 'loop' ? loopRoute(trips) : germanSchool(trips));
@@ -44,6 +44,7 @@ async function setup(opts: {
   const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0,
     // The replay clock jumps hours ahead of the last load; freshness has its own test.
     maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600,
+    ...(opts.slowReloadS === undefined ? {} : { slowReloadS: opts.slowReloadS }),
     ...(opts.onTimetableChange ? { onTimetableChange: opts.onTimetableChange } : {}) });
   s.observers.push(hub);
   await s.restart();
@@ -218,6 +219,59 @@ describe('live API: members polling a route', () => {
     t.live.failPart = null;
     await t.hub.reload([]);
     assert.equal(t.hub.fresh, true);
+  });
+
+  it('the safety net reloads access and follows each time, schedule and trips only when due (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    const later = (s: number): void => { t.s.clock.set(new Date(t.s.clock.now().getTime() + s * 1000)); };
+    t.live.partsLoaded = [];
+    later(60);
+    await t.hub.periodicReload();
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows']);
+    // A notification reloaded trips meanwhile: only schedule is due later.
+    later(500);
+    await t.hub.reload(['trips']);
+    later(400);
+    await t.hub.periodicReload();
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'schedule']);
+    later(500);
+    await t.hub.periodicReload();
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'trips']);
+  });
+
+  it('without LISTEN the safety net reloads everything each time (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    await t.hub.close();
+    assert.equal(t.hub.listening, false);
+    t.live.partsLoaded = [];
+    await t.hub.periodicReload();
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows']);
+  });
+
+  it('health reports the age of access and follows, not of the slower parts (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 600_000));
+    await t.hub.reload(['access']);
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 30_000));
+    assert.equal(Math.round(t.hub.ageS ?? -1), 630, 'follows is 630 s old');
+    await t.hub.reload(['follows']);
+    assert.equal(Math.round(t.hub.ageS ?? -1), 30, 'schedule and trips (630 s) are not counted');
+  });
+
+  it('schedule and trips may be older than maxAgeS by slowReloadS; access and follows may not (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    const later = (s: number): void => { t.s.clock.set(new Date(t.s.clock.now().getTime() + s * 1000)); };
+    later(1000);
+    await t.hub.reload(['access', 'follows']);
+    assert.equal(t.hub.fresh, true, 'schedule and trips 1000 s old, within 300 + 900');
+    assert.equal((await t.get(`/v1/live/routes/${ROUTE}`)).status, 200);
+    later(250);
+    await t.hub.reload(['access', 'follows']);
+    assert.equal(t.hub.fresh, false, 'schedule and trips 1250 s old');
+    await t.hub.reload(['schedule', 'trips']);
+    assert.equal(t.hub.fresh, true);
+    later(301);
+    assert.equal(t.hub.fresh, false, 'access 301 s old');
   });
 
   it('a notification reloads only the part of its table', async () => {
