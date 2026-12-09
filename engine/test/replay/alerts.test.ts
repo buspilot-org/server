@@ -485,8 +485,8 @@ describe('alerts: delayed and cancelled', () => {
     const cancelled = s.sender.sent.slice(before);
     assert.deepEqual(cancelled.map((m) => `${m.payload.data.subscription_id ?? ''}:${m.payload.data.kind ?? ''}`).sort(), ['B:cancelled', 'C:cancelled']);
     // The trip ran: "ended early, the bus won't come", not "cancelled" (server#237).
-    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'B')?.payload.notification.body, "This trip has ended early. The bus won't come to Stop 5.");
-    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'C')?.payload.notification.body, 'この便は途中で運行を終了しました。バスは停留所5には来ません。');
+    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'B')?.payload.notification.body, "The 07:30 trip has ended early. The bus won't come to Stop 5.");
+    assert.equal(cancelled.find((m) => m.payload.data.subscription_id === 'C')?.payload.notification.body, '07:30発の便は途中で運行を終了しました。バスは停留所5には来ません。');
     await s.feed(fixes.slice(at(fixes, minutes(start, 4))));
     assert.equal(s.sender.sent.length, before + 2, 'nothing more for a cancelled trip');
   });

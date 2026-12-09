@@ -12,7 +12,7 @@
 --          planned (Office cancels it)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(26);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b5400000-0000-4000-8000-0000000000a1', 'owner-x@example.test', false, '{}'),
@@ -128,6 +128,10 @@ select throws_ok(
   '42501', 'not allowed to end this trip', 'the crew cannot cancel another bus''s trip'
 );
 select throws_ok(
+  $$select public.end_trip_early('a5470000-0000-4000-8000-000000000007')$$,
+  '42501', 'not allowed to end this trip', 'the crew cannot cancel a trip days ahead'
+);
+select throws_ok(
   $$select public.end_trip_early('a5470000-0000-4000-8000-000000000099')$$,
   '42501', 'not allowed to end this trip', 'an unknown trip: refused'
 );
@@ -169,14 +173,14 @@ select is(
 );
 select is(pg_temp.st('a5470000-0000-4000-8000-000000000003'), 'completed/-/b5400000-0000-4000-8000-0000000000d1/true', 'completed, without a reason');
 
+
+-- Editors may end any trip of the operator, also one any bus may run; no reason is fine.
+select set_config('request.jwt.claims', '{"sub": "b5400000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 -- Already completed by the engine.
 select is(
   public.end_trip_early('a5470000-0000-4000-8000-000000000006'),
   '{"status": "already_ended", "trip_status": "completed"}'::jsonb, 'completed trip: already ended'
 );
-
--- Editors may end any trip of the operator, also one any bus may run; no reason is fine.
-select set_config('request.jwt.claims', '{"sub": "b5400000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 select is(
   public.end_trip_early('a5470000-0000-4000-8000-000000000004'),
   '{"status": "cancelled"}'::jsonb, 'editor: any trip'
@@ -209,6 +213,10 @@ select ok(
 select set_config('request.jwt.claims', '{"sub": "b5400000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 update public.trip_instance set status = 'cancelled' where id = 'a5470000-0000-4000-8000-000000000007';
 select is(pg_temp.st('a5470000-0000-4000-8000-000000000007'), 'cancelled/-/-/false', 'Office cancel: a plain update, no ended_by');
+select throws_ok(
+  $$update public.trip_instance set end_reason = 'accident', ended_by = 'b5400000-0000-4000-8000-0000000000d1' where id = 'a5470000-0000-4000-8000-000000000007'$$,
+  '42501', 'ended_by and end_reason are set by end_trip_early only', 'the audit columns cannot be written directly'
+);
 
 select * from finish();
 rollback;

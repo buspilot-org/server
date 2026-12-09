@@ -216,9 +216,8 @@ let unlistenTripEnds: (() => Promise<void>) | null = null;
 async function listenTripEnds(): Promise<void> {
   if (unlistenTripEnds || stopping) return;
   const reload = (): void => { engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); }); };
-  // (Re)connected: ends may have been missed meanwhile; not on the first connect (start() just loaded).
-  let connected = false;
-  unlistenTripEnds = await store.listenTripEnds(reload, () => { if (connected) reload(); connected = true; });
+  // (Re)connected: ends may have been missed meanwhile, also between start()'s load and the first connect.
+  unlistenTripEnds = await store.listenTripEnds(reload, reload);
 }
 
 void start().then(async () => {

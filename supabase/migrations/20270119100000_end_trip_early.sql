@@ -14,8 +14,18 @@
 -- alert to riders following the stops it has not served yet.
 --
 -- Who: the crew (driver or assistant, not left) of the open shift of the
--- trip's vehicle, and owners and editors. A trip that any vehicle may run
--- (no vehicle set) is not the crew's to cancel: another bus may run it.
+-- trip's vehicle, for a running trip or one not started of today's (or, past
+-- midnight, yesterday's) service day in the operator's time zone; owners and
+-- editors for any trip of the operator. Through this function a trip any
+-- vehicle may run (no vehicle set) is not the crew's to cancel: another bus
+-- may run it. (Staff can still update trip_instance.status directly under
+-- the older "staff update trips" policy; that path is unchanged here.)
+--
+-- ended_by and end_reason are written only by this function: a trigger
+-- refuses other changes to them from the API roles, so they can be trusted.
+--
+-- A trip without stop events (a live trip with no planned stops) cannot tell
+-- that it reached its end: ending it is stored as cancelled.
 --
 -- The engine hears it at once (LISTEN buspilot_trip_ended) instead of at its
 -- next periodic reload, so the bus is free and riders are told within
@@ -57,9 +67,11 @@ declare
   v_vehicle_id uuid;
   v_final_reached boolean;
   v_status text;
+  v_today date;
 begin
   select * into v_ti from public.trip_instance ti where ti.id = p_trip_instance_id for update;
   if v_ti.id is not null then
+    select (now() at time zone o.timezone)::date into v_today from public.operator o where o.id = v_ti.operator_id;
     v_vehicle_id := coalesce(
       v_ti.vehicle_id,
       case when v_ti.kind = 'scheduled' then (select t.vehicle_id from public.trip t where t.id = v_ti.trip_id) end
@@ -71,6 +83,12 @@ begin
        or (
          v_vehicle_id is not null
          and private.is_staff(v_ti.operator_id)
+         -- The running trip, or one of today's (yesterday's past midnight):
+         -- not a trip days ahead.
+         and (
+           v_ti.status = 'active'
+           or v_ti.service_date between v_today - 1 and v_today
+         )
          and exists (
            select 1
              from public.shift s
@@ -102,12 +120,14 @@ begin
     v_status := case when coalesce(v_final_reached, false) then 'completed' else 'ended' end;
   end if;
 
+  perform set_config('buspilot.end_trip_early', 'on', true);
   update public.trip_instance
      set status = case when v_status = 'completed' then 'completed' else 'cancelled' end::public.trip_instance_status,
          ended_at = now(),
          ended_by = v_uid,
          end_reason = case when v_status = 'completed' then null else p_reason end
    where id = v_ti.id;
+  perform set_config('buspilot.end_trip_early', '', true);
 
   perform pg_notify('buspilot_trip_ended', v_ti.id::text);
   return jsonb_build_object('status', v_status);
@@ -139,3 +159,29 @@ create trigger notify_trip_cancelled
   for each row
   when (old.status <> 'cancelled' and new.status = 'cancelled')
   execute function private.notify_trip_cancelled();
+
+-- Only end_trip_early writes ended_by and end_reason (the API roles have
+-- table-wide UPDATE under the staff policy): an audit trail that holds.
+create function private.trip_instance_end_columns()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if (
+       (tg_op = 'INSERT' and (new.ended_by is not null or new.end_reason is not null))
+       or (tg_op = 'UPDATE' and (new.ended_by is distinct from old.ended_by or new.end_reason is distinct from old.end_reason))
+     )
+     and current_user in ('authenticated', 'anon')
+     and coalesce(current_setting('buspilot.end_trip_early', true), '') <> 'on' then
+    raise exception 'ended_by and end_reason are set by end_trip_early only' using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function private.trip_instance_end_columns() from public, anon, authenticated;
+
+create trigger trip_instance_end_columns
+  before insert or update of ended_by, end_reason on public.trip_instance
+  for each row execute function private.trip_instance_end_columns();

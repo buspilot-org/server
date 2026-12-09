@@ -176,8 +176,10 @@ describe('push messages', () => {
     assert.equal(t('delayed', 'en', { delayS: 720 }), 'The bus is running about 12 min late. Expected at Stop 4 around 07:39.');
     assert.equal(t('cancelled', 'en'), 'The 07:30 trip on 24/11 is cancelled.');
     assert.equal(t('cancelled', 'ja'), '11月24日 07:30発の便は運休です。');
-    assert.equal(t('cancelled', 'en', { endedEarly: true }), "This trip has ended early. The bus won't come to Stop 4.");
-    assert.equal(t('cancelled', 'ja', { endedEarly: true, tripKind: 'live' }), 'この便は途中で運行を終了しました。バスは停留所4には来ません。');
+    assert.equal(t('cancelled', 'en', { endedEarly: true }), "The 07:30 trip has ended early. The bus won't come to Stop 4.");
+    assert.equal(t('cancelled', 'ja', { endedEarly: true }), '07:30発の便は途中で運行を終了しました。バスは停留所4には来ません。');
+    assert.equal(t('cancelled', 'en', { endedEarly: true, tripKind: 'live' }), "This trip has ended early. The bus won't come to Stop 4.");
+    assert.equal(t('cancelled', 'ja', { endedEarly: true, tripKind: 'live' }), 'この運行は途中で終了しました。バスは停留所4には来ません。');
     assert.equal(t('passed', 'de'), 'The bus passed Stop 4 without stopping.', 'German devices get English');
   });
 
