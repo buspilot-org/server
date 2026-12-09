@@ -9,8 +9,10 @@
  * reloads only the part of the snapshot that table belongs to, debounced and
  * at most every `minReloadIntervalMs`. As a safety net (`periodicReload`),
  * access and follows are reloaded every `LIVE_RELOAD_SECONDS`, schedule and
- * trips only every `slowReloadS` (`LIVE_FULL_RELOAD_SECONDS`): they are the
- * bulk of the rows and their changes are notified anyway (server#239).
+ * trips only every `slowReloadS` (`LIVE_SLOW_RELOAD_SECONDS`): they are the
+ * bulk of the rows, their rows and trip status changes are notified, and the
+ * progress of tracked trips comes from the engine (server#239). Everything
+ * is reloaded each time while LISTEN is not set up.
  *
  * Fails closed: if access or follows could not be loaded for `maxAgeS`, or
  * schedule or trips for `maxAgeS + slowReloadS` (Supabase outage, broken
@@ -115,13 +117,14 @@ export class LiveHub implements TripObserver {
   }
 
   /**
-   * Age of the oldest part (s), or null before the first load. Every part
-   * feeds the access rules (route visibility, trip visibility, followed
-   * stops), so one part that keeps failing makes the whole directory stale.
+   * Age (s) of the older of access and follows, which the safety net reloads
+   * every `LIVE_RELOAD_SECONDS`; null before the first load. Schedule and
+   * trips are reloaded less often (`fresh` allows for that), so they are not
+   * counted here (server#239).
    */
   get ageS(): number | null {
     if (this.#partLoadedAt.size < LIVE_PARTS.length) return null;
-    const oldest = Math.min(...[...this.#partLoadedAt.values()].map((d) => d.getTime()));
+    const oldest = Math.min(...FAST_PARTS.map((p) => this.#partLoadedAt.get(p)?.getTime() ?? 0));
     return Math.max(0, (this.#clock.now().getTime() - oldest) / 1000);
   }
 
@@ -144,8 +147,10 @@ export class LiveHub implements TripObserver {
    * The safety-net reload, run every `LIVE_RELOAD_SECONDS`: access and
    * follows each time, schedule and trips when they were last loaded
    * `slowReloadS` ago or more (a notification reloads them sooner).
+   * Everything while LISTEN is not set up: no notification would come.
    */
   async periodicReload(): Promise<void> {
+    if (!this.listening) { await this.reload(); return; }
     const now = this.#clock.now().getTime();
     const due = SLOW_PARTS.filter((p) => {
       const at = this.#partLoadedAt.get(p);

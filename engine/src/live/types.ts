@@ -222,7 +222,7 @@ export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', '
  * may see what, follows is not notified. Both are small.
  */
 export const FAST_PARTS: readonly LivePart[] = ['access', 'follows'];
-/** Notified on change and most of the rows: the safety net reloads them only every `LIVE_FULL_RELOAD_SECONDS` (server#239). */
+/** Most of the rows; their rows and trip status changes are notified, tracked trips' progress comes from the engine: the safety net reloads them only every `LIVE_SLOW_RELOAD_SECONDS` (server#239). */
 export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips'];
 
 /** Which part a notifying table belongs to (payload of buspilot_live). Unknown tables reload everything. */

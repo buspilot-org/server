@@ -239,6 +239,25 @@ describe('live API: members polling a route', () => {
     assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'trips']);
   });
 
+  it('without LISTEN the safety net reloads everything each time (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    await t.hub.close();
+    assert.equal(t.hub.listening, false);
+    t.live.partsLoaded = [];
+    await t.hub.periodicReload();
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows']);
+  });
+
+  it('health reports the age of access and follows, not of the slower parts (server#239)', async () => {
+    const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 600_000));
+    await t.hub.reload(['access']);
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 30_000));
+    assert.equal(Math.round(t.hub.ageS ?? -1), 630, 'follows is 630 s old');
+    await t.hub.reload(['follows']);
+    assert.equal(Math.round(t.hub.ageS ?? -1), 30, 'schedule and trips (630 s) are not counted');
+  });
+
   it('schedule and trips may be older than maxAgeS by slowReloadS; access and follows may not (server#239)', async () => {
     const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
     const later = (s: number): void => { t.s.clock.set(new Date(t.s.clock.now().getTime() + s * 1000)); };

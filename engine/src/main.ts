@@ -83,8 +83,9 @@ if (config.alertsDryRun) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
 // The live API is answered from memory: the engine's trips plus the live
-// directory (names, schedule, access), reloaded on change (LISTEN) and every
-// LIVE_RELOAD_SECONDS.
+// directory (names, schedule, access), reloaded on change (LISTEN) and as a
+// safety net every LIVE_RELOAD_SECONDS (schedule and trips only every
+// LIVE_SLOW_RELOAD_SECONDS while LISTEN works, server#239).
 const liveHub = new LiveHub({
   store,
   clock: systemClock,
@@ -93,7 +94,7 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
-  slowReloadS: config.live.fullReloadS,
+  slowReloadS: config.live.slowReloadS,
   // A pattern's stops, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
