@@ -215,7 +215,9 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
       c.header('Cache-Control', NO_STORE);
       return c.json({ error: 'operators: 1 to 100 operator ids, separated by commas' }, 400);
     }
-    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => catalogVersionsView(ctx, viewerOf(c), ids));
+    const versions = hub.catalogVersions();
+    if (versions === null) return notReady(c);
+    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => catalogVersionsView(ctx, viewerOf(c), ids, versions));
   });
 
   // --- Members: Server-Sent Events --------------------------------------

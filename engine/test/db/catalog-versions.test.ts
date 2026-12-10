@@ -80,13 +80,12 @@ describe('catalog versions against the local database', () => {
     assert.deepEqual(await versions(), [{ operatorId: OFFICE, timetable: 1, places: 2, posts: 0 }]);
   });
 
-  it('the live directory has the counters of Office operators only, 0 without a row', async () => {
+  it('the live directory counts only Office operators as having versions', async () => {
     const snapshot = (await store.loadLiveSnapshot()) as LiveSnapshot;
     const dir = new Directory(snapshot);
-    assert.deepEqual(dir.catalogVersions(OFFICE), { timetable: 1, places: 2, posts: 0 });
-    assert.equal(dir.catalogVersions(IMPORTED), undefined, 'imported (not in the Office snapshot)');
-    assert.equal(dir.catalogVersions('c2530000-0000-4000-8000-0000000000ff'), undefined, 'unknown');
-    const seed = snapshot.operators.find((o) => !snapshot.catalogVersions.some((v) => v.operatorId === o.id));
-    if (seed) assert.deepEqual(dir.catalogVersions(seed.id), { timetable: 0, places: 0, posts: 0 }, 'no row yet');
+    assert.equal(dir.isOfficeOperator(OFFICE), true);
+    assert.equal(dir.isOfficeOperator(IMPORTED), false, 'imported (not in the Office snapshot)');
+    assert.equal(dir.isOfficeOperator('c2530000-0000-4000-8000-0000000000ff'), false, 'unknown');
+    assert.deepEqual(snapshot.catalogVersions?.find((v) => v.operatorId === OFFICE), { operatorId: OFFICE, timetable: 1, places: 2, posts: 0 });
   });
 });

@@ -10,7 +10,7 @@ import { LiveHub, type Change } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import type { CatalogVersionsView } from '../../src/live/versions.ts';
 import { silentLogger } from '../../src/log.ts';
-import { OPERATOR, Scenario } from './harness.ts';
+import { OPERATOR, ROUTE, Scenario } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, TokenSigner, type LiveExtras } from './live.ts';
 import { germanSchool } from './routes.ts';
 
@@ -20,8 +20,8 @@ const EDITOR = '0f000000-0000-4000-8000-00000000000e';
 const UNKNOWN = '00000000-0000-4000-8000-00000000dead';
 const PATH = `/v1/live/catalog-versions?operators=${OPERATOR}`;
 
-async function setup(extras: Partial<LiveExtras> = {}): Promise<{
-  live: MemoryLiveStore; hub: LiveHub; changes: Change[];
+async function setup(extras: Partial<LiveExtras> = {}, opts: { failVersions?: boolean; maxAgeS?: number } = {}): Promise<{
+  s: Scenario; live: MemoryLiveStore; hub: LiveHub; changes: Change[];
   get(path: string, uid?: string | null, headers?: Record<string, string>): Promise<Response>;
 }> {
   const s = await Scenario.create(germanSchool([{ id: '00000000-0000-4000-8000-0000000007a1', serviceDate: '2026-11-27', start: '07:30' }]));
@@ -32,8 +32,9 @@ async function setup(extras: Partial<LiveExtras> = {}): Promise<{
   });
   const hub = new LiveHub({
     store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS,
-    debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: 7 * 24 * 3600,
+    debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600, slowReloadS: 900,
   });
+  if (opts.failVersions) live.failPart = 'versions';
   await hub.reload();
   await hub.listen();
   const changes: Change[] = [];
@@ -43,7 +44,7 @@ async function setup(extras: Partial<LiveExtras> = {}): Promise<{
   const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: null } });
   const get = (path: string, uid: string | null = MEMBER, headers: Record<string, string> = {}): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: { ...(uid ? { Authorization: `Bearer ${signer.token(uid)}` } : {}), ...headers } }));
-  return { live, hub, changes, get };
+  return { s, live, hub, changes, get };
 }
 
 const body = async (res: Response): Promise<CatalogVersionsView> => (await res.json()) as CatalogVersionsView;
@@ -125,5 +126,29 @@ describe('live API: catalog versions (server#253)', () => {
       assert.equal(res.status, 400, path);
       assert.equal(res.headers.get('cache-control'), 'no-store');
     }
+  });
+
+  it('a failing versions load leaves the rest of the live API up; only catalog-versions answers 503', async () => {
+    const t = await setup({}, { failVersions: true });
+    assert.equal(t.hub.loaded, true);
+    assert.equal(t.hub.fresh, true);
+    assert.equal((await t.get(`/v1/live/routes/${ROUTE}`)).status, 200, 'routes still served');
+    const res = await t.get(PATH);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    t.live.failPart = null;
+    t.live.notify('catalog_version');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal((await t.get(PATH)).status, 200, 'back after a good load');
+  });
+
+  it('versions too old answer 503 there only; they do not make the directory stale', async () => {
+    const t = await setup({}, { maxAgeS: 300 });
+    t.live.failPart = 'versions';
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 1300_000));
+    await t.hub.reload(['schedule', 'access', 'trips', 'follows', 'versions']);
+    assert.equal(t.hub.fresh, true);
+    assert.equal((await t.get(`/v1/live/routes/${ROUTE}`)).status, 200);
+    assert.equal((await t.get(PATH)).status, 503, 'versions 1300 s old, over 300 + 900');
   });
 });

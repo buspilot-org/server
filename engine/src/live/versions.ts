@@ -19,7 +19,7 @@ const ID = /^[0-9a-z-]{1,64}$/;
 export interface CatalogVersionsView {
   v: number;
   generatedAt: string;
-  /** By operator id, sorted; only operators the viewer may see. */
+  /** By lower-case operator id, sorted; only operators the viewer may see. */
   operators: Record<string, CatalogVersions>;
 }
 
@@ -41,19 +41,23 @@ export function parseOperatorIds(raw: string | undefined): string[] | null {
   return [...ids];
 }
 
+const ZERO: CatalogVersions = Object.freeze({ timetable: 0, places: 0, posts: 0 });
+
 /**
  * The versions of the asked operators the viewer may see
  * (private.can_see_operator: staff, an active public route, an active
- * membership). An unknown operator, an imported one (its catalog comes from
+ * membership), keyed by lower-case operator id. An Office operator without a
+ * row is at 0. An unknown operator, an imported one (its catalog comes from
  * the timetable files) and one the viewer may not see are all left out
  * alike, so the answer reveals nothing about operators one cannot see.
  */
-export function catalogVersionsView(ctx: ViewContext, viewer: Viewer, operatorIds: readonly string[]): CatalogVersionsView {
+export function catalogVersionsView(
+  ctx: ViewContext, viewer: Viewer, operatorIds: readonly string[], versions: ReadonlyMap<string, CatalogVersions>,
+): CatalogVersionsView {
   const operators: Record<string, CatalogVersions> = {};
   for (const id of [...operatorIds].sort()) {
-    const versions = ctx.dir.catalogVersions(id);
-    if (versions === undefined || !ctx.dir.access.canSeeOperator(viewer.uid, id)) continue;
-    operators[id] = { ...versions };
+    if (!ctx.dir.isOfficeOperator(id) || !ctx.dir.access.canSeeOperator(viewer.uid, id)) continue;
+    operators[id] = { ...(versions.get(id) ?? ZERO) };
   }
   return { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString(), operators };
 }

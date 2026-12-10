@@ -183,8 +183,12 @@ export interface LiveSnapshot {
    * deleted; operatorId null: the operator was deleted.
    */
   publicCodes: PublicCodeRow[];
-  /** Catalog versions of Office operators (public.catalog_version, server#253); an operator without a row is at 0. */
-  catalogVersions: CatalogVersionRow[];
+  /**
+   * Catalog versions of Office operators (public.catalog_version, server#253);
+   * an operator without a row is at 0. Only in a load of the `versions`
+   * part: the hub keeps them apart from the directory.
+   */
+  catalogVersions?: CatalogVersionRow[];
 }
 
 /** Counters raised whenever riders' view of an operator's catalog changes (migration 20270121100000_catalog_versions.sql). */
@@ -233,6 +237,13 @@ export interface VehicleFix {
  */
 export type LivePart = 'schedule' | 'access' | 'trips' | 'follows' | 'versions';
 export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows', 'versions'];
+
+/**
+ * The parts the live API needs to answer anything; `versions` is not one of
+ * them: it is loaded on its own, and only GET /v1/live/catalog-versions
+ * waits for it (server#253).
+ */
+export const CORE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows'];
 
 /**
  * Reloaded by the safety net every `LIVE_RELOAD_SECONDS`: access decides who

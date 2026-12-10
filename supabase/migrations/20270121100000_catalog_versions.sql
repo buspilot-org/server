@@ -9,7 +9,8 @@
 --   languages, branding, default visibility, source), operator_link, route,
 --   stop (also its location);
 -- - `timetable`: trip_pattern, pattern_stop, trip, service_calendar,
---   calendar_exception, shape;
+--   calendar_exception, shape; and national_holiday (global) for every
+--   Office operator with a calendar that skips national holidays;
 -- - `posts`: post, published ones only (a draft riders cannot see bumps
 --   nothing until it is published, or a published one is made a draft).
 --
@@ -30,8 +31,17 @@
 --   expires_at passes, changes visibility without a write. Clients compare
 --   those times themselves.
 --
--- Access (audiences, memberships, staff) is per device, not per operator
--- catalog; it is not counted here (server#253, later steps).
+-- Not counted on purpose, deferred to the device topic (server#253, later
+-- steps): access. Which routes, stops and posts a member gets also depends
+-- on membership, audience and audience_route; those are per device, not per
+-- operator catalog. Until the device topic exists, clients must keep a slow
+-- reload of what depends on access (e.g. rpc/my_routes) besides the
+-- versions.
+--
+-- The counters move on any counted change of the operator, also one the
+-- viewer cannot see (an invite-only route, a post for another audience). A
+-- viewer of the operator learns only that and when something changed, not
+-- what (see threat-model.md, P-LIVE-MIRRORS-RLS).
 --
 -- Cost: one statement trigger per table and event. Each firing reads the
 -- statement's transition tables once and writes one upsert covering every
@@ -41,9 +51,17 @@
 -- (minus the ignored columns), which costs about a row-to-jsonb per changed
 -- row.
 --
--- The counter row of an operator is locked until commit by the upsert, so
--- two transactions changing the same operator's catalog wait for each other
--- at that point (Office saves are short).
+-- A migration that updates a whole counted table bumps every Office operator
+-- once and pays the jsonb comparison for every row; for very large backfills
+-- disable the catalog_version_* triggers for that statement (and bump the
+-- counters once by hand) if the time matters.
+--
+-- Locking: the counter row of an operator is locked until commit by the
+-- upsert, so two transactions changing the same operator's catalog wait for
+-- each other at that point (Office saves are short). A transaction that
+-- writes an operator's child tables (raising its counter row) and then its
+-- `operator` row can deadlock with a concurrent update of that operator row
+-- followed by a catalog write: write `operator` first.
 
 create table public.catalog_version (
   operator_id uuid primary key references public.operator (id) on delete cascade,
@@ -206,6 +224,49 @@ begin
 end;
 $$;
 
+-- National holidays decide the service days of calendars that skip them
+-- (skip_national_holidays): a statement that changes a holiday raises
+-- `timetable` of every Office operator with such a calendar. The table is
+-- global and changes once or twice a year.
+create function private.national_holidays_changed()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_ops uuid[];
+begin
+  if tg_op = 'DELETE' then
+    if not exists (select 1 from old_rows) then
+      return null;
+    end if;
+  elsif not exists (select 1 from new_rows) then
+    return null;
+  end if;
+  select array_agg(distinct c.operator_id) into v_ops
+    from public.service_calendar c
+   where c.skip_national_holidays;
+  if v_ops is not null then
+    perform private.bump_catalog_version(v_ops, 'timetable');
+  end if;
+  return null;
+end;
+$$;
+
+comment on function private.national_holidays_changed() is
+  'Statement trigger on national_holiday: raises catalog_version.timetable of every Office operator with a calendar that skips national holidays (server#253).';
+
+create trigger catalog_version_ins after insert on public.national_holiday
+  referencing new table as new_rows for each statement
+  execute function private.national_holidays_changed();
+create trigger catalog_version_upd after update on public.national_holiday
+  referencing new table as new_rows for each statement
+  execute function private.national_holidays_changed();
+create trigger catalog_version_del after delete on public.national_holiday
+  referencing old table as old_rows for each statement
+  execute function private.national_holidays_changed();
+
 -- -----------------------------------------------------------------------------
 -- Change notification for the engine (20261127100000_live_api.sql)
 -- -----------------------------------------------------------------------------
@@ -218,3 +279,4 @@ create trigger notify_live_change
 
 revoke execute on function private.bump_catalog_version(uuid[], text) from public, anon, authenticated;
 revoke execute on function private.catalog_changed() from public, anon, authenticated;
+revoke execute on function private.national_holidays_changed() from public, anon, authenticated;

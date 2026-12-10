@@ -18,7 +18,10 @@
  * progress of tracked trips comes from the engine (server#239). Everything
  * is reloaded each time while LISTEN is not set up. The catalog versions
  * (payload `catalog_version`, server#253) are a part of their own: one
- * small row per Office operator, reloaded whole.
+ * small row per Office operator, reloaded whole, in a query of their own
+ * and kept apart from the directory. They never decide access, so they
+ * count neither for `loaded` nor for `fresh`: a failing versions load only
+ * makes GET /v1/live/catalog-versions answer 503 (`catalogVersions()`).
  *
  * Fails closed: if access or follows could not be loaded for `maxAgeS`, or
  * schedule or trips for `maxAgeS + slowReloadS` (Supabase outage, broken
@@ -34,8 +37,8 @@ import type { TripInstance, TripRuntime } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import { Directory } from './directory.ts';
-import type { LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
-import { FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
+import type { CatalogVersions, LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
+import { CORE_PARTS, FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
 import type { ViewContext } from './views.ts';
 
 /** What changed: specific routes and trips, or everything (a reload). */
@@ -113,6 +116,8 @@ export class LiveHub implements TripObserver {
   #lastReloadStart = 0;
   #snapshot: LiveSnapshot | null = null;
   #dir: Directory | null = null;
+  /** Catalog versions by operator (server#253); null until first loaded. */
+  #versions: ReadonlyMap<string, CatalogVersions> | null = null;
   /** When each part was last loaded (clock time at the start of the load: the data is as of then). */
   readonly #partLoadedAt = new Map<LivePart, Date>();
   readonly #fixes = new Map<string, VehicleFix>();
@@ -124,7 +129,9 @@ export class LiveHub implements TripObserver {
   readonly #queuedInstances = new Set<string>();
   #timer: NodeJS.Timeout | null = null;
   #unlisten: (() => Promise<void>) | null = null;
-  readonly metrics = { reloads: 0, instanceReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null };
+  readonly metrics = {
+    reloads: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
+  };
 
   constructor(o: HubOptions) {
     this.#store = o.store;
@@ -152,7 +159,7 @@ export class LiveHub implements TripObserver {
    * counted here (server#239).
    */
   get ageS(): number | null {
-    if (this.#partLoadedAt.size < LIVE_PARTS.length) return null;
+    if (!this.#coreLoaded) return null;
     const oldest = Math.min(...FAST_PARTS.map((p) => this.#partLoadedAt.get(p)?.getTime() ?? 0));
     return Math.max(0, (this.#clock.now().getTime() - oldest) / 1000);
   }
@@ -163,9 +170,10 @@ export class LiveHub implements TripObserver {
    * `periodicReload`) within `maxAgeS + slowReloadS`.
    */
   get fresh(): boolean {
-    if (this.#partLoadedAt.size < LIVE_PARTS.length) return false;
+    if (!this.#coreLoaded) return false;
     const now = this.#clock.now().getTime();
     for (const [part, at] of this.#partLoadedAt) {
+      if (part === 'versions') continue;
       const limitS = this.#maxAgeS + (SLOW_PARTS.includes(part) ? this.#slowReloadS : 0);
       if ((now - at.getTime()) / 1000 > limitS) return false;
     }
@@ -186,6 +194,22 @@ export class LiveHub implements TripObserver {
       return at === undefined || (now - at.getTime()) / 1000 >= this.#slowReloadS;
     });
     await this.reload([...FAST_PARTS, ...due]);
+  }
+
+  get #coreLoaded(): boolean {
+    return CORE_PARTS.every((p) => this.#partLoadedAt.has(p));
+  }
+
+  /**
+   * The catalog versions by operator (server#253), or null if they were never
+   * loaded or not for `maxAgeS + slowReloadS` (then only the catalog-versions
+   * endpoint answers 503).
+   */
+  catalogVersions(): ReadonlyMap<string, CatalogVersions> | null {
+    const at = this.#partLoadedAt.get('versions');
+    if (this.#versions === null || at === undefined) return null;
+    const ageS = (this.#clock.now().getTime() - at.getTime()) / 1000;
+    return ageS > this.#maxAgeS + this.#slowReloadS ? null : this.#versions;
   }
 
   /** A consistent view of the current state for one request. Null until the first load. */
@@ -243,7 +267,10 @@ export class LiveHub implements TripObserver {
     this.#reloading = (async () => {
       while (this.#queued.size > 0 || this.#queuedInstances.size > 0) {
         // Without a full snapshot yet, everything is loaded.
-        const take = this.#snapshot === null ? [...LIVE_PARTS] : [...this.#queued];
+        const all = this.#snapshot === null ? [...LIVE_PARTS, ...this.#queued] : [...this.#queued];
+        // Versions are loaded on their own: their failure must not fail the other parts (server#253).
+        const take = [...new Set(all.filter((p) => p !== 'versions'))];
+        const versions = all.includes('versions');
         // The whole trips part has them too.
         const ids = take.includes('trips') ? [] : [...this.#queuedInstances];
         this.#queued.clear();
@@ -259,6 +286,15 @@ export class LiveHub implements TripObserver {
             failure = asError(err);
             failedParts = take;
             this.#log.error('live directory reload failed', { error: errorMessage(err), parts: take.join(',') });
+          }
+        }
+        if (versions) {
+          try {
+            await this.#loadVersions();
+          } catch (err) {
+            // Not retried at once: the safety net loads it again (it is due), and so does its next notification.
+            this.metrics.reloadFailures++;
+            this.#log.error('live catalog versions reload failed', { error: errorMessage(err) });
           }
         }
         // A failed first load leaves no snapshot to merge into (and then `take` had all parts).
@@ -295,8 +331,16 @@ export class LiveHub implements TripObserver {
     for (const p of take) this.#partLoadedAt.set(p, startedAt);
     this.metrics.reloads++;
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
-    // No stream shows catalog versions (yet): a load of only them changes no stream.
-    if (take.some((p) => p !== 'versions')) this.#emit({ all: true });
+    this.#emit({ all: true });
+  }
+
+  /** Swaps in the catalog versions; the directory stays, and no stream shows them (yet). */
+  async #loadVersions(): Promise<void> {
+    const startedAt = this.#clock.now();
+    const loaded = await this.#store.loadLiveSnapshot(['versions']);
+    this.#versions = new Map((loaded.catalogVersions ?? []).map((v) => [v.operatorId, { timetable: v.timetable, places: v.places, posts: v.posts }]));
+    this.#partLoadedAt.set('versions', startedAt);
+    this.metrics.versionReloads++;
   }
 
   /**

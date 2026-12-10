@@ -133,6 +133,14 @@ describe('live access: operators (private.can_see_operator)', () => {
     assert.equal(invited.canSeeOperator(TOURIST, OP), true, 'a membership in an audience without routes counts');
     assert.equal(invited.canSeeOperator(MEMBER, 'other-op'), false);
   });
+  it('a route without its own visibility is public when the operator\'s default is', () => {
+    const base = snapshot();
+    const byDefault = new AccessIndex(snapshot({
+      operators: base.operators.map((o) => ({ ...o, defaultVisibility: 'public' as const })),
+      routes: base.routes.filter((r) => r.id === 'r-eta'),
+    }));
+    assert.equal(byDefault.canSeeOperator(null, OP), true);
+  });
 });
 
 describe('live access: trip instances (private.trip_instance_access)', () => {

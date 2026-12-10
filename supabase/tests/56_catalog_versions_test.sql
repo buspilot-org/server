@@ -10,7 +10,7 @@
 --   demo operator; an imported operator made here.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(47);
 
 -- A counter of an operator (0 without a row).
 create function pg_temp.cv(p_operator uuid, p_part text) returns bigint language sql as $$
@@ -21,6 +21,16 @@ $$;
 create function pg_temp.all_counters() returns text language sql as $$
   select coalesce(string_agg(operator_id || ':' || timetable || '/' || places || '/' || posts, ',' order by operator_id), '')
     from public.catalog_version
+$$;
+
+-- Counters since the last pg_temp.mark().
+create temp table mark (operator_id uuid, part text, n bigint);
+create function pg_temp.mark() returns void language sql as $$
+  delete from mark;
+  insert into mark select o.id, p, pg_temp.cv(o.id, p) from public.operator o, unnest(array['timetable', 'places', 'posts']) p;
+$$;
+create function pg_temp.since(p_operator uuid, p_part text) returns bigint language sql as $$
+  select pg_temp.cv(p_operator, p_part) - coalesce((select n from mark where operator_id = p_operator and part = p_part), 0)
 $$;
 
 insert into auth.users (id) values ('e5600000-0000-4000-8000-0000000000e1');
@@ -164,6 +174,46 @@ select lives_ok(
 select throws_ok($$ select * from public.catalog_version $$, '42501', null, 'an editor cannot read the counters');
 reset role;
 select is(pg_temp.cv('d0000000-0000-4000-8000-000000000001', 'places'), 6::bigint, '… raised once');
+
+-- =============================================================================
+-- More cases
+-- =============================================================================
+
+select pg_temp.mark();
+insert into public.post (id, operator_id, title, body, published_at)
+values ('e5600000-0000-4000-8000-000000000402', 'd0000000-0000-4000-8000-000000000001', '{"en": "Now"}', '{"en": "x"}', now());
+select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'posts'), 1::bigint, 'inserting a published post raises posts');
+select pg_temp.mark();
+update public.post set published_at = null where id = 'e5600000-0000-4000-8000-000000000402';
+select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'posts'), 1::bigint, 'making a published post a draft raises posts');
+
+select pg_temp.mark();
+update public.shape set gtfs_id = coalesce(gtfs_id, '') || 'x' where operator_id = 'd1000000-0000-4000-8000-000000000001';
+select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'a shape update raises timetable');
+
+select pg_temp.mark();
+update public.route set short_name = coalesce(short_name, '') || 'z'
+ where operator_id in ('d1000000-0000-4000-8000-000000000001', 'd2000000-0000-4000-8000-000000000001');
+select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'one statement over two operators: +1 for the first');
+select is(pg_temp.since('d2000000-0000-4000-8000-000000000001', 'places'), 1::bigint, '… +1 for the second');
+select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'places'), 0::bigint, '… nothing for a third');
+
+-- An imported operator claimed for Office: from then on it is counted.
+update public.operator set source = 'office' where id = 'e5600000-0000-4000-8000-000000000001';
+select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'claiming an imported operator raises places (its first counters)');
+update public.route set name = '{"en": "Claimed"}' where operator_id = 'e5600000-0000-4000-8000-000000000001';
+select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 2::bigint, '… and its routes count from then on');
+
+-- National holidays: calendars that skip them.
+update public.service_calendar set skip_national_holidays = (operator_id = 'd0000000-0000-4000-8000-000000000001');
+select pg_temp.mark();
+insert into public.national_holiday (date, name) values ('2099-01-02', '{"ja": "テスト"}');
+select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'a new national holiday raises timetable of an operator whose calendar skips holidays');
+select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'timetable'), 0::bigint, '… not of one whose calendars do not');
+select pg_temp.mark();
+delete from public.national_holiday where date = '2099-01-03';
+delete from public.national_holiday where date = '2099-01-02';
+select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'deleting it: +1; a delete without rows: nothing');
 
 select lives_ok(
   $$ delete from public.operator where id = 'd2000000-0000-4000-8000-000000000001' $$,

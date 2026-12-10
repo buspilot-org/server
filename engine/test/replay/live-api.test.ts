@@ -215,7 +215,7 @@ describe('live API: members polling a route', () => {
     t.live.failPart = 'follows';
     await assert.rejects(t.hub.reload());
     await assert.rejects(t.hub.reload(['access']));
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows', 'versions']);
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows']);
     t.live.failPart = null;
     await t.hub.reload([]);
     assert.equal(t.hub.fresh, true);
@@ -233,7 +233,7 @@ describe('live API: members polling a route', () => {
     await t.hub.reload(['trips']);
     later(400);
     await t.hub.periodicReload();
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'schedule', 'versions']);
+    assert.deepEqual(t.live.partsLoaded.slice(-2), [['access', 'follows', 'schedule'], ['versions']], 'versions in a load of their own');
     later(500);
     await t.hub.periodicReload();
     assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'trips']);
@@ -245,7 +245,7 @@ describe('live API: members polling a route', () => {
     assert.equal(t.hub.listening, false);
     t.live.partsLoaded = [];
     await t.hub.periodicReload();
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows', 'versions']);
+    assert.deepEqual(t.live.partsLoaded.slice(-2), [['schedule', 'access', 'trips', 'follows'], ['versions']]);
   });
 
   it('health reports the age of access and follows, not of the slower parts (server#239)', async () => {
@@ -284,7 +284,7 @@ describe('live API: members polling a route', () => {
     await new Promise((r) => setTimeout(r, 10));
     t.live.notify('unknown_table');
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(t.live.partsLoaded, [['access'], ['trips'], ['schedule', 'access', 'trips', 'follows', 'versions']]);
+    assert.deepEqual(t.live.partsLoaded, [['access'], ['trips'], ['schedule', 'access', 'trips', 'follows'], ['versions']]);
   });
 
   it('a change to a pattern, its stops, a trip, a route or a stop also reloads the engine, once per burst (server#76)', async () => {
@@ -382,7 +382,7 @@ describe('live API: members polling a route', () => {
       t.live.notify(`trip_instance:${LIVE_TRIP}`);
       t.live.reconnect();
       await settle();
-      assert.deepEqual(t.live.partsLoaded, [['trips'], ['trips'], ['trips'], ['trips'], ['schedule', 'access', 'trips', 'follows', 'versions']]);
+      assert.deepEqual(t.live.partsLoaded, [['trips'], ['trips'], ['trips'], ['trips'], ['schedule', 'access', 'trips', 'follows'], ['versions']]);
       assert.deepEqual(t.live.instancesLoaded, [], 'the whole part has them');
     });
 

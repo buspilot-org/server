@@ -31,7 +31,6 @@ function ctx(): ViewContext {
     staffRoles: [{ operatorId: PRIVATE, userId: 'editor', role: 'editor' }],
     driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
     routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], importedOperatorIds: [], publicCodes: [],
-    catalogVersions: [{ operatorId: PRIVATE, timetable: 4, places: 2, posts: 9 }],
   };
   return { dir: new Directory(s), runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now: NOW, staleAfterS: 120 };
 }
@@ -47,14 +46,16 @@ describe('catalog versions: the operators list', () => {
   });
 });
 
+const VERSIONS = new Map([[PRIVATE, { timetable: 4, places: 2, posts: 9 }]]);
+
 describe('catalog versions: which operators a viewer gets', () => {
   const c = ctx();
   it('a visitor: the Office operator with a public route, at 0; not the private, imported or unknown one', () => {
-    const v = catalogVersionsView(c, { uid: null }, [PRIVATE, IMPORTED, id(99), OFFICE]);
+    const v = catalogVersionsView(c, { uid: null }, [PRIVATE, IMPORTED, id(99), OFFICE], VERSIONS);
     assert.deepEqual(v.operators, { [OFFICE]: { timetable: 0, places: 0, posts: 0 } });
   });
   it('staff of the private operator: its counters, sorted by id', () => {
-    const v = catalogVersionsView(c, { uid: 'editor' }, [PRIVATE, OFFICE]);
+    const v = catalogVersionsView(c, { uid: 'editor' }, [PRIVATE, OFFICE], VERSIONS);
     assert.deepEqual(Object.keys(v.operators), [OFFICE, PRIVATE]);
     assert.deepEqual(v.operators[PRIVATE], { timetable: 4, places: 2, posts: 9 });
   });
