@@ -5,6 +5,8 @@
  * - `GET /v1/live/routes/:routeId`, `…/stream` (Server-Sent Events)
  * - `GET /v1/live/trips/:tripInstanceId`, `…/stream` (also live trips without a route)
  * - `GET /v1/live/stops/:stopId`
+ * - `GET /v1/live/catalog-versions?operators=<id>,<id>`: catalog versions
+ *   of the operators the viewer may see (server#253)
  *
  * An imported route or stop may be named by its ref instead of its id
  * (server#174): `<feed key>:<GTFS id>`, sent as one path segment
@@ -42,6 +44,7 @@ import { runStream } from '../live/streams.ts';
 import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
 import { routeView, stopView, tripOnlyView } from '../live/views.ts';
+import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -200,6 +203,19 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
       const id = idOf(ctx, 'stop', raw);
       return id === undefined ? null : stopView(ctx, viewerOf(c), id);
     });
+  });
+
+  // Catalog versions (server#253): one counter per part (timetable, places,
+  // posts) and operator; an app reloads a part of its catalog only when its
+  // counter moved. Operators the viewer may not see are left out, exactly
+  // like unknown ones. A malformed list is a client bug: 400.
+  live.get('/v1/live/catalog-versions', (c) => {
+    const ids = parseOperatorIds(c.req.query('operators'));
+    if (ids === null) {
+      c.header('Cache-Control', NO_STORE);
+      return c.json({ error: 'operators: 1 to 100 operator ids, separated by commas' }, 400);
+    }
+    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => catalogVersionsView(ctx, viewerOf(c), ids));
   });
 
   // --- Members: Server-Sent Events --------------------------------------

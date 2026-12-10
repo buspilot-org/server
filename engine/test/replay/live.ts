@@ -79,6 +79,7 @@ export interface LiveExtras {
   operatorSlugHistory: LiveSnapshot['operatorSlugHistory'];
   printSheets: LiveSnapshot['printSheets'];
   publicCodes: LiveSnapshot['publicCodes'];
+  catalogVersions: LiveSnapshot['catalogVersions'];
   /** Live trips (and other instances) not in the scenario. */
   instances: LiveSnapshot['instances'];
   stops: LiveSnapshot['stops'];
@@ -106,7 +107,7 @@ export class MemoryLiveStore implements LiveStore {
       visibility: null, defaultVisibility: 'invited_eta', active: true,
       memberships: [], audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: false }],
       staffRoles: [], driverVehicles: [], tripAudiences: [], subscriptions: [], followedStops: [], instances: [], stops: [],
-      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
+      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
       ...extras,
     };
   }
@@ -176,6 +177,7 @@ export class MemoryLiveStore implements LiveStore {
       operatorSlugHistory: e.operatorSlugHistory,
       printSheets: e.printSheets, importedOperatorIds: [],
       publicCodes: e.publicCodes,
+      catalogVersions: e.catalogVersions,
     } satisfies LiveSnapshot);
   }
 

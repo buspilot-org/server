@@ -40,7 +40,7 @@ async function setup(opts: {
 } = {}): Promise<Setup> {
   const trips = [{ id: TRIP, serviceDate: DATE, start: '07:30' }];
   const s = await Scenario.create(opts.route === 'loop' ? loopRoute(trips) : germanSchool(trips));
-  const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE }], ...opts.extras });
+  const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
   const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0,
     // The replay clock jumps hours ahead of the last load; freshness has its own test.
     maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600,
@@ -215,7 +215,7 @@ describe('live API: members polling a route', () => {
     t.live.failPart = 'follows';
     await assert.rejects(t.hub.reload());
     await assert.rejects(t.hub.reload(['access']));
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows']);
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows', 'versions']);
     t.live.failPart = null;
     await t.hub.reload([]);
     assert.equal(t.hub.fresh, true);
@@ -233,7 +233,7 @@ describe('live API: members polling a route', () => {
     await t.hub.reload(['trips']);
     later(400);
     await t.hub.periodicReload();
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'schedule']);
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'schedule', 'versions']);
     later(500);
     await t.hub.periodicReload();
     assert.deepEqual(t.live.partsLoaded.at(-1), ['access', 'follows', 'trips']);
@@ -245,7 +245,7 @@ describe('live API: members polling a route', () => {
     assert.equal(t.hub.listening, false);
     t.live.partsLoaded = [];
     await t.hub.periodicReload();
-    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows']);
+    assert.deepEqual(t.live.partsLoaded.at(-1), ['schedule', 'access', 'trips', 'follows', 'versions']);
   });
 
   it('health reports the age of access and follows, not of the slower parts (server#239)', async () => {
@@ -268,7 +268,7 @@ describe('live API: members polling a route', () => {
     later(250);
     await t.hub.reload(['access', 'follows']);
     assert.equal(t.hub.fresh, false, 'schedule and trips 1250 s old');
-    await t.hub.reload(['schedule', 'trips']);
+    await t.hub.reload(['schedule', 'trips', 'versions']);
     assert.equal(t.hub.fresh, true);
     later(301);
     assert.equal(t.hub.fresh, false, 'access 301 s old');
@@ -284,7 +284,7 @@ describe('live API: members polling a route', () => {
     await new Promise((r) => setTimeout(r, 10));
     t.live.notify('unknown_table');
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(t.live.partsLoaded, [['access'], ['trips'], ['schedule', 'access', 'trips', 'follows']]);
+    assert.deepEqual(t.live.partsLoaded, [['access'], ['trips'], ['schedule', 'access', 'trips', 'follows', 'versions']]);
   });
 
   it('a change to a pattern, its stops, a trip, a route or a stop also reloads the engine, once per burst (server#76)', async () => {
@@ -382,7 +382,7 @@ describe('live API: members polling a route', () => {
       t.live.notify(`trip_instance:${LIVE_TRIP}`);
       t.live.reconnect();
       await settle();
-      assert.deepEqual(t.live.partsLoaded, [['trips'], ['trips'], ['trips'], ['trips'], ['schedule', 'access', 'trips', 'follows']]);
+      assert.deepEqual(t.live.partsLoaded, [['trips'], ['trips'], ['trips'], ['trips'], ['schedule', 'access', 'trips', 'follows', 'versions']]);
       assert.deepEqual(t.live.instancesLoaded, [], 'the whole part has them');
     });
 
@@ -693,7 +693,7 @@ describe('live API: stops and live trips', () => {
       extras: {
         instances: [liveTrip],
         stops: [{ id: TOUR_STOP, operatorId: OPERATOR, slug: 'temple', name: { en: 'Temple' }, lon: 135.78, lat: 34.99 }],
-        memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE }, { deviceId: TOURIST, audienceId: 'tour' }],
+        memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: TOURIST, audienceId: 'tour', operatorId: OPERATOR }],
         tripAudiences: [{ tripInstanceId: LIVE_TRIP, audienceId: 'tour', canSeeMap: true }],
       },
     });
@@ -777,7 +777,7 @@ describe('live API: Server-Sent Events', () => {
 
   it('limits streams per client IP when a trusted proxy header is configured', async () => {
     const t = await setup({ limits: { maxPerIp: 2 }, clientIpHeader: 'cf-connecting-ip' });
-    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE }, { deviceId: TOURIST, audienceId: AUDIENCE });
+    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: TOURIST, audienceId: AUDIENCE, operatorId: OPERATOR });
     await changed(t);
     const ip = { 'CF-Connecting-IP': '203.0.113.7' };
     const a = new SseReader(await t.get(`/v1/live/routes/${ROUTE}/stream`, MEMBER, ip));
@@ -790,7 +790,7 @@ describe('live API: Server-Sent Events', () => {
     for (const r of [a, b, c]) await r.cancel();
     // Without a configured header the header is ignored (it could be forged).
     const u = await setup({ limits: { maxPerIp: 1 } });
-    u.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE });
+    u.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR });
     await changed(u);
     const d = new SseReader(await u.get(`/v1/live/routes/${ROUTE}/stream`, MEMBER, ip));
     const e = new SseReader(await u.get(`/v1/live/routes/${ROUTE}/stream`, OTHER, ip));
@@ -807,7 +807,7 @@ describe('live API: Server-Sent Events', () => {
     const second = await t.get(`/v1/live/routes/${ROUTE}/stream`);
     assert.equal(second.status, 429);
     assert.equal(second.headers.get('retry-after'), '30');
-    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE }, { deviceId: TOURIST, audienceId: AUDIENCE });
+    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: TOURIST, audienceId: AUDIENCE, operatorId: OPERATOR });
     await changed(t);
     const b = new SseReader(await t.get(`/v1/live/routes/${ROUTE}/stream`, OTHER));
     await b.until((x) => x.includes('event: route'));
@@ -818,13 +818,13 @@ describe('live API: Server-Sent Events', () => {
 
   it('ends with "not_found" when access is lost, and "shutdown" on shutdown', async () => {
     const t = await setup();
-    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE });
+    t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR });
     await changed(t);
     const a = new SseReader(await t.get(`/v1/live/routes/${ROUTE}/stream`));
     const b = new SseReader(await t.get(`/v1/live/routes/${ROUTE}/stream`, OTHER));
     await a.until((x) => x.includes('event: route'));
     await b.until((x) => x.includes('event: route'));
-    t.live.extras.memberships = [{ deviceId: OTHER, audienceId: AUDIENCE }];
+    t.live.extras.memberships = [{ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR }];
     await changed(t);
     await a.until((x) => x.includes('event: end'));
     assert.deepEqual(a.events('end'), [{ reason: 'not_found' }]);

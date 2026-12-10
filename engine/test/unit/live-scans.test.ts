@@ -17,7 +17,7 @@ function dir(): Directory {
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
     routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [],
     importedOperatorIds: [], printSheets: [{ id: 'sheet00001', operatorId: OP }, { id: 'sheet00002', operatorId: OP }, { id: 'orphan0001', operatorId: 'gone' }],
-    publicCodes: [],
+    publicCodes: [], catalogVersions: [],
   };
   return new Directory(s);
 }

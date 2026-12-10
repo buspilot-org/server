@@ -12,6 +12,7 @@
 import type { ImportedLookup, ImportedScope, RouteShape } from '../timetables/directory.ts';
 import { AccessIndex } from './access.ts';
 import type {
+  CatalogVersions,
   LiveInstanceRow,
   LiveOperatorRow,
   LivePatternStopRow,
@@ -68,6 +69,7 @@ export class Directory {
   readonly #patternRoute: Map<string, string>;
   readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
   readonly #instancesByStop = new Map<string, Set<LiveInstanceRow>>();
+  readonly #versions = new Map<string, CatalogVersions>();
 
   constructor(snapshot: LiveSnapshot, imported: ImportedLookup | null = null) {
     const s = withImported(snapshot, imported);
@@ -101,6 +103,7 @@ export class Directory {
       if (o) this.sheets.set(sh.id, o);
     }
     for (const c of s.publicCodes) this.#codes.set(c.code, c);
+    for (const v of s.catalogVersions) this.#versions.set(v.operatorId, { timetable: v.timetable, places: v.places, posts: v.posts });
     for (const ps of s.patternStops) {
       const list = this.#patternStops.get(ps.patternId);
       if (list) list.push(ps);
@@ -119,6 +122,17 @@ export class Directory {
         set.add(i);
       }
     }
+  }
+
+  /**
+   * An Office operator's catalog versions (server#253): all 0 before its
+   * first counted change. Undefined for an unknown or imported operator.
+   * Says nothing about access.
+   */
+  catalogVersions(operatorId: string): CatalogVersions | undefined {
+    const o = this.operators.get(operatorId);
+    if (!o || o.imported === true) return undefined;
+    return this.#versions.get(operatorId) ?? ZERO_VERSIONS;
   }
 
   /** A stop by ID: an Office operator's from the snapshot, an imported one's from the timetable file. */
@@ -250,6 +264,8 @@ export class Directory {
     }));
   }
 }
+
+const ZERO_VERSIONS: CatalogVersions = Object.freeze({ timetable: 0, places: 0, posts: 0 });
 
 /**
  * The snapshot with the timetable file's operators and routes added: only

@@ -16,7 +16,9 @@
  * trips only every `slowReloadS` (`LIVE_SLOW_RELOAD_SECONDS`): they are the
  * bulk of the rows, their rows and trip status changes are notified, and the
  * progress of tracked trips comes from the engine (server#239). Everything
- * is reloaded each time while LISTEN is not set up.
+ * is reloaded each time while LISTEN is not set up. The catalog versions
+ * (payload `catalog_version`, server#253) are a part of their own: one
+ * small row per Office operator, reloaded whole.
  *
  * Fails closed: if access or follows could not be loaded for `maxAgeS`, or
  * schedule or trips for `maxAgeS + slowReloadS` (Supabase outage, broken
@@ -293,7 +295,8 @@ export class LiveHub implements TripObserver {
     for (const p of take) this.#partLoadedAt.set(p, startedAt);
     this.metrics.reloads++;
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
-    this.#emit({ all: true });
+    // No stream shows catalog versions (yet): a load of only them changes no stream.
+    if (take.some((p) => p !== 'versions')) this.#emit({ all: true });
   }
 
   /**

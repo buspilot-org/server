@@ -26,6 +26,7 @@ function instance(over: Partial<LiveInstanceRow> & { id: string }): LiveInstance
 function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
   return {
     loadedAt: NOW,
+    catalogVersions: [],
     operators: [{ id: OP, slug: 'op', name: { en: 'Op' }, timezone: 'Asia/Tokyo', defaultVisibility: 'invited_eta' }],
     routes: [
       { id: 'r-eta', operatorId: OP, slug: 'r-eta', name: { en: 'eta' }, shortName: null, color: null, textColor: null, visibility: null, active: true },
@@ -66,9 +67,9 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     staffRoles: [{ operatorId: OP, userId: EDITOR, role: 'editor' }, { operatorId: OP, userId: DRIVER, role: 'driver' }],
     driverVehicles: [{ operatorId: OP, userId: DRIVER, vehicleId: 'bus-1' }],
     memberships: [
-      { deviceId: MEMBER, audienceId: 'a-eta' },
-      { deviceId: MAP_MEMBER, audienceId: 'a-map' },
-      { deviceId: TOURIST, audienceId: 'a-tour' },
+      { deviceId: MEMBER, audienceId: 'a-eta', operatorId: OP },
+      { deviceId: MAP_MEMBER, audienceId: 'a-map', operatorId: OP },
+      { deviceId: TOURIST, audienceId: 'a-tour', operatorId: OP },
     ],
     audienceRoutes: [
       { audienceId: 'a-eta', routeId: 'r-eta', canSeeMap: true }, // map flag ignored: route is invited_eta
@@ -115,6 +116,23 @@ describe('live access: routes (private.route_access)', () => {
   for (const [name, uid, route, level] of cases) {
     it(name, () => { assert.equal(a.routeAccess(uid, route), level); });
   }
+});
+
+describe('live access: operators (private.can_see_operator)', () => {
+  const pub = new AccessIndex(snapshot());
+  const invited = new AccessIndex(snapshot({ routes: snapshot().routes.filter((r) => r.id !== 'r-pub') }));
+  it('anyone sees an operator with an active public route', () => {
+    assert.equal(pub.canSeeOperator(null, OP), true);
+    assert.equal(pub.canSeeOperator('stranger', OP), true);
+  });
+  it('without one (only an inactive public route): staff and members with an active membership', () => {
+    assert.equal(invited.canSeeOperator(null, OP), false);
+    assert.equal(invited.canSeeOperator('stranger', OP), false);
+    assert.equal(invited.canSeeOperator(EDITOR, OP), true);
+    assert.equal(invited.canSeeOperator(DRIVER, OP), true);
+    assert.equal(invited.canSeeOperator(TOURIST, OP), true, 'a membership in an audience without routes counts');
+    assert.equal(invited.canSeeOperator(MEMBER, 'other-op'), false);
+  });
 });
 
 describe('live access: trip instances (private.trip_instance_access)', () => {
@@ -188,7 +206,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
       id: 'live-club', kind: 'live', status: 'completed', serviceDate: '2026-11-21', endedAt: new Date('2026-11-21T08:00:00Z'),
       plannedStops: [{ sequence: 1, stopId: 's-club', plannedArrival: null, plannedDeparture: null }],
     })],
-    memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }, { deviceId: OTHER_PARENT, audienceId: 'a-club' }],
+    memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club', operatorId: OP }, { deviceId: OTHER_PARENT, audienceId: 'a-club', operatorId: OP }],
     tripAudiences: [...base.tripAudiences, { tripInstanceId: 'live-club', audienceId: 'a-club', canSeeMap: false }],
     subscriptions: [...base.subscriptions, sub(PARENT), sub(FORMER), sub(OTHER_PARENT, { stopId: 's4' })],
     followedStops: [...base.followedStops, { deviceId: PARENT, operatorId: OP, stopId: 's-club' }, { deviceId: FORMER, operatorId: OP, stopId: 's-club' }],
@@ -204,7 +222,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
   it('not once no trip of the audience plans the stop (staff took it off)', () => {
     const b = new AccessIndex(snapshot({
       stops: [...base.stops, { id: 's-club', operatorId: OP, slug: 's-club', name: { en: 'club' }, lon: 135, lat: 34 }],
-      memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }],
+      memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club', operatorId: OP }],
       subscriptions: [...base.subscriptions, sub(PARENT, { audienceUsesStop: false })],
     }));
     assert.equal(b.stopAccess(PARENT, 's-club', NOW), 0);

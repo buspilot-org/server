@@ -89,7 +89,7 @@ function snapshot(claimed = false, deleted = false): LiveSnapshot {
     loadedAt: NOW,
     operators, routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
+    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
     importedOperatorIds: claimed || deleted ? [] : [OP],
   };
 }
