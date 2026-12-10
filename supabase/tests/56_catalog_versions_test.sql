@@ -200,9 +200,11 @@ select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'places'), 0::bi
 
 -- An imported operator claimed for Office: from then on it is counted.
 update public.operator set source = 'office' where id = 'e5600000-0000-4000-8000-000000000001';
-select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'claiming an imported operator raises places (its first counters)');
+-- Every part is raised once (unlogged, so older delta reads reset:
+-- 20270122100000_catalog_changes.sql), places once more for the operator row.
+select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 2::bigint, 'claiming an imported operator raises places (its first counters)');
 update public.route set name = '{"en": "Claimed"}' where operator_id = 'e5600000-0000-4000-8000-000000000001';
-select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 2::bigint, '… and its routes count from then on');
+select is(pg_temp.cv('e5600000-0000-4000-8000-000000000001', 'places'), 3::bigint, '… and its routes count from then on');
 
 -- National holidays: calendars that skip them.
 update public.service_calendar set skip_national_holidays = (operator_id = 'd0000000-0000-4000-8000-000000000001');
