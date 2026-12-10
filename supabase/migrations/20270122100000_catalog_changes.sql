@@ -61,11 +61,18 @@
 -- with its index entry) in the same statement that raises the counter, so
 -- an Office timetable save of 4,000 pattern stops on 8 patterns adds 8 rows,
 -- one of 4,000 trips 4,000 rows (measured locally: about 5 ms more for
--- that statement, which takes 120-150 ms in all). A migration that updates a whole counted table
--- logs every row of every Office operator; for large backfills disable the
--- catalog_version_* triggers for that statement and raise the counters by
--- hand with private.bump_catalog_version (which logs nothing: apps holding
--- an older version get `reset` and reload that part).
+-- that statement, which takes 120-150 ms in all). A migration that updates
+-- a whole counted table logs every row of every Office operator; for large
+-- backfills disable the catalog_version_* triggers for that statement and
+-- raise the counters by hand with private.bump_catalog_version (which logs
+-- nothing: apps holding an older version get `reset` and reload that part).
+--
+-- Claimed operators: writes of an imported operator log nothing (and raise
+-- nothing). When an operator becomes an Office operator (source changes to
+-- 'office'), all three counters are first raised without a log row, so a
+-- version from before (0, or one from an earlier Office spell) hits a gap
+-- and gets `reset`. Version 0 is otherwise a normal version ("never
+-- changed"): an operator created in Office has its whole history logged.
 
 create table public.catalog_change (
   operator_id uuid not null,
@@ -163,6 +170,7 @@ declare
   v_posts constant boolean := tg_table_name = 'post';
   v_ops uuid[];
   v_rows uuid[];
+  v_claimed uuid[];
 begin
   -- PL/pgSQL plans each query when it first runs, per table, so a branch
   -- may name columns only its tables have.
@@ -187,6 +195,16 @@ begin
   elsif tg_op = 'DELETE' then
     select array_agg(o.operator_id), array_agg(o.id) into v_ops, v_rows from old_rows o;
   else
+    if tg_table_name = 'operator' then
+      -- Claimed for Office: raise every part once without a log row, so
+      -- versions from before (whose writes were not logged) answer reset.
+      select array_agg(n.id) into v_claimed
+        from new_rows n join old_rows o on o.id = n.id
+       where n.source = 'office' and o.source is distinct from 'office';
+      if v_claimed is not null then
+        perform private.bump_catalog_version(v_claimed, p) from unnest(array['timetable', 'places', 'posts']) p;
+      end if;
+    end if;
     -- Rows that differ in a counted column: the new ones not among the old
     -- ones, and the other way round (both name their operator and row).
     select array_agg(d.op), array_agg(d.id) into v_ops, v_rows

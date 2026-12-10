@@ -11,7 +11,7 @@
 --   An imported operator made here.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(56);
+select plan(70);
 
 -- Counter of an operator's part.
 create function pg_temp.cv(p_operator uuid, p_part text) returns bigint language sql as $$
@@ -214,6 +214,18 @@ update public.trip set start_time = start_time + 1 where id = 'e5700000-0000-400
 select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'timetable', (select t from v3)),
   jsonb_build_object('version', (select t from v3) + 2, 'reset', true), '2,001: reset');
 
+-- Cap: more than 20,000 log rows (1,000 trips saved 21 times).
+create temp table k as
+select id from public.trip where pattern_id = 'e5700000-0000-4000-8000-000000000301' and start_time between 1 and 1000;
+create temp table v4 as select pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'timetable') as t;
+do $$ begin for i in 1..21 loop
+  update public.trip set start_time = start_time + 1 where id in (select id from k);
+end loop; end $$;
+select is(jsonb_array_length(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'timetable', (select t from v4) + 1) -> 'changed' -> 'trip'),
+  1000, '20,000 log rows (1,000 rows saved 20 times): listed');
+select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'timetable', (select t from v4)),
+  jsonb_build_object('version', (select t from v4) + 21, 'reset', true), '20,001 or more log rows: reset, though only 1,000 rows');
+
 -- Retention.
 update public.catalog_change set changed_at = now() - interval '8 days'
  where operator_id = 'd1000000-0000-4000-8000-000000000001' and part = 'places' and version <= (select p from v2) + 1;
@@ -225,6 +237,56 @@ select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'places
   jsonb_build_object('route', jsonb_build_array('e5700000-0000-4000-8000-000000000101')), 'since a kept version: the delta');
 select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'places', (select p from v2)) -> 'reset', 'true'::jsonb,
   'since a pruned version: reset');
+
+-- =============================================================================
+-- Latest state per row
+-- =============================================================================
+
+create temp table v5 as select pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'places') as p;
+insert into public.operator_link (id, operator_id, label, url)
+values ('e5700000-0000-4000-8000-000000000601', 'd1000000-0000-4000-8000-000000000001', '{"en": "A"}', 'https://example.test/a');
+delete from public.operator_link where id = 'e5700000-0000-4000-8000-000000000601';
+insert into public.operator_link (id, operator_id, label, url)
+values ('e5700000-0000-4000-8000-000000000601', 'd1000000-0000-4000-8000-000000000001', '{"en": "A"}', 'https://example.test/a');
+select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'places', (select p from v5)) - 'version',
+  jsonb_build_object('reset', false, 'holidays', false,
+    'changed', jsonb_build_object('operator_link', jsonb_build_array('e5700000-0000-4000-8000-000000000601')), 'deleted', '{}'::jsonb),
+  'deleted and inserted again: changed');
+create temp table v6 as select pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'places') as p;
+update public.operator_link set url = 'https://example.test/b' where id = 'e5700000-0000-4000-8000-000000000601';
+delete from public.operator_link where id = 'e5700000-0000-4000-8000-000000000601';
+select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'places', (select p from v6)) - 'version',
+  jsonb_build_object('reset', false, 'holidays', false,
+    'changed', '{}'::jsonb, 'deleted', jsonb_build_object('operator_link', jsonb_build_array('e5700000-0000-4000-8000-000000000601'))),
+  'changed and then deleted: deleted');
+
+-- A pattern deleted: the pattern deleted, its stops (by cascade) changed.
+insert into public.trip_pattern (id, operator_id, route_id, name)
+values ('e5700000-0000-4000-8000-000000000302', 'd1000000-0000-4000-8000-000000000001', 'e5700000-0000-4000-8000-000000000101', 'q');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset)
+select 'd1000000-0000-4000-8000-000000000001', 'e5700000-0000-4000-8000-000000000302', g, s.id, g * 60, g * 60
+  from generate_series(1, 2) g
+  cross join lateral (select id from public.stop where operator_id = 'd1000000-0000-4000-8000-000000000001' order by id limit 1) s;
+create temp table v7 as select pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'timetable') as t;
+delete from public.trip_pattern where id = 'e5700000-0000-4000-8000-000000000302';
+select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'timetable', (select t from v7)) - 'version',
+  jsonb_build_object('reset', false, 'holidays', false,
+    'changed', jsonb_build_object('pattern_stop', jsonb_build_array('e5700000-0000-4000-8000-000000000302')),
+    'deleted', jsonb_build_object('trip_pattern', jsonb_build_array('e5700000-0000-4000-8000-000000000302'))),
+  'a pattern deleted: deleted.trip_pattern and changed.pattern_stop with its id');
+
+-- A post moved to another operator: changed for both; then made a draft: changed.
+create temp table v8 as
+select pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'posts') as p1, pg_temp.cv('d2000000-0000-4000-8000-000000000001', 'posts') as p2;
+update public.post set operator_id = 'd2000000-0000-4000-8000-000000000001' where id = 'e5700000-0000-4000-8000-000000000501';
+select is(public.catalog_changes('d1000000-0000-4000-8000-000000000001', 'posts', (select p1 from v8)) -> 'changed',
+  jsonb_build_object('post', jsonb_build_array('e5700000-0000-4000-8000-000000000501')), 'a row moved between operators: changed for the old one');
+select is(public.catalog_changes('d2000000-0000-4000-8000-000000000001', 'posts', (select p2 from v8)) -> 'changed',
+  jsonb_build_object('post', jsonb_build_array('e5700000-0000-4000-8000-000000000501')), '… and for the new one');
+create temp table v9 as select pg_temp.cv('d2000000-0000-4000-8000-000000000001', 'posts') as p;
+update public.post set published_at = null where id = 'e5700000-0000-4000-8000-000000000501';
+select is(public.catalog_changes('d2000000-0000-4000-8000-000000000001', 'posts', (select p from v9)) -> 'changed',
+  jsonb_build_object('post', jsonb_build_array('e5700000-0000-4000-8000-000000000501')), 'a post made a draft: changed (riders no longer get it)');
 
 -- =============================================================================
 -- Who may call it
@@ -289,13 +351,38 @@ select ok(pg_temp.log_count('d2000000-0000-4000-8000-000000000001') > 0, 'd2 has
 delete from public.operator where id = 'd2000000-0000-4000-8000-000000000001';
 select is(pg_temp.log_count('d2000000-0000-4000-8000-000000000001'), 0::bigint, 'deleting an operator deletes its log');
 
+-- Claiming an imported operator: its earlier writes were not logged, so
+-- every part is raised once without a log row first; older versions reset.
 update public.operator set source = 'office' where id = 'e5700000-0000-4000-8000-000000000001';
-select is(pg_temp.logged('e5700000-0000-4000-8000-000000000001', 'places', 1), 'operator:e5700000-0000-4000-8000-000000000001:false',
-  'claiming an imported operator logs the operator row');
-select is(public.catalog_changes('e5700000-0000-4000-8000-000000000001', 'places', 0),
-  jsonb_build_object('version', 1, 'reset', false, 'holidays', false,
-    'changed', jsonb_build_object('operator', jsonb_build_array('e5700000-0000-4000-8000-000000000001')), 'deleted', '{}'::jsonb),
-  '… a delta from 0 (its whole history is in the log)');
+select is(
+  (select timetable || '/' || places || '/' || posts from public.catalog_version where operator_id = 'e5700000-0000-4000-8000-000000000001'),
+  '1/2/1', 'claiming an imported operator raises every part once, places once more for the operator row');
+select is(pg_temp.logged('e5700000-0000-4000-8000-000000000001', 'places', 2), 'operator:e5700000-0000-4000-8000-000000000001:false',
+  '… which is logged');
+select is(pg_temp.log_count('e5700000-0000-4000-8000-000000000001'), 1::bigint, '… and nothing else');
+select is(public.catalog_changes('e5700000-0000-4000-8000-000000000001', 'places', 0), jsonb_build_object('version', 2, 'reset', true),
+  'since 0 (its route was added while imported): reset');
+select is(public.catalog_changes('e5700000-0000-4000-8000-000000000001', 'timetable', 0) -> 'reset', 'true'::jsonb, '… in every part');
+select is(public.catalog_changes('e5700000-0000-4000-8000-000000000001', 'places', 1) -> 'changed',
+  jsonb_build_object('operator', jsonb_build_array('e5700000-0000-4000-8000-000000000001')), 'since the claim: the delta');
+
+-- Office, imported for a while, Office again.
+update public.operator set source = 'import' where id = 'e5700000-0000-4000-8000-000000000001';
+update public.route set short_name = 'imported' where operator_id = 'e5700000-0000-4000-8000-000000000001';
+update public.operator set source = 'office' where id = 'e5700000-0000-4000-8000-000000000001';
+select is(public.catalog_changes('e5700000-0000-4000-8000-000000000001', 'places', 2) -> 'reset', 'true'::jsonb,
+  'a version from an earlier Office spell: reset');
+
+-- An operator created in Office: its whole history is logged, 0 is a normal version.
+insert into public.operator (id, slug, name) values ('e5700000-0000-4000-8000-000000000002', 'changes-office', '{"en": "Office"}');
+insert into public.route (id, operator_id, name, slug, visibility)
+values ('e5700000-0000-4000-8000-000000000102', 'e5700000-0000-4000-8000-000000000002', '{"en": "O"}', 'o', 'public');
+select is(public.catalog_changes('e5700000-0000-4000-8000-000000000002', 'places', 0),
+  jsonb_build_object('version', 2, 'reset', false, 'holidays', false,
+    'changed', jsonb_build_object('operator', jsonb_build_array('e5700000-0000-4000-8000-000000000002'),
+                                  'route', jsonb_build_array('e5700000-0000-4000-8000-000000000102')),
+    'deleted', '{}'::jsonb),
+  'a new Office operator: a delta from 0');
 
 select * from finish();
 rollback;
