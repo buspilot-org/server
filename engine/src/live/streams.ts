@@ -170,7 +170,7 @@ export interface StreamSpec {
 }
 
 export function hashOf(value: unknown): string {
-  return createHash('sha1').update(JSON.stringify(value)).digest('base64url');
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
 /**

@@ -109,7 +109,7 @@ interface TopicState {
 export type GoneReason = Extract<EndReason, 'not_found' | 'trip_ended'>;
 
 /**
- * A short hash of one of a viewer's own keys (sha1, base64url, 16
+ * A short hash of one of a viewer's own keys (sha256, base64url, 16
  * characters): compared, never decoded. The uid is part of the input, so
  * equal access of two viewers does not give equal hashes; still stable
  * across restarts.
