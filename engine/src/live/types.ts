@@ -225,7 +225,11 @@ export const FAST_PARTS: readonly LivePart[] = ['access', 'follows'];
 /** Most of the rows; their rows and trip status changes are notified, tracked trips' progress comes from the engine: the safety net reloads them only every `LIVE_SLOW_RELOAD_SECONDS` (server#239). */
 export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips'];
 
-/** Which part a notifying table belongs to (payload of buspilot_live). Unknown tables reload everything. */
+/**
+ * Which part a notifying table belongs to (payload of buspilot_live: the
+ * table, or `trip_instance:<id>` for one trip instance, server#241). Unknown
+ * tables reload everything.
+ */
 export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',
   route_slug_history: 'schedule', stop_slug_history: 'schedule', operator_slug_history: 'schedule', print_sheet: 'schedule',
@@ -242,8 +246,14 @@ export type LiveSnapshotPart = Pick<LiveSnapshot, 'loadedAt'> & Partial<Omit<Liv
 export interface LiveStore {
   /** Loads the given parts (default: all). */
   loadLiveSnapshot(parts?: readonly LivePart[]): Promise<LiveSnapshotPart>;
-  /** Calls `onChange(table)` when the database notifies a change (channel buspilot_live). Resolves to an unlisten function. */
-  listenLiveChanges(onChange: (table: string) => void, onReconnect: () => void): Promise<() => Promise<void>>;
+  /**
+   * Loads the trip instances with these ids that the trips part would load
+   * now, with their stop events and planned stops (server#241). An id not
+   * returned is no longer in the trips part (deleted, or outside its window).
+   */
+  loadLiveInstances(ids: readonly string[]): Promise<LiveInstanceRow[]>;
+  /** Calls `onChange(payload)` when the database notifies a change (channel buspilot_live). Resolves to an unlisten function. */
+  listenLiveChanges(onChange: (payload: string) => void, onReconnect: () => void): Promise<() => Promise<void>>;
 }
 
 export type { StopState, TripStatus };

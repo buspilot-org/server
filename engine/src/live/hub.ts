@@ -7,7 +7,11 @@
  *
  * Reloads: a change notification (LISTEN buspilot_live, payload = table)
  * reloads only the part of the snapshot that table belongs to, debounced and
- * at most every `minReloadIntervalMs`. As a safety net (`periodicReload`),
+ * at most every `minReloadIntervalMs`. A payload `trip_instance:<id>`
+ * (server#241) reloads only that trip instance, with its stop events and
+ * planned stops, and merges it into the snapshot; more than
+ * `MAX_INSTANCE_IDS` of them in one reload, or a table payload of the trips
+ * part, reload the whole trips part instead. As a safety net (`periodicReload`),
  * access and follows are reloaded every `LIVE_RELOAD_SECONDS`, schedule and
  * trips only every `slowReloadS` (`LIVE_SLOW_RELOAD_SECONDS`): they are the
  * bulk of the rows, their rows and trip status changes are notified, and the
@@ -28,7 +32,7 @@ import type { TripInstance, TripRuntime } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import { Directory } from './directory.ts';
-import type { LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
+import type { LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
 import { FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
 import type { ViewContext } from './views.ts';
 
@@ -65,6 +69,27 @@ export interface HubOptions {
   imported?: ImportedLookup;
 }
 
+/** More trip instance ids than this waiting for one reload: the whole trips part is reloaded instead (server#241). */
+export const MAX_INSTANCE_IDS = 200;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A buspilot_live payload: `<table>` or `<table>:<id>`. Null (a LISTEN
+ * reconnect) and anything else unknown reload everything.
+ */
+export function parseLivePayload(payload: string | null): { table: string | null; id: string | null } {
+  if (payload === null) return { table: null, id: null };
+  const sep = payload.indexOf(':');
+  if (sep < 0) return { table: payload, id: null };
+  const id = payload.slice(sep + 1);
+  return { table: payload.slice(0, sep), id: UUID.test(id) ? id.toLowerCase() : null };
+}
+
+function asError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(errorMessage(err));
+}
+
 /** Tables the engine's cache is built from (patterns, their stops, trips, active routes, stop locations). */
 export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip']);
 
@@ -93,9 +118,11 @@ export class LiveHub implements TripObserver {
   #reloading: Promise<void> | null = null;
   /** Parts asked for and not loaded yet. */
   readonly #queued = new Set<LivePart>();
+  /** Trip instances notified and not loaded yet (server#241); dropped when the whole trips part is loaded. */
+  readonly #queuedInstances = new Set<string>();
   #timer: NodeJS.Timeout | null = null;
   #unlisten: (() => Promise<void>) | null = null;
-  readonly metrics = { reloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null };
+  readonly metrics = { reloads: 0, instanceReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null };
 
   constructor(o: HubOptions) {
     this.#store = o.store;
@@ -202,43 +229,104 @@ export class LiveHub implements TripObserver {
   }
 
   /**
-   * Loads the given parts (default: all) now. Concurrent calls share the
-   * running load; parts asked for meanwhile are loaded right after it. Rejects
-   * if the last load attempt failed; the last good directory stays in use.
+   * Loads the given parts (default: all) now, and the trip instances
+   * notified meanwhile (unless the whole trips part is loaded with them).
+   * Concurrent calls share the running load; parts and instances asked for
+   * meanwhile are loaded right after it. Rejects if the last load attempt
+   * failed; the last good directory stays in use.
    */
   async reload(parts: readonly LivePart[] = LIVE_PARTS): Promise<void> {
     for (const p of parts) this.#queued.add(p);
     if (this.#reloading) return this.#reloading;
     this.#reloading = (async () => {
-      while (this.#queued.size > 0) {
+      while (this.#queued.size > 0 || this.#queuedInstances.size > 0) {
         // Without a full snapshot yet, everything is loaded.
         const take = this.#snapshot === null ? [...LIVE_PARTS] : [...this.#queued];
+        // The whole trips part has them too.
+        const ids = take.includes('trips') ? [] : [...this.#queuedInstances];
         this.#queued.clear();
+        this.#queuedInstances.clear();
         this.#lastReloadStart = Date.now();
-        const startedAt = this.#clock.now();
-        try {
-          const loaded = await this.#store.loadLiveSnapshot(take);
-          const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
-          this.#dir = new Directory(merged, this.#imported);
-          this.#snapshot = merged;
-          for (const p of take) this.#partLoadedAt.set(p, startedAt);
-          this.metrics.reloads++;
-          this.metrics.lastReloadAt = this.#clock.now().toISOString();
-          this.#emit({ all: true });
-        } catch (err) {
-          this.metrics.reloadFailures++;
-          // Keep serving the last directory (until it is too old for members).
-          this.#log.error('live directory reload failed', { error: errorMessage(err), parts: take.join(',') });
-          if (this.#queued.size === 0) {
-            // Retried with the next reload.
-            for (const p of take) this.#queued.add(p);
-            throw err;
+        let failure: Error | null = null;
+        let failedParts: readonly LivePart[] = [];
+        let failedIds: readonly string[] = [];
+        if (take.length > 0) {
+          try {
+            await this.#loadParts(take);
+          } catch (err) {
+            failure = asError(err);
+            failedParts = take;
+            this.#log.error('live directory reload failed', { error: errorMessage(err), parts: take.join(',') });
           }
-          for (const p of take) this.#queued.add(p);
         }
+        // A failed first load leaves no snapshot to merge into (and then `take` had all parts).
+        if (ids.length > 0 && this.#snapshot !== null) {
+          try {
+            await this.#loadInstances(ids);
+          } catch (err) {
+            failure = asError(err);
+            failedIds = ids;
+            this.#log.error('live trip instance reload failed', { error: errorMessage(err), instances: ids.length });
+          }
+        }
+        if (failure === null) continue;
+        this.metrics.reloadFailures++;
+        // Keep serving the last directory (until it is too old for members).
+        const more = this.#queued.size > 0 || this.#queuedInstances.size > 0;
+        // Retried with the next reload (at once if more was asked for meanwhile).
+        for (const p of failedParts) this.#queued.add(p);
+        if (this.#queued.has('trips')) this.#queuedInstances.clear();
+        else for (const id of failedIds) this.#queuedInstances.add(id);
+        this.#capInstances();
+        if (!more) throw failure;
       }
     })().finally(() => { this.#reloading = null; });
     return this.#reloading;
+  }
+
+  async #loadParts(take: readonly LivePart[]): Promise<void> {
+    const startedAt = this.#clock.now();
+    const loaded = await this.#store.loadLiveSnapshot(take);
+    const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
+    this.#dir = new Directory(merged, this.#imported);
+    this.#snapshot = merged;
+    for (const p of take) this.#partLoadedAt.set(p, startedAt);
+    this.metrics.reloads++;
+    this.metrics.lastReloadAt = this.#clock.now().toISOString();
+    this.#emit({ all: true });
+  }
+
+  /**
+   * Reloads these trip instances and replaces them in the snapshot; one not
+   * returned is dropped (deleted, or out of the trips part's window). Tells
+   * listeners about these trips and the routes they were and are on. Does
+   * not count as a load of the trips part (`fresh`, `periodicReload`).
+   */
+  async #loadInstances(ids: readonly string[]): Promise<void> {
+    const loaded = await this.#store.loadLiveInstances(ids);
+    const snapshot = this.#snapshot;
+    if (snapshot === null) return;
+    const wanted = new Set(ids);
+    const routeIds = new Set<string>();
+    const keep: LiveInstanceRow[] = [];
+    for (const i of snapshot.instances) {
+      if (!wanted.has(i.id)) keep.push(i);
+      else if (i.routeId !== null) routeIds.add(i.routeId);
+    }
+    const fresh = loaded.filter((i) => wanted.has(i.id));
+    for (const i of fresh) if (i.routeId !== null) routeIds.add(i.routeId);
+    const merged: LiveSnapshot = { ...snapshot, instances: [...keep, ...fresh] };
+    this.#dir = new Directory(merged, this.#imported);
+    this.#snapshot = merged;
+    this.metrics.instanceReloads++;
+    this.#emit({ all: false, routeIds: [...routeIds], tripIds: [...wanted] });
+  }
+
+  /** Too many trip instances waiting: the whole trips part instead. */
+  #capInstances(): void {
+    if (this.#queuedInstances.size <= MAX_INSTANCE_IDS) return;
+    this.#queuedInstances.clear();
+    this.#queued.add('trips');
   }
 
   /**
@@ -256,12 +344,28 @@ export class LiveHub implements TripObserver {
     }
   }
 
-  /** Debounced reload of a table's part after a database change notification. */
-  #scheduleReload(table: string | null): void {
+  /**
+   * Debounced reload after a database change notification: of the trip
+   * instance (`trip_instance:<id>`), else of the table's part (null: a
+   * LISTEN (re)connect, everything).
+   */
+  #scheduleReload(payload: string | null): void {
     this.metrics.notifications++;
+    const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
-    if (part) this.#queued.add(part);
-    else for (const p of LIVE_PARTS) this.#queued.add(p);
+    if (table === 'trip_instance' && id !== null) {
+      // A whole trips load still to come has it too.
+      if (!this.#queued.has('trips')) {
+        this.#queuedInstances.add(id);
+        this.#capInstances();
+      }
+    } else if (part) {
+      this.#queued.add(part);
+      if (part === 'trips') this.#queuedInstances.clear();
+    } else {
+      for (const p of LIVE_PARTS) this.#queued.add(p);
+      this.#queuedInstances.clear();
+    }
     if (table === null || TIMETABLE_TABLES.has(table)) this.#timetableChanged = true;
     if (this.#timer) return;
     const wait = Math.max(this.#debounceMs, this.#lastReloadStart + this.#minReloadIntervalMs - Date.now());
@@ -287,7 +391,7 @@ export class LiveHub implements TripObserver {
   /** Listens for change notifications (LISTEN buspilot_live); reloads everything on every (re)connect too. */
   async listen(): Promise<void> {
     this.#unlisten = await this.#store.listenLiveChanges(
-      (table) => { this.#scheduleReload(table); },
+      (payload) => { this.#scheduleReload(payload); },
       () => { this.#scheduleReload(null); },
     );
   }
