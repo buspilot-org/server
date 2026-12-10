@@ -7,7 +7,7 @@
  * inactive routes; live trips with audiences and planned stops; members,
  * staff and drivers), every user's level per route, trip instance and stop
  * is compared with private.route_access, private.trip_instance_access and
- * private.stop_access, and the visible routes and stop locations with what
+ * private.stop_access (and each Office operator with private.can_see_operator), and the visible routes and stop locations with what
  * `public.route` and `public.stop_location` return under RLS.
  *
  * Needs the local Supabase database with all migrations (`npx supabase
@@ -182,6 +182,7 @@ describe('live API access = RLS (parity)', () => {
   let tripIds: string[] = [];
   let loaded = new Set<string>();
   let stopIds: string[] = [];
+  let officeOperators: string[] = [];
   const viewers: [string, Claims][] = [['visitor', null], ...Object.entries(USERS)];
   let positionsShown = 0;
 
@@ -195,6 +196,7 @@ describe('live API access = RLS (parity)', () => {
     // From the database, not the snapshot: instances the snapshot leaves out are compared too.
     tripIds = (await sql<{ id: string }[]>`select id from public.trip_instance where operator_id in (${OP}, ${SEED_OP})`).map((r) => r.id);
     loaded = new Set(snapshot.instances.map((i) => i.id));
+    officeOperators = snapshot.operators.map((o) => o.id);
     stopIds = snapshot.stops.filter((s) => s.operatorId === OP || s.operatorId === SEED_OP).map((s) => s.id);
     assert.ok(tripIds.length >= 8, 'fixture trips loaded');
   });
@@ -216,6 +218,19 @@ describe('live API access = RLS (parity)', () => {
         assert.equal(mine, r.level, `route ${r.id}`);
         assert.equal(mine >= 1, db.visible.has(r.id), `route ${r.id} visible`);
         assert.equal(mine >= 2, r.level >= 2, `route ${r.id} map`);
+      }
+    });
+
+    it(`${name}: visible operators (private.can_see_operator, catalog versions)`, async () => {
+      const db = await asUser(uid, async (tx) => {
+        const levels = await tx<{ id: string; can: boolean }[]>`select id, private.can_see_operator(id) as can from unnest(${officeOperators}::uuid[]) as id`;
+        const visible = await tx<{ id: string }[]>`select id from public.operator where id = any(${officeOperators}::uuid[])`;
+        return { levels, visible: new Set(visible.map((r) => r.id)) };
+      });
+      for (const o of db.levels) {
+        const mine = index.canSeeOperator(uid, o.id);
+        assert.equal(mine, o.can, `operator ${o.id}`);
+        assert.equal(mine, db.visible.has(o.id), `operator ${o.id} visible`);
       }
     });
 
@@ -354,6 +369,8 @@ describe('live API access = RLS (parity)', () => {
       for (const t of tripIds) seen.add(index.tripAccess(uid, t, now));
     }
     assert.deepEqual([...seen].sort(), [0, 1, 2, 3]);
+    assert.equal(index.canSeeOperator(USERS.member, SEED_OP), true, 'an operator without public routes: its member sees it');
+    assert.equal(index.canSeeOperator(null, SEED_OP), false, '… a visitor does not');
     assert.equal(index.stopLocationVisible(USERS.member, STOPS.s2, now), true, 'second followed stop');
     assert.equal(index.stopLocationVisible(USERS.member, STOPS.s1, now), false, 'released: no longer followed');
     assert.equal(index.stopLocationVisible(USERS.member, STOPS.s3, now), false, 'third followed stop, the released one keeps its place');

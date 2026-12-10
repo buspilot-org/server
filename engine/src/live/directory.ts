@@ -121,6 +121,12 @@ export class Directory {
     }
   }
 
+  /** An Office operator (not imported), which has catalog versions (server#253). */
+  isOfficeOperator(operatorId: string): boolean {
+    const o = this.operators.get(operatorId);
+    return o !== undefined && o.imported !== true;
+  }
+
   /** A stop by ID: an Office operator's from the snapshot, an imported one's from the timetable file. */
   stop(id: string): LiveStopRow | undefined {
     return this.#stops.get(id) ?? this.#imported?.stop(id);

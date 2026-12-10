@@ -2,6 +2,7 @@
  * Who may see what in the live API. Mirrors the database's row-level
  * security exactly, so the live API never shows more than Supabase would:
  *
+ * - canSeeOperator     = private.can_see_operator(operator_id)
  * - routeAccess        = private.route_access(route_id)
  * - tripAccess         = private.trip_instance_access(trip_instance_id)
  * - stopAccess         = private.stop_access(stop_id)
@@ -49,6 +50,10 @@ export class AccessIndex {
   readonly #drives = new Map<string, Set<string>>();
   /** deviceId → audience IDs (active memberships) */
   readonly #member = new Map<string, Set<string>>();
+  /** deviceId → operator IDs of its active memberships */
+  readonly #memberOf = new Map<string, Set<string>>();
+  /** Operators with an active public route (anyone may see them). */
+  readonly #publicOperators = new Set<string>();
   readonly #audienceRoutes = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
   readonly #tripAudiences = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
   /** stopId → route IDs of patterns in use serving it */
@@ -87,6 +92,12 @@ export class AccessIndex {
       let set = this.#member.get(m.deviceId);
       if (!set) this.#member.set(m.deviceId, set = new Set<string>());
       set.add(m.audienceId);
+      let ops = this.#memberOf.get(m.deviceId);
+      if (!ops) this.#memberOf.set(m.deviceId, ops = new Set<string>());
+      ops.add(m.operatorId);
+    }
+    for (const r of this.#routes.values()) {
+      if (r.active && r.visibility === 'public') this.#publicOperators.add(r.operatorId);
     }
     for (const ar of s.audienceRoutes) push(this.#audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
     for (const ta of s.tripAudiences) push(this.#tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
@@ -147,6 +158,13 @@ export class AccessIndex {
     // Imported trips have no vehicle.
     const v = vehicleId ?? (tripId === null ? null : this.#tripVehicle.get(tripId) ?? null);
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
+  }
+
+  /** private.can_see_operator: staff, an active public route, or an active membership. */
+  canSeeOperator(uid: string | null, operatorId: string): boolean {
+    if (this.#publicOperators.has(operatorId)) return true;
+    if (uid === null) return false;
+    return this.isStaff(uid, operatorId) || (this.#memberOf.get(uid)?.has(operatorId) ?? false);
   }
 
   /** private.route_access */

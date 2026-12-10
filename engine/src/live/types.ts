@@ -143,8 +143,8 @@ export interface LiveSnapshot {
   instances: LiveInstanceRow[];
   staffRoles: { operatorId: string; userId: string; role: StaffRole }[];
   driverVehicles: { operatorId: string; userId: string; vehicleId: string }[];
-  /** Active memberships only (revoked_at is null). */
-  memberships: { deviceId: string; audienceId: string }[];
+  /** Active memberships only (revoked_at is null); the operator decides private.can_see_operator. */
+  memberships: { deviceId: string; audienceId: string; operatorId: string }[];
   audienceRoutes: { audienceId: string; routeId: string; canSeeMap: boolean }[];
   tripAudiences: { tripInstanceId: string; audienceId: string; canSeeMap: boolean }[];
   /**
@@ -183,6 +183,26 @@ export interface LiveSnapshot {
    * deleted; operatorId null: the operator was deleted.
    */
   publicCodes: PublicCodeRow[];
+  /**
+   * Catalog versions of Office operators (public.catalog_version, server#253);
+   * an operator without a row is at 0. Only in a load of the `versions`
+   * part: the hub keeps them apart from the directory.
+   */
+  catalogVersions?: CatalogVersionRow[];
+}
+
+/** Counters raised whenever riders' view of an operator's catalog changes (migration 20270121100000_catalog_versions.sql). */
+export interface CatalogVersions {
+  /** Patterns, pattern stops, trips, calendars and their exceptions, shapes. */
+  timetable: number;
+  /** The operator's rider-facing columns, its links, routes and stops. */
+  places: number;
+  /** Published posts. */
+  posts: number;
+}
+
+export interface CatalogVersionRow extends CatalogVersions {
+  operatorId: string;
 }
 
 export interface PublicCodeRow {
@@ -212,18 +232,32 @@ export interface VehicleFix {
  * schedule (names, slugs and slug history, short codes, patterns, trips, printed sheets), access (staff, drivers,
  * memberships, audiences), trips (trip instances with stop events and planned
  * stops), follows (subscriptions and the followed-stop log; only reloaded
- * periodically, see the migration).
+ * periodically, see the migration), versions (catalog versions per Office
+ * operator, server#253).
  */
-export type LivePart = 'schedule' | 'access' | 'trips' | 'follows';
-export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows'];
+export type LivePart = 'schedule' | 'access' | 'trips' | 'follows' | 'versions';
+export const LIVE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows', 'versions'];
+
+/**
+ * The parts the live API needs to answer anything; `versions` is not one of
+ * them: it is loaded on its own, and only GET /v1/live/catalog-versions
+ * waits for it (server#253).
+ */
+export const CORE_PARTS: readonly LivePart[] = ['schedule', 'access', 'trips', 'follows'];
 
 /**
  * Reloaded by the safety net every `LIVE_RELOAD_SECONDS`: access decides who
  * may see what, follows is not notified. Both are small.
  */
 export const FAST_PARTS: readonly LivePart[] = ['access', 'follows'];
-/** Most of the rows; their rows and trip status changes are notified, tracked trips' progress comes from the engine: the safety net reloads them only every `LIVE_SLOW_RELOAD_SECONDS` (server#239). */
-export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips'];
+/**
+ * Most of the rows; their rows and trip status changes are notified, tracked
+ * trips' progress comes from the engine: the safety net reloads them only
+ * every `LIVE_SLOW_RELOAD_SECONDS` (server#239). Versions are tiny but
+ * notified like the schedule, and the counters only tell apps when to reload
+ * (they never decide access), so they are reloaded as rarely (server#253).
+ */
+export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips', 'versions'];
 
 /**
  * Which part a notifying table belongs to (payload of buspilot_live: the
@@ -236,6 +270,7 @@ export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
   public_code: 'schedule',
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
+  catalog_version: 'versions',
   // Not notified by the current migration; mapped in case an older trigger exists.
   subscription: 'follows', subscription_route: 'follows', followed_stop_log: 'follows',
 };

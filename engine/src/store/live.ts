@@ -4,7 +4,8 @@
  * change notification reloads only what its table affects (and single trip
  * instances by id, server#241), and the change notifications on channel
  * `buspilot_live` (migrations 20261127100000_live_api.sql,
- * 20270120100000_live_trip_instance_ids.sql).
+ * 20270120100000_live_trip_instance_ids.sql,
+ * 20270121100000_catalog_versions.sql).
  *
  * LISTEN needs a direct or session-mode connection: through Supavisor's
  * transaction mode (port 6543) notifications never arrive.
@@ -107,8 +108,8 @@ async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select operator_id, user_id, role from public.staff_role`,
     tx<{ operator_id: string; user_id: string; vehicle_id: string }[]>`
       select operator_id, user_id, vehicle_id from public.driver_vehicle`,
-    tx<{ device_id: string; audience_id: string }[]>`
-      select device_id, audience_id from public.membership where revoked_at is null`,
+    tx<{ device_id: string; audience_id: string; operator_id: string }[]>`
+      select device_id, audience_id, operator_id from public.membership where revoked_at is null`,
     tx<{ audience_id: string; route_id: string; can_see_map: boolean }[]>`
       select audience_id, route_id, can_see_map from public.audience_route`,
     tx<{ trip_instance_id: string; audience_id: string; can_see_map: boolean }[]>`
@@ -117,7 +118,7 @@ async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   return {
     staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role })),
     driverVehicles: drivers.map((d) => ({ operatorId: d.operator_id, userId: d.user_id, vehicleId: d.vehicle_id })),
-    memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id })),
+    memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id, operatorId: m.operator_id })),
     audienceRoutes: audienceRoutes.map((a) => ({ audienceId: a.audience_id, routeId: a.route_id, canSeeMap: a.can_see_map })),
     tripAudiences: tripAudiences.map((a) => ({ tripInstanceId: a.trip_instance_id, audienceId: a.audience_id, canSeeMap: a.can_see_map })),
   };
@@ -240,11 +241,27 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   };
 }
 
+/**
+ * Catalog versions (server#253): one row per Office operator whose catalog
+ * changed since the migration. Bigints arrive as strings; they stay far
+ * below 2^53.
+ */
+async function loadVersions(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+  const rows = await tx<{ operator_id: string; timetable: string; places: string; posts: string }[]>`
+    select operator_id, timetable, places, posts from public.catalog_version`;
+  return {
+    catalogVersions: rows.map((r) => ({
+      operatorId: r.operator_id, timetable: Number(r.timetable), places: Number(r.places), posts: Number(r.posts),
+    })),
+  };
+}
+
 const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> = {
   schedule: loadSchedule,
   access: loadAccess,
   trips: loadTrips,
   follows: loadFollows,
+  versions: loadVersions,
 };
 
 /**
