@@ -7,6 +7,8 @@
  * - `GET /v1/live/stops/:stopId`
  * - `GET /v1/live/catalog-versions?operators=<id>,<id>`: catalog versions
  *   of the operators the viewer may see (server#253)
+ * - `GET /v1/live/stream?topics=me,operator:<id>,route:<id>,trip:<id>`: one
+ *   Server-Sent Events stream per app with topics (server#253)
  *
  * An imported route or stop may be named by its ref instead of its id
  * (server#174): `<feed key>:<GTFS id>`, sent as one path segment
@@ -33,18 +35,21 @@ import type { Context, Next } from 'hono';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
+import type { SSEStreamingApi } from 'hono/streaming';
 import { streamSSE } from 'hono/streaming';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { Claims, TokenVerifier } from '../live/auth.ts';
 import { AuthError } from '../live/auth.ts';
 import type { Change, LiveHub } from '../live/hub.ts';
-import type { EndReason, StreamRegistry } from '../live/streams.ts';
-import { runStream } from '../live/streams.ts';
+import type { EndReason, SseSource, StreamRegistry } from '../live/streams.ts';
+import { runSse, runStream } from '../live/streams.ts';
 import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
 import { routeView, stopView, tripOnlyView } from '../live/views.ts';
 import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
+import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
+import { parseTopics, TopicSource } from '../live/topics.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -64,7 +69,10 @@ export interface LiveDeps {
 
 type Env = { Variables: { claims: Claims } };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+type StreamSlot = Parameters<typeof runSse>[3];
+/** The connection side every stream shares: stale data ends it, the token's expiry, dropping a slow client. */
+type LiveSse = Pick<SseSource, 'isLive' | 'expiresAt' | 'drop'>;
+
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 /** A short code: 7 characters of lowercase Crockford base32 without i l o u. */
 const CODE = /^[0-9a-hjkmnp-tv-z]{7}$/;
@@ -77,28 +85,6 @@ const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
 /** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
 const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
-/**
- * A ref (server#174): `<feed key>:<GTFS id encoded like encodeURIComponent>`.
- * The feed key as gtfs_source checks it; the id at most 1,000 characters
- * encoded (about 110 Japanese characters).
- */
-const REF = /^[0-9]{13}-[a-z0-9._~-]{1,80}:[A-Za-z0-9_.!~*'()%-]{1,1000}$/;
-
-function isUuid(s: string): boolean {
-  return UUID.test(s);
-}
-
-/** A uuid (any case) or a ref: worth looking up. */
-function isIdOrRef(s: string): boolean {
-  return isUuid(s.toLowerCase()) || REF.test(s);
-}
-
-/** The Postgres id a path's uuid or ref names, or undefined. */
-function idOf(ctx: ViewContext, kind: 'route' | 'stop', raw: string): string | undefined {
-  const lower = raw.toLowerCase();
-  if (isUuid(lower)) return lower;
-  return REF.test(raw) ? ctx.dir.idOfRef(kind, raw) : undefined;
-}
 
 function isSlug(s: string): boolean {
   return s.length <= 63 && SLUG.test(s);
@@ -222,15 +208,12 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   // --- Members: Server-Sent Events --------------------------------------
 
-  const stream = (
-    c: Context<Env>, event: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
-    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
-  ): Response => {
-    const ctx = hub.context();
-    if (!ctx) return notReady(c);
-    const viewer = viewerOf(c);
-    const first = build(ctx, viewer);
-    if (first === null) return notFound(c, NO_STORE);
+  /**
+   * Opens an SSE connection: one slot of the stream limits (per user, per
+   * IP, in all; a topic stream counts once like any other), the headers,
+   * then `run` until the stream ends. 429 when a limit is reached.
+   */
+  const openSse = (c: Context<Env>, run: (s: SSEStreamingApi, slot: StreamSlot, live: LiveSse) => Promise<void>): Response => {
     const claims = c.get('claims');
     // Only from a trusted proxy's header. In a list (X-Forwarded-For) the
     // client controls the left entries; the proxy appended the last one. A
@@ -247,23 +230,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const outgoing = (c.env as { outgoing?: ServerResponse } | undefined)?.outgoing;
     return streamSSE(c, async (s) => {
       try {
-        await runStream(s, {
-          event,
-          build: () => {
-            const now = hub.context();
-            return now && hub.fresh ? build(now, viewer) : null;
-          },
-          relevant,
-          tripsOnly,
-          isLive: () => hub.fresh,
-          goneReason: () => {
-            const now = hub.context();
-            if (!now || !hub.fresh) return 'unavailable';
-            return goneReason ? goneReason(now, viewer) : 'not_found';
-          },
-          expiresAt: claims.exp * 1000,
-          drop: () => { outgoing?.destroy(); },
-        }, first, hub, slot, streams.limits, log);
+        await run(s, slot, { isLive: () => hub.fresh, expiresAt: claims.exp * 1000, drop: () => { outgoing?.destroy(); } });
       } finally {
         slot.release();
       }
@@ -272,6 +239,58 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
       return Promise.resolve();
     });
   };
+
+  const stream = (
+    c: Context<Env>, event: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
+    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
+  ): Response => {
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const viewer = viewerOf(c);
+    const first = build(ctx, viewer);
+    if (first === null) return notFound(c, NO_STORE);
+    return openSse(c, (s, slot, sse) => runStream(s, {
+      event,
+      build: () => {
+        const now = hub.context();
+        return now && hub.fresh ? build(now, viewer) : null;
+      },
+      relevant,
+      tripsOnly,
+      goneReason: () => {
+        const now = hub.context();
+        if (!now || !hub.fresh) return 'unavailable';
+        return goneReason ? goneReason(now, viewer) : 'not_found';
+      },
+      ...sse,
+    }, first, hub, slot, streams.limits, log));
+  };
+
+  // The topic stream (server#253): one connection per app for its routes,
+  // trips, operators (catalog versions) and own access (`me`); see
+  // live/topics.ts and README "Topic stream". A malformed list is a client
+  // bug: 400. Topics the viewer may not see get `event: gone` in the first
+  // messages; if none is visible, 404 like the single streams.
+  live.get('/v1/live/stream', (c) => {
+    const raw = c.req.queries('topics');
+    const topics = raw?.length === 1 ? parseTopics(raw[0]) : 'topics: one list, e.g. topics=me,route:<id>';
+    if (typeof topics === 'string') {
+      c.header('Cache-Control', NO_STORE);
+      return c.json({ error: topics }, 400);
+    }
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const viewer = { uid: c.get('claims').sub };
+    const source = new TopicSource(hub, viewer, topics, ctx);
+    const first = source.pull();
+    if (first.end === 'unavailable') return notReady(c);
+    if (first.end !== undefined) return notFound(c, NO_STORE);
+    return openSse(c, (s, slot, sse) => runSse(s, {
+      pull: () => source.pull(),
+      subscribe: (wake) => source.subscribe(wake),
+      ...sse,
+    }, first.messages, slot, streams.limits, log));
+  });
 
   live.get('/v1/live/routes/:routeId/stream', (c) => {
     const raw = c.req.param('routeId');

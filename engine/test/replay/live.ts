@@ -4,6 +4,7 @@
  * replay Scenario (operator, route, stops, trips and their state in the
  * memory store) plus access rows set by the test.
  */
+import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { TokenVerifier } from '../../src/live/auth.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, Visibility } from '../../src/live/types.ts';
@@ -211,5 +212,39 @@ export class MemoryLiveStore implements LiveStore {
   /** Simulates a NOTIFY on buspilot_live with the table (or `trip_instance:<id>`) as payload. */
   notify(payload = 'membership'): void {
     this.#notify?.(payload);
+  }
+}
+
+/** Reads an SSE response incrementally. */
+export class SseReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #decoder = new TextDecoder();
+  text = '';
+  done = false;
+
+  constructor(res: Response) {
+    assert.ok(res.body);
+    this.#reader = res.body.getReader();
+  }
+
+  async until(pred: (text: string) => boolean, timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred(this.text)) {
+      if (this.done) throw new Error(`stream ended; got:\n${this.text}`);
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`timeout; got:\n${this.text}`);
+      const chunk = await Promise.race([this.#reader.read(), new Promise<null>((r) => setTimeout(() => { r(null); }, left))]);
+      if (chunk === null) continue;
+      if (chunk.done) this.done = true;
+      else this.text += this.#decoder.decode(chunk.value, { stream: true });
+    }
+  }
+
+  events(name: string): unknown[] {
+    return [...this.text.matchAll(new RegExp(`event: ${name}\\ndata: (.*)\\n\\n`, 'g'))].map((m) => JSON.parse(m[1] ?? 'null') as unknown);
+  }
+
+  async cancel(): Promise<void> {
+    await this.#reader.cancel();
   }
 }

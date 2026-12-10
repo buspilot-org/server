@@ -14,7 +14,7 @@ import { FORMAT_VERSION } from './views.ts';
 export const MAX_VERSION_OPERATORS = 100;
 
 /** An operator id: a uuid in practice; anything else of this shape is simply unknown. */
-const ID = /^[0-9a-z-]{1,64}$/;
+export const OPERATOR_ID = /^[0-9a-z-]{1,64}$/;
 
 export interface CatalogVersionsView {
   v: number;
@@ -35,7 +35,7 @@ export function parseOperatorIds(raw: string | undefined): string[] | null {
   const ids = new Set<string>();
   for (const p of parts) {
     const id = p.trim().toLowerCase();
-    if (!ID.test(id)) return null;
+    if (!OPERATOR_ID.test(id)) return null;
     ids.add(id);
   }
   return [...ids];
