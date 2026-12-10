@@ -46,26 +46,38 @@
 -- version, harmless).
 --
 -- Quiet runs write nothing: a run first checks without a lock whether any
--- post's time lies in the window (two range scans of partial indexes). Only
--- then does it lock the state row (serialising with a run by hand; pg_cron
--- itself never runs one job twice at once), read it again, process the
--- window and move `done_until`. A run without a post in its window leaves
--- `done_until` where it was; the next run looks at the longer window, which
--- holds the same posts as the parts together (a post committed later with a
+-- Office post's time lies in the window (two range scans of partial
+-- indexes). Only then does it lock the state row (`skip locked`: a run by
+-- hand holding it is not waited for, the next run retries; pg_cron itself
+-- never runs one job twice at once), read it again, process the window and
+-- move `done_until`. Waiting for a counter row (an Office save) is limited
+-- to 2 seconds; a run that gives up moves nothing and the next one
+-- retries. Meanwhile it holds the counter rows of the operators before
+-- that one (operator order), so their saves may wait as long. A
+-- transaction that raises the counters of several operators out of
+-- operator order can deadlock with the job, as with any other such
+-- writer; one side is rolled back (the job retries a minute later).
+--
+-- A run without an Office post in its window leaves `done_until` where it
+-- was; the next run looks at the longer window, which holds the same posts
+-- as the parts together (a post committed later with a
 -- time in the earlier part was counted by its trigger and is skipped by the
 -- log rule). So the state row is written only by a run that found a post.
 -- pg_cron itself logs every run in cron.job_run_details; this job's rows
 -- are deleted after a day by the hourly purge below.
 --
--- Cost: a run with nothing due: two index lookups on empty ranges, no
--- write of ours (pg_cron's own run row: about 1,440 rows a day, kept one
--- day). A run with due posts: the post rows by index, one lookup of the
--- operator's recent `posts` log rows per post, one counter upsert per
--- operator, one log row per post (about 130 bytes, 7 days), one state row
--- update and one notification to the engine, which reloads its versions
--- (one small row per Office operator) and sends one `operator` event per
--- operator on the topic streams; each app then makes one delta read and
--- one post fetch, as for an edit.
+-- Cost: a run with nothing due: two index lookups (ranges without Office
+-- posts; imported operators have none today), no write of ours (pg_cron's
+-- own run row: about 1,440 rows a day, kept one day). A run with due posts:
+-- the post rows by index; per post, a scan of the operator's `posts` log
+-- rows (index on operator, part, version; the log keeps 7 days, a few
+-- hundred rows for a busy operator; no index on row_id, which every logged
+-- row of every part would pay for); one counter upsert per operator, one log
+-- row per post (about 130 bytes, 7 days), one state row update and one
+-- notification to the engine, which reloads its versions (one small row per
+-- Office operator) and sends one `operator` event per operator on the topic
+-- streams; each app then makes one delta read and one post fetch, as for an
+-- edit.
 --
 -- Locking: the job takes the state row first, then the counter rows in
 -- operator order inside private.log_catalog_changes, as the triggers do.
@@ -96,6 +108,9 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
+-- A counter row held by a long Office save: give up, the next run retries
+-- the same window (done_until is not moved).
+set lock_timeout = '2s'
 as $$
 declare
   c_max_window constant interval := interval '7 days';
@@ -107,23 +122,33 @@ begin
   -- Without a lock first: a run with nothing due writes nothing.
   select greatest(s.done_until, v_to - c_max_window) into v_from
     from private.catalog_timed_posts_state s where s.id = 1;
-  if v_from is null or v_from >= v_to then
+  if not found then
+    raise warning 'catalog_timed_posts: state row missing, nothing done (server#256)';
     return;
   end if;
+  if v_from >= v_to then
+    return;
+  end if;
+  -- Posts of imported operators are never counted, so they do not wake the
+  -- run either.
   if not exists (select 1 from public.post p
+                   join public.operator o on o.id = p.operator_id and o.source = 'office'
                   where p.published_at is not null and p.published_at > v_from and p.published_at <= v_to)
      and not exists (select 1 from public.post p
+                       join public.operator o on o.id = p.operator_id and o.source = 'office'
                       where p.published_at is not null and p.expires_at is not null
                         and p.expires_at > v_from and p.expires_at <= v_to) then
     return;
   end if;
 
-  -- Something is in the window: serialise with another run and read the
-  -- state again (a run that just finished has moved it).
+  -- Something is in the window: read the state again under its lock (a
+  -- run that just finished has moved it). Another run holding the lock (a
+  -- run by hand left open) is not waited for: this run ends, the next one
+  -- retries the window.
   select greatest(s.done_until, v_to - c_max_window) into v_from
     from private.catalog_timed_posts_state s where s.id = 1
-     for update;
-  if v_from >= v_to then
+     for update skip locked;
+  if not found or v_from >= v_to then
     return;
   end if;
 
@@ -165,18 +190,27 @@ comment on function private.catalog_timed_posts() is
 revoke execute on function private.catalog_timed_posts() from public, anon, authenticated;
 
 -- The hourly purge of the change log also deletes this job's run log
--- (pg_cron writes a row per run: 1,440 a day) after a day.
+-- (pg_cron writes a row per run: 1,440 a day) after a day, only this job's
+-- rows. That delete runs in its own block: if it fails (a setup where the
+-- owner may not delete from cron.job_run_details, a pg_cron upgrade), the
+-- change log is still purged and the failure is a warning.
 create or replace function private.purge_catalog_changes()
 returns void
-language sql
+language plpgsql
 security definer
 set search_path = ''
 as $$
+begin
   delete from public.catalog_change where changed_at < now() - interval '7 days';
-  delete from cron.job_run_details d
-   using cron.job j
-   where j.jobname = 'buspilot-catalog-timed-posts' and d.jobid = j.jobid
-     and coalesce(d.end_time, d.start_time) < now() - interval '1 day';
+  begin
+    delete from cron.job_run_details d
+     using cron.job j
+     where j.jobname = 'buspilot-catalog-timed-posts' and d.jobid = j.jobid
+       and coalesce(d.end_time, d.start_time) < now() - interval '1 day';
+  exception when others then
+    raise warning 'purge_catalog_changes: run log of buspilot-catalog-timed-posts not purged: % (%)', sqlerrm, sqlstate;
+  end;
+end;
 $$;
 
 comment on function private.purge_catalog_changes() is
