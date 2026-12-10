@@ -24,6 +24,8 @@
  *   (a trip stream's trip is over and no longer today's), `unavailable` (the
  *   engine could not reload access data for too long; reconnect later), `shutdown`
  *   (engine restart: reconnect after the `retry` delay).
+ * - The topic stream (topics.ts, server#253) runs on the same connection
+ *   code (`runSse`) and change detection (`ContentDiffer`), one per topic.
  */
 import { createHash } from 'node:crypto';
 import type { SSEStreamingApi } from 'hono/streaming';
@@ -167,11 +169,105 @@ export interface StreamSpec {
   drop(): void;
 }
 
-function hashOf(value: unknown): string {
-  return createHash('sha1').update(JSON.stringify(value)).digest('base64url');
+export function hashOf(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
-/** Runs one SSE stream until the client goes away or the stream ends. */
+/**
+ * Sends a view only when it changed (compared without `generatedAt`). With
+ * `tripsOnly` (route views), after the first message only the trips whose
+ * JSON changed, with `partial: true` and the ids of trips that left the view
+ * in `removed`; the whole view again when the route part changes. Keeps
+ * hashes only (server#224). One per stream, or per topic of a topic stream.
+ */
+export class ContentDiffer {
+  readonly #tripsOnly: boolean;
+  /** Hash of the last content sent (without generatedAt; for tripsOnly without trips). */
+  #lastHash = '';
+  /** tripsOnly: hash per trip id of the last content sent. */
+  #lastTrips: Map<string, string> | null = null;
+
+  constructor(tripsOnly = false) {
+    this.#tripsOnly = tripsOnly;
+  }
+
+  /** What to send for this content, or null if nothing changed. */
+  next(content: object): object | null {
+    return this.#tripsOnly ? this.#tripChanges(content) : this.#wholeChange(content);
+  }
+
+  /** The content if it changed (compared without the timestamp), else null. */
+  #wholeChange(content: object): object | null {
+    const rest: Record<string, unknown> = { ...content };
+    delete rest.generatedAt;
+    const h = hashOf(rest);
+    if (h === this.#lastHash) return null;
+    this.#lastHash = h;
+    return content;
+  }
+
+  /** The whole content first and when the route part changed; then only changed and removed trips; null if nothing changed. */
+  #tripChanges(content: object): object | null {
+    const head: Record<string, unknown> = { ...content };
+    const trips = Array.isArray(head.trips) ? head.trips as { id?: unknown }[] : [];
+    delete head.generatedAt;
+    delete head.trips;
+    const headHash = hashOf(head);
+    const next = new Map<string, string>();
+    const changed: unknown[] = [];
+    for (const t of trips) {
+      const h = hashOf(t);
+      // Trip views always have an id (views.ts); the hash only guards the type.
+      const id = typeof t.id === 'string' ? t.id : h;
+      next.set(id, h);
+      if (this.#lastTrips?.get(id) !== h) changed.push(t);
+    }
+    const before = this.#lastTrips;
+    this.#lastTrips = next;
+    const whole = before === null || headHash !== this.#lastHash;
+    this.#lastHash = headHash;
+    if (whole) return content;
+    const removed = [...before.keys()].filter((id) => !next.has(id));
+    if (changed.length === 0 && removed.length === 0) return null;
+    return { ...content, partial: true, trips: changed, ...(removed.length > 0 ? { removed } : {}) };
+  }
+}
+
+/** One SSE message: `event: <event>` and its data as JSON. */
+export interface SseMessage {
+  event: string;
+  data: unknown;
+}
+
+/** What `pull()` gives: messages to send now, then, if set, the end of the stream. */
+export interface SsePull {
+  messages: SseMessage[];
+  end?: EndReason;
+}
+
+/** The content side of an SSE connection; `runSse` does the connection side. */
+export interface SseSource {
+  /** What to send now; called after a wake-up (at most every `minIntervalMs`). May throw: logged, nothing sent. */
+  pull(): SsePull;
+  /** Calls `wake` whenever something the stream shows may have changed; returns the unsubscribe function. */
+  subscribe(wake: () => void): () => void;
+  /** False while the data may not be used (stale directory): checked with every heartbeat too. */
+  isLive?(): boolean;
+  /** When the viewer's access token expires (ms since epoch). */
+  expiresAt: number;
+  /**
+   * Closes the connection at once (destroys the socket). Used when the
+   * client does not read: its pending writes would otherwise keep the
+   * socket, its buffers and server.close() waiting.
+   */
+  drop(): void;
+}
+
+function format(messages: readonly SseMessage[]): string {
+  return messages.map((m) => `event: ${m.event}\ndata: ${JSON.stringify(m.data)}\n\n`).join('');
+}
+
+/** Runs one SSE stream of a single route or trip until the client goes away or the stream ends. */
 export async function runStream(
   stream: SSEStreamingApi,
   spec: StreamSpec,
@@ -181,15 +277,44 @@ export async function runStream(
   limits: StreamLimits,
   log: Logger,
 ): Promise<void> {
+  const differ = new ContentDiffer(spec.tripsOnly);
+  const message = (content: object): SseMessage[] => {
+    const data = differ.next(content);
+    return data === null ? [] : [{ event: spec.event, data }];
+  };
+  const firstMessages = message(first);
+  await runSse(stream, {
+    pull: () => {
+      const content = spec.build();
+      if (content === null) return { messages: [], end: spec.goneReason?.() ?? 'not_found' };
+      return { messages: message(content) };
+    },
+    subscribe: (wake) => hub.onChange((c) => { if (spec.relevant(c)) wake(); }),
+    ...(spec.isLive ? { isLive: () => spec.isLive?.() ?? true } : {}),
+    expiresAt: spec.expiresAt,
+    drop: () => { spec.drop(); },
+  }, firstMessages, slot, limits, log);
+}
+
+/**
+ * Runs one SSE connection until the client goes away or the stream ends:
+ * `retry:`, the first messages (built when the request came in), then what
+ * `source.pull()` gives after each wake-up, at most every `minIntervalMs`;
+ * a heartbeat, the token expiry, slow clients and shutdown.
+ */
+export async function runSse(
+  stream: SSEStreamingApi,
+  source: SseSource,
+  first: readonly SseMessage[],
+  slot: { release(): void; register(s: Omit<Slot, 'user'>): void },
+  limits: StreamLimits,
+  log: Logger,
+): Promise<void> {
   let finished = false;
   /** (A function: finish() may set `finished` during an await.) */
   const isFinished = (): boolean => finished;
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => { resolveDone = r; });
-  /** Hash of the last content sent (without generatedAt; for tripsOnly without trips). */
-  let lastHash = '';
-  /** tripsOnly: hash per trip id of the last content sent. */
-  let lastTrips: Map<string, string> | null = null;
   let lastSentAt = 0;
   let pending: NodeJS.Timeout | null = null;
   let writing = false;
@@ -215,50 +340,14 @@ export async function runStream(
     }
   };
 
-  const sendContent = async (content: object): Promise<void> => {
-    const message = spec.tripsOnly ? tripChanges(content) : wholeChange(content);
-    if (message === null) return;
+  const send = async (messages: readonly SseMessage[]): Promise<void> => {
+    if (messages.length === 0) return;
     lastSentAt = Date.now();
-    await write(`event: ${spec.event}\ndata: ${JSON.stringify(message)}\n\n`);
-  };
-
-  /** The content if it changed (compared without the timestamp), else null. */
-  const wholeChange = (content: object): object | null => {
-    const rest: Record<string, unknown> = { ...content };
-    delete rest.generatedAt;
-    const h = hashOf(rest);
-    if (h === lastHash) return null;
-    lastHash = h;
-    return content;
-  };
-
-  /** The whole content first and when the route part changed; then only changed and removed trips; null if nothing changed. */
-  const tripChanges = (content: object): object | null => {
-    const head: Record<string, unknown> = { ...content };
-    const trips = Array.isArray(head.trips) ? head.trips as { id?: unknown }[] : [];
-    delete head.generatedAt;
-    delete head.trips;
-    const headHash = hashOf(head);
-    const next = new Map<string, string>();
-    const changed: unknown[] = [];
-    for (const t of trips) {
-      const h = hashOf(t);
-      // Trip views always have an id (views.ts); the hash only guards the type.
-      const id = typeof t.id === 'string' ? t.id : h;
-      next.set(id, h);
-      if (lastTrips?.get(id) !== h) changed.push(t);
-    }
-    const before = lastTrips;
-    lastTrips = next;
-    const whole = before === null || headHash !== lastHash;
-    lastHash = headHash;
-    if (whole) return content;
-    const removed = [...before.keys()].filter((id) => !next.has(id));
-    if (changed.length === 0 && removed.length === 0) return null;
-    return { ...content, partial: true, trips: changed, ...(removed.length > 0 ? { removed } : {}) };
+    await write(format(messages));
   };
 
   const flush = async (): Promise<void> => {
+    if (pending) clearTimeout(pending);
     pending = null;
     if (finished) return;
     if (writing) {
@@ -266,18 +355,15 @@ export async function runStream(
       return;
     }
     dirty = false;
-    let content: object | null;
+    let result: SsePull;
     try {
-      content = spec.build();
+      result = source.pull();
     } catch (err) {
       log.error('live stream build failed', { error: errorMessage(err) });
       return;
     }
-    if (content === null) {
-      await finish(spec.goneReason?.() ?? 'not_found');
-      return;
-    }
-    await sendContent(content);
+    await send(result.messages);
+    if (result.end !== undefined) await finish(result.end);
   };
 
   function schedule(): void {
@@ -304,7 +390,7 @@ export async function runStream(
     }
     if (dropped) {
       try {
-        spec.drop();
+        source.drop();
       } catch (err) {
         log.warn('dropping a live stream connection failed', { error: errorMessage(err) });
       }
@@ -312,9 +398,7 @@ export async function runStream(
     resolveDone();
   }
 
-  const unsubscribe = hub.onChange((c) => {
-    if (spec.relevant(c)) schedule();
-  });
+  const unsubscribe = source.subscribe(schedule);
   slot.register({ end: (reason) => { void finish(reason); }, done });
   stream.onAbort(() => { void finish(null); });
 
@@ -323,14 +407,14 @@ export async function runStream(
   timers.push(setInterval(() => {
     if (finished) return;
     // An idle stream (a parked bus) must end too when the data goes stale.
-    if (spec.isLive && !spec.isLive()) {
+    if (source.isLive && !source.isLive()) {
       void finish('unavailable');
       return;
     }
     if (!writing) void write(': ping\n\n');
   }, limits.heartbeatS * 1000));
-  const untilExpiry = Math.min(spec.expiresAt - Date.now(), 2 ** 31 - 1);
+  const untilExpiry = Math.min(source.expiresAt - Date.now(), 2 ** 31 - 1);
   timers.push(setTimeout(() => { void finish('token_expired'); }, Math.max(0, untilExpiry)));
-  if (await write(`retry: ${limits.retryMs}\n\n`) && !isFinished()) await sendContent(first);
+  if (await write(`retry: ${limits.retryMs}\n\n`) && !isFinished()) await send(first);
   await done;
 }

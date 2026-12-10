@@ -12,7 +12,7 @@ import type { LiveInstanceRow } from '../../src/live/types.ts';
 import type { RouteView, StopView, TripOnlyView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario, Track, VEHICLE } from './harness.ts';
-import { AUDIENCE, MemoryLiveStore, OPERATOR_SLUG, ROUTE_SLUG, stopId, TokenSigner, type LiveExtras } from './live.ts';
+import { AUDIENCE, MemoryLiveStore, OPERATOR_SLUG, ROUTE_SLUG, SseReader, stopId, TokenSigner, type LiveExtras } from './live.ts';
 import { STOP_M, germanSchool, loopRoute, normalRun } from './routes.ts';
 
 const DATE = '2026-11-27';
@@ -717,40 +717,6 @@ describe('live API: stops and live trips', () => {
     assert.equal((await t.get(`/v1/live/stops/${TOUR_STOP}`, MEMBER)).status, 404);
   });
 });
-
-/** Reads an SSE response incrementally. */
-class SseReader {
-  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
-  readonly #decoder = new TextDecoder();
-  text = '';
-  done = false;
-
-  constructor(res: Response) {
-    assert.ok(res.body);
-    this.#reader = res.body.getReader();
-  }
-
-  async until(pred: (text: string) => boolean, timeoutMs = 3000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (!pred(this.text)) {
-      if (this.done) throw new Error(`stream ended; got:\n${this.text}`);
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`timeout; got:\n${this.text}`);
-      const chunk = await Promise.race([this.#reader.read(), new Promise<null>((r) => setTimeout(() => { r(null); }, left))]);
-      if (chunk === null) continue;
-      if (chunk.done) this.done = true;
-      else this.text += this.#decoder.decode(chunk.value, { stream: true });
-    }
-  }
-
-  events(name: string): unknown[] {
-    return [...this.text.matchAll(new RegExp(`event: ${name}\\ndata: (.*)\\n\\n`, 'g'))].map((m) => JSON.parse(m[1] ?? 'null') as unknown);
-  }
-
-  async cancel(): Promise<void> {
-    await this.#reader.cancel();
-  }
-}
 
 describe('live API: Server-Sent Events', () => {
   it('sends the route at once, then each change; heartbeats in between', async () => {

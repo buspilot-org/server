@@ -21,14 +21,17 @@
  * small row per Office operator, reloaded whole, in a query of their own
  * and kept apart from the directory. They never decide access, so they
  * count neither for `loaded` nor for `fresh`: a failing versions load only
- * makes GET /v1/live/catalog-versions answer 503 (`catalogVersions()`).
+ * makes GET /v1/live/catalog-versions answer 503 (`catalogVersions()`)
+ * and operator topics of the topic stream wait (`onVersionsChange`).
  *
  * Fails closed: if access or follows could not be loaded for `maxAgeS`, or
  * schedule or trips for `maxAgeS + slowReloadS` (Supabase outage, broken
  * query), `fresh` turns false and member endpoints answer 503 rather than
  * serve memberships that may have been revoked meanwhile.
  *
- * Listeners (SSE streams) are told which routes and trips changed.
+ * Listeners (SSE streams) are told which routes and trips changed, or
+ * everything after a part load (`onChange`), and when versions were loaded
+ * (`onVersionsChange`).
  */
 import type { ImportedLookup } from '../timetables/directory.ts';
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
@@ -122,6 +125,8 @@ export class LiveHub implements TripObserver {
   readonly #partLoadedAt = new Map<LivePart, Date>();
   readonly #fixes = new Map<string, VehicleFix>();
   readonly #listeners = new Set<ChangeListener>();
+  /** Told after each good versions load (operator topics of the topic stream, server#253). */
+  readonly #versionListeners = new Set<() => void>();
   #reloading: Promise<void> | null = null;
   /** Parts asked for and not loaded yet. */
   readonly #queued = new Set<LivePart>();
@@ -239,9 +244,24 @@ export class LiveHub implements TripObserver {
     this.#emit({ all: true });
   }
 
+  /** Registered listeners (health and tests: a closed stream leaves none behind). */
+  get listenerCount(): { change: number; versions: number } {
+    return { change: this.#listeners.size, versions: this.#versionListeners.size };
+  }
+
   onChange(l: ChangeListener): () => void {
     this.#listeners.add(l);
     return () => { this.#listeners.delete(l); };
+  }
+
+  /**
+   * Called after every good load of the catalog versions (server#253): the
+   * topic stream's operator topics compare the counters they last sent. Not
+   * a Change: route and trip streams never show versions.
+   */
+  onVersionsChange(l: () => void): () => void {
+    this.#versionListeners.add(l);
+    return () => { this.#versionListeners.delete(l); };
   }
 
   #emit(c: Change): void {
@@ -334,13 +354,20 @@ export class LiveHub implements TripObserver {
     this.#emit({ all: true });
   }
 
-  /** Swaps in the catalog versions; the directory stays, and no stream shows them (yet). */
+  /** Swaps in the catalog versions; the directory stays, route and trip streams are not woken, operator topics are. */
   async #loadVersions(): Promise<void> {
     const startedAt = this.#clock.now();
     const loaded = await this.#store.loadLiveSnapshot(['versions']);
     this.#versions = new Map((loaded.catalogVersions ?? []).map((v) => [v.operatorId, { timetable: v.timetable, places: v.places, posts: v.posts }]));
     this.#partLoadedAt.set('versions', startedAt);
     this.metrics.versionReloads++;
+    for (const l of this.#versionListeners) {
+      try {
+        l();
+      } catch (err) {
+        this.#log.error('live versions listener failed', { error: errorMessage(err) });
+      }
+    }
   }
 
   /**

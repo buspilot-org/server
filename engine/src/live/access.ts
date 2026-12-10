@@ -56,6 +56,9 @@ export class AccessIndex {
   readonly #publicOperators = new Set<string>();
   readonly #audienceRoutes = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
   readonly #tripAudiences = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
+  /** audienceId → "routeId" of its audience routes, and "tripInstanceId:map|eta" of its trip_instance_audience rows (viewerKeys) */
+  readonly #audienceRouteIds = new Map<string, string[]>();
+  readonly #audienceTrips = new Map<string, string[]>();
   /** stopId → route IDs of patterns in use serving it */
   readonly #stopRoutes = new Map<string, Set<string>>();
   /** stopId → trip instances with a planned stop there (same operator) */
@@ -99,8 +102,14 @@ export class AccessIndex {
     for (const r of this.#routes.values()) {
       if (r.active && r.visibility === 'public') this.#publicOperators.add(r.operatorId);
     }
-    for (const ar of s.audienceRoutes) push(this.#audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
-    for (const ta of s.tripAudiences) push(this.#tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
+    for (const ar of s.audienceRoutes) {
+      push(this.#audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
+      push(this.#audienceRouteIds, ar.audienceId, ar.routeId);
+    }
+    for (const ta of s.tripAudiences) {
+      push(this.#tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
+      push(this.#audienceTrips, ta.audienceId, `${ta.tripInstanceId}:${ta.canSeeMap ? 'map' : 'eta'}`);
+    }
     for (const ps of s.patternStops) {
       if (this.#archived.has(ps.patternId)) continue;
       const routeId = this.#patternRoute.get(ps.patternId);
@@ -326,6 +335,43 @@ export class AccessIndex {
       followers,
       hidden: visibleUntil !== null && visibleUntil <= now,
     };
+  }
+
+  /**
+   * What decides one viewer's own access, audience trips and follows, as
+   * canonical strings (the `me` topic of the topic stream compares their
+   * hashes, server#253):
+   * - access: staff roles, driver vehicles, active memberships and the level
+   *   of each route of the viewer's audiences (so a route's visibility or
+   *   active flag counts too);
+   * - trips: the trip_instance_audience rows of the viewer's audiences (a
+   *   tour for their group, with or without map);
+   * - follows: the viewer's subscriptions and followed stops as loaded (the
+   *   follows that decide stop access and locations, see LiveSnapshot).
+   * Work in the size of the viewer's own rows, never in all viewers.
+   * Operator-wide changes everybody sees alike (a route made public, a new
+   * stop) are catalog changes (catalog versions), not counted here.
+   */
+  viewerKeys(uid: string): { access: string; trips: string; follows: string } {
+    const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
+    const audiences = sorted(this.#member.get(uid) ?? []);
+    const routes = sorted(audiences.flatMap((a) => this.#audienceRouteIds.get(a) ?? []))
+      .map((r) => `${r}:${String(this.routeAccess(uid, r))}`);
+    const access = JSON.stringify([
+      sorted([...(this.#staff.get(uid) ?? new Map<string, StaffRole>())].map(([op, role]) => `${op}:${role}`)),
+      sorted(this.#drives.get(uid) ?? []),
+      audiences,
+      sorted(this.#memberOf.get(uid) ?? []),
+      routes,
+    ]);
+    const trips = JSON.stringify(sorted(audiences.flatMap((a) => this.#audienceTrips.get(a) ?? [])));
+    const follows = JSON.stringify([
+      sorted((this.#subs.get(uid) ?? []).map((sub) => JSON.stringify([
+        sub.scope, sub.stopId, [...sub.routeIds].sort(), sub.tripId, sub.tripPatternId, sub.tripInstanceId, sub.audienceId, sub.audienceUsesStop,
+      ]))),
+      sorted(this.#followed.get(uid) ?? []),
+    ]);
+    return { access, trips, follows };
   }
 
   /** A row in public.stop_location for this user. */

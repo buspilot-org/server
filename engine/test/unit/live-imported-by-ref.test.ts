@@ -22,7 +22,7 @@ import type { LiveSnapshot } from '../../src/live/types.ts';
 import { ImportedLookup } from '../../src/timetables/directory.ts';
 import type { FeedSpec, PgExtras } from '../timetable-file.ts';
 import { writeMergedFeeds } from '../timetable-file.ts';
-import { TokenSigner } from '../replay/live.ts';
+import { SseReader, TokenSigner } from '../replay/live.ts';
 
 const NOW = new Date('2027-01-05T01:00:00Z');
 const OP = 'op-ref';
@@ -191,5 +191,43 @@ describe('a feed without rows over HTTP (server#175)', () => {
     const shapes = await get(`/v1/public/shapes/routes/${seg(`${KEY}:R1`)}`);
     assert.equal(shapes.status, 200);
     assert.equal(((await shapes.json()) as { routeId: string }).routeId, `${KEY}:R1`);
+  });
+  it('the topic stream: a route by a ref with an encoded GTFS id, and the same route by uuid and by ref as two topics', async () => {
+    const ROUTE_UUID = '00000000-0000-4000-8000-0000000000b1';
+    const withRows: FeedSpec = {
+      ...feed, key: `${KEY}-b`, operatorId: 'op-rows', withoutRows: false,
+      stops: [{ gtfsId: 'S1', pgId: 'stop-b1', slug: 'minato', name: { ja: '港' }, lat: 34.72, lon: 135.22 }],
+      route: { ...feed.route, gtfsId: 'R 1', pgId: ROUTE_UUID },
+      pattern: { key: 'p', pgId: 'pattern-b', stops: [{ seq: 1, stop: 'S1', arrival: 0, departure: 0 }] },
+      trips: [{ gtfsId: 'T1', pgId: 'trip-b', startTime: 30_000 }],
+      shape: undefined,
+    };
+    const x = extras();
+    const both = open({
+      ...x,
+      operators: new Map([...x.operators, ['op-rows', { slug: 'rows', name: { ja: '行バス' }, defaultVisibility: 'public' }]]),
+      routes: new Map([[ROUTE_UUID, { slug: 'minato-sen', visibility: null, active: true, sortOrder: 0 }]]),
+    }, [feed, withRows]);
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: () => Promise.resolve({ ...snapshot(), importedOperatorIds: [OP, 'op-rows'] }),
+        loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()),
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, imported: both,
+    });
+    await hub.reload();
+    const a = new Hono();
+    registerLiveRoutes(a, { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger });
+    const ref = `${KEY}-b:R%201`;
+    const res = await a.request(`/v1/live/stream?topics=${encodeURIComponent(`route:${ref},route:${ROUTE_UUID},route:${KEY}:R1`)}`,
+      { headers: { Authorization: `Bearer ${signer.token(RIDER)}` } });
+    assert.equal(res.status, 200);
+    const r = new SseReader(res);
+    await r.until(() => r.events('route').length === 3);
+    const routes = r.events('route') as (RouteView & { topic: string })[];
+    assert.deepEqual(routes.map((e) => [e.topic, e.route.id]).sort(), [
+      [`route:${KEY}:R1`, `${KEY}:R1`], [`route:${ref}`, ROUTE_UUID], [`route:${ROUTE_UUID}`, ROUTE_UUID],
+    ].sort(), 'a route named twice is two topics with the same events: name each route once');
+    await r.cancel();
   });
 });
