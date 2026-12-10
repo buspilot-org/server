@@ -27,6 +27,12 @@
 -- again; the engine pushes a post with `send_push` when `published_at` is
 -- reached, whichever write set it (news_push: it polls, there is no
 -- trigger).
+--
+-- Two calls for the same post at nearly the same time: the second waits for
+-- the first's row lock and checks the post again. If its transaction began
+-- before the first's, the first's time is still after its now(), so it
+-- updates the post once more (to its own, slightly earlier, now()). That
+-- counts one extra version, which is harmless; the post is pushed once.
 
 create function public.publish_post_now(p_post uuid)
 returns public.post

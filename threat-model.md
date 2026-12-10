@@ -438,7 +438,7 @@ configuration is in-model even when the configuration is not the default.
 
 ### Per-input-operand trust table
 
-Coverage: 48 rows. They cover every Engine route in `engine/src/http/`
+Coverage: 53 rows. They cover every Engine route in `engine/src/http/`
 (positions, health, 5 member routes, 4 public routes, scans, 2 staff
 routes), the `invite-staff` Edge Function, the Data API as one surface
 (table writes are decided by RLS and column grants, not row by row here),

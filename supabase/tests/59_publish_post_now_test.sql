@@ -8,11 +8,11 @@
 -- now() is fixed in this transaction, so "the database's time" is now().
 --
 -- Fixture
---   Demo operator (d0…01) and d1…01; an editor and a driver of d0, an
---   editor of d1, made here.
+--   Demo operator (d0…01) and d1…01; an owner, an editor and a driver of
+--   d0, an editor of d1, made here.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(31);
+select plan(32);
 
 create function pg_temp.cv(p_operator uuid) returns bigint language sql as $$
   select coalesce((select posts from public.catalog_version where operator_id = p_operator), 0)
@@ -36,11 +36,13 @@ update private.catalog_timed_posts_state set done_until = now();
 insert into auth.users (id) values
   ('e5900000-0000-4000-8000-0000000000e1'),
   ('e5900000-0000-4000-8000-0000000000e2'),
-  ('e5900000-0000-4000-8000-0000000000e3');
+  ('e5900000-0000-4000-8000-0000000000e3'),
+  ('e5900000-0000-4000-8000-0000000000e4');
 insert into public.staff_role (operator_id, user_id, role) values
   ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e1', 'editor'),
   ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e2', 'driver'),
-  ('d1000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e3', 'editor');
+  ('d1000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e3', 'editor'),
+  ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e4', 'owner');
 
 -- Drafts, a scheduled post, a published one, and one whose expiry passed.
 select pg_temp.post('e5900000-0000-4000-8000-000000000101', null);
@@ -50,6 +52,7 @@ select pg_temp.post('e5900000-0000-4000-8000-000000000104', null, now() - interv
 select pg_temp.post('e5900000-0000-4000-8000-000000000105', null);
 select pg_temp.post('e5900000-0000-4000-8000-000000000106', null, null, true);
 select pg_temp.post('e5900000-0000-4000-8000-000000000107', now(), null, true);
+select pg_temp.post('e5900000-0000-4000-8000-000000000108', null);
 create temp table cv0 as select pg_temp.cv('d0000000-0000-4000-8000-000000000001') as n;
 
 -- =============================================================================
@@ -120,6 +123,12 @@ select is((select published_at from r3), now() - interval '1 hour', 'a published
 select is(pg_temp.cv('d0000000-0000-4000-8000-000000000001'), (select n from cv0) + 2,
   'the counter rose once for each post published (none for the one already published)');
 select is(pg_temp.published('e5900000-0000-4000-8000-000000000104'), null, 'the expired draft stays a draft');
+
+set local role authenticated;
+select pg_temp.as_user('e5900000-0000-4000-8000-0000000000e4');
+create temp table r4 as select * from public.publish_post_now('e5900000-0000-4000-8000-000000000108');
+reset role;
+select is((select published_at from r4), now(), 'an owner publishes a draft too');
 
 -- =============================================================================
 -- Counted like a post inserted published
