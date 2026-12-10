@@ -393,7 +393,10 @@ modeled tree.
   "How a position is processed", "Arrival alerts", "Printed sheets")*.
 - **Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily),
   `buspilot-purge-positions` (hourly), `buspilot-purge-catalog-changes`
-  (hourly, server#253), `buspilot-keep-alive` (every 6 hours)
+  (hourly, server#253; also deletes the run log of the next job after a
+  day), `buspilot-catalog-timed-posts` (every minute, server#256: raises
+  catalog versions and logs post ids when a post's publish or expiry time
+  passes), `buspilot-keep-alive` (every 6 hours)
   *(documented, README "Keep-alive"; deploy/README.md "Positions in the
   database"; `supabase/migrations/20261123111634_retention.sql` header)*.
 - **Global state**: the Engine holds a snapshot of every operator's access
