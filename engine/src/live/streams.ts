@@ -24,6 +24,8 @@
  *   (a trip stream's trip is over and no longer today's), `unavailable` (the
  *   engine could not reload access data for too long; reconnect later), `shutdown`
  *   (engine restart: reconnect after the `retry` delay).
+ * - The topic stream (topics.ts, server#253) runs on the same connection
+ *   code (`runSse`) and change detection (`ContentDiffer`), one per topic.
  */
 import { createHash } from 'node:crypto';
 import type { SSEStreamingApi } from 'hono/streaming';
