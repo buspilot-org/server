@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
+import { AccessIndex } from '../../src/live/access.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { RouteView, TripOnlyView } from '../../src/live/views.ts';
@@ -71,7 +72,7 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
 
 type Topical<T> = T & { topic: string };
 interface OperatorEvent { topic: string; v: number; versions: { timetable: number; places: number; posts: number } }
-interface MeEvent { topic: 'me'; v: number; access: string; follows: string; changed?: string[] }
+interface MeEvent { topic: 'me'; v: number; access: string; trips: string; follows: string; changed?: string[] }
 interface GoneEvent { topic: string; reason: string }
 
 const pause = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -96,6 +97,7 @@ describe('live API: topic stream (server#253)', () => {
     const [me] = r.events('me') as MeEvent[];
     assert.equal(me?.topic, 'me');
     assert.match(me.access, /^[A-Za-z0-9_-]{16}$/);
+    assert.match(me.trips, /^[A-Za-z0-9_-]{16}$/);
     assert.match(me.follows, /^[A-Za-z0-9_-]{16}$/);
     assert.equal(me.changed, undefined, 'the first one has no "changed"');
     assert.equal(t.streams.size, 1, 'one connection, one slot');
@@ -145,11 +147,11 @@ describe('live API: topic stream (server#253)', () => {
     await t.changed();
     await pause(30);
     assert.equal(r.events('me').length, 1);
-    // A live trip for the viewer's audience: access.
+    // A live trip (a tour) for the viewer's audience: trips (the app reloads its tours only).
     t.live.extras.tripAudiences = [{ tripInstanceId: '00000000-0000-4000-8000-0000000007b1', audienceId: AUDIENCE, canSeeMap: true }];
     await t.changed('trip_instance_audience');
     await r.until(() => r.events('me').length === 2);
-    assert.deepEqual((r.events('me') as MeEvent[])[1]?.changed, ['access']);
+    assert.deepEqual((r.events('me') as MeEvent[])[1]?.changed, ['trips']);
     // A route of the viewer's audience made map-level: access (the route's level).
     t.live.extras.visibility = 'invited_map';
     t.live.extras.audienceRoutes = [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: true }];
@@ -252,8 +254,14 @@ describe('live API: topic stream (server#253)', () => {
     assert.equal((await t.get(`/v1/live/stream?topics=me`)).status, 429);
     await r.cancel();
     await pause();
+    const views = Array.from({ length: 21 }, (_, i) => `trip:00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
+    const twenty = Array.from({ length: 20 }, (_, i) => `trip:00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
+    const ok = await t.get(`/v1/live/stream?topics=${twenty},me`);
+    assert.equal(ok.status, 200, '20 route and trip topics are fine');
+    await ok.body?.cancel();
+    await pause();
     const many = Array.from({ length: 101 }, (_, i) => `trip:00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
-    for (const q of ['', '?topics=', `?topics=${many}`, '?topics=bus:1', '?topics=me:x', '?topics=trip:op-1', '?topics=me,,me', '?topics=me&topics=me']) {
+    for (const q of ['', '?topics=', `?topics=${many}`, `?topics=${views}`, '?topics=bus:1', '?topics=me:x', '?topics=trip:op-1', '?topics=me,,me', '?topics=me&topics=me']) {
       const res = await t.get(`/v1/live/stream${q}`);
       assert.equal(res.status, 400, q);
       assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -269,5 +277,107 @@ describe('live API: topic stream (server#253)', () => {
     t.s.clock.set(new Date(t.s.clock.now().getTime() + 8 * 24 * 3600 * 1000));
     await r.until((x) => x.includes('event: end'), 2500);
     assert.deepEqual(r.events('end'), [{ reason: 'unavailable' }]);
+  });
+  it('at its limit a client gets 429 before any view is built; a 404 frees its slot', async () => {
+    const t = await setup({ limits: { maxPerUser: 1 } });
+    // 404 (nothing visible): the slot is released at once.
+    assert.equal((await t.get(`/v1/live/stream?topics=operator:${UNKNOWN_OP}`)).status, 404);
+    assert.equal(t.streams.size, 0);
+    const r = await t.open('me');
+    let builds = 0;
+    const context = t.hub.context.bind(t.hub);
+    t.hub.context = () => { builds++; return context(); };
+    assert.equal((await t.get(`/v1/live/stream?topics=${ALL}`)).status, 429);
+    assert.equal(builds, 1, 'only the cheap readiness check, no views');
+    t.hub.context = context;
+    await r.cancel();
+  });
+
+  it('a topic whose build throws is skipped and tried again; the others are sent', async () => {
+    const t = await setup();
+    const r = await t.open(`me,operator:${OPERATOR}`);
+    await r.until((x) => x.includes('event: operator\n') && x.includes('event: me\n'));
+    const versions = t.hub.catalogVersions.bind(t.hub);
+    t.hub.catalogVersions = () => { throw new Error('boom'); };
+    t.live.extras.catalogVersions = [{ operatorId: OPERATOR, timetable: 4, places: 0, posts: 0 }];
+    t.live.extras.memberships.push({ deviceId: MEMBER, audienceId: 'audience-2', operatorId: OPERATOR });
+    await t.changed();
+    await r.until(() => r.events('me').length === 2);
+    assert.equal(r.events('operator').length, 1, 'skipped');
+    t.hub.catalogVersions = versions;
+    await t.changed('catalog_version');
+    await r.until(() => r.events('operator').length === 2);
+    assert.deepEqual((r.events('operator') as OperatorEvent[])[1]?.versions, { timetable: 4, places: 0, posts: 0 });
+    await r.cancel();
+  });
+
+  it('a trip that is over and no longer today\'s is gone with "trip_ended"', async () => {
+    const t = await setup();
+    const r = await t.open(`me,trip:${TRIP}`);
+    await r.until((x) => x.includes('event: trip\n'));
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 2 * 24 * 3600 * 1000));
+    await t.changed('route');
+    await r.until(() => r.events('gone').length === 1);
+    assert.deepEqual(r.events('gone'), [{ topic: `trip:${TRIP}`, reason: 'trip_ended' }]);
+    assert.equal(r.events('end').length, 0);
+    await r.cancel();
+  });
+
+  it('me is not computed for trip instance reloads by id, only for part reloads', async () => {
+    const t = await setup();
+    const r = await t.open('me');
+    await r.until((x) => x.includes('event: me\n'));
+    const proto = AccessIndex.prototype;
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- restored below, called with its this
+    const original = proto.viewerKeys;
+    let calls = 0;
+    proto.viewerKeys = function (this: AccessIndex, uid: string) { calls++; return original.call(this, uid); };
+    try {
+      await t.changed(`trip_instance:${TRIP}`);
+      await pause(30);
+      assert.equal(calls, 0);
+      await t.changed('membership');
+      await pause(30);
+      assert.equal(calls, 1);
+    } finally {
+      proto.viewerKeys = original;
+    }
+    assert.equal(r.events('me').length, 1);
+    await r.cancel();
+  });
+
+  it('equal access of two viewers gives different me hashes', async () => {
+    const t = await setup({ extras: { memberships: [
+      { deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR },
+    ] } });
+    const a = await t.open('me');
+    const b = await t.open('me', OTHER);
+    await a.until((x) => x.includes('event: me\n'));
+    await b.until((x) => x.includes('event: me\n'));
+    const [ma] = a.events('me') as MeEvent[];
+    const [mb] = b.events('me') as MeEvent[];
+    assert.notEqual(ma?.access, mb?.access);
+    assert.notEqual(ma?.follows, mb?.follows);
+    await a.cancel();
+    await b.cancel();
+  });
+
+  it('leaves no hub listeners behind: after an abort, after the last topic is gone, after a 429', async () => {
+    const t = await setup({ limits: { maxPerUser: 1 } });
+    const base = t.hub.listenerCount;
+    const a = await t.open(`me,route:${ROUTE}`);
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    assert.equal((await t.get(`/v1/live/stream?topics=me`)).status, 429);
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    await a.cancel();
+    await pause();
+    assert.deepEqual(t.hub.listenerCount, base);
+    const b = await t.open(`route:${ROUTE}`);
+    t.live.extras.memberships = [];
+    await t.changed();
+    await b.until((x) => x.includes('event: end'));
+    await pause();
+    assert.deepEqual(t.hub.listenerCount, base);
+    assert.equal(t.streams.size, 0);
   });
 });

@@ -9,8 +9,9 @@
  * - `operator:<id>`: the operator's catalog versions (server#253, step 1),
  *   sent when they change; only for Office operators the viewer may see
  *   (private.can_see_operator), others answer exactly like unknown ones;
- * - `me`: hashes of the viewer's own access and follows (AccessIndex
- *   .viewerKeys), sent when they change, so the app reloads them.
+ * - `me`: hashes of the viewer's own access, audience trips and follows
+ *   (AccessIndex.viewerKeys), sent when they change, so the app reloads
+ *   them.
  *
  * Access is checked for every topic on every rebuild: a topic the viewer may
  * no longer see gets one `event: gone` (`not_found`, or `trip_ended` for a
@@ -24,6 +25,8 @@
  * with an open stream.
  */
 import type { LiveHub } from './hub.ts';
+import type { Logger } from '../log.ts';
+import { errorMessage } from '../log.ts';
 import { idOf, isIdOrRef, isUuid, isRef } from './ids.ts';
 import type { EndReason, SseMessage, SsePull, SseSource } from './streams.ts';
 import { ContentDiffer, hashOf } from './streams.ts';
@@ -34,6 +37,12 @@ import { FORMAT_VERSION, routeView, tripOnlyView } from './views.ts';
 
 /** At most this many topics per stream. */
 export const MAX_TOPICS = 100;
+/**
+ * At most this many route and trip topics per stream: each is a whole view
+ * to build on every reload (a busy route's is hundreds of KB) and keeps a
+ * hash per trip. Operators and `me` are tiny and fill the rest.
+ */
+export const MAX_VIEW_TOPICS = 20;
 
 export type Topic =
   | { kind: 'me'; name: 'me' }
@@ -47,7 +56,8 @@ const ZERO: CatalogVersions = Object.freeze({ timetable: 0, places: 0, posts: 0 
  * The topics of `?topics=`, without duplicates, in their canonical names
  * (uuids in lower case, refs as sent): what the events carry in `topic`. A
  * string is the error for a 400: missing or empty list, an empty entry, more
- * than MAX_TOPICS, an unknown kind or a malformed id.
+ * than MAX_TOPICS (or MAX_VIEW_TOPICS route and trip topics), an unknown
+ * kind or a malformed id.
  */
 export function parseTopics(raw: string | undefined): Topic[] | string {
   if (raw === undefined || raw === '') return 'topics: 1 to 100 topics, separated by commas';
@@ -81,6 +91,8 @@ export function parseTopics(raw: string | undefined): Topic[] | string {
     if (topic === null) return `topics: malformed ${JSON.stringify(part.slice(0, 80))}`;
     topics.set(topic.name, topic);
   }
+  const views = [...topics.values()].filter((t) => t.kind === 'route' || t.kind === 'trip').length;
+  if (views > MAX_VIEW_TOPICS) return `topics: at most ${String(MAX_VIEW_TOPICS)} route and trip topics`;
   return [...topics.values()];
 }
 
@@ -96,22 +108,32 @@ interface TopicState {
 
 export type GoneReason = Extract<EndReason, 'not_found' | 'trip_ended'>;
 
-/** A short hash of a viewer's own keys (sha1, base64url, 16 characters): compared, never decoded. */
-function shortHash(s: string): string {
-  return hashOf(s).slice(0, 16);
+/**
+ * A short hash of one of a viewer's own keys (sha1, base64url, 16
+ * characters): compared, never decoded. The uid is part of the input, so
+ * equal access of two viewers does not give equal hashes; still stable
+ * across restarts.
+ */
+function shortHash(uid: string, s: string): string {
+  return hashOf(`${uid}\n${s}`).slice(0, 16);
 }
+
+const ME_PARTS = ['access', 'trips', 'follows'] as const;
+type MeHashes = Record<(typeof ME_PARTS)[number], string>;
 
 /** The content of one topic stream: what changed in its topics since the last pull. */
 export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
   readonly #hub: LiveHub;
+  readonly #log: Logger;
   readonly #viewer: Viewer & { uid: string };
   readonly #states = new Map<string, TopicState>();
   readonly #byRoute = new Map<string, TopicState[]>();
   readonly #byTrip = new Map<string, TopicState[]>();
 
   /** `ctx` resolves route refs once, as the single route stream does. */
-  constructor(hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext) {
+  constructor(hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger) {
     this.#hub = hub;
+    this.#log = log;
     this.#viewer = viewer;
     for (const topic of topics) {
       const state: TopicState = { topic, differ: new ContentDiffer(topic.kind === 'route'), last: null, dirty: true };
@@ -125,11 +147,6 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
     }
   }
 
-  /** Topics still followed. */
-  get size(): number {
-    return this.#states.size;
-  }
-
   /** Messages for the topics marked since the last pull (all at first); `end` when no topic is left or the data is stale. */
   pull(): SsePull {
     const ctx = this.#hub.context();
@@ -137,8 +154,15 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
     const messages: SseMessage[] = [];
     for (const [name, state] of this.#states) {
       if (!state.dirty) continue;
+      let result: SseMessage | GoneReason | null;
+      try {
+        result = this.#build(ctx, state);
+      } catch (err) {
+        // This topic only: tried again with the next change; the others are sent.
+        this.#log.error('live topic build failed', { kind: state.topic.kind, error: errorMessage(err) });
+        continue;
+      }
       state.dirty = false;
-      const result = this.#build(ctx, state);
       if (result === null) continue;
       if (typeof result === 'string') {
         messages.push({ event: 'gone', data: { topic: name, reason: result } });
@@ -208,16 +232,12 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       }
       case 'me': {
         const keys = ctx.dir.access.viewerKeys(uid);
-        const access = shortHash(keys.access);
-        const follows = shortHash(keys.follows);
-        const before = state.last === null ? null : JSON.parse(state.last) as { access: string; follows: string };
-        if (before !== null && before.access === access && before.follows === follows) return null;
-        state.last = JSON.stringify({ access, follows });
-        const changed = before === null ? [] : [
-          ...(before.access === access ? [] : ['access']),
-          ...(before.follows === follows ? [] : ['follows']),
-        ];
-        return { event: 'me', data: { topic: 'me', v: FORMAT_VERSION, access, follows, ...(before === null ? {} : { changed }) } };
+        const now: MeHashes = { access: shortHash(uid, keys.access), trips: shortHash(uid, keys.trips), follows: shortHash(uid, keys.follows) };
+        const before = state.last === null ? null : JSON.parse(state.last) as MeHashes;
+        const changed = before === null ? [] : ME_PARTS.filter((p) => before[p] !== now[p]);
+        if (before !== null && changed.length === 0) return null;
+        state.last = JSON.stringify(now);
+        return { event: 'me', data: { topic: 'me', v: FORMAT_VERSION, ...now, ...(before === null ? {} : { changed }) } };
       }
     }
   }

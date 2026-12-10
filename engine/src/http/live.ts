@@ -209,22 +209,24 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // --- Members: Server-Sent Events --------------------------------------
 
   /**
-   * Opens an SSE connection: one slot of the stream limits (per user, per
-   * IP, in all; a topic stream counts once like any other), the headers,
-   * then `run` until the stream ends. 429 when a limit is reached.
+   * One slot of the stream limits (per user, per IP, in all; a topic stream
+   * counts once like any other), or the 429 answer when a limit is reached.
    */
-  const openSse = (c: Context<Env>, run: (s: SSEStreamingApi, slot: StreamSlot, live: LiveSse) => Promise<void>): Response => {
-    const claims = c.get('claims');
+  const reserveSlot = (c: Context<Env>): StreamSlot | Response => {
     // Only from a trusted proxy's header. In a list (X-Forwarded-For) the
     // client controls the left entries; the proxy appended the last one. A
     // missing header counts under one shared key, so it cannot skip the limit.
     const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
-    const slot = streams.reserve(claims.sub, ip);
-    if (!slot) {
-      c.header('Cache-Control', NO_STORE);
-      c.header('Retry-After', '30');
-      return c.json({ error: 'too many streams' }, 429);
-    }
+    const slot = streams.reserve(c.get('claims').sub, ip);
+    if (slot) return slot;
+    c.header('Cache-Control', NO_STORE);
+    c.header('Retry-After', '30');
+    return c.json({ error: 'too many streams' }, 429);
+  };
+
+  /** Opens an SSE connection on a reserved slot: the headers, then `run` until the stream ends; the slot is released after. */
+  const openSse = (c: Context<Env>, slot: StreamSlot, run: (s: SSEStreamingApi, slot: StreamSlot, live: LiveSse) => Promise<void>): Response => {
+    const claims = c.get('claims');
     c.header('X-Accel-Buffering', 'no');
     // @hono/node-server passes the Node response as c.env.outgoing.
     const outgoing = (c.env as { outgoing?: ServerResponse } | undefined)?.outgoing;
@@ -249,7 +251,9 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const viewer = viewerOf(c);
     const first = build(ctx, viewer);
     if (first === null) return notFound(c, NO_STORE);
-    return openSse(c, (s, slot, sse) => runStream(s, {
+    const slot = reserveSlot(c);
+    if (slot instanceof Response) return slot;
+    return openSse(c, slot, (s, sl, sse) => runStream(s, {
       event,
       build: () => {
         const now = hub.context();
@@ -263,14 +267,16 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
         return goneReason ? goneReason(now, viewer) : 'not_found';
       },
       ...sse,
-    }, first, hub, slot, streams.limits, log));
+    }, first, hub, sl, streams.limits, log));
   };
 
   // The topic stream (server#253): one connection per app for its routes,
   // trips, operators (catalog versions) and own access (`me`); see
   // live/topics.ts and README "Topic stream". A malformed list is a client
   // bug: 400. Topics the viewer may not see get `event: gone` in the first
-  // messages; if none is visible, 404 like the single streams.
+  // messages; if none is visible, 404 like the single streams. The slot is
+  // reserved before any view is built, so a client at its limit gets 429
+  // without costing the builds.
   live.get('/v1/live/stream', (c) => {
     const raw = c.req.queries('topics');
     const topics = raw?.length === 1 ? parseTopics(raw[0]) : 'topics: one list, e.g. topics=me,route:<id>';
@@ -280,16 +286,27 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     }
     const ctx = hub.context();
     if (!ctx) return notReady(c);
+    const slot = reserveSlot(c);
+    if (slot instanceof Response) return slot;
     const viewer = { uid: c.get('claims').sub };
-    const source = new TopicSource(hub, viewer, topics, ctx);
-    const first = source.pull();
-    if (first.end === 'unavailable') return notReady(c);
-    if (first.end !== undefined) return notFound(c, NO_STORE);
-    return openSse(c, (s, slot, sse) => runSse(s, {
+    let first: ReturnType<TopicSource['pull']>;
+    let source: TopicSource;
+    try {
+      source = new TopicSource(hub, viewer, topics, ctx, log);
+      first = source.pull();
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (first.end !== undefined) {
+      slot.release();
+      return first.end === 'unavailable' ? notReady(c) : notFound(c, NO_STORE);
+    }
+    return openSse(c, slot, (s, sl, sse) => runSse(s, {
       pull: () => source.pull(),
       subscribe: (wake) => source.subscribe(wake),
       ...sse,
-    }, first.messages, slot, streams.limits, log));
+    }, first.messages, sl, streams.limits, log));
   });
 
   live.get('/v1/live/routes/:routeId/stream', (c) => {

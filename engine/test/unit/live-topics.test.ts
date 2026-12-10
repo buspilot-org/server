@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AccessIndex } from '../../src/live/access.ts';
-import { MAX_TOPICS, parseTopics, type Topic } from '../../src/live/topics.ts';
+import { MAX_TOPICS, MAX_VIEW_TOPICS, parseTopics, type Topic } from '../../src/live/topics.ts';
 import type { LiveSnapshot } from '../../src/live/types.ts';
 
 const ROUTE = '00000000-0000-4000-8000-0000000000a1';
@@ -25,6 +25,14 @@ describe('parseTopics', () => {
     const list = Array.from({ length: MAX_TOPICS }, (_, i) => `operator:op-${String(i)}`).join(',');
     assert.equal(names(parseTopics(list)).length, MAX_TOPICS);
     assert.equal(typeof parseTopics(`${list},me`), 'string');
+  });
+
+  it('accepts up to MAX_VIEW_TOPICS route and trip topics, next to operators and me', () => {
+    const trips = (n: number): string => Array.from({ length: n }, (_, i) => `trip:00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
+    const ops = Array.from({ length: MAX_TOPICS - MAX_VIEW_TOPICS - 1 }, (_, i) => `operator:op-${String(i)}`).join(',');
+    assert.equal(names(parseTopics(`${trips(MAX_VIEW_TOPICS)},${ops},me`)).length, MAX_TOPICS);
+    assert.equal(typeof parseTopics(trips(MAX_VIEW_TOPICS + 1)), 'string');
+    assert.equal(typeof parseTopics(`${trips(MAX_VIEW_TOPICS)},route:${ROUTE}`), 'string', 'routes and trips count together');
   });
 
   it('rejects missing and empty lists, empty entries, unknown kinds and malformed ids', () => {
@@ -63,18 +71,21 @@ describe('AccessIndex.viewerKeys', () => {
     // Order of rows does not matter.
     const two = [{ deviceId: 'dev-a', audienceId: 'aud-1', operatorId: 'op-1' }, { deviceId: 'dev-a', audienceId: 'aud-2', operatorId: 'op-1' }];
     assert.deepEqual(new AccessIndex(snapshot({ memberships: two })).viewerKeys('dev-a'), new AccessIndex(snapshot({ memberships: [...two].reverse() })).viewerKeys('dev-a'));
-    // A revoked membership, a route made inactive, map level, a live trip, a staff role: access.
+    // A revoked membership, a route made inactive, map level, a staff role: access.
     for (const over of [
       { memberships: [] },
       { routes: [{ ...snapshot().routes[0], active: false }] },
       { routes: [{ ...snapshot().routes[0], visibility: 'invited_map' }], audienceRoutes: [{ audienceId: 'aud-1', routeId: ROUTE, canSeeMap: true }] },
-      { tripAudiences: [{ tripInstanceId: TRIP, audienceId: 'aud-1', canSeeMap: false }] },
       { staffRoles: [{ operatorId: 'op-1', userId: 'dev-a', role: 'driver' }] },
     ] as Partial<LiveSnapshot>[]) {
       const keys = new AccessIndex(snapshot(over)).viewerKeys('dev-a');
       assert.notEqual(keys.access, base.access, JSON.stringify(over));
       assert.equal(keys.follows, base.follows);
     }
+    // A tour for the viewer's audience: trips only; one for another audience: nothing.
+    const tour = new AccessIndex(snapshot({ tripAudiences: [{ tripInstanceId: TRIP, audienceId: 'aud-1', canSeeMap: false }] })).viewerKeys('dev-a');
+    assert.deepEqual([tour.access === base.access, tour.trips === base.trips, tour.follows === base.follows], [true, false, true]);
+    assert.deepEqual(new AccessIndex(snapshot({ tripAudiences: [{ tripInstanceId: TRIP, audienceId: 'aud-9', canSeeMap: false }] })).viewerKeys('dev-a'), base);
     // A follow: follows only.
     const followed = new AccessIndex(snapshot({
       subscriptions: [{ deviceId: 'dev-a', stopId: 's1', scope: 'stop', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false }],

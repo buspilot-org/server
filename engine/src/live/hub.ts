@@ -244,6 +244,11 @@ export class LiveHub implements TripObserver {
     this.#emit({ all: true });
   }
 
+  /** Registered listeners (health and tests: a closed stream leaves none behind). */
+  get listenerCount(): { change: number; versions: number } {
+    return { change: this.#listeners.size, versions: this.#versionListeners.size };
+  }
+
   onChange(l: ChangeListener): () => void {
     this.#listeners.add(l);
     return () => { this.#listeners.delete(l); };
