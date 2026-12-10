@@ -438,11 +438,11 @@ configuration is in-model even when the configuration is not the default.
 
 ### Per-input-operand trust table
 
-Coverage: 47 rows. They cover every Engine route in `engine/src/http/`
+Coverage: 48 rows. They cover every Engine route in `engine/src/http/`
 (positions, health, 5 member routes, 4 public routes, scans, 2 staff
 routes), the `invite-staff` Edge Function, the Data API as one surface
 (table writes are decided by RLS and column grants, not row by row here),
-the 29 RPCs that a rider or staff member can call, the image workflow and the host's updater (grouped where they share
+the 30 RPCs that a rider or staff member can call, the image workflow and the host's updater (grouped where they share
 a guard), the access token hook and the database's own indirect inputs
 (the access token, change notifications). The other functions in `public`
 are trigger functions or are granted to `service_role` only.
@@ -490,6 +490,7 @@ are trigger functions or are granted to `service_role` only.
 | `vehicle_booking` (Data API), `log_vehicle_booking(…)` | vehicle, time span, purpose, driver, contact, trip log | yes: staff | resource-name, data, size | none — reads: staff of the operator; writes: owners, editors and staff with `staff_role.can_book` (RLS; delete owners and editors only), vehicle and driver of the same operator, no two active bookings of a vehicle overlap (`23P01`); the trip log also by the booking's driver | *(documented, README "Vehicle bookings"; `supabase/migrations/20261231100000_vehicle_booking.sql` header)* |
 | `save_live_trip(…)` | trip, vehicle, route, stops, audiences | yes: staff | resource-name, data, size | none — owners, editors, drivers of the vehicle; stops and audiences of the same operator | *(documented, README "Live trips")* |
 | `save_pattern_stops(…)`, `trip_pattern.archived_at` | pattern, route, stop list | yes: staff | resource-name, data, size | none — owners and editors (caller's rights, RLS) | *(documented, README "Editing a pattern's stops", "Archiving a pattern")* |
+| `publish_post_now(post)` | post ID | yes: any signed-in account | resource-name | none — `P-TENANT-RLS`: security invoker, so the update goes through the post's RLS (owners and editors of its operator); unknown and forbidden posts both `P0002`; sets only `published_at` (the database's `now()`) of a draft or scheduled post, an already published post is returned unchanged; an expiry already passed fails the table check (`23514`) | *(documented, README "Posts", "Publish now"; `supabase/migrations/20270124100000_publish_post_now.sql` header)* |
 | `revoke_public_code(code)` | code | yes: staff | resource-name | none — editors of the code's operator; one "not found" for every failure | *(documented, README "Short codes", "Staff")* |
 | `list_staff`, `set_staff_display_name`, `mark_operator_seen` | operator, user, name | yes: staff | resource-name, data | none — what each role sees is fixed; names 1–60 characters | *(documented, README "Staff names")* |
 | `add_staff_by_email(…)` | all | no: `service_role` only (the Edge Function) | data | trusted | *(documented, README "Staff": "which only the service role may run")* |
