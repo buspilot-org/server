@@ -9,8 +9,10 @@
 -- instances (engine/src/live/hub.ts).
 --
 -- - trip_instance updates (the columns listed in 20261127100000_live_api.sql):
---   one notification per row. pg_notify sends one per payload and
---   transaction, so a row updated twice is sent once.
+--   one notification per row, without a limit (a row trigger cannot count
+--   the statement's rows; the engine reloads all trips when more than 200
+--   ids wait). pg_notify sends one per payload and transaction, so a row
+--   updated twice is sent once.
 -- - Inserts and deletes of trip_instance, and every write to
 --   trip_instance_stop (a live trip's planned stops): one per trip instance
 --   the statement touched, from its transition table. A statement that
@@ -141,5 +143,5 @@ create trigger notify_live_change_truncate
   after truncate on public.trip_instance_stop
   for each statement execute function private.notify_live_change();
 
-revoke execute on function private.notify_live_trip_instance() from public;
-revoke execute on function private.notify_live_trip_instances() from public;
+revoke execute on function private.notify_live_trip_instance() from public, anon, authenticated;
+revoke execute on function private.notify_live_trip_instances() from public, anon, authenticated;

@@ -33,7 +33,7 @@ select has_trigger('public', 'trip_instance_stop', 'notify_live_change_update', 
 
 select lives_ok($$
   insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title)
-  values ('b5500000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', '2027-03-06', 'live', 'driver', '{"en": "LT"}')
+  values ('b5500000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', current_date + 1, 'live', 'driver', '{"en": "LT"}')
 $$, 'insert runs');
 select lives_ok($$
   insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id)
@@ -43,7 +43,7 @@ select lives_ok($$
    order by ps.stop_sequence limit 2
 $$, 'planned stop insert runs');
 select lives_ok($$
-  update public.trip_instance_stop set planned_arrival = '2027-03-06T09:00:00+09:00'
+  update public.trip_instance_stop set planned_arrival = now() + interval '1 day'
    where trip_instance_id = 'b5500000-0000-4000-8000-000000000001';
   update public.trip_instance set title = '{"en": "LT2"}' where id = 'b5500000-0000-4000-8000-000000000001'
 $$, 'updates run');

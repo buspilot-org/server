@@ -5,7 +5,8 @@
  * and the live API's load of single instances, which must match the whole
  * trips part.
  *
- * Works on 2027-03-06 with its own live trip instances; removes everything
+ * Works on tomorrow (database date) with its own live trip instances, so
+ * they stay in the trips part's window whenever it runs; removes everything
  * it created.
  */
 import assert from 'node:assert/strict';
@@ -55,7 +56,7 @@ describe('trip instance changes by id against the seeded database', () => {
   it('notifies the id of an inserted, updated or deleted instance and of its planned stops', async () => {
     await sql`
       insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title)
-      values (${ONE}, ${OPERATOR}, '2027-03-06', 'live', 'driver', ${sql.json({ en: 'Tour' })})`;
+      values (${ONE}, ${OPERATOR}, current_date + 1, 'live', 'driver', ${sql.json({ en: 'Tour' })})`;
     assert.deepEqual(await received(), [`trip_instance:${ONE}`], 'insert');
 
     await sql`
@@ -63,18 +64,18 @@ describe('trip instance changes by id against the seeded database', () => {
         (${OPERATOR}, ${ONE}, 10, ${stopIds[0] ?? ''}), (${OPERATOR}, ${ONE}, 20, ${stopIds[1] ?? ''})`;
     assert.deepEqual(await received(), [`trip_instance:${ONE}`], 'planned stops: once for both rows');
 
-    await sql`update public.trip_instance_stop set planned_arrival = '2027-03-06T09:00:00+09:00' where trip_instance_id = ${ONE}`;
+    await sql`update public.trip_instance_stop set planned_arrival = now() + interval '1 day' where trip_instance_id = ${ONE}`;
     assert.deepEqual(await received(), [`trip_instance:${ONE}`], 'planned stop update');
 
     await sql.begin(async (tx) => {
       await tx`update public.trip_instance set title = ${sql.json({ en: 'Tour 2' })} where id = ${ONE}`;
-      await tx`update public.trip_instance set visible_until = '2027-03-07T00:00:00Z' where id = ${ONE}`;
+      await tx`update public.trip_instance set visible_until = now() + interval '3 days' where id = ${ONE}`;
     });
     assert.deepEqual(await received(), [`trip_instance:${ONE}`], 'two updates in one transaction: once');
 
     await sql`update public.trip_instance set progress_m = progress_m where id = ${ONE}`;
     await sql`update public.trip_instance_stop set planned_arrival = null where false`;
-    await sql`insert into public.trip_instance (id, operator_id, service_date, kind, started_by) select ${ONE}, ${OPERATOR}, '2027-03-06', 'live', 'driver' where false`;
+    await sql`insert into public.trip_instance (id, operator_id, service_date, kind, started_by) select ${ONE}, ${OPERATOR}, current_date + 1, 'live', 'driver' where false`;
     assert.deepEqual(await received(), [], 'no notification for progress columns or statements without rows');
 
     await sql`delete from public.trip_instance_stop where trip_instance_id = ${ONE} and stop_sequence = 20`;
@@ -88,7 +89,7 @@ describe('trip instance changes by id against the seeded database', () => {
   it('notifies the table for more than 100 instances in one statement', async () => {
     await sql`
       insert into public.trip_instance (id, operator_id, service_date, kind, started_by)
-      select id, ${OPERATOR}, '2027-03-06'::date + n::integer, 'live', 'driver'
+      select id, ${OPERATOR}, current_date + n::integer, 'live', 'driver'
         from unnest(${BULK}::uuid[]) with ordinality as x(id, n)`;
     assert.deepEqual(await received(), ['trip_instance'], 'bulk insert');
     await sql`delete from public.trip_instance where id = any(${BULK.slice(0, 100)}::uuid[])`;
@@ -100,7 +101,7 @@ describe('trip instance changes by id against the seeded database', () => {
   it('loads single instances exactly as the whole trips part has them', async () => {
     await sql`
       insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title)
-      values (${ONE}, ${OPERATOR}, '2027-03-06', 'live', 'driver', ${sql.json({ en: 'Tour' })})`;
+      values (${ONE}, ${OPERATOR}, current_date + 1, 'live', 'driver', ${sql.json({ en: 'Tour' })})`;
     await sql`
       insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id) values
         (${OPERATOR}, ${ONE}, 10, ${stopIds[0] ?? ''}), (${OPERATOR}, ${ONE}, 20, ${stopIds[1] ?? ''})`;
