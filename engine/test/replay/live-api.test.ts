@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
-import { LiveHub } from '../../src/live/hub.ts';
+import { LiveHub, MAX_INSTANCE_IDS, parseLivePayload, type Change } from '../../src/live/hub.ts';
 import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
@@ -303,6 +303,119 @@ describe('live API: members polling a route', () => {
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.equal(calls, 4);
+  });
+
+  describe('trip instance changes by id (server#241)', () => {
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+    const extraTrip = (over: Partial<LiveInstanceRow> = {}): LiveInstanceRow => ({
+      id: LIVE_TRIP, operatorId: OPERATOR, kind: 'live', tripId: null, patternId: null, routeId: ROUTE, serviceDate: DATE,
+      status: 'planned', vehicleId: VEHICLE, visibleUntil: null, title: { en: 'Extra run' }, startedAt: null, endedAt: null,
+      offRouteSince: null, stopEvents: [], plannedStops: [{ sequence: 1, stopId: stopId(1), plannedArrival: null, plannedDeparture: null }],
+      ...over,
+    });
+
+    it('parses payloads: table, table:id, malformed ids', () => {
+      assert.deepEqual(parseLivePayload('membership'), { table: 'membership', id: null });
+      assert.deepEqual(parseLivePayload(`trip_instance:${LIVE_TRIP.toUpperCase()}`), { table: 'trip_instance', id: LIVE_TRIP });
+      assert.deepEqual(parseLivePayload('trip_instance:42'), { table: 'trip_instance', id: null });
+      assert.deepEqual(parseLivePayload(null), { table: null, id: null });
+    });
+
+    it('reloads only the notified instance, merges it and tells the route and the trip', async () => {
+      const t = await setup();
+      const changes: Change[] = [];
+      t.hub.onChange((c) => { changes.push(c); });
+      t.live.partsLoaded = [];
+      assert.equal((await t.get(`/v1/live/trips/${LIVE_TRIP}`)).status, 404);
+      // Saved in Office: the row appears, and its id is notified.
+      t.live.extras.instances = [extraTrip()];
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      assert.deepEqual(t.live.partsLoaded, [], 'no part reloaded');
+      assert.deepEqual(t.live.instancesLoaded, [[LIVE_TRIP]]);
+      assert.deepEqual(changes, [{ all: false, routeIds: [ROUTE], tripIds: [LIVE_TRIP] }]);
+      const res = await t.get(`/v1/live/trips/${LIVE_TRIP}`);
+      assert.equal(res.status, 200);
+      assert.deepEqual((await json<TripOnlyView>(res)).trip.headsign, { en: 'Extra run' });
+      const scheduled = (await json<RouteView>(await t.get(`/v1/live/routes/${ROUTE}`))).trips.map((x) => x.id);
+      assert.ok(scheduled.includes(TRIP) && scheduled.includes(LIVE_TRIP), 'the other instances are kept');
+
+      // Moved off the route, then deleted (or out of the window): both routes told, then dropped.
+      t.live.extras.instances = [extraTrip({ routeId: null, title: { en: 'Tour' } })];
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      assert.deepEqual(changes.at(-1), { all: false, routeIds: [ROUTE], tripIds: [LIVE_TRIP] }, 'the route it left');
+      t.live.extras.instances = [];
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      assert.equal((await t.get(`/v1/live/trips/${LIVE_TRIP}`)).status, 404);
+      assert.deepEqual(changes.at(-1), { all: false, routeIds: [], tripIds: [LIVE_TRIP] });
+      assert.equal(t.hub.metrics.instanceReloads, 3);
+      assert.deepEqual(t.live.partsLoaded, []);
+    });
+
+    it('collects the ids of a burst into one load', async () => {
+      const t = await setup();
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      t.live.notify(`trip_instance:${TRIP}`);
+      t.live.notify('membership');
+      await settle();
+      assert.deepEqual(t.live.partsLoaded.at(-1), ['access']);
+      assert.deepEqual(t.live.instancesLoaded, [[LIVE_TRIP, TRIP]]);
+    });
+
+    it('reloads the whole trips part for a table payload, a malformed id, too many ids or a reconnect', async () => {
+      const t = await setup();
+      t.live.partsLoaded = [];
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      t.live.notify('trip_instance');
+      await settle();
+      t.live.notify('trip_instance:not-a-uuid');
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      for (let n = 0; n <= MAX_INSTANCE_IDS; n++) t.live.notify(`trip_instance:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`);
+      await settle();
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      t.live.notify('trip_instance_stop');
+      await settle();
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      t.live.reconnect();
+      await settle();
+      assert.deepEqual(t.live.partsLoaded, [['trips'], ['trips'], ['trips'], ['trips'], ['schedule', 'access', 'trips', 'follows']]);
+      assert.deepEqual(t.live.instancesLoaded, [], 'the whole part has them');
+    });
+
+    it('an id notified while the whole trips part loads is loaded after it', async () => {
+      const t = await setup();
+      t.live.partsLoaded = [];
+      const loading = t.hub.reload(['trips']);
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await loading;
+      await settle();
+      assert.deepEqual(t.live.partsLoaded, [['trips']]);
+      assert.deepEqual(t.live.instancesLoaded, [[LIVE_TRIP]]);
+    });
+
+    it('a failed instance load is retried; it does not count as a trips load', async () => {
+      const t = await setup({ maxAgeS: 300, slowReloadS: 900 });
+      const later = (sec: number): void => { t.s.clock.set(new Date(t.s.clock.now().getTime() + sec * 1000)); };
+      t.live.extras.instances = [extraTrip()];
+      t.live.failNext = 1;
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      assert.equal(t.hub.metrics.reloadFailures, 1);
+      assert.equal(t.hub.context()?.dir.instances.has(LIVE_TRIP), false);
+      // The next reload (here the safety net's access and follows) takes it along.
+      await t.hub.reload(['access', 'follows']);
+      assert.equal(t.hub.context()?.dir.instances.has(LIVE_TRIP), true);
+      assert.deepEqual(t.live.instancesLoaded, [[LIVE_TRIP], [LIVE_TRIP]]);
+      later(1250);
+      t.live.notify(`trip_instance:${LIVE_TRIP}`);
+      await settle();
+      await t.hub.reload(['access', 'follows']);
+      assert.equal(t.hub.fresh, false, 'trips last loaded in full 1250 s ago');
+    });
   });
 
   it('starts without the live API when its snapshot fails, answers 503, and loads it later', async () => {

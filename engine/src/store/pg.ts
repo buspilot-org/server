@@ -20,9 +20,9 @@ import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarn
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
-import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
+import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
-import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
+import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.ts';
 import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
@@ -91,7 +91,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return loadLiveSnapshot(this.sql, parts ?? LIVE_PARTS);
   }
 
-  listenLiveChanges(onChange: (table: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
+  loadLiveInstances(ids: readonly string[]): Promise<LiveInstanceRow[]> {
+    return loadLiveInstances(this.sql, ids);
+  }
+
+  listenLiveChanges(onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
     return listenLiveChanges(this.sql, onChange, onConnect);
   }
 

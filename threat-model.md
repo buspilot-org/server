@@ -344,8 +344,11 @@ Reachability preconditions:
   the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`;
   timers reload everything as a safety net (the live API's schedule and
   trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN
-  (re)connect reloads all of it, server#239) *(documented, README "Database",
-  "The engine"; engine/README.md "Shifts", "Reloads", "Ending a trip early")*.
+  (re)connect reloads all of it, server#239). A trip instance change reloads
+  only the instances named in the payload (server#241); a payload the
+  Engine does not understand reloads more, never less *(documented, README "Database",
+  "The engine"; engine/README.md "Shifts", "Reloads", "Ending a trip early",
+  "Who sees what")*.
 - **Concurrency**: positions of one vehicle are processed one at a time, in
   order *(documented, engine/README.md "How a position is processed", step
   1)*; races between writers are settled in the database (an optimistic
@@ -480,7 +483,7 @@ are trigger functions or are granted to `service_role` only.
 | `list_staff`, `set_staff_display_name`, `mark_operator_seen` | operator, user, name | yes: staff | resource-name, data | none — what each role sees is fixed; names 1–60 characters | *(documented, README "Staff names")* |
 | `add_staff_by_email(…)` | all | no: `service_role` only (the Edge Function) | data | trusted | *(documented, README "Staff": "which only the service role may run")* |
 | `custom_access_token_hook(event)` | the sign-in method and user | no: Supabase Auth only (`supabase_auth_admin`) | serialized-state | trusted | *(documented, README "Sign-in for app review")* |
-| `pg_notify` channels `buspilot_live`, `buspilot_shift`, `buspilot_trip_ended` | table name or trip instance ID payload (the engine ignores it and reloads) | no: written by triggers and `end_trip_early` | data | trusted | *(documented, README "The engine"; engine/README.md "Ending a trip early")* |
+| `pg_notify` channels `buspilot_live`, `buspilot_shift`, `buspilot_trip_ended` | `buspilot_live`: table name, or `trip_instance:<id>` (the live API reloads only that instance, server#241; a malformed ID all trips, an unknown table everything); `buspilot_trip_ended`: trip instance ID (the engine reloads) | no: written by triggers and `end_trip_early` | data | trusted | *(documented, README "The engine"; engine/README.md "Ending a trip early", "Who sees what")* |
 | FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
 | JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |

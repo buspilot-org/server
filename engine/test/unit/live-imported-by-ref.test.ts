@@ -173,7 +173,7 @@ describe('a feed without rows over HTTP (server#175)', () => {
 
   it('a route and a stop by ref, and the route\'s shapes', async () => {
     const hub = new LiveHub({
-      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
       clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, imported: lookup,
     });
     await hub.reload();
