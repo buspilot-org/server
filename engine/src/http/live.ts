@@ -4,6 +4,8 @@
  * Members (Supabase access token in `Authorization: Bearer …`):
  * - `GET /v1/live/routes/:routeId`, `…/stream` (Server-Sent Events)
  * - `GET /v1/live/trips/:tripInstanceId`, `…/stream` (also live trips without a route)
+ * - `GET /v1/live/trips/:tripInstanceId/shape`: the line of an Office trip's
+ *   pattern, for viewers who may see the trip on a map (server#263)
  * - `GET /v1/live/stops/:stopId`
  * - `GET /v1/live/catalog-versions?operators=<id>,<id>`: catalog versions
  *   of the operators the viewer may see (server#253)
@@ -46,7 +48,7 @@ import type { EndReason, SseSource, StreamRegistry } from '../live/streams.ts';
 import { runSse, runStream } from '../live/streams.ts';
 import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
-import { routeView, stopView, tripOnlyView } from '../live/views.ts';
+import { routeView, stopView, tripOnlyView, tripShapeView } from '../live/views.ts';
 import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
 import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
@@ -85,6 +87,8 @@ const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
 /** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
 const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
+/** A trip's line (server#263): fetched once per trip; Office edits show within 10 min. */
+const CACHE_TRIP_SHAPE = 'private, max-age=600';
 
 function isSlug(s: string): boolean {
   return s.length <= 63 && SLUG.test(s);
@@ -180,6 +184,15 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const id = c.req.param('tripInstanceId').toLowerCase();
     if (!isUuid(id)) return notFound(c, NO_STORE);
     return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => tripOnlyView(ctx, viewerOf(c), id));
+  });
+
+  live.get('/v1/live/trips/:tripInstanceId/shape', (c) => {
+    const id = c.req.param('tripInstanceId').toLowerCase();
+    if (!isUuid(id)) return notFound(c, NO_STORE);
+    // Before the engine's first load no line is known: not "none" (Crew
+    // asks once per trip and would join the stops for the whole trip).
+    if (hub.context()?.linesLoaded?.() === false) return notReady(c);
+    return answer(c, CACHE_TRIP_SHAPE, NO_STORE, (ctx) => tripShapeView(ctx, viewerOf(c), id));
   });
 
   live.get('/v1/live/stops/:stopId', (c) => {

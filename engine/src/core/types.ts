@@ -57,6 +57,8 @@ export interface Pattern {
   operatorId: string;
   routeId: string;
   shape: Polyline;
+  /** The shape as [lon, lat] pairs, for the live API (server#263). */
+  line?: readonly (readonly [number, number])[];
   /** Sorted by sequence, distM non-decreasing. */
   stops: readonly PatternStop[];
 }

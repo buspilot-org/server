@@ -120,7 +120,7 @@ export function buildCache(rows: SnapshotRows): Cache {
       prevDist = distM;
       return { sequence: r.sequence, stopId: r.stopId, distM, arrivalOffsetS: r.arrivalOffsetS, departureOffsetS: r.departureOffsetS, point };
     });
-    patterns.set(p.id, { id: p.id, operatorId: p.operatorId, routeId: p.routeId, shape, stops });
+    patterns.set(p.id, { id: p.id, operatorId: p.operatorId, routeId: p.routeId, shape, line: shapeRow.coordinates, stops });
   }
 
   const instances = new Map<string, { instance: TripInstance; row: InstanceRow }>();
