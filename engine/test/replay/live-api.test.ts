@@ -348,6 +348,17 @@ describe('live API: members polling a route', () => {
     assert.equal(calls, 4);
   });
 
+  it('a shape edit reloads the engine and no part of the live directory (server#264)', async () => {
+    let calls = 0;
+    const t = await setup({ onTimetableChange: () => { calls++; } });
+    t.live.partsLoaded = [];
+    t.live.notify('shape');
+    t.live.notify('shape');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(calls, 1, 'once per burst (an import writes many)');
+    assert.deepEqual(t.live.partsLoaded, [], 'the live directory holds no shapes');
+  });
+
   describe('trip instance changes by id (server#241)', () => {
     const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
     const extraTrip = (over: Partial<LiveInstanceRow> = {}): LiveInstanceRow => ({

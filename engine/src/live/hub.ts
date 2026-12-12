@@ -103,7 +103,7 @@ function asError(err: unknown): Error {
 }
 
 /** Tables the engine's cache is built from (patterns, their stops, trips, active routes, stop locations). */
-export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip']);
+export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip', 'shape']);
 
 export class LiveHub implements TripObserver {
   readonly #store: LiveStore;
@@ -446,6 +446,9 @@ export class LiveHub implements TripObserver {
     } else if (part) {
       this.#queued.add(part);
       if (part === 'trips') this.#queuedInstances.clear();
+    } else if (part === null) {
+      // No part of the live directory (a shape, server#264): only the
+      // engine's timetables below.
     } else {
       for (const p of LIVE_PARTS) this.#queued.add(p);
       this.#queuedInstances.clear();
