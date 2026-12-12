@@ -9,7 +9,7 @@ import { LiveHub, MAX_INSTANCE_IDS, parseLivePayload, type Change } from '../../
 import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
-import type { RouteView, StopView, TripOnlyView, TripView } from '../../src/live/views.ts';
+import type { RouteView, StopView, TripOnlyView, TripShapeView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario, Track, VEHICLE } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, OPERATOR_SLUG, ROUTE_SLUG, SseReader, stopId, TokenSigner, type LiveExtras } from './live.ts';
@@ -41,7 +41,7 @@ async function setup(opts: {
   const trips = [{ id: TRIP, serviceDate: DATE, start: '07:30' }];
   const s = await Scenario.create(opts.route === 'loop' ? loopRoute(trips) : germanSchool(trips));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
-  const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0,
+  const hub = new LiveHub({ store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, patternLine: (id) => s.engine.patternLine(id), staleAfterS: s.thresholds.staleAfterS, debounceMs: 0, minReloadIntervalMs: 0,
     // The replay clock jumps hours ahead of the last load; freshness has its own test.
     maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600,
     ...(opts.slowReloadS === undefined ? {} : { slowReloadS: opts.slowReloadS }),
@@ -151,6 +151,33 @@ describe('live API: members polling a route', () => {
     assert.equal(firstTrip(body).status, 'completed');
     assert.equal(firstTrip(body).vehicle, null);
     assert.equal(firstTrip(body).lastSeenAt, null);
+  });
+
+  it("a trip's line (server#263): map level only, cached for 10 min, 304 when unchanged", async () => {
+    const t = await setup({ extras: { visibility: 'invited_map', audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: true }] } });
+    const res = await t.get(`/v1/live/trips/${TRIP}/shape`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'private, max-age=600');
+    const body = await json<TripShapeView>(res);
+    assert.equal(body.tripInstanceId, TRIP);
+    assert.equal(body.coordinates.length, t.s.shape.points.length);
+    const p0 = t.s.shape.points[0];
+    const c0 = body.coordinates[0];
+    assert.ok(p0 && c0);
+    const first = t.s.plane.toLonLat(p0);
+    assert.ok(Math.abs(c0[0] - first.lon) < 1e-5 && Math.abs(c0[1] - first.lat) < 1e-5);
+    const tag = res.headers.get('etag');
+    assert.ok(tag);
+    assert.equal((await t.get(`/v1/live/trips/${TRIP}/shape`, MEMBER, { 'If-None-Match': tag })).status, 304);
+    // Others: 404, as for anything not visible.
+    assert.equal((await t.get(`/v1/live/trips/${TRIP}/shape`, OTHER)).status, 404);
+    assert.equal((await t.get('/v1/live/trips/00000000-0000-4000-8000-0000000007ff/shape')).status, 404);
+    assert.equal((await t.get('/v1/live/trips/nope/shape')).status, 404);
+  });
+
+  it("a trip's line: not at arrival-time level", async () => {
+    const t = await setup();
+    assert.equal((await t.get(`/v1/live/trips/${TRIP}/shape`)).status, 404);
   });
 
   it('off route: no position, the trip says so', async () => {

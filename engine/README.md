@@ -499,6 +499,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 | `GET /v1/live/routes/:routeId/stream` | Members | The same as Server-Sent Events while the route or map screen is open |
 | `GET /v1/live/trips/:tripInstanceId` | Members | One of today's, an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
 | `GET /v1/live/trips/:tripInstanceId/stream` | Members | The same as Server-Sent Events |
+| `GET /v1/live/trips/:tripInstanceId/shape` | Members | The line of an Office trip's pattern, `{tripInstanceId, patternId, coordinates: [[lon, lat], …]}`, for viewers who may see the trip on a map; cached 10 min with an ETag. `404` for imported trips, live trips without a pattern and patterns without a shape (server#263) |
 | `GET /v1/live/stops/:stopId` | Members | Today's arrivals at a stop (home cards): the latest served visits and what comes next, at most 50 |
 | `GET /v1/live/catalog-versions?operators=<id>,<id>` | Members | The catalog versions of up to 100 Office operators the viewer may see, see [Catalog versions](#catalog-versions) |
 | `GET /v1/live/stream?topics=<topic>,<topic>` | Members | One Server-Sent Events stream per app: routes, trips, operators' catalog versions and the viewer's own access (`me`), see [Topic stream](#topic-stream) |

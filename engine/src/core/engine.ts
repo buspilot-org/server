@@ -470,6 +470,11 @@ export class Engine {
   }
 
   /** True if the operator's own (Office) timetable is loaded: imported operators are not in the cache (server#173). */
+  /** A pattern's shape as [lon, lat] pairs (server#263); undefined for an unknown pattern or one without a shape. */
+  patternLine(patternId: string): readonly (readonly [number, number])[] | undefined {
+    return this.#cache?.patterns.get(patternId)?.line;
+  }
+
   hasOperator(operatorId: string): boolean {
     return this.#cache?.operators.has(operatorId) ?? false;
   }

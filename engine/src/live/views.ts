@@ -42,6 +42,8 @@ export interface ViewContext {
   fix(vehicleId: string): VehicleFix | undefined;
   /** The vehicle waiting at a planned trip's first stop, fresh (Engine.atStartStop). */
   atStartStop(tripInstanceId: string): AtStartStop | undefined;
+  /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
+  patternLine?(patternId: string): readonly (readonly [number, number])[] | undefined;
   now: Date;
   staleAfterS: number;
 }
@@ -447,6 +449,36 @@ export function tripOnlyView(ctx: ViewContext, viewer: Viewer, tripInstanceId: s
   const route = i.routeId === null ? undefined : ctx.dir.routes.get(i.routeId);
   const showRoute = route !== undefined && ctx.dir.access.routeAccess(viewer.uid, route.id) >= 1;
   return { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString(), operator, route: showRoute ? routeRef(route) : null, trip };
+}
+
+export interface TripShapeView {
+  v: number;
+  tripInstanceId: string;
+  patternId: string;
+  /** [lon, lat] pairs. */
+  coordinates: [number, number][];
+}
+
+/**
+ * GET /v1/live/trips/:tripInstanceId/shape (server#263): the line of the
+ * trip's pattern, for viewers who may see the trip on a map. Null (404)
+ * without one: imported trips (their shapes are per route in the timetable
+ * file), live trips without a pattern, patterns without a shape.
+ */
+export function tripShapeView(ctx: ViewContext, viewer: Viewer, tripInstanceId: string): TripShapeView | null {
+  const i = ctx.dir.instances.get(tripInstanceId);
+  if (!i || i.patternId === null) return null;
+  if (!(isCurrent(ctx, i, statusOf(ctx, i)) || isFuture(ctx, i))) return null;
+  if (ctx.dir.access.tripAccess(viewer.uid, i.id, ctx.now) < 2) return null;
+  if (ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0) return null;
+  const line = ctx.patternLine?.(i.patternId);
+  if (!line || line.length < 2) return null;
+  return {
+    v: FORMAT_VERSION,
+    tripInstanceId: i.id,
+    patternId: i.patternId,
+    coordinates: line.map(([lon, lat]) => [round(lon, 6), round(lat, 6)]),
+  };
 }
 
 /** GET /v1/live/stops/:stopId and /v1/public/stops/…: null = 404. */
