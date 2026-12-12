@@ -7,7 +7,8 @@
  *
  * Reloads: a change notification (LISTEN buspilot_live, payload = table)
  * reloads only the part of the snapshot that table belongs to, debounced and
- * at most every `minReloadIntervalMs`. A payload `trip_instance:<id>`
+ * at most every `minReloadIntervalMs` (`shape` belongs to no part: only the
+ * engine's cache reloads, server#264). A payload `trip_instance:<id>`
  * (server#241) reloads only that trip instance, with its stop events and
  * planned stops, and merges it into the snapshot; more than
  * `MAX_INSTANCE_IDS` of them in one reload, or a table payload of the trips
@@ -102,8 +103,8 @@ function asError(err: unknown): Error {
   return err instanceof Error ? err : new Error(errorMessage(err));
 }
 
-/** Tables the engine's cache is built from (patterns, their stops, trips, active routes, stop locations). */
-export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip']);
+/** Tables the engine's cache is built from (patterns, their stops and shapes, trips, active routes, stop locations). */
+export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip', 'shape']);
 
 export class LiveHub implements TripObserver {
   readonly #store: LiveStore;
@@ -446,6 +447,9 @@ export class LiveHub implements TripObserver {
     } else if (part) {
       this.#queued.add(part);
       if (part === 'trips') this.#queuedInstances.clear();
+    } else if (part === null) {
+      // No part of the live directory (a shape, server#264): only the
+      // engine's timetables below.
     } else {
       for (const p of LIVE_PARTS) this.#queued.add(p);
       this.#queuedInstances.clear();
@@ -457,6 +461,9 @@ export class LiveHub implements TripObserver {
       this.#timer = null;
       if (this.#timetableChanged) {
         this.#timetableChanged = false;
+        // Counts as a reload for the throttle, also when no part is queued
+        // (a shape only): the engine's cache load is the costly part.
+        this.#lastReloadStart = Date.now();
         try {
           this.#onTimetableChange();
         } catch (err) {

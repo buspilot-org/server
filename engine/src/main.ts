@@ -97,7 +97,7 @@ const liveHub = new LiveHub({
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
   slowReloadS: config.live.slowReloadS,
-  // A pattern's stops, a trip or a route changed (Office): reload the
+  // A pattern's stops or shape, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
   onTimetableChange: () => {

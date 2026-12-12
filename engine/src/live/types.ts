@@ -262,15 +262,18 @@ export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips', 'versions']
 /**
  * Which part a notifying table belongs to (payload of buspilot_live: the
  * table, or `trip_instance:<id>` for one trip instance, server#241). Unknown
- * tables reload everything.
+ * tables reload everything; null: no part (only the engine's timetables,
+ * TIMETABLE_TABLES in hub.ts).
  */
-export const PART_OF_TABLE: Readonly<Record<string, LivePart>> = {
+export const PART_OF_TABLE: Readonly<Record<string, LivePart | null>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',
   route_slug_history: 'schedule', stop_slug_history: 'schedule', operator_slug_history: 'schedule', print_sheet: 'schedule',
   public_code: 'schedule',
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
   catalog_version: 'versions',
+  // The live directory holds no shapes; the engine's cache does (server#264).
+  shape: null,
   // Not notified by the current migration; mapped in case an older trigger exists.
   subscription: 'follows', subscription_route: 'follows', followed_stop_log: 'follows',
 };
