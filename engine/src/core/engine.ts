@@ -469,12 +469,12 @@ export class Engine {
     return [...(this.#cache?.vehicles.values() ?? [])].filter((v) => v.operatorId === operatorId);
   }
 
-  /** True if the operator's own (Office) timetable is loaded: imported operators are not in the cache (server#173). */
   /** A pattern's shape as [lon, lat] pairs (server#263); undefined for an unknown pattern or one without a shape. */
   patternLine(patternId: string): readonly (readonly [number, number])[] | undefined {
     return this.#cache?.patterns.get(patternId)?.line;
   }
 
+  /** True if the operator's own (Office) timetable is loaded: imported operators are not in the cache (server#173). */
   hasOperator(operatorId: string): boolean {
     return this.#cache?.operators.has(operatorId) ?? false;
   }

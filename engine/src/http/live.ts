@@ -189,6 +189,9 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   live.get('/v1/live/trips/:tripInstanceId/shape', (c) => {
     const id = c.req.param('tripInstanceId').toLowerCase();
     if (!isUuid(id)) return notFound(c, NO_STORE);
+    // Before the engine's first load no line is known: not "none" (Crew
+    // asks once per trip and would join the stops for the whole trip).
+    if (hub.context()?.linesLoaded?.() === false) return notReady(c);
     return answer(c, CACHE_TRIP_SHAPE, NO_STORE, (ctx) => tripShapeView(ctx, viewerOf(c), id));
   });
 

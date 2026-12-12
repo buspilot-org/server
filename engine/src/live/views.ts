@@ -44,6 +44,8 @@ export interface ViewContext {
   atStartStop(tripInstanceId: string): AtStartStop | undefined;
   /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
   patternLine?(patternId: string): readonly (readonly [number, number])[] | undefined;
+  /** False until the engine has loaded its timetables: no line is known yet (503, not 404). */
+  linesLoaded?(): boolean;
   now: Date;
   staleAfterS: number;
 }
@@ -461,16 +463,22 @@ export interface TripShapeView {
 
 /**
  * GET /v1/live/trips/:tripInstanceId/shape (server#263): the line of the
- * trip's pattern, for viewers who may see the trip on a map. Null (404)
- * without one: imported trips (their shapes are per route in the timetable
- * file), live trips without a pattern, patterns without a shape.
+ * trip's pattern. As `private.shape_access`: only for viewers who see the
+ * pattern's route on a map (a live trip's own audience with the map is not
+ * enough). Null (404) without one: imported trips (their shapes are per
+ * route in the timetable file), live trips without a pattern, patterns
+ * without a shape or that the engine skipped (fewer than two stops).
+ *
+ * The line comes from the engine's cache, the trip from the live
+ * directory; they reload separately, so right after an edit in Office the
+ * line may be the one before it (same pattern id) until the next reload.
  */
 export function tripShapeView(ctx: ViewContext, viewer: Viewer, tripInstanceId: string): TripShapeView | null {
   const i = ctx.dir.instances.get(tripInstanceId);
   if (!i || i.patternId === null) return null;
   if (!(isCurrent(ctx, i, statusOf(ctx, i)) || isFuture(ctx, i))) return null;
   if (ctx.dir.access.tripAccess(viewer.uid, i.id, ctx.now) < 2) return null;
-  if (ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0) return null;
+  if (ctx.dir.access.patternAccess(viewer.uid, i.patternId) < 2) return null;
   const line = ctx.patternLine?.(i.patternId);
   if (!line || line.length < 2) return null;
   return {

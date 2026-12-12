@@ -59,6 +59,8 @@ export interface HubOptions {
   atStartStop?: (tripInstanceId: string) => AtStartStop | undefined;
   /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
   patternLine?: (patternId: string) => readonly (readonly [number, number])[] | undefined;
+  /** False until the engine has loaded its timetables (Engine.loaded). */
+  linesLoaded?: () => boolean;
   staleAfterS: number;
   /** Wait this long after a change notification before reloading (coalesces bursts) (ms). */
   debounceMs?: number;
@@ -111,6 +113,7 @@ export class LiveHub implements TripObserver {
   readonly #imported: ImportedLookup | null;
   readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
   readonly #patternLine: (patternId: string) => readonly (readonly [number, number])[] | undefined;
+  readonly #linesLoaded: () => boolean;
   readonly #staleAfterS: number;
   readonly #debounceMs: number;
   readonly #minReloadIntervalMs: number;
@@ -149,6 +152,7 @@ export class LiveHub implements TripObserver {
     this.#imported = o.imported ?? null;
     this.#atStartStop = o.atStartStop ?? (() => undefined);
     this.#patternLine = o.patternLine ?? (() => undefined);
+    this.#linesLoaded = o.linesLoaded ?? (() => true);
     this.#staleAfterS = o.staleAfterS;
     this.#debounceMs = o.debounceMs ?? 500;
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
@@ -232,6 +236,7 @@ export class LiveHub implements TripObserver {
       fix: (vehicleId) => this.#fixes.get(vehicleId),
       atStartStop: (id) => this.#atStartStop(id),
       patternLine: (id) => this.#patternLine(id),
+      linesLoaded: () => this.#linesLoaded(),
       now: this.#clock.now(),
       staleAfterS: this.#staleAfterS,
     };

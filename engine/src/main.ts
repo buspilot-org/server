@@ -93,6 +93,7 @@ const liveHub = new LiveHub({
   trips: () => engineRef?.trips ?? new Map(),
   atStartStop: (id) => engineRef?.atStartStop(id),
   patternLine: (id) => engineRef?.patternLine(id),
+  linesLoaded: () => engineRef?.loaded ?? false,
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
   slowReloadS: config.live.slowReloadS,
