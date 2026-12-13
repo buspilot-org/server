@@ -121,7 +121,7 @@ services:
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
-    image: cloudflare/cloudflared:2026.11.2
+    image: cloudflare/cloudflared:2026.12.0
     # Info level logs no paths of successful requests. Failed ones (engine not
     # reachable, e.g. during an update) are logged with the full URL: see
     # "What reaches the logs" in README.md.
