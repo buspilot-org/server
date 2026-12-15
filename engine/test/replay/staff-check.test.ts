@@ -206,7 +206,6 @@ describe('system check: database round trips (server#249)', () => {
     // A staff role change notifies buspilot_live: the live API reloads its access data.
     store.revoked.add(EDITOR);
     assert.equal((await get(`/v1/staff/operators/${OPERATOR}/status`, EDITOR)).status, 200, 'kept until a reload');
-    later(s, 1);
     await hub.reload(['access']);
     assert.equal((await get(`/v1/staff/operators/${OPERATOR}/status`, EDITOR)).status, 404);
 

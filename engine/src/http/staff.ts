@@ -162,8 +162,9 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
 
   // Access answers are worked out from staff roles and drivers' vehicles
   // (the live API's access part) and from open shifts and their crews (the
-  // engine's shifts): a reload of either drops them.
-  const accessVersion = (): string => `${engine.shiftsVersion}:${hub?.partLoadedAt('access')?.getTime() ?? 0}`;
+  // engine's shifts): a reload of either drops them. Without the live API
+  // (tests), a changed staff role or driver's vehicle counts after ACCESS_TTL_MS.
+  const accessVersion = (): string => `${engine.shiftsVersion}:${hub?.partLoads('access') ?? 0}`;
   const accessCache = new Map<string, Cached<VehicleAccess | boolean | null>>();
   const cachedAccess = async <T extends VehicleAccess | boolean | null>(key: string, load: () => Promise<T>): Promise<T> => {
     const now = nowMs();

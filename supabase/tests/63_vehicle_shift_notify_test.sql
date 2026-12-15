@@ -23,6 +23,12 @@ select ok(
   pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_shift_change_update' and tgrelid = 'public.vehicle'::regclass))
     ~ 'old\.traccar_device_id IS DISTINCT FROM new\.traccar_device_id' and
   pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_shift_change_update' and tgrelid = 'public.vehicle'::regclass))
+    ~ 'old\.active IS DISTINCT FROM new\.active' and
+  pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_shift_change_update' and tgrelid = 'public.vehicle'::regclass))
+    ~ 'old\.sign_in_required IS DISTINCT FROM new\.sign_in_required' and
+  pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_shift_change_update' and tgrelid = 'public.vehicle'::regclass))
+    ~ 'old\.operator_id IS DISTINCT FROM new\.operator_id' and
+  pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_shift_change_update' and tgrelid = 'public.vehicle'::regclass))
     !~ 'name|capacity|updated_at',
   'vehicle updates notify on the device, sign-in, active and operator only'
 );

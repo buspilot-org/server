@@ -189,7 +189,10 @@ timers.push(every('live reload', config.live.reloadS, async () => {
 // Shifts decide which phone tracks for which vehicle: reloaded on every
 // change (LISTEN buspilot_shift: shifts, their crews and planned ends, and
 // vehicles, server#249) and, as a safety net, every SHIFT_RELOAD_SECONDS.
-// Changes that arrive while a reload runs trigger one more.
+// Changes that arrive while a reload runs trigger one more. While LISTEN is
+// not set up, or after a failed reload (also of the snapshot after a device
+// change), it is tried again after SHIFT_RETRY_MS, not only by the timer.
+const SHIFT_RETRY_MS = 30_000;
 let shiftReload: Promise<void> | null = null;
 let shiftRequests = 0;
 function reloadShifts(): Promise<void> {
@@ -208,10 +211,30 @@ let unlistenShifts: (() => Promise<void>) | null = null;
 async function listenShifts(): Promise<void> {
   if (unlistenShifts || stopping) return;
   unlistenShifts = await store.listenShiftChanges(
-    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+    () => { void refreshShifts(); },
     // (Re)connected: changes may have been missed meanwhile.
-    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+    () => { void refreshShifts(); },
   );
+}
+let shiftRetry: ReturnType<typeof setTimeout> | null = null;
+function retryShiftsSoon(): void {
+  if (shiftRetry || stopping) return;
+  shiftRetry = setTimeout(() => { shiftRetry = null; void refreshShifts(); }, SHIFT_RETRY_MS);
+  shiftRetry.unref();
+}
+/** Sets up LISTEN if needed and reloads the shifts; on failure, tries again after SHIFT_RETRY_MS. */
+async function refreshShifts(): Promise<void> {
+  if (stopping) return;
+  if (!unlistenShifts) {
+    await listenShifts().catch((err: unknown) => {
+      log.warn('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err), retryInS: SHIFT_RETRY_MS / 1000 });
+      retryShiftsSoon();
+    });
+  }
+  await reloadShifts().catch((err: unknown) => {
+    log.warn('shift reload failed; trying again soon', { error: errorMessage(err), retryInS: SHIFT_RETRY_MS / 1000 });
+    retryShiftsSoon();
+  });
 }
 
 // A trip ended early by the crew or cancelled in Office (server#237): reload
@@ -227,7 +250,8 @@ async function listenTripEnds(): Promise<void> {
 
 void start().then(async () => {
   await listenShifts().catch((err: unknown) => {
-    log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
+    log.error('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err) });
+    retryShiftsSoon();
   });
   await listenTripEnds().catch((err: unknown) => {
     log.error('LISTEN for trip ends failed; relying on the periodic cache reload', { error: errorMessage(err) });
@@ -237,10 +261,7 @@ void start().then(async () => {
       if (!unlistenTripEnds) await listenTripEnds().catch((err: unknown) => { log.warn('LISTEN for trip ends failed', { error: errorMessage(err) }); });
       await engine.reload();
     }),
-    every('shift reload', config.shiftReloadS, async () => {
-      if (!unlistenShifts) await listenShifts().catch((err: unknown) => { log.warn('LISTEN for shift changes failed', { error: errorMessage(err) }); });
-      await reloadShifts();
-    }),
+    every('shift reload', config.shiftReloadS, () => refreshShifts()),
     every('trip instance creation', config.schedulerIntervalS, async () => {
       if (await createInstances() > 0) await engine.reload();
     }),

@@ -34,7 +34,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `TIMETABLES_DIR` | – | For `fs`: the folder with `timetables/manifest.json` |
 | `TIMETABLES_DATA_DIR` | system temp folder (the image: `/var/lib/buspilot/timetables`) | Where the current file is kept across restarts (Compose: a volume). Outside the image set a folder that outlasts a reboot, or the file is downloaded again after each one |
 | `TIMETABLES_SYNC_SECONDS` | `300` | How often the manifest is checked |
-| `SHIFT_RELOAD_SECONDS` | `300` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift, crew, planned end and vehicle changes arrive by LISTEN (server#249) |
+| `SHIFT_RELOAD_SECONDS` | `300` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift, crew, planned end and vehicle changes arrive by LISTEN (server#249). While LISTEN is not set up, or after a failed shift reload, it is tried again after 30 s |
 | `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
 | `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
 | `LOG_LEVEL` | `info` | JSON lines on stdout |
