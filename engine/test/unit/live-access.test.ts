@@ -284,6 +284,9 @@ describe('live access: a bus screen (server#269)', () => {
 describe('live access: view keys of shared stream views (server#250)', () => {
   const FAN = 'fan';
   const PUB_FAN = 'pub-fan';
+  const MAP_MEMBER_2 = 'map-member-2';
+  const CLUB_PARENT = 'club-parent';
+  const OUTSIDER = 'outsider';
   const sub = (deviceId: string, stopId: string, over: Partial<LiveSnapshot['subscriptions'][number]> = {}): LiveSnapshot['subscriptions'][number] => ({
     deviceId, stopId, scope: 'stop', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false, ...over,
   });
@@ -295,6 +298,13 @@ describe('live access: view keys of shared stream views (server#250)', () => {
       sub(FAN, 's1', { scope: 'routes', routeIds: ['r-pub'] }),
       // Follows a stop of the public route: sees nothing more than anybody.
       sub(PUB_FAN, 's4'),
+      sub(CLUB_PARENT, 's1', { scope: 'audience', audienceId: 'a-tour', audienceUsesStop: true }),
+      sub(OUTSIDER, 's1', { scope: 'audience', audienceId: 'a-tour', audienceUsesStop: true }),
+    ],
+    memberships: [
+      ...base.memberships,
+      { deviceId: MAP_MEMBER_2, audienceId: 'a-map', operatorId: OP },
+      { deviceId: CLUB_PARENT, audienceId: 'a-tour', operatorId: OP },
     ],
     followedStops: [...base.followedStops, { deviceId: FAN, operatorId: OP, stopId: 's1' }, { deviceId: PUB_FAN, operatorId: OP, stopId: 's4' }],
   }));
@@ -306,12 +316,17 @@ describe('live access: view keys of shared stream views (server#250)', () => {
     assert.equal(a.viewKey(FAN, NOW), 'plain:["s1"]');
   });
 
-  it('staff, drivers and members get keys of their own', () => {
-    for (const uid of [EDITOR, DRIVER, MEMBER, MAP_MEMBER, TOURIST]) assert.equal(a.viewKey(uid, NOW), `uid:${uid}`);
+  it('staff and drivers get keys of their own; members of the same audiences share one', () => {
+    for (const uid of [EDITOR, DRIVER]) assert.equal(a.viewKey(uid, NOW), `uid:${uid}`);
+    assert.equal(a.viewKey(MAP_MEMBER, NOW), 'member:["a-map"]:[]:[]');
+    assert.equal(a.viewKey(MAP_MEMBER_2, NOW), a.viewKey(MAP_MEMBER, NOW));
+    assert.equal(a.viewKey(TOURIST, NOW), 'member:["a-tour"]:[]:[]');
+    assert.equal(a.viewKey(CLUB_PARENT, NOW), 'member:["a-tour"]:["s1"]:[]', 'an audience follow that grants stop access');
+    assert.equal(a.viewKey(OUTSIDER, NOW), 'plain:[]', 'an audience follow without the membership grants nothing');
   });
 
   it('viewers with the same key get the same access everywhere', () => {
-    const uids = [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, TOURIST];
+    const uids = [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, MAP_MEMBER_2, TOURIST, CLUB_PARENT, OUTSIDER];
     const s = snapshot();
     const of = (uid: string | null): string => JSON.stringify([
       s.routes.map((r) => a.routeAccess(uid, r.id)),
@@ -325,5 +340,6 @@ describe('live access: view keys of shared stream views (server#250)', () => {
       }
     }
     assert.notEqual(of(FAN), of('stranger'), 'the test covers a follow that changes a view');
+    assert.notEqual(of(CLUB_PARENT), of(TOURIST), 'and an audience follow that does');
   });
 });
