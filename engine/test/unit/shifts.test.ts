@@ -95,6 +95,14 @@ describe('automatic shift end', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeftToday: true }), s), null, 'not while a trip is left (parked between runs)');
   });
 
+  it('a shift whose bus screen was disconnected (no device any more) ends as any other (server#274)', () => {
+    const bare = shift({ deviceId: null });
+    assert.equal(shiftEndDue(bare, ctx({ now: min(119), lastSeenAt: min(10) }), s), null);
+    assert.equal(shiftEndDue(bare, ctx({ now: min(130), lastSeenAt: min(10) }), s), 'idle');
+    assert.equal(shiftEndDue(bare, ctx({ now: min(130), lastSeenAt: min(10), tripLeftToday: true }), s), null, 'kept while a trip is left');
+    assert.equal(shiftEndDue(bare, ctx({ now: min(16 * 60), lastSeenAt: min(10), tripLeftToday: true }), s), 'too_long');
+  });
+
   it('the operator\'s settings apply', () => {
     const quick = { endMarginS: 5 * 60, idleEndS: 20 * 60 };
     assert.equal(shiftEndDue(shift(), ctx({ now: min(65), lastSeenAt: min(64), lastTripEndedAt: min(60) }), quick), 'after_last_trip');

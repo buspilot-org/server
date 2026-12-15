@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:4fcc022f65fe1278f459fe269b0f07ff71e328797538e43a1e976def885349cc
+prose_version: threat-model.md@sha256:e0555b7e7d99f7a24f40330d2e34002d5bdbcf3b3225fa56beb2a321d003aa2b
 model_status: accepted
 triage_policy: strict
 confidence:
   documented: 263
-  maintainer: 53
+  maintainer: 54
   inferred: 0
   assumption: 0
 generation:
@@ -1604,9 +1604,10 @@ adversaries:
   - read its operator's routes and its bus's trips with the map, today's crew names of the bus
   - start shifts, answer checklists, record the phone check, end the open shift and the bus's trips of today, in the name of a
     person on today's crew or of the open shift's driver
-  - send positions with the screen's device ID while its shift is open, also after the screen was revoked
+  - send positions with the screen's device ID while the screen is connected and its shift is open
   - the Engine's system check of its own bus
   excluded_capabilities:
+  - send positions once the screen is revoked or replaced
   - any staff right of its own
   - other buses, other operators, people not on today's crew, trips of other days
   goals:
@@ -2178,6 +2179,19 @@ properties_claimed:
   provenance:
     kind: documented
     source: README "Bus screens"; supabase/functions/bus-screen-sign-in/handler.ts header
+- id: P-BUS-SCREEN-REVOKE-STOPS-TRACKING
+  kind: integrity
+  components:
+  - database
+  - engine-positions
+  tier: security-critical
+  conditions: a screen that goes (revoked, replaced, its bus or staff role deleted) takes its device ID off the bus's open shift in
+    the same transaction and the Engine's shift reload is notified; the ID cannot go on an open shift again
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql header
 - id: P-PUSH-NO-POSITIONS
   kind: confidentiality
   components:
@@ -2517,14 +2531,14 @@ properties_disclaimed:
 - id: D-BUS-SCREEN-REVOKE-KEEPS-SHIFT
   components:
   - database
-  statement: ending the bus's open shift when its screen is revoked; the shift keeps the screen's device ID, so a revoked screen can
-    still send positions until the shift ends
-  conditions: 'revoke_bus_screen, engine-positions; server D-POSITION-ID-IS-CREDENTIAL. Basis: stated'
+  statement: ending the bus's open shift when its screen is revoked or replaced; the shift, its crew and trips stay, without the
+    screen's tracking, until someone or the Engine ends it; the driver's phone or a new screen takes it over to track
+  conditions: 'revoke_bus_screen, engine-positions; P-BUS-SCREEN-REVOKE-STOPS-TRACKING. Basis: a maintainer ruling (buspilot-org/server#274)'
   tier: security-critical
   false_friend: true
   provenance:
-    kind: documented
-    source: supabase/migrations/20270126100000_bus_screen.sql comment in revoke_bus_screen
+    kind: maintainer
+    date: 2026-12
 - id: D-ALERT-DELIVERY-GUARANTEE
   components:
   - engine-alerts
@@ -2666,8 +2680,8 @@ downstream_responsibilities:
     source: README "Route visibility"
 - id: R-BUS-SCREEN-CODE
   component: database
-  statement: show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the bus,
-    and end its open shift .
+  statement: show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the bus
+    .
   enforces:
   - P-BUS-SCREEN-CODE
   provenance:
