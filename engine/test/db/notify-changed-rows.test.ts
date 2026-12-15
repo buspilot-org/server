@@ -6,7 +6,7 @@
  * (supabase/tests/62_notify_changed_rows_test.sql).
  *
  * Creates its own imported operator and staff user (ids c248…) and trip instances on a day
- * far ahead, and removes them; the operator's public codes stay as gone
+ * a month ahead, and removes them; the operator's public codes stay as gone
  * codes (they are never deleted).
  */
 import assert from 'node:assert/strict';
@@ -21,17 +21,19 @@ const SOURCE = 'c2480000-0000-4000-8000-0000000000f1';
 const FEED = `${String(Date.now()).padStart(13, '0').slice(-13)}-nc`;
 const SLUG = 'notify-changed-rows';
 const USER = 'c2480000-0000-4000-8000-0000000000a1';
-/** Far enough ahead that no other test or the scheduler has trips there. */
-const DAYS_AHEAD = 400;
+/** Payloads of the tables under test: a pg_cron job may notify others meanwhile (catalog_version). */
+const TESTED = new Set(['route', 'route_slug_history', 'stop_slug_history', 'staff_role', 'public_code', 'trip_instance']);
 
 const store = new PgStore(DATABASE_URL, { max: 3 });
 const sql = store.sql;
 const live: string[] = [];
 let shift = 0;
+/** A weekday a month ahead, inside the seed's calendars: no other test or the scheduler has trips there. */
+let day = '';
 const unlisten: (() => Promise<void>)[] = [];
 
 async function cleanup(): Promise<void> {
-  await sql`delete from public.trip_instance where operator_id = ${DEMO} and service_date = current_date + ${DAYS_AHEAD}::int`;
+  if (day) await sql`delete from public.trip_instance where operator_id = ${DEMO} and service_date = ${day}::date`;
   await sql`delete from public.gtfs_source where id = ${SOURCE}`;
   await sql`delete from public.operator where id = ${IMPORTED}`;
   await sql`delete from public.staff_role where user_id = ${USER}`;
@@ -42,13 +44,17 @@ async function cleanup(): Promise<void> {
 /** Notifications since the last call, after those of the last commit arrived. */
 async function received(): Promise<{ live: string[]; shift: number }> {
   await new Promise((r) => setTimeout(r, 300));
-  const got = { live: live.splice(0), shift };
+  const got = { live: live.splice(0).filter((p) => TESTED.has(p.replace(/:.*/, ''))), shift };
   shift = 0;
   return got;
 }
 
 describe('notifications only for statements that changed rows, against the seeded database', () => {
   before(async () => {
+    // The first Tuesday 30 days ahead or later (not a Monday: Japan's holidays move to Mondays).
+    const [row] = await sql<{ day: string }[]>`
+      select (current_date + 30 + (9 - extract(isodow from current_date + 30)::int) % 7)::text as day`;
+    day = row?.day ?? '';
     await cleanup();
     unlisten.push(await store.listenLiveChanges((p) => { live.push(p); }, () => undefined));
     unlisten.push(await store.listenShiftChanges(() => { shift++; }, () => undefined));
@@ -88,19 +94,23 @@ describe('notifications only for statements that changed rows, against the seede
     assert.deepEqual(await received(), { live: ['staff_role'], shift: 0 }, 'a role removed');
   });
 
-  it('notifies shift changes only with rows', async () => {
+  it('notifies shift changes only with rows', async (t) => {
     await sql`update public.shift set ended_at = now() where false`;
     await sql`update public.shift set ended_at = ended_at where id = '00000000-0000-4000-8000-000000000000'`;
-    assert.deepEqual(await received(), { live: [], shift: 0 });
+    assert.deepEqual(await received(), { live: [], shift: 0 }, 'no rows: nothing');
+    const [s] = await sql<{ id: string }[]>`select id from public.shift order by id limit 1`;
+    if (!s) { t.skip('the seed has no shift'); return; }
+    await sql`update public.shift set ended_at = ended_at where id = ${s.id}`;
+    assert.deepEqual(await received(), { live: [], shift: 1 }, 'a row: notified');
   });
 
-  it('notifies nothing when the scheduler finds the trips created already', async () => {
-    const [first] = await sql<{ n: number }[]>`
-      select private.create_trip_instances(current_date + ${DAYS_AHEAD}::int, current_date + ${DAYS_AHEAD}::int, ${DEMO}) as n`;
+  it('notifies nothing when the scheduler finds the trips created already', async (t) => {
+    const [first] = await sql<{ n: number }[]>`select private.create_trip_instances(${day}::date, ${day}::date, ${DEMO}) as n`;
+    // The seed's calendars end some day: then there is nothing to create.
+    if ((first?.n ?? 0) === 0) { t.skip(`the seed has no trips on ${day}`); return; }
     const got = await received();
-    if ((first?.n ?? 0) > 0) assert.ok(got.live.length > 0 && got.live.every((p) => p === 'trip_instance' || p.startsWith('trip_instance:')), 'created: notified');
-    const [again] = await sql<{ n: number }[]>`
-      select private.create_trip_instances(current_date + ${DAYS_AHEAD}::int, current_date + ${DAYS_AHEAD}::int, ${DEMO}) as n`;
+    assert.ok(got.live.length > 0 && got.live.every((p) => p === 'trip_instance' || p.startsWith('trip_instance:')), 'created: notified');
+    const [again] = await sql<{ n: number }[]>`select private.create_trip_instances(${day}::date, ${day}::date, ${DEMO}) as n`;
     assert.equal(again?.n, 0);
     assert.deepEqual(await received(), { live: [], shift: 0 }, 'nothing created: nothing');
   });

@@ -46,7 +46,8 @@ set search_path = ''
 as $$
 begin
   -- tg_argv[0]: the channel (buspilot_live or buspilot_shift); the payload is
-  -- the table, as before (the engine ignores the payload of buspilot_shift).
+  -- the table, as before on buspilot_live (buspilot_shift had an empty one,
+  -- which the engine ignores).
   if exists (select from changed_rows) then
     perform pg_notify(tg_argv[0], tg_table_name);
   end if;
