@@ -63,7 +63,7 @@ select is(
   33,
   'eleven tables raise counters on insert, update and delete'
 );
-select has_trigger('public', 'catalog_version', 'notify_live_change', 'counter changes notify the engine');
+select has_trigger('public', 'catalog_version', 'notify_live_change_update', 'counter changes notify the engine');
 select ok(
   not has_function_privilege('authenticated', 'private.bump_catalog_version(uuid[], text)', 'execute'),
   'clients cannot raise counters themselves'
