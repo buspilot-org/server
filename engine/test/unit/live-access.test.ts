@@ -250,3 +250,33 @@ describe('live access: a stop followed for an audience (server#122)', () => {
     assert.equal(a.riderReach('live-club', null, null, 'live', null, NOW).followers, 1, 'OTHER_PARENT follows s4, which this trip does not plan');
   });
 });
+
+describe('live access: a bus screen (server#269)', () => {
+  const BUS = 'bus-screen-1';
+  const base = snapshot();
+  const a = new AccessIndex(snapshot({
+    stops: [...base.stops, { id: 's-none', operatorId: OP, slug: 's-none', name: { en: 'none' }, lon: 135, lat: 34 }],
+    staffRoles: [...base.staffRoles, { operatorId: OP, userId: BUS, role: 'driver', bus: true }],
+    driverVehicles: [...base.driverVehicles, { operatorId: OP, userId: BUS, vehicleId: 'bus-1' }],
+  }));
+
+  it('is no staff (private.is_staff)', () => {
+    assert.equal(a.isStaff(BUS, OP), false);
+    assert.equal(a.canEdit(BUS, OP), false);
+    assert.equal(a.isStaff(DRIVER, OP), true);
+  });
+  it('reads its own bus\'s trips with the map, never as staff (no writes)', () => {
+    assert.equal(a.tripAccess(BUS, 'ti-eta', NOW), 2);
+    assert.equal(a.tripAccess(BUS, 'ti-any', NOW), 2);
+    assert.equal(a.staffTripAccess(BUS, OP, 'bus-1', null), false);
+    assert.equal(a.routeAccess(BUS, 'r-off'), 3);
+  });
+  it('not another bus\'s trips', () => {
+    assert.equal(a.tripAccess(BUS, 'ti-eta-bus2', NOW), 0);
+  });
+  it('stops: only through routes and trips, not as staff (stop_access)', () => {
+    assert.equal(a.stopAccess(BUS, 's1', NOW), 3); // through route_access, as for a driver
+    assert.equal(a.stopAccess(BUS, 's-none', NOW), 0);
+    assert.equal(a.stopAccess(DRIVER, 's-none', NOW), 3);
+  });
+});

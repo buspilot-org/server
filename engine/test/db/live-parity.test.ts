@@ -34,6 +34,9 @@ const SEED_ROUTE = 'd0000000-0000-4000-8000-000000000101';
 const USERS = {
   member: id('a1'), mapper: id('a2'), tourist: id('a3'), stranger: id('a4'), revoked: id('a5'),
   editor: id('b1'), driver: id('b2'), driverNoVehicle: id('b3'),
+  // A bus screen of V2 (server#269): staff_role "driver" and V2 in
+  // driver_vehicle, but never private.is_staff.
+  busScreen: id('b4'),
 };
 const ROUTES = { pub: id('101'), map: id('102'), eta: id('103'), off: id('104') };
 const STOPS = { s1: id('201'), s2: id('202'), s3: id('203'), s4: id('204'), s5: id('205'), tour: id('206'), s6: id('207'), s7: id('208') };
@@ -43,7 +46,8 @@ insert into auth.users (id, email, is_anonymous) values
   ('${USERS.member}', null, true), ('${USERS.mapper}', null, true), ('${USERS.tourist}', null, true),
   ('${USERS.stranger}', null, true), ('${USERS.revoked}', null, true),
   ('${USERS.editor}', 'live-parity-editor@example.test', false), ('${USERS.driver}', 'live-parity-driver@example.test', false),
-  ('${USERS.driverNoVehicle}', 'live-parity-driver2@example.test', false);
+  ('${USERS.driverNoVehicle}', 'live-parity-driver2@example.test', false),
+  ('${USERS.busScreen}', 'live-parity-bus@bus-screen.buspilot.invalid', false);
 insert into public.device (id) values ('${USERS.member}'), ('${USERS.mapper}'), ('${USERS.tourist}'), ('${USERS.stranger}'), ('${USERS.revoked}');
 
 insert into public.operator (id, slug, name, default_visibility) values ('${OP}', 'live-parity-test', '{"en": "Parity"}', 'invited_eta');
@@ -80,6 +84,7 @@ insert into public.service_calendar (id, operator_id, name, weekdays, start_date
   ('${id('501')}', '${OP}', 'all', 127, '2026-01-01', '2027-12-31');
 insert into public.vehicle (id, operator_id, name) values ('${id('701')}', '${OP}', 'V1'), ('${id('702')}', '${OP}', 'V2');
 insert into public.driver_vehicle (operator_id, user_id, vehicle_id) values ('${OP}', '${USERS.driver}', '${id('701')}');
+select public.attach_bus_screen('${USERS.busScreen}', '${id('702')}', null);
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, vehicle_id) values
   ('${id('801')}', '${OP}', '${id('303')}', '${id('501')}', 28800, '${id('701')}'),
   ('${id('802')}', '${OP}', '${id('303')}', '${id('501')}', 32400, null),

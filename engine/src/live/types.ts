@@ -141,7 +141,8 @@ export interface LiveSnapshot {
   patternStops: LivePatternStopRow[];
   trips: LiveTripRow[];
   instances: LiveInstanceRow[];
-  staffRoles: { operatorId: string; userId: string; role: StaffRole }[];
+  /** bus: a bus screen's account (server#269), never staff for private.is_staff. */
+  staffRoles: { operatorId: string; userId: string; role: StaffRole; bus?: boolean }[];
   driverVehicles: { operatorId: string; userId: string; vehicleId: string }[];
   /** Active memberships only (revoked_at is null); the operator decides private.can_see_operator. */
   memberships: { deviceId: string; audienceId: string; operatorId: string }[];

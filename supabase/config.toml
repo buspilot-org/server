@@ -429,6 +429,13 @@ enabled = true
 verify_jwt = true
 entrypoint = "./functions/invite-staff/index.ts"
 
+# A bus screen redeems Office's one-time code (server#269); the caller has
+# no session yet, so the function checks the code itself.
+[functions.bus-screen-sign-in]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/bus-screen-sign-in/index.ts"
+
 [analytics]
 enabled = false
 port = 55327

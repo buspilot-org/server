@@ -104,8 +104,10 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
 
 async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   const [staff, drivers, memberships, audienceRoutes, tripAudiences] = await Promise.all([
-    tx<{ operator_id: string; user_id: string; role: StaffRole }[]>`
-      select operator_id, user_id, role from public.staff_role`,
+    tx<{ operator_id: string; user_id: string; role: StaffRole; bus: boolean }[]>`
+      select sr.operator_id, sr.user_id, sr.role,
+             exists (select 1 from private.bus_account b where b.user_id = sr.user_id) as bus
+        from public.staff_role sr`,
     tx<{ operator_id: string; user_id: string; vehicle_id: string }[]>`
       select operator_id, user_id, vehicle_id from public.driver_vehicle`,
     tx<{ device_id: string; audience_id: string; operator_id: string }[]>`
@@ -116,7 +118,7 @@ async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
       select trip_instance_id, audience_id, can_see_map from public.trip_instance_audience`,
   ]);
   return {
-    staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role })),
+    staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role, bus: s.bus })),
     driverVehicles: drivers.map((d) => ({ operatorId: d.operator_id, userId: d.user_id, vehicleId: d.vehicle_id })),
     memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id, operatorId: m.operator_id })),
     audienceRoutes: audienceRoutes.map((a) => ({ audienceId: a.audience_id, routeId: a.route_id, canSeeMap: a.can_see_map })),
