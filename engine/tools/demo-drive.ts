@@ -316,6 +316,8 @@ async function main(): Promise<void> {
         plan = await loadPlan(sql, operators, shapes);
         loadedAt = now;
       } catch (e) {
+        // Tried again in a minute, not with every tick.
+        loadedAt = now - reloadS + 60;
         log(`reload failed, keeping the last plan: ${(e as Error).message}`);
       }
     }

@@ -48,8 +48,8 @@ describe('demo drive', () => {
   });
 
   describe('shape cache (server#247)', () => {
-    const row = (id: string, shape: string, version = 'v1', pattern = 'p1'): TripRow => ({
-      instance_id: id, device_id: 'dev', vehicle_name: 'Bus', start_epoch: '1000', pattern_id: pattern, shape_id: shape, shape_version: version,
+    const row = (id: string, shape: string, version = 'v1', pattern = 'p1', start = '1000'): TripRow => ({
+      instance_id: id, device_id: 'dev', vehicle_name: 'Bus', start_epoch: start, pattern_id: pattern, shape_id: shape, shape_version: version,
     });
 
     it('reads each shape once, however many trips use it', () => {
@@ -77,9 +77,9 @@ describe('demo drive', () => {
       const raw = stops.map((s) => ({ arrival: s.arrival, departure: s.departure, dist: s.dist }));
       const stopsByPattern = new Map([['p1', raw], ['nodist', [...raw.slice(1), { arrival: 1, departure: 1, dist: null }]]]);
       const plan = buildPlan([
-        row('ok2', 's1'), row('ok1', 's1'), row('badshape', 'bad'), row('noshape', 'missing'), row('nostops', 's1', 'v1', 'none'), row('nodist', 's1', 'v1', 'nodist'),
+        row('ok2', 's1', 'v1', 'p1', '5000'), row('ok1', 's1'), row('badshape', 'bad'), row('noshape', 'missing'), row('nostops', 's1', 'v1', 'none'), row('nodist', 's1', 'v1', 'nodist'),
       ], stopsByPattern, shapes);
-      assert.deepEqual(plan.trips.map((t) => t.instanceId).sort(), ['ok1', 'ok2']);
+      assert.deepEqual(plan.trips.map((t) => t.instanceId), ['ok1', 'ok2']);
       assert.ok(plan.trips.every((t) => t.path === path));
       const starts = plan.trips.map((t) => t.start);
       assert.deepEqual(starts, [...starts].sort((x, y) => x - y));

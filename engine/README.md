@@ -742,7 +742,7 @@ DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
 - **Only demo buses:** operators with `plan = 'demo'` and the slugs in `DEMO_OPERATORS` (default `yamabuki-driving-school,hotel-asagi-kobe`), buses that need no sign-in and have a fixed device ID (the script gives each one a random ID).
 - **Real clock.** Each trip runs 0–3 minutes late (fixed per trip), standing a minute at each station as the timetable says. A trip already more than about 1 km under way when the drive starts is not started by the engine (it starts a trip only near its beginning); the next departure is. Between trips a bus waits at its next first stop and reports once a minute.
 - **Only for demo data:** `DEMO_OPERATORS` could also name the seed's `demo-kobe` (its Bus 1 needs no sign-in); leave it at the default unless that is what you want. The tool sends with whatever device ID a demo bus has in Office.
-- Office changes count: a cancelled trip is not driven; timetable edits are read again every 5 minutes. `DEMO_INTERVAL_SECONDS` sets the interval (default 5). Stop it with Ctrl-C.
+- Office changes count: a cancelled trip is not driven; trip rows and pattern stops are read again every 30 minutes (`DEMO_RELOAD_SECONDS`, default 1800), each shape only once and again when it changed (server#247). `DEMO_INTERVAL_SECONDS` sets the sending interval (default 5). Stop it with Ctrl-C.
 
 ### Crew-app demo
 
