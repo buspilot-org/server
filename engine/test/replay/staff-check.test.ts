@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
+import { ACCESS_TTL_MS, DATABASE_TTL_MS } from '../../src/http/staff.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import { silentLogger } from '../../src/log.ts';
@@ -21,13 +22,21 @@ const STRANGER = '0f000000-0000-4000-8000-0000000000f1';
 const RIDER = '0f000000-0000-4000-8000-00000000000a';
 
 class FakeStaffStore implements StaffStore {
+  /** Database queries asked for (server#249: answers are kept for a while). */
+  queries = 0;
+  /** Users whose access was taken away. */
+  readonly revoked = new Set<string>();
+
   vehicleAccess(userId: string, vehicleId: string): Promise<VehicleAccess | null> {
+    this.queries++;
     if (vehicleId !== VEHICLE && vehicleId !== VEHICLE_2) return Promise.resolve(null);
-    return Promise.resolve({ operatorId: OPERATOR, openShiftId: null, allowed: userId === CREW || userId === EDITOR });
+    const allowed = (userId === CREW || userId === EDITOR) && !this.revoked.has(userId);
+    return Promise.resolve({ operatorId: OPERATOR, openShiftId: null, allowed });
   }
 
   canEditOperator(userId: string, operatorId: string): Promise<boolean> {
-    return Promise.resolve(userId === EDITOR && operatorId === OPERATOR);
+    this.queries++;
+    return Promise.resolve(userId === EDITOR && operatorId === OPERATOR && !this.revoked.has(userId));
   }
 }
 
@@ -51,14 +60,17 @@ async function setup(extras: Partial<LiveExtras> = {}, push = true, tripVehicle?
   await s.restart();
   await hub.reload();
   const signer = new TokenSigner();
+  const store = new FakeStaffStore();
+  const db = { pings: 0, down: false };
   const app = createApp({
-    engine: s.engine, log: silentLogger, checkDatabase: () => Promise.resolve(),
+    engine: s.engine, log: silentLogger,
+    checkDatabase: () => { db.pings++; return db.down ? Promise.reject(new Error('down')) : Promise.resolve(); },
     live: { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger },
-    staff: { store: new FakeStaffStore(), push: push ? 'available' : 'off', nowMs: () => s.clock.now().getTime() },
+    staff: { store, push: push ? 'available' : 'off', nowMs: () => s.clock.now().getTime() },
   });
   const get = (path: string, uid: string | null, anonymous = false): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: uid ? { Authorization: `Bearer ${signer.token(uid, { is_anonymous: anonymous })}` } : {} }));
-  return { s, get };
+  return { s, get, hub, store, db };
 }
 
 describe('system check: /v1/staff/vehicles/:id/check', () => {
@@ -152,5 +164,56 @@ describe('system check: /v1/staff/operators/:id/status', () => {
     assert.equal(v1.position.from, 'fixed_device');
     assert.equal(v1.shiftId, null);
     assert.equal(v1.trip.status, 'due');
+  });
+});
+
+describe('system check: database round trips (server#249)', () => {
+  const later = (s: Scenario, ms: number): void => { s.clock.set(new Date(s.clock.now().getTime() + ms)); };
+
+  it('keeps access answers and the database check for a while', async () => {
+    const { s, get, store, db } = await setup();
+    for (let n = 0; n < 4; n++) {
+      assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 200);
+      later(s, 1000);
+    }
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, STRANGER)).status, 404);
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, STRANGER)).status, 404);
+    assert.equal(store.queries, 2, 'once per user and vehicle');
+    assert.equal(db.pings, 1, 'one database check');
+
+    later(s, ACCESS_TTL_MS);
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 200);
+    assert.equal(store.queries, 3, 'asked again after ACCESS_TTL_MS');
+    assert.equal(db.pings, 2, 'checked again after DATABASE_TTL_MS');
+  });
+
+  it('a database that does not answer is reported until it is checked again', async () => {
+    const { s, get, db } = await setup();
+    db.down = true;
+    const down = await (await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).json() as CheckBody;
+    assert.equal(down.service.database, 'unreachable');
+    db.down = false;
+    later(s, DATABASE_TTL_MS);
+    const up = await (await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).json() as CheckBody;
+    assert.equal(up.service.database, 'ok');
+  });
+
+  it('asks again as soon as shifts or the access data are reloaded: a revoked user is refused', async () => {
+    const { s, get, hub, store } = await setup();
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 200);
+    assert.equal((await get(`/v1/staff/operators/${OPERATOR}/status`, EDITOR)).status, 200);
+
+    // A staff role change notifies buspilot_live: the live API reloads its access data.
+    store.revoked.add(EDITOR);
+    assert.equal((await get(`/v1/staff/operators/${OPERATOR}/status`, EDITOR)).status, 200, 'kept until a reload');
+    await hub.reload(['access']);
+    assert.equal((await get(`/v1/staff/operators/${OPERATOR}/status`, EDITOR)).status, 404);
+
+    // A crew change notifies buspilot_shift: the engine reloads its shifts.
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 200, 'asked again after the access reload');
+    store.revoked.add(CREW);
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 200, 'kept until a reload');
+    await s.engine.reloadShifts();
+    assert.equal((await get(`/v1/staff/vehicles/${VEHICLE}/check`, CREW)).status, 404);
   });
 });

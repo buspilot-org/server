@@ -130,6 +130,7 @@ export class LiveHub implements TripObserver {
   #versions: ReadonlyMap<string, CatalogVersions> | null = null;
   /** When each part was last loaded (clock time at the start of the load: the data is as of then). */
   readonly #partLoadedAt = new Map<LivePart, Date>();
+  readonly #partLoads = new Map<LivePart, number>();
   readonly #fixes = new Map<string, VehicleFix>();
   readonly #listeners = new Set<ChangeListener>();
   /** Told after each good versions load (operator topics of the topic stream, server#253). */
@@ -164,6 +165,14 @@ export class LiveHub implements TripObserver {
 
   get loaded(): boolean {
     return this.#dir !== null;
+  }
+
+  /**
+   * Counts the good loads of a part (0: never), e.g. to drop answers worked
+   * out from the access data after it was reloaded (server#249).
+   */
+  partLoads(part: LivePart): number {
+    return this.#partLoads.get(part) ?? 0;
   }
 
   /**
@@ -359,7 +368,10 @@ export class LiveHub implements TripObserver {
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
-    for (const p of take) this.#partLoadedAt.set(p, startedAt);
+    for (const p of take) {
+      this.#partLoadedAt.set(p, startedAt);
+      this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
+    }
     this.metrics.reloads++;
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#emit({ all: true });

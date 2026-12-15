@@ -11,6 +11,13 @@
  * anonymous rider devices). Answers are status codes only (README "System
  * check"); the apps turn them into words. Unknown vehicles and vehicles the
  * caller may not check both answer 404.
+ *
+ * The crew app asks every 15 s per bus (server#249): who may check a vehicle
+ * (or an operator) is answered from the database, then kept for
+ * `ACCESS_TTL_MS` unless the engine reloaded its shifts (a shift, its crew
+ * or a vehicle changed: LISTEN buspilot_shift) or the live API its access
+ * data (staff roles, drivers' vehicles) meanwhile. The database check is kept
+ * for `DATABASE_TTL_MS`.
  */
 import type { Context, Next } from 'hono';
 import { Hono } from 'hono';
@@ -24,7 +31,7 @@ import { AuthError } from '../live/auth.ts';
 import type { LiveHub } from '../live/hub.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import type { StaffStore } from '../store/store.ts';
+import type { StaffStore, VehicleAccess } from '../store/store.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
 
@@ -45,6 +52,19 @@ export interface StaffDeps {
 }
 
 type Env = { Variables: { claims: Claims } };
+
+/** How long an access answer is kept, unless shifts or access data were reloaded (server#249). */
+export const ACCESS_TTL_MS = 30_000;
+/** How long the database check is kept (server#249). */
+export const DATABASE_TTL_MS = 30_000;
+/** Access answers kept at most (users × vehicles); expired ones are dropped first. */
+const MAX_ACCESS_ENTRIES = 5_000;
+
+interface Cached<T> {
+  value: T;
+  at: number;
+  version: string;
+}
 
 /** IDs are UUIDs in the database (the store refuses others); the route only bounds them. */
 const ID = /^[0-9a-z-]{1,64}$/;
@@ -140,20 +160,45 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     return next();
   });
 
-  const service = async (): Promise<ServiceCheck> => {
-    let database: ServiceCheck['database'] = 'ok';
-    if (deps.checkDatabase) {
-      try {
-        await deps.checkDatabase();
-      } catch {
-        database = 'unreachable';
-      }
+  // Access answers are worked out from staff roles and drivers' vehicles
+  // (the live API's access part) and from open shifts and their crews (the
+  // engine's shifts): a reload of either drops them. Without the live API
+  // (tests), a changed staff role or driver's vehicle counts after ACCESS_TTL_MS.
+  const accessVersion = (): string => `${engine.shiftsVersion}:${hub?.partLoads('access') ?? 0}`;
+  const accessCache = new Map<string, Cached<VehicleAccess | boolean | null>>();
+  const cachedAccess = async <T extends VehicleAccess | boolean | null>(key: string, load: () => Promise<T>): Promise<T> => {
+    const now = nowMs();
+    const version = accessVersion();
+    const hit = accessCache.get(key);
+    if (hit && hit.version === version && now - hit.at < ACCESS_TTL_MS) return hit.value as T;
+    const value = await load();
+    if (accessCache.size >= MAX_ACCESS_ENTRIES) {
+      for (const [k, e] of accessCache) if (now - e.at >= ACCESS_TTL_MS || e.version !== version) accessCache.delete(k);
+      if (accessCache.size >= MAX_ACCESS_ENTRIES) accessCache.clear();
     }
+    // A reload that finished while the query ran may have made it stale: keep it only for the version it was asked under.
+    accessCache.set(key, { value, at: now, version });
+    return value;
+  };
+
+  let databaseCheck: { at: number; result: Promise<ServiceCheck['database']> } | null = null;
+  const database = (): Promise<ServiceCheck['database']> => {
+    const check = deps.checkDatabase;
+    if (!check) return Promise.resolve('ok');
+    const now = nowMs();
+    if (databaseCheck && now - databaseCheck.at < DATABASE_TTL_MS) return databaseCheck.result;
+    const result = check().then(() => 'ok' as const, () => 'unreachable' as const);
+    databaseCheck = { at: now, result };
+    return result;
+  };
+
+  const service = async (): Promise<ServiceCheck> => {
+    const db = await database();
     const positions = engine.loaded ? 'ok' : 'not_ready';
     const riderData = !hub?.loaded ? 'not_loaded' : hub.fresh ? 'fresh' : 'stale';
     const push = deps.push;
-    const ok = positions === 'ok' && database === 'ok' && riderData === 'fresh' && push === 'available';
-    return { status: ok ? 'ok' : 'degraded', positions, database, riderData, push };
+    const ok = positions === 'ok' && db === 'ok' && riderData === 'fresh' && push === 'available';
+    return { status: ok ? 'ok' : 'degraded', positions, database: db, riderData, push };
   };
 
   const vehicleJson = (vehicle: Vehicle, openShiftId: string | null, now: Date): object => {
@@ -171,7 +216,8 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
   staff.get('/v1/staff/vehicles/:vehicleId/check', async (c) => {
     const id = c.req.param('vehicleId').toLowerCase();
     if (!ID.test(id)) return c.json({ error: 'not found' }, 404);
-    const access = await store.vehicleAccess(c.get('claims').sub, id);
+    const user = c.get('claims').sub;
+    const access = await cachedAccess(`vehicle:${user}:${id}`, () => store.vehicleAccess(user, id));
     if (!access?.allowed) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
     const vehicle = engine.vehicle(id);
@@ -188,7 +234,8 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
   staff.get('/v1/staff/operators/:operatorId/status', async (c) => {
     const id = c.req.param('operatorId').toLowerCase();
     if (!ID.test(id)) return c.json({ error: 'not found' }, 404);
-    if (!await store.canEditOperator(c.get('claims').sub, id)) return c.json({ error: 'not found' }, 404);
+    const user = c.get('claims').sub;
+    if (!await cachedAccess(`operator:${user}:${id}`, () => store.canEditOperator(user, id))) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
     const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).map((s) => [s.vehicleId, s.id]));
     return c.json({
