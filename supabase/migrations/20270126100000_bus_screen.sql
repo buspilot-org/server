@@ -12,13 +12,14 @@
 --   trip_instance_access, 20270118100000_trip_access_speed.sql) and in the
 --   engine's live API and vehicle check.
 --
---   It is never staff for anything else: private.staff_has_role, and with it
+--   It is never staff otherwise: private.staff_has_role, and with it
 --   has_role, is_staff, can_edit, can_drive and every action that checks
 --   them, is false for a bus account (private.bus_account, kept for the life
 --   of the Auth user). So a bus account cannot start, join or end a shift as
---   itself, submit checklists, book vehicles or read the operator's tables
---   through their staff policies. It acts only through the bus_* functions
---   below, for a driver of its own bus.
+--   itself, submit checklists, book vehicles, write trips or read the
+--   operator's tables through their staff policies. It reads the operator's
+--   routes and its own bus's trips (with the map, not as staff), and acts only
+--   through the bus_* functions below, for a driver of its own bus.
 --
 --   Revoking (revoke_bus_screen) or replacing it (a new code redeemed)
 --   deletes the Auth user: its sessions and refresh tokens go with it.
@@ -90,6 +91,28 @@ grant select on public.bus_screen to authenticated;
 create trigger z_support_change after insert or update or delete on public.bus_screen
   for each row execute function private.log_support_change('user_id');
 
+-- A screen that goes (its bus or its staff role deleted, or revoked) takes
+-- its account with it, so no bus account is left signed in without a bus.
+create function private.bus_screen_delete_account()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from auth.users u
+   where u.id = old.user_id
+     and exists (select 1 from private.bus_account b where b.user_id = u.id);
+  return null;
+end
+$$;
+
+revoke execute on function private.bus_screen_delete_account() from public;
+
+create trigger bus_screen_delete_account
+  after delete on public.bus_screen
+  for each row execute function private.bus_screen_delete_account();
+
 -- One-time sign-in codes, stored hashed. One open code per bus.
 create table private.bus_screen_code (
   code_hash text primary key,
@@ -119,7 +142,6 @@ as $$
 $$;
 
 revoke execute on function private.is_bus_account(uuid) from public;
-grant execute on function private.is_bus_account(uuid) to anon, authenticated, service_role;
 
 -- As in 20270108100000_support_access.sql, and false for a bus account.
 create or replace function private.staff_has_role(p_operator_id uuid, p_roles public.staff_role_kind[])
@@ -159,38 +181,102 @@ as $$
   or (private.is_support_agent() and private.support_access_open(p_operator_id))
 $$;
 
--- Reading trips: route_access and trip_instance_access write the staff check
+-- Reading trips. route_access and trip_instance_access write the staff check
 -- out on staff_role (20270118100000_trip_access_speed.sql), so a bus account
--- counts as staff there, and staff_trip_access lets it see the trips of its
--- own bus (driver_vehicle) as a driver: as in
--- 20261126100300_trip_access.sql, with the bus account added to the drivers.
--- stop_access and can_see_operator use is_staff and treat it as anyone else.
--- The engine's live API does the same (engine/src/live/access.ts).
-create or replace function private.staff_trip_access(p_operator_id uuid, p_vehicle_id uuid, p_trip_id uuid)
-returns boolean
+-- counts as staff there: route_access gives it every route of its operator
+-- (3, as for a driver; nothing writes on route level 3). trip_instance_access
+-- gives it its own bus's trips at level 2 (see below), not 3: writing trips
+-- (the trip_instance policies, save_live_trip: staff_trip_access; planned
+-- stops and audiences: level 3) stays refused, as staff_trip_access is false
+-- for it (has_role). stop_access and can_see_operator use is_staff and treat
+-- it as anyone else. The engine's live API does the same
+-- (engine/src/live/access.ts). As in 20270118100000_trip_access_speed.sql,
+-- with the bus screen added:
+create or replace function private.trip_instance_access(p_trip_instance_id uuid)
+returns smallint
 language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
 declare
-  v_vehicle_id uuid := p_vehicle_id;
+  v_uid uuid := auth.uid();
+  v record;
+  v_level smallint := 0;
+  v_can_see_map boolean;
 begin
-  if (select auth.uid()) is null then
-    return false;
+  select ti.operator_id, ti.kind, ti.trip_id, ti.route_id, ti.vehicle_id, ti.visible_until,
+         r.active as route_active,
+         coalesce(r.visibility, o.default_visibility) as visibility,
+         -- private.is_staff(ti.operator_id), written out (see above).
+         v_uid is not null and (
+           exists (select 1 from public.staff_role sr
+                    where sr.operator_id = ti.operator_id and sr.user_id = v_uid
+                      and sr.role = any ('{owner,editor,driver}'::public.staff_role_kind[]))
+           or (exists (select 1 from private.support_agent sa where sa.user_id = v_uid)
+               and exists (select 1 from public.support_access a
+                            where a.operator_id = ti.operator_id and a.ended_at is null and a.valid_until > now()))
+         ) as staff,
+         -- The device's audiences on the route (route_access), in the same query.
+         case when v_uid is not null and ti.route_id is not null then (
+           select bool_or(ar.can_see_map)
+             from public.audience_route ar
+             join public.membership m on m.audience_id = ar.audience_id
+            where ar.route_id = ti.route_id and m.device_id = v_uid and m.revoked_at is null)
+         end as route_can_see_map
+    into v
+    from public.trip_instance ti
+    left join public.route r on r.id = ti.route_id
+    left join public.operator o on o.id = r.operator_id
+   where ti.id = p_trip_instance_id;
+
+  if not found then
+    return 0;
   end if;
-  if private.can_edit(p_operator_id) then
-    return true;
+
+  -- A bus screen (server#269): the trips of its own bus, and trips with no
+  -- bus, with the map (2), never as staff (3), so it can write none of them
+  -- (the write checks are staff_trip_access and level 3).
+  if v.staff and exists (select 1 from public.bus_screen s where s.user_id = v_uid and s.operator_id = v.operator_id) then
+    return case
+      when coalesce(v.vehicle_id, (select t.vehicle_id from public.trip t where t.id = v.trip_id)) is null
+        or private.drives_vehicle(v.operator_id, coalesce(v.vehicle_id, (select t.vehicle_id from public.trip t where t.id = v.trip_id)))
+      then 2 else 0 end;
   end if;
-  if not (private.has_role(p_operator_id, '{driver}')
-          or exists (select 1 from public.bus_screen s
-                      where s.user_id = (select auth.uid()) and s.operator_id = p_operator_id)) then
-    return false;
+
+  if v.staff then
+    return case when private.staff_trip_access(v.operator_id, v.vehicle_id, v.trip_id) then 3 else 0 end;
   end if;
-  if v_vehicle_id is null and p_trip_id is not null then
-    select t.vehicle_id into v_vehicle_id from public.trip t where t.id = p_trip_id;
+
+  if v.visible_until is not null and v.visible_until <= now() then
+    return 0;
   end if;
-  return v_vehicle_id is null or private.drives_vehicle(p_operator_id, v_vehicle_id);
+
+  -- route_access for someone who is not staff of the operator.
+  if v.route_id is not null and v.route_active then
+    if v.visibility = 'public' then
+      v_level := 2;
+    elsif v.route_can_see_map is not null then
+      v_level := case when v.route_can_see_map and v.visibility = 'invited_map' then 2 else 1 end;
+    end if;
+  end if;
+
+  if v.kind = 'live' and v_uid is not null then
+    select bool_or(tia.can_see_map)
+      into v_can_see_map
+      from public.trip_instance_audience tia
+      join public.membership m on m.audience_id = tia.audience_id
+     where tia.trip_instance_id = p_trip_instance_id
+       and m.device_id = v_uid
+       and m.revoked_at is null;
+    if v_can_see_map is not null then
+      -- A route with visibility invited_eta never shows the map to riders,
+      -- whatever the trip's audiences say (as for audience_route).
+      v_level := greatest(v_level, case when v_can_see_map and v.visibility is distinct from 'invited_eta' then 2 else 1 end);
+    end if;
+  end if;
+
+  return v_level;
 end;
 $$;
 
@@ -342,7 +428,9 @@ declare
   v_expires timestamptz := now() + interval '30 minutes';
 begin
   select v.id, v.operator_id, v.active into v_vehicle from public.vehicle v where v.id = p_vehicle_id;
-  if not found or not private.can_edit(v_vehicle.operator_id) then
+  -- Real owners and editors only: an account made with support access would
+  -- outlive the support grant (revoking is open to support too).
+  if not found or not private.staff_has_role(v_vehicle.operator_id, '{owner,editor}') then
     raise exception 'vehicle not found or not allowed' using errcode = 'insufficient_privilege';
   end if;
   if not v_vehicle.active then
@@ -365,7 +453,7 @@ end;
 $$;
 
 comment on function public.issue_bus_screen_code(uuid) is
-  'A one-time code for the bus''s screen to sign in as the bus (server#269), valid 30 minutes; replaces the bus''s open code. Owners and editors.';
+  'A one-time code for the bus''s screen to sign in as the bus (server#269), valid 30 minutes; replaces the bus''s open code. Owners and editors (not support).';
 
 revoke execute on function public.issue_bus_screen_code(uuid) from public, anon;
 grant execute on function public.issue_bus_screen_code(uuid) to authenticated;
@@ -666,7 +754,7 @@ $$;
 revoke execute on function private.bus_crew_member(public.bus_screen, uuid) from public;
 
 -- The driver of the bus's open shift: who started it, or if they left it,
--- who joined it first and is still on it.
+-- the crew's driver who joined first and is still on it (else an assistant).
 create function private.bus_shift_driver(p_screen public.bus_screen, p_shift_id uuid)
 returns uuid
 language plpgsql
@@ -681,7 +769,7 @@ begin
     from public.shift s
     join public.shift_crew c on c.shift_id = s.id and c.left_at is null
    where s.id = p_shift_id and s.vehicle_id = p_screen.vehicle_id and s.ended_at is null
-   order by c.user_id is distinct from s.started_by, c.joined_at, c.user_id
+   order by c.user_id is distinct from s.started_by, c.role <> 'driver', c.joined_at, c.user_id
    limit 1;
   if v_driver is null then
     raise exception 'not an open shift of this bus' using errcode = 'insufficient_privilege';

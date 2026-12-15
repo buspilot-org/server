@@ -10,7 +10,7 @@
 --   bus accounts: S1 then S1b (B1), S2 (B2), SO (BO)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select plan(78);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -83,6 +83,13 @@ select set_config('request.jwt.claims', '{"sub": "b6000000-0000-4000-8000-000000
 select public.create_alcohol_check_template('a6000000-0000-4000-8000-000000000001', 'short', 8);
 select set_config('request.jwt.claims', '', true);
 
+-- Today's trips: I1 on B1, I2 on B2, I3 with no bus.
+insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, vehicle_id, status) values
+  ('a6700000-0000-4000-8000-000000000001', 'a6000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a6600000-0000-4000-8000-000000000001', null, 'planned'),
+  ('a6700000-0000-4000-8000-000000000002', 'a6000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a6600000-0000-4000-8000-000000000002', null, 'planned');
+insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, started_by, title) values
+  ('a6700000-0000-4000-8000-000000000003', 'a6000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'live', null, 'active', 'driver', '{"en": "Tour"}');
+
 create temporary table t (key text primary key, val jsonb);
 grant all on t to authenticated, service_role;
 
@@ -108,6 +115,15 @@ insert into t values ('alc', to_jsonb(pg_temp.alcohol())), ('ans', pg_temp.answe
 create function pg_temp.alc() returns uuid language sql as $$ select (val #>> '{}')::uuid from t where key = 'alc' $$;
 create function pg_temp.ans() returns jsonb language sql as $$ select val from t where key = 'ans' $$;
 grant execute on function pg_temp.alc(), pg_temp.ans(), pg_temp.as_user(text) to authenticated, service_role;
+
+select ok(not has_function_privilege('authenticated', 'private.bus_act_as(uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'private.bus_act_end(text)', 'execute')
+  and not has_function_privilege('anon', 'private.bus_act_as(uuid)', 'execute'),
+  'nobody but the bus functions acts as someone else');
+select ok(not has_function_privilege('anon', 'public.claim_bus_screen_code(text)', 'execute')
+  and not has_function_privilege('authenticated', 'public.attach_bus_screen(uuid, uuid, uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'private.is_bus_account(uuid)', 'execute'),
+  'claiming and attaching are the service role''s');
 
 -- -----------------------------------------------------------------------------
 -- Office issues a code (owners and editors of the bus's operator)
@@ -208,10 +224,12 @@ reset role;
 select is(private.is_staff('a6000000-0000-4000-8000-000000000001'), false, 'not staff (is_staff)');
 select is(private.can_book('a6000000-0000-4000-8000-000000000001'), false, 'it cannot book vehicles');
 select is(private.route_access('a6200000-0000-4000-8000-000000000001'), 3::smallint, 'it reads the operator''s routes like a driver');
-select is(private.staff_trip_access('a6000000-0000-4000-8000-000000000001', 'a6100000-0000-4000-8000-000000000001', null), true,
-  'its own bus''s trips');
-select is(private.staff_trip_access('a6000000-0000-4000-8000-000000000001', 'a6100000-0000-4000-8000-000000000002', null), false,
-  'not another bus''s');
+select is(private.trip_instance_access('a6700000-0000-4000-8000-000000000001'), 2::smallint,
+  'its own bus''s trip: with the map, not as staff');
+select is(private.trip_instance_access('a6700000-0000-4000-8000-000000000003'), 2::smallint, 'a trip with no bus too');
+select is(private.trip_instance_access('a6700000-0000-4000-8000-000000000002'), 0::smallint, 'not another bus''s');
+select is(private.staff_trip_access('a6000000-0000-4000-8000-000000000001', 'a6100000-0000-4000-8000-000000000001', null), false,
+  'it may write no trip, not even its own bus''s (staff_trip_access)');
 select is(private.stop_access('a6300000-0000-4000-8000-000000000003'), 0::smallint, 'a stop on no route: not as staff');
 select is(private.can_drive('a6000000-0000-4000-8000-000000000001', 'a6100000-0000-4000-8000-000000000001'), false,
   'cannot drive its own bus as itself');
@@ -233,6 +251,21 @@ select is((select count(*)::int from public.bus_screen), 1, 'only its own screen
 
 -- Reading trips: its own bus's, like a driver.
 select is((select count(*)::int from public.trip), 2, 'it reads the timetable like a driver');
+select is((select array_agg(id order by id) from public.trip_instance where operator_id = 'a6000000-0000-4000-8000-000000000001'),
+  array['a6700000-0000-4000-8000-000000000001', 'a6700000-0000-4000-8000-000000000003']::uuid[], 'today''s trips: its bus''s and the one with no bus');
+select throws_ok($$insert into public.trip_instance (operator_id, service_date, kind, vehicle_id, status, started_by, title)
+  values ('a6000000-0000-4000-8000-000000000001', current_date, 'live', null, 'active', 'driver', '{"en": "X"}')$$,
+  '42501', null, 'it cannot start a trip itself');
+update public.trip_instance set status = 'cancelled' where id = 'a6700000-0000-4000-8000-000000000001';
+select throws_ok($$insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id)
+  values ('a6000000-0000-4000-8000-000000000001', 'a6700000-0000-4000-8000-000000000003', 1, 'a6300000-0000-4000-8000-000000000001')$$,
+  '42501', null, 'or plan stops of a trip');
+select throws_ok($$select public.save_live_trip(p_operator_id => 'a6000000-0000-4000-8000-000000000001', p_title => '{"en": "X"}')$$,
+  null, null, 'or save a live trip');
+reset role;
+select is((select status::text from public.trip_instance where id = 'a6700000-0000-4000-8000-000000000001'), 'planned',
+  'or change its own bus''s trip');
+set local role authenticated;
 
 -- -----------------------------------------------------------------------------
 -- The screen and today's crew
@@ -328,6 +361,15 @@ select pg_temp.as_user('b6000000-0000-4000-8000-0000000000e1');
 select is(public.revoke_bus_screen('a6100000-0000-4000-8000-000000000001') ->> 'status', 'revoked', 'an editor signs the screen out');
 reset role;
 select ok(not exists (select 1 from auth.users where id = 'b6000000-0000-4000-8000-000000000052'), 'its account is gone');
+
+-- A bus deleted: its screen's account goes with it.
+delete from public.vehicle where id = 'a6100000-0000-4000-8000-000000000002';
+select ok(not exists (select 1 from auth.users where id = 'b6000000-0000-4000-8000-000000000053'),
+  'a deleted bus takes its screen''s account with it');
+-- The bus account's staff role removed: the same.
+delete from public.staff_role where user_id = 'b6000000-0000-4000-8000-000000000054';
+select ok(not exists (select 1 from auth.users where id = 'b6000000-0000-4000-8000-000000000054'),
+  'so does its staff role removed');
 
 select * from finish();
 rollback;

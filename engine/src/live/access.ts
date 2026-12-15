@@ -162,7 +162,7 @@ export class AccessIndex {
    * A staff_role row, bus screens' accounts included: the staff check that
    * route_access and trip_instance_access write out
    * (20270118100000_trip_access_speed.sql), so a bus screen reads its bus's
-   * trips like a driver (20270126100000_bus_screen.sql).
+   * trips (20270126100000_bus_screen.sql).
    */
   #hasStaffRow(uid: string | null, operatorId: string): boolean {
     return this.#role(uid, operatorId) !== undefined;
@@ -173,12 +173,16 @@ export class AccessIndex {
     return r === 'owner' || r === 'editor';
   }
 
-  /** private.staff_trip_access (a bus screen's account as a driver of its bus) */
+  /** private.staff_trip_access (false for a bus screen's account: has_role) */
   staffTripAccess(uid: string | null, operatorId: string, vehicleId: string | null, tripId: string | null): boolean {
-    if (uid === null) return false;
-    if (this.canEdit(uid, operatorId) && !this.#bus.has(uid)) return true;
+    if (uid === null || this.#bus.has(uid)) return false;
+    if (this.canEdit(uid, operatorId)) return true;
     if (this.#role(uid, operatorId) !== 'driver') return false;
-    // Imported trips have no vehicle.
+    return this.#drivesOrNone(uid, operatorId, vehicleId, tripId);
+  }
+
+  /** private.drives_vehicle for the trip's vehicle, or true if it has none (imported trips have none). */
+  #drivesOrNone(uid: string, operatorId: string, vehicleId: string | null, tripId: string | null): boolean {
     const v = vehicleId ?? (tripId === null ? null : this.#tripVehicle.get(tripId) ?? null);
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
   }
@@ -224,6 +228,9 @@ export class AccessIndex {
     const ti = this.#instances.get(instanceId);
     if (!ti) return 0;
     if (uid !== null && this.#hasStaffRow(uid, ti.operatorId)) {
+      // A bus screen: its own bus's trips with the map, never as staff
+      // (20270126100000_bus_screen.sql).
+      if (this.#bus.has(uid)) return this.#drivesOrNone(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 2 : 0;
       return this.staffTripAccess(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 3 : 0;
     }
     if (ti.visibleUntil !== null && ti.visibleUntil <= now) return 0;

@@ -265,16 +265,17 @@ describe('live access: a bus screen (server#269)', () => {
     assert.equal(a.canEdit(BUS, OP), false);
     assert.equal(a.isStaff(DRIVER, OP), true);
   });
-  it('reads its own bus\'s trips like a driver', () => {
-    assert.equal(a.tripAccess(BUS, 'ti-eta', NOW), 3);
-    assert.equal(a.tripAccess(BUS, 'ti-any', NOW), 3);
+  it('reads its own bus\'s trips with the map, never as staff (no writes)', () => {
+    assert.equal(a.tripAccess(BUS, 'ti-eta', NOW), 2);
+    assert.equal(a.tripAccess(BUS, 'ti-any', NOW), 2);
+    assert.equal(a.staffTripAccess(BUS, OP, 'bus-1', null), false);
     assert.equal(a.routeAccess(BUS, 'r-off'), 3);
   });
   it('not another bus\'s trips', () => {
     assert.equal(a.tripAccess(BUS, 'ti-eta-bus2', NOW), 0);
   });
   it('stops: only through routes and trips, not as staff (stop_access)', () => {
-    assert.equal(a.stopAccess(BUS, 's1', NOW), 3);
+    assert.equal(a.stopAccess(BUS, 's1', NOW), 3); // through route_access, as for a driver
     assert.equal(a.stopAccess(BUS, 's-none', NOW), 0);
     assert.equal(a.stopAccess(DRIVER, 's-none', NOW), 3);
   });
