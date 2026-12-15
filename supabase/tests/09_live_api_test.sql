@@ -92,9 +92,9 @@ reset role;
 -- Change notifications
 -- -----------------------------------------------------------------------------
 
-select has_trigger('public', 'membership', 'notify_live_change', 'membership changes notify the engine');
-select has_trigger('public', 'trip_instance_audience', 'notify_live_change', 'live trip audience changes notify the engine');
-select has_trigger('public', 'shape', 'notify_live_change', 'shape edits notify the engine (server#264)');
+select has_trigger('public', 'membership', 'notify_live_change_update', 'membership changes notify the engine');
+select has_trigger('public', 'trip_instance_audience', 'notify_live_change_update', 'live trip audience changes notify the engine');
+select has_trigger('public', 'shape', 'notify_live_change_update', 'shape edits notify the engine (server#264)');
 select has_trigger('public', 'trip_instance', 'notify_live_change_update', 'staff changes of trip instances notify the engine');
 -- The engine's own progress writes do not: only staff-relevant columns.
 select ok(
