@@ -30,6 +30,7 @@ import { errorMessage } from '../log.ts';
 import { idOf, isIdOrRef, isUuid, isRef } from './ids.ts';
 import type { EndReason, SseMessage, SsePull, SseSource } from './streams.ts';
 import { ContentDiffer, hashOf } from './streams.ts';
+import type { SharedView, SharedViews } from './shared-views.ts';
 import type { CatalogVersions } from './types.ts';
 import { OPERATOR_ID } from './versions.ts';
 import type { ViewContext, Viewer } from './views.ts';
@@ -129,10 +130,15 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
   readonly #states = new Map<string, TopicState>();
   readonly #byRoute = new Map<string, TopicState[]>();
   readonly #byTrip = new Map<string, TopicState[]>();
+  readonly #shared: SharedViews | null;
 
-  /** `ctx` resolves route refs once, as the single route stream does. */
-  constructor(hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger) {
+  /**
+   * `ctx` resolves route refs once, as the single route stream does.
+   * `shared`: route and trip views shared with other streams (server#250).
+   */
+  constructor(hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger, shared: SharedViews | null = null) {
     this.#hub = hub;
+    this.#shared = shared;
     this.#log = log;
     this.#viewer = viewer;
     for (const topic of topics) {
@@ -201,21 +207,27 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
     if (state.topic.kind === 'trip') unindex(this.#byTrip, state.topic.id, state);
   }
 
+  /** A route or trip view: shared with other streams when a SharedViews was given. */
+  #view(ctx: ViewContext, kind: 'route' | 'trip', id: string, build: () => object | null): Pick<SharedView, 'view'> & Partial<Pick<SharedView, 'digest'>> | null {
+    return this.#shared ? this.#shared.get(kind, id, ctx, this.#viewer, build) : ownView(build());
+  }
+
   /** The message for a topic, null if nothing to send, or why the topic is gone. */
   #build(ctx: ViewContext, state: TopicState): SseMessage | GoneReason | null {
     const { topic } = state;
     const uid = this.#viewer.uid;
     switch (topic.kind) {
       case 'route': {
-        const view = state.routeId === undefined ? null : routeView(ctx, this.#viewer, state.routeId);
+        const routeId = state.routeId;
+        const view = routeId === undefined ? null : this.#view(ctx, 'route', routeId, () => routeView(ctx, this.#viewer, routeId));
         if (view === null) return 'not_found';
-        return withTopic('route', topic.name, state.differ.next(view));
+        return withTopic('route', topic.name, state.differ.next(view.view, view.digest?.()));
       }
       case 'trip': {
-        const view = tripOnlyView(ctx, this.#viewer, topic.id);
+        const view = this.#view(ctx, 'trip', topic.id, () => tripOnlyView(ctx, this.#viewer, topic.id));
         // Still visible, only no longer today's: the trip is over.
         if (view === null) return ctx.dir.access.tripAccess(uid, topic.id, ctx.now) >= 1 ? 'trip_ended' : 'not_found';
-        return withTopic('trip', topic.name, state.differ.next(view));
+        return withTopic('trip', topic.name, state.differ.next(view.view, view.digest?.()));
       }
       case 'operator': {
         // Imported, unknown and hidden operators alike (as GET /v1/live/catalog-versions).
@@ -241,6 +253,10 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       }
     }
   }
+}
+
+function ownView(view: object | null): Pick<SharedView, 'view'> & Partial<Pick<SharedView, 'digest'>> | null {
+  return view === null ? null : { view };
 }
 
 function withTopic(event: string, topic: string, content: object | null): SseMessage | null {

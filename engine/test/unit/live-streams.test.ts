@@ -31,8 +31,8 @@ describe('live streams', () => {
     let dropped = 0;
     const stream = stalledStream();
     await runStream(stream, {
-      event: 'route', build: () => ({}), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => { dropped++; },
-    }, { a: 1 }, hub, slot, registry.limits, silentLogger);
+      event: 'route', build: () => ({ view: {} }), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => { dropped++; },
+    }, { view: { a: 1 } }, hub, slot, registry.limits, silentLogger);
     assert.equal(dropped, 1);
     assert.equal(registry.size, 0);
     assert.deepEqual(stream.writes, ['retry: 5000\n\n'], 'nothing more is written to a stalled client');
@@ -53,8 +53,8 @@ describe('live streams', () => {
       onAbort: () => undefined,
     } as unknown as SSEStreamingApi;
     const running = runStream(stream, {
-      event: 'route', build: () => ({}), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => { dropped++; },
-    }, { a: 1 }, hub, slot, registry.limits, silentLogger);
+      event: 'route', build: () => ({ view: {} }), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => { dropped++; },
+    }, { view: { a: 1 } }, hub, slot, registry.limits, silentLogger);
     await new Promise((r) => setTimeout(r, 10));
     await registry.closeAll(3000);
     await running;
@@ -102,9 +102,9 @@ describe('route streams send changed trips only (server#224)', () => {
     const start = (first: object): Promise<void> => {
       state.content = first;
       return runStream(stream, {
-        event: 'route', tripsOnly: true, build: () => state.content, relevant: () => true,
+        event: 'route', tripsOnly: true, build: () => ({ view: state.content }), relevant: () => true,
         expiresAt: Date.now() + 3600_000, drop: () => undefined,
-      }, first, changeHub, slot, registry.limits, silentLogger);
+      }, { view: first }, changeHub, slot, registry.limits, silentLogger);
     };
     return { messages, fire, start, stop: () => { abort?.(); } };
   }

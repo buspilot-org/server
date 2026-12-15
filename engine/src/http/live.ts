@@ -52,6 +52,8 @@ import { routeView, stopView, tripOnlyView, tripShapeView } from '../live/views.
 import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
 import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
+import type { SharedKind } from '../live/shared-views.ts';
+import { SharedViews } from '../live/shared-views.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -67,6 +69,8 @@ export interface LiveDeps {
   clientIpHeader?: string | null;
   /** Counts scans of printed sheets (absent: POST /v1/public/scans is not served). */
   scans?: ScanCounter;
+  /** Route and trip views shared between streams (server#250); absent: one is made here. */
+  sharedViews?: SharedViews;
 }
 
 type Env = { Variables: { claims: Claims } };
@@ -96,6 +100,7 @@ function isSlug(s: string): boolean {
 
 export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   const { hub, streams, log } = deps;
+  const shared = deps.sharedViews ?? new SharedViews((l) => hub.onChange(l));
   const live = new Hono<Env>();
 
   // Browsers (public pages, a web app) call from other origins. No cookies
@@ -255,22 +260,29 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     });
   };
 
+  /**
+   * A route or trip stream. Its views come from `shared`: streams of the
+   * same route or trip and view key share one build and its hashes
+   * (server#250); `relevant` must wake on the same changes that drop a
+   * shared view (everything, the route or the trip).
+   */
   const stream = (
-    c: Context<Env>, event: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
+    c: Context<Env>, kind: SharedKind, id: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
     goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
   ): Response => {
     const ctx = hub.context();
     if (!ctx) return notReady(c);
     const viewer = viewerOf(c);
-    const first = build(ctx, viewer);
+    const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer));
+    const first = view(ctx);
     if (first === null) return notFound(c, NO_STORE);
     const slot = reserveSlot(c);
     if (slot instanceof Response) return slot;
     return openSse(c, slot, (s, sl, sse) => runStream(s, {
-      event,
+      event: kind,
       build: () => {
         const now = hub.context();
-        return now && hub.fresh ? build(now, viewer) : null;
+        return now && hub.fresh ? view(now) : null;
       },
       relevant,
       tripsOnly,
@@ -305,7 +317,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     let first: ReturnType<TopicSource['pull']>;
     let source: TopicSource;
     try {
-      source = new TopicSource(hub, viewer, topics, ctx, log);
+      source = new TopicSource(hub, viewer, topics, ctx, log, shared);
       first = source.pull();
     } catch (err) {
       slot.release();
@@ -330,13 +342,13 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     // A ref is resolved once: the stream follows the route it named at the start.
     const id = idOf(ctx, 'route', raw);
     if (id === undefined) return notFound(c, NO_STORE);
-    return stream(c, 'route', (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id), undefined, true);
+    return stream(c, 'route', id, (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id), undefined, true);
   });
 
   live.get('/v1/live/trips/:tripInstanceId/stream', (c) => {
     const id = c.req.param('tripInstanceId').toLowerCase();
     if (!isUuid(id)) return notFound(c, NO_STORE);
-    return stream(c, 'trip', (ctx, viewer) => tripOnlyView(ctx, viewer, id), (ch) => ch.all || ch.tripIds.includes(id),
+    return stream(c, 'trip', id, (ctx, viewer) => tripOnlyView(ctx, viewer, id), (ch) => ch.all || ch.tripIds.includes(id),
       // Still visible, only no longer today's: the trip is over.
       (ctx, viewer) => (ctx.dir.access.tripAccess(viewer.uid, id, ctx.now) >= 1 ? 'trip_ended' : 'not_found'));
   });

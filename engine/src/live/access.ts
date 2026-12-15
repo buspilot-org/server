@@ -395,6 +395,41 @@ export class AccessIndex {
     return { access, trips, follows };
   }
 
+  /**
+   * Equal for two viewers only when routeView and tripOnlyView give both
+   * the same: SSE streams share one built view per key (server#250). Views
+   * read the viewer only through routeAccess, patternAccess, tripAccess,
+   * stopAccess and stopLocationVisible, so the key holds what those read:
+   * - staff, bus screens and drivers: their uid (a key of their own; few);
+   * - everybody else: their audiences (routes and live trips they reach),
+   *   the stops of their audience follows that grant stop access (the
+   *   audience branch of stopAccess), and the stops whose location only
+   *   their follows show (stopLocationVisible). Riders without
+   *   memberships and members of the same audiences share a key, almost
+   *   always `plain:[]` or `member:[audiences]:[]:[]`.
+   * Computed with `now`; a shared view may be up to a second older (a trip
+   * past its visible_until, or an ended follow, shows for that second).
+   */
+  viewKey(uid: string | null, now: Date): string {
+    if (uid !== null && (this.#staff.has(uid) || this.#bus.has(uid) || this.#drives.has(uid))) return `uid:${uid}`;
+    const audiences = uid === null ? undefined : this.#member.get(uid);
+    const audienceStops = new Set<string>();
+    if (uid !== null && audiences) {
+      for (const s of this.#subs.get(uid) ?? []) {
+        if (s.scope === 'audience' && s.audienceUsesStop && s.audienceId !== null && audiences.has(s.audienceId)) audienceStops.add(s.stopId);
+      }
+    }
+    const extra: string[] = [];
+    for (const key of uid === null ? [] : this.#followed.get(uid) ?? []) {
+      // `${operatorId}:${stopId}` (see followsStop).
+      const stopId = key.slice(key.indexOf(':') + 1);
+      if (this.followsStop(uid, stopId, now) && this.stopAccess(uid, stopId, now) < 2) extra.push(stopId);
+    }
+    const follows = JSON.stringify(extra.sort());
+    if (!audiences || audiences.size === 0) return `plain:${follows}`;
+    return `member:${JSON.stringify([...audiences].sort())}:${JSON.stringify([...audienceStops].sort())}:${follows}`;
+  }
+
   /** A row in public.stop_location for this user. */
   stopLocationVisible(uid: string | null, stopId: string, now: Date): boolean {
     return this.stopAccess(uid, stopId, now) >= 2 || this.followsStop(uid, stopId, now);
