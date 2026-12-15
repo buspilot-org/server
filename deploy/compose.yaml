@@ -102,6 +102,7 @@ services:
       ENGINE_URL: http://engine:8080
       DEMO_OPERATORS: ${DEMO_OPERATORS:-yamabuki-driving-school,hotel-asagi-kobe}
       DEMO_INTERVAL_SECONDS: ${DEMO_INTERVAL_SECONDS:-5}
+      DEMO_RELOAD_SECONDS: ${DEMO_RELOAD_SECONDS:-1800}
     depends_on:
       engine:
         condition: service_healthy

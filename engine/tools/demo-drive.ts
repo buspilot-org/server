@@ -7,10 +7,13 @@
  *
  *   DATABASE_URL=… ENGINE_URL=http://127.0.0.1:8080 node tools/demo-drive.ts
  *
- * - Reads the timetable from the database (read only): today's and
+ * - Reads the timetable from the database (read only): yesterday's to
  *   tomorrow's scheduled trip instances that are not cancelled (cancel one
  *   in Office and its bus stays at the depot), their pattern, shape and bus.
- *   Reloads every 5 minutes, so timetable edits in Office are picked up.
+ *   Reloads the trip rows and pattern stops every 30 minutes
+ *   (DEMO_RELOAD_SECONDS), so timetable edits in Office are picked up. Each
+ *   shape is read once and kept; it is read again only when its
+ *   `updated_at` changed (server#247).
  * - Drives only buses of operators on the demo plan (`operator.plan =
  *   'demo'`) that send with a fixed device ID and need no sign-in, and by
  *   default only the two demo operators of supabase/scripts/
@@ -148,42 +151,37 @@ export interface PlannedTrip {
 const BEFORE_S = 5 * 60;
 const AFTER_S = 2 * 60;
 const IDLE_EVERY_S = 60;
-const RELOAD_EVERY_S = 5 * 60;
+const RELOAD_EVERY_S = 30 * 60;
 
-async function loadPlan(sql: postgres.Sql, operators: readonly string[]): Promise<{ trips: PlannedTrip[]; devices: Map<string, string> }> {
-  const rows = await sql<{
-    instance_id: string; device_id: string; vehicle_name: string; start_epoch: string;
-    shape_wkt: string; stops: { arrival: number; departure: number; dist: number | null }[];
-  }[]>`
-    select ti.id as instance_id, v.traccar_device_id as device_id, v.name as vehicle_name,
-           extract(epoch from (ti.service_date::timestamp at time zone o.timezone))::bigint + t.start_time as start_epoch,
-           extensions.st_astext(sh.geom::extensions.geometry) as shape_wkt,
-           (select json_agg(json_build_object('arrival', ps.arrival_offset, 'departure', ps.departure_offset,
-                                              'dist', ps.dist_along_shape) order by ps.stop_sequence)
-              from public.pattern_stop ps where ps.pattern_id = t.pattern_id) as stops
-      from public.trip_instance ti
-      join public.trip t on t.id = ti.trip_id
-      join public.trip_pattern p on p.id = t.pattern_id
-      join public.shape sh on sh.id = p.shape_id
-      join public.vehicle v on v.id = coalesce(ti.vehicle_id, t.vehicle_id)
-      join public.operator o on o.id = ti.operator_id
-     where o.plan = 'demo' and o.slug = any(${operators as string[]})
-       and ti.kind = 'scheduled' and ti.status <> 'cancelled'
-       and ti.service_date between (now() at time zone o.timezone)::date - 1 and (now() at time zone o.timezone)::date + 1
-       and v.active and not v.sign_in_required and length(v.traccar_device_id) >= 16`;
+export interface TripRow {
+  instance_id: string;
+  device_id: string;
+  vehicle_name: string;
+  start_epoch: string;
+  pattern_id: string;
+  shape_id: string;
+  /** `shape.updated_at` as text: a changed shape is read again. */
+  shape_version: string;
+}
+
+export type RawStop = { arrival: number; departure: number; dist: number | null };
+
+/** Shapes read so far, by shape ID; `path` null: not a usable line. */
+export type ShapeCache = Map<string, { version: string; path: Path | null }>;
+
+/**
+ * Trips from the trip rows, the pattern stops and the shapes. A pattern
+ * without stops or distances (edited in Office), or a shape that is no
+ * line or was not loaded: that trip is not driven, the others are.
+ */
+export function buildPlan(rows: readonly TripRow[], stopsByPattern: ReadonlyMap<string, readonly RawStop[]>, shapes: ShapeCache): { trips: PlannedTrip[]; devices: Map<string, string> } {
   const trips: PlannedTrip[] = [];
   const devices = new Map<string, string>();
   for (const r of rows) {
-    // A pattern without stops or distances (edited in Office), or a shape
-    // that is no line: that trip is not driven, the others are.
-    const stops = r.stops as typeof r.stops | null;
-    if (stops === null || stops.length < 2 || stops.some((s) => s.dist === null)) continue;
-    let path: Path;
-    try {
-      path = buildPath(parseLineString(r.shape_wkt));
-    } catch {
-      continue;
-    }
+    const stops = stopsByPattern.get(r.pattern_id);
+    if (stops === undefined || stops.length < 2 || stops.some((s) => s.dist === null)) continue;
+    const path = shapes.get(r.shape_id)?.path;
+    if (path === undefined || path === null) continue;
     trips.push({
       instanceId: r.instance_id,
       deviceId: r.device_id,
@@ -196,6 +194,67 @@ async function loadPlan(sql: postgres.Sql, operators: readonly string[]): Promis
   }
   trips.sort((a, b) => a.start - b.start);
   return { trips, devices };
+}
+
+/** Shape IDs to read: not in the cache yet, or changed since. */
+export function shapesToLoad(rows: readonly TripRow[], shapes: ShapeCache): string[] {
+  const want = new Map<string, string>();
+  for (const r of rows) want.set(r.shape_id, r.shape_version);
+  return [...want].filter(([id, version]) => shapes.get(id)?.version !== version).map(([id]) => id);
+}
+
+/** Drops shapes no trip uses any more, so the cache doesn't grow. */
+export function pruneShapes(rows: readonly TripRow[], shapes: ShapeCache): void {
+  const used = new Set(rows.map((r) => r.shape_id));
+  for (const id of shapes.keys()) if (!used.has(id)) shapes.delete(id);
+}
+
+/**
+ * The trip rows (small: IDs and start times) and the stops of their
+ * patterns, one row per pattern; shapes only those not read before.
+ */
+async function loadPlan(sql: postgres.Sql, operators: readonly string[], shapes: ShapeCache): Promise<{ trips: PlannedTrip[]; devices: Map<string, string> }> {
+  const rows = await sql<TripRow[]>`
+    select ti.id as instance_id, v.traccar_device_id as device_id, v.name as vehicle_name,
+           extract(epoch from (ti.service_date::timestamp at time zone o.timezone))::bigint + t.start_time as start_epoch,
+           t.pattern_id, p.shape_id, sh.updated_at::text as shape_version
+      from public.trip_instance ti
+      join public.trip t on t.id = ti.trip_id
+      join public.trip_pattern p on p.id = t.pattern_id
+      join public.shape sh on sh.id = p.shape_id
+      join public.vehicle v on v.id = coalesce(ti.vehicle_id, t.vehicle_id)
+      join public.operator o on o.id = ti.operator_id
+     where o.plan = 'demo' and o.slug = any(${operators as string[]})
+       and ti.kind = 'scheduled' and ti.status <> 'cancelled'
+       and ti.service_date between (now() at time zone o.timezone)::date - 1 and (now() at time zone o.timezone)::date + 1
+       and v.active and not v.sign_in_required and length(v.traccar_device_id) >= 16`;
+  const patternIds = [...new Set(rows.map((r) => r.pattern_id))];
+  const stopRows = patternIds.length === 0 ? [] : await sql<{ pattern_id: string; stops: RawStop[] }[]>`
+    select ps.pattern_id,
+           json_agg(json_build_object('arrival', ps.arrival_offset, 'departure', ps.departure_offset,
+                                      'dist', ps.dist_along_shape) order by ps.stop_sequence) as stops
+      from public.pattern_stop ps
+     where ps.pattern_id = any(${patternIds}::uuid[])
+     group by ps.pattern_id`;
+  const stopsByPattern = new Map(stopRows.map((r) => [r.pattern_id, r.stops]));
+  const missing = shapesToLoad(rows, shapes);
+  if (missing.length > 0) {
+    const shapeRows = await sql<{ id: string; version: string; wkt: string }[]>`
+      select sh.id, sh.updated_at::text as version, extensions.st_astext(sh.geom::extensions.geometry) as wkt
+        from public.shape sh
+       where sh.id = any(${missing}::uuid[])`;
+    for (const r of shapeRows) {
+      let path: Path | null;
+      try {
+        path = buildPath(parseLineString(r.wkt));
+      } catch {
+        path = null;
+      }
+      shapes.set(r.id, { version: r.version, path });
+    }
+  }
+  pruneShapes(rows, shapes);
+  return buildPlan(rows, stopsByPattern, shapes);
 }
 
 /**
@@ -234,12 +293,15 @@ async function main(): Promise<void> {
   const engineUrl = process.env.ENGINE_URL ?? 'http://127.0.0.1:8080';
   const operators = (process.env.DEMO_OPERATORS ?? 'yamabuki-driving-school,hotel-asagi-kobe').split(',').map((s) => s.trim()).filter(Boolean);
   const everyS = Number(process.env.DEMO_INTERVAL_SECONDS ?? '5');
+  const reloadS = Number(process.env.DEMO_RELOAD_SECONDS ?? String(RELOAD_EVERY_S));
   if (databaseUrl === undefined || databaseUrl === '') throw new Error('Set DATABASE_URL (read only is enough).');
   if (!Number.isFinite(everyS) || everyS < 1) throw new Error('DEMO_INTERVAL_SECONDS must be at least 1.');
+  if (!Number.isFinite(reloadS) || reloadS < 60) throw new Error('DEMO_RELOAD_SECONDS must be at least 60.');
 
   const sql = postgres(databaseUrl, { max: 1, onnotice: () => undefined, connection: { application_name: 'buspilot-demo-drive' } });
   const log = (msg: string): void => { process.stdout.write(`${new Date().toISOString()} ${msg}\n`); };
-  let plan = await loadPlan(sql, operators);
+  const shapes: ShapeCache = new Map();
+  let plan = await loadPlan(sql, operators, shapes);
   let loadedAt = Date.now() / 1000;
   log(`${plan.devices.size} bus(es), ${plan.trips.length} trip(s) of ${operators.join(', ')}; sending to ${engineUrl} every ${everyS} s.`);
   const lastSent = new Map<string, { at: number; dist: number; tripId: string }>();
@@ -249,9 +311,9 @@ async function main(): Promise<void> {
 
   while (!run.stopping) {
     const now = Date.now() / 1000;
-    if (now - loadedAt >= RELOAD_EVERY_S) {
+    if (now - loadedAt >= reloadS) {
       try {
-        plan = await loadPlan(sql, operators);
+        plan = await loadPlan(sql, operators, shapes);
         loadedAt = now;
       } catch (e) {
         log(`reload failed, keeping the last plan: ${(e as Error).message}`);
