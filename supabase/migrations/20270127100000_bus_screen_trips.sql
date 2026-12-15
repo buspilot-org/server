@@ -8,9 +8,11 @@
 -- account has for its own bus.
 
 -- Today's trips (vehicle_trips_today) as [p_user_id]: someone on today's crew
--- list of the bus, or the driver of its open shift (who may have left the
--- list, e.g. after their driver_vehicle row was removed mid-shift). The
--- answer is per person (their planned shift; whether another crew has a bus).
+-- list of the bus, or on the crew of its open shift (who may have left the
+-- list, e.g. after their driver_vehicle row was removed mid-shift). Only this
+-- bus is kept: its row in `vehicles` (trips left, whether another crew has
+-- it) and the person's planned shift if it is on this bus. The count of
+-- trips with no bus stays; the bus reads those trips anyway.
 create function public.bus_trips_today(p_user_id uuid)
 returns jsonb
 language plpgsql
@@ -25,13 +27,22 @@ declare
   v_result jsonb;
 begin
   select s.id into v_open from public.shift s where s.vehicle_id = v_screen.vehicle_id and s.ended_at is null;
-  if v_open is null or p_user_id is distinct from private.bus_shift_driver(v_screen, v_open) then
+  if not exists (
+    select 1 from public.shift_crew c
+     where c.shift_id = v_open and c.user_id = p_user_id and c.left_at is null
+  ) then
     perform private.bus_crew_member(v_screen, p_user_id);
   end if;
   v_claims := private.bus_act_as(p_user_id);
   v_result := public.vehicle_trips_today(v_screen.operator_id);
   perform private.bus_act_end(v_claims);
-  return v_result;
+  return v_result
+    || jsonb_build_object(
+         'vehicles', coalesce((
+           select jsonb_agg(v) from jsonb_array_elements(v_result -> 'vehicles') v
+            where v ->> 'vehicle_id' = v_screen.vehicle_id::text), '[]'::jsonb),
+         'planned_shift', case when v_result -> 'planned_shift' ->> 'vehicle_id' = v_screen.vehicle_id::text
+                               then v_result -> 'planned_shift' end);
 end;
 $$;
 
@@ -42,8 +53,10 @@ revoke execute on function public.bus_trips_today(uuid) from public, anon;
 grant execute on function public.bus_trips_today(uuid) to authenticated;
 
 -- Ends a trip early as the driver of the bus's open shift, for a trip on this
--- bus only (trip_instance.vehicle_id, else trip.vehicle_id). end_trip_early
--- then checks the rest (today's or the running trip, the shift's crew).
+-- bus only (trip_instance.vehicle_id, else trip.vehicle_id) that runs now or
+-- is today's (or yesterday's past midnight), whoever drives: as an owner or
+-- editor, end_trip_early alone would end any trip of the operator on any
+-- day. end_trip_early then checks the rest (the shift's crew).
 create function public.bus_end_trip_early(p_trip_instance_id uuid, p_reason public.trip_end_reason default null)
 returns jsonb
 language plpgsql
@@ -62,17 +75,21 @@ begin
   if v_open is null then
     raise exception 'this bus has no open shift' using errcode = 'insufficient_privilege';
   end if;
-  -- Only a trip on this bus: as an owner or editor, end_trip_early would
-  -- end any trip of the operator.
+  -- Locked, so Office cannot move the trip to another bus before
+  -- end_trip_early locks it again.
   if not exists (
     select 1
       from public.trip_instance ti
+      join public.operator o on o.id = ti.operator_id
       left join public.trip t on t.id = ti.trip_id and ti.kind = 'scheduled'
      where ti.id = p_trip_instance_id
        and ti.operator_id = v_screen.operator_id
        and coalesce(ti.vehicle_id, t.vehicle_id) = v_screen.vehicle_id
+       and (ti.status = 'active'
+            or ti.service_date between (now() at time zone o.timezone)::date - 1 and (now() at time zone o.timezone)::date)
+       for update of ti
   ) then
-    raise exception 'not a trip of this bus' using errcode = 'insufficient_privilege';
+    raise exception 'not a trip of this bus today' using errcode = 'insufficient_privilege';
   end if;
   v_driver := private.bus_shift_driver(v_screen, v_open);
   v_claims := private.bus_act_as(v_driver);

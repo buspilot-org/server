@@ -6,11 +6,13 @@
 --   staff of A: editor EP (planned on B1 today), driver D (drives B1),
 --               driver D2 (drives B2), driver DX (drives nothing);
 --               U is owner of O
---   trips today: I1 on B1 (through its timetable trip), I2 on B2
+--   trips today: I1 on B1 (through its timetable trip), I2 on B2, I4 on B1
+--   (B2's timetable trip, run by B1), I5 on B2 (B1's, run by B2), I7 live
+--   and running on B1, I8 live with no bus; I6 on B1 next week
 --   bus accounts: S1 (B1), S2 (B2)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(28);
+select plan(36);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -63,10 +65,21 @@ insert into public.service_calendar (id, operator_id, name, weekdays, start_date
   ('a7500000-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-000000000001', 'all days', 127, '2026-01-01', '2030-12-31');
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, vehicle_id) values
   ('a7600000-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-000000000001', 'a7400000-0000-4000-8000-000000000001', 'a7500000-0000-4000-8000-000000000001', 18 * 3600, 'a7100000-0000-4000-8000-000000000001'),
-  ('a7600000-0000-4000-8000-000000000002', 'a7000000-0000-4000-8000-000000000001', 'a7400000-0000-4000-8000-000000000001', 'a7500000-0000-4000-8000-000000000001', 19 * 3600, 'a7100000-0000-4000-8000-000000000002');
+  ('a7600000-0000-4000-8000-000000000002', 'a7000000-0000-4000-8000-000000000001', 'a7400000-0000-4000-8000-000000000001', 'a7500000-0000-4000-8000-000000000001', 19 * 3600, 'a7100000-0000-4000-8000-000000000002'),
+  ('a7600000-0000-4000-8000-000000000003', 'a7000000-0000-4000-8000-000000000001', 'a7400000-0000-4000-8000-000000000001', 'a7500000-0000-4000-8000-000000000001', 20 * 3600, 'a7100000-0000-4000-8000-000000000002'),
+  ('a7600000-0000-4000-8000-000000000004', 'a7000000-0000-4000-8000-000000000001', 'a7400000-0000-4000-8000-000000000001', 'a7500000-0000-4000-8000-000000000001', 21 * 3600, 'a7100000-0000-4000-8000-000000000001');
 insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, vehicle_id, status) values
   ('a7700000-0000-4000-8000-000000000001', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a7600000-0000-4000-8000-000000000001', null, 'planned'),
-  ('a7700000-0000-4000-8000-000000000002', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a7600000-0000-4000-8000-000000000002', null, 'planned');
+  ('a7700000-0000-4000-8000-000000000002', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a7600000-0000-4000-8000-000000000002', null, 'planned'),
+  -- I4: B2's timetable trip, run by B1 today; I5: B1's, run by B2.
+  ('a7700000-0000-4000-8000-000000000004', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a7600000-0000-4000-8000-000000000003', 'a7100000-0000-4000-8000-000000000001', 'planned'),
+  ('a7700000-0000-4000-8000-000000000005', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'scheduled', 'a7600000-0000-4000-8000-000000000004', 'a7100000-0000-4000-8000-000000000002', 'planned'),
+  -- I6: B1's trip next week.
+  ('a7700000-0000-4000-8000-000000000006', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date + 7, 'scheduled', 'a7600000-0000-4000-8000-000000000001', null, 'planned');
+-- I7: a live trip running on B1; I8: a live trip with no bus.
+insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, started_by, title) values
+  ('a7700000-0000-4000-8000-000000000007', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'live', 'a7100000-0000-4000-8000-000000000001', 'active', 'driver', '{"en": "Tour"}'),
+  ('a7700000-0000-4000-8000-000000000008', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'live', null, 'planned', 'driver', '{"en": "Open"}');
 
 -- The alcohol check at shift start.
 select set_config('request.jwt.claims', '{"sub": "b7000000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
@@ -115,24 +128,42 @@ set local role authenticated;
 
 select pg_temp.as_user('b7000000-0000-4000-8000-0000000000d1');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1')$$,
-  '42501', null, 'a person is not a bus screen');
+  '42501', 'not a bus screen', 'a person is not a bus screen');
 
 select pg_temp.as_user('b7000000-0000-4000-8000-000000000051');
 select throws_ok($$select public.vehicle_trips_today('a7000000-0000-4000-8000-000000000001')$$,
   '42501', null, 'the bus itself still cannot read the operator''s trips');
 
 insert into t values ('d', public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1'));
-select is(pg_temp.trips((select val from t where key = 'd'), 'B1'), 1, 'the driver of the bus sees its trip today');
-select is(pg_temp.trips((select val from t where key = 'd'), 'B2'), 1, 'and the other bus''s, as on their phone');
+select is(pg_temp.trips((select val from t where key = 'd'), 'B1'), 3, 'the driver of the bus sees its trips today');
+select is(pg_temp.trips((select val from t where key = 'd'), 'B2'), null, 'but nothing of other buses');
 select is((select val -> 'planned_shift' from t where key = 'd'), 'null'::jsonb, 'with no planned shift of their own');
 select is(auth.uid(), 'b7000000-0000-4000-8000-000000000051'::uuid, 'the call is the bus''s again afterwards');
 
 select is(
   public.bus_trips_today('b7000000-0000-4000-8000-0000000000e2') -> 'planned_shift' ->> 'vehicle_name',
   'B1', 'the editor planned on the bus sees their planned shift');
+reset role;
+update public.planned_shift set vehicle_id = 'a7100000-0000-4000-8000-000000000002'
+ where user_id = 'b7000000-0000-4000-8000-0000000000e2';
+insert into public.driver_vehicle (operator_id, user_id, vehicle_id) values
+  ('a7000000-0000-4000-8000-000000000001', 'b7000000-0000-4000-8000-0000000000d1', 'a7100000-0000-4000-8000-000000000002');
+insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at) values
+  ('a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date,
+   'b7000000-0000-4000-8000-0000000000d1', 'a7100000-0000-4000-8000-000000000002',
+   now() + interval '4 hours', now() + interval '5 hours');
+set local role authenticated;
+select is(public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1') -> 'planned_shift', 'null'::jsonb,
+  'a planned shift on another bus is not shown');
+reset role;
+delete from public.planned_shift where user_id = 'b7000000-0000-4000-8000-0000000000d1';
+delete from public.driver_vehicle where user_id = 'b7000000-0000-4000-8000-0000000000d1' and vehicle_id = 'a7100000-0000-4000-8000-000000000002';
+update public.planned_shift set vehicle_id = 'a7100000-0000-4000-8000-000000000001'
+ where user_id = 'b7000000-0000-4000-8000-0000000000e2';
+set local role authenticated;
 
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d2')$$,
-  '42501', null, 'not for a driver of another bus');
+  '42501', 'not in this bus''s crew today', 'not for a driver of another bus');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d3')$$,
   '42501', null, 'nor for a driver of no bus');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000f1')$$,
@@ -145,16 +176,26 @@ select throws_ok($$select public.bus_trips_today(null)$$,
 -- -----------------------------------------------------------------------------
 
 select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000001')$$,
-  '42501', null, 'no trip ends while the bus has no open shift');
+  '42501', 'this bus has no open shift', 'no trip ends while the bus has no open shift');
 
 select public.bus_submit_checklist('b7000000-0000-4000-8000-0000000000d1', pg_temp.alc(), pg_temp.ans());
 insert into t values ('start', public.bus_start_shift('b7000000-0000-4000-8000-0000000000d1'));
 select is((select val ->> 'status' from t where key = 'start'), 'started', 'the driver starts a shift on the screen');
 
 select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000002')$$,
-  '42501', null, 'the screen cannot end another bus''s trip');
+  '42501', 'not a trip of this bus today', 'the screen cannot end another bus''s trip');
+select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000005')$$,
+  '42501', 'not a trip of this bus today', 'nor its timetable trip that another bus runs today');
+select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000008')$$,
+  '42501', 'not a trip of this bus today', 'nor a trip with no bus');
+select is(public.bus_end_trip_early('a7700000-0000-4000-8000-000000000004') ->> 'status',
+  'cancelled', 'another bus''s timetable trip that this bus runs today ends');
+select is(public.bus_end_trip_early('a7700000-0000-4000-8000-000000000007', 'road_closed') ->> 'status',
+  'ended', 'the running live trip of this bus ends');
+select is(auth.uid(), 'b7000000-0000-4000-8000-000000000051'::uuid, 'the call is the bus''s again afterwards');
 
--- The editor drives instead: as an editor, end_trip_early alone would end any trip.
+-- The editor drives instead: as an editor, end_trip_early alone would end any
+-- trip of the operator on any day.
 reset role;
 update public.shift_crew set user_id = 'b7000000-0000-4000-8000-0000000000e2'
  where shift_id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start');
@@ -162,7 +203,9 @@ update public.shift set started_by = 'b7000000-0000-4000-8000-0000000000e2'
  where id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start');
 set local role authenticated;
 select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000002')$$,
-  '42501', null, 'also not when an editor drives');
+  '42501', 'not a trip of this bus today', 'also not another bus''s trip when an editor drives');
+select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000006')$$,
+  '42501', 'not a trip of this bus today', 'nor this bus''s trip next week');
 reset role;
 update public.shift_crew set user_id = 'b7000000-0000-4000-8000-0000000000d1'
  where shift_id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start');
@@ -177,17 +220,20 @@ select is(
   (select array[status::text, ended_by::text, end_reason::text] from public.trip_instance where id = 'a7700000-0000-4000-8000-000000000001'),
   array['cancelled', 'b7000000-0000-4000-8000-0000000000d1', 'breakdown'],
   'the trip names the driver who ended it, and why');
-select is((select status::text from public.trip_instance where id = 'a7700000-0000-4000-8000-000000000002'),
-  'planned', 'the other bus''s trip is untouched');
+select is(
+  (select array_agg(status::text order by id) from public.trip_instance
+    where id in ('a7700000-0000-4000-8000-000000000002', 'a7700000-0000-4000-8000-000000000005',
+                 'a7700000-0000-4000-8000-000000000006', 'a7700000-0000-4000-8000-000000000008')),
+  array['planned', 'planned', 'planned', 'planned'], 'the trips it may not end are untouched');
 
--- The driver leaves the bus's list mid-shift: still the shift's driver.
+-- The driver leaves the bus's list mid-shift: still on the shift's crew.
 delete from public.driver_vehicle
  where user_id = 'b7000000-0000-4000-8000-0000000000d1' and vehicle_id = 'a7100000-0000-4000-8000-000000000001';
 set local role authenticated;
-select is(pg_temp.trips(public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1'), 'B2'), 1,
+select is(public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1') ->> 'service_date' is not null, true,
   'the driver of the open shift still sees today''s trips');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d2')$$,
-  '42501', null, 'others still do not');
+  '42501', 'not in this bus''s crew today', 'others still do not');
 
 -- The shift as the screen polls it.
 insert into t values ('shift', public.bus_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start')));
@@ -201,13 +247,16 @@ select pg_temp.as_user('b7000000-0000-4000-8000-000000000052');
 select is(public.bus_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start')), null,
   'nor another bus''s shift');
 select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000002')$$,
-  '42501', null, 'a bus with no open shift ends nothing, even its own trip');
+  '42501', 'this bus has no open shift', 'a bus with no open shift ends nothing, even its own trip');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1')$$,
-  '42501', null, 'and cannot ask as another bus''s driver');
+  '42501', 'not in this bus''s crew today', 'and cannot ask as another bus''s driver');
 
+-- People use the usual functions.
 select pg_temp.as_user('b7000000-0000-4000-8000-0000000000d1');
 select throws_ok(format('select public.bus_shift(%L)', (select val -> 'shift' ->> 'id' from t where key = 'start')),
-  '42501', null, 'a person reads shifts the usual way');
+  '42501', 'not a bus screen', 'a person reads shifts the usual way');
+select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000002')$$,
+  '42501', 'not a bus screen', 'and ends trips the usual way');
 
 select * from finish();
 rollback;
