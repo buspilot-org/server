@@ -20,6 +20,9 @@ import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
+import { LiveReplica } from './live/replica.ts';
+import { loadLiveSnapshot } from './store/live.ts';
+import { ReplicationFollower } from './store/replication.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
@@ -100,6 +103,7 @@ const liveHub = new LiveHub({
   // A pattern's stops or shape, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
+  ...(config.replication ? { replicated: ['access', 'trips', 'follows'] as const } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
   },
@@ -167,6 +171,42 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 });
 
 const timers: NodeJS.Timeout[] = [];
+// SPIKE (server#282): access, follows and trips parts follow the database by logical replication.
+let follower: ReplicationFollower | null = null;
+let replica: LiveReplica | null = null;
+async function startReplication(publication: string): Promise<void> {
+  replica = new LiveReplica({ sql: store.sql, hub: liveHub, log });
+  const r = replica;
+  follower = new ReplicationFollower({
+    databaseUrl: config.databaseUrl, publication, log,
+    onSync: () => r.sync(),
+    onChanges: (changes) => { r.apply(changes); },
+  });
+  await follower.start();
+  // The heartbeat row comes back through the stream: proves it is alive, measures its lag.
+  timers.push(every('replication heartbeat', 30, async () => {
+    await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
+  }));
+  timers.push(setInterval(() => {
+    log.info('replication metrics', { follower: JSON.stringify(follower?.metrics), replica: JSON.stringify(r.metrics), hub: JSON.stringify(liveHub.metrics) });
+  }, 60_000));
+  log.info('replication follower started', { publication });
+  // SIGUSR1: compares the replicated parts with a fresh read (spike check).
+  process.on('SIGUSR1', () => {
+    void loadLiveSnapshot(store.sql, ['access', 'trips', 'follows']).then((fresh) => {
+      const mine = liveHub.snapshot;
+      if (!mine) return;
+      const norm = (xs: readonly unknown[]): string[] => xs.map((x) => JSON.stringify(x, (_k, v: unknown) => (Array.isArray(v) && v.length > 0 && typeof v[0] === 'object' ? [...(v as unknown[])].map((e) => JSON.stringify(e)).sort() : v))).sort();
+      const diff = (name: keyof typeof fresh): { name: string; mine: number; fresh: number; onlyMine: number; onlyFresh: number } => {
+        const a = norm((mine[name] ?? []) as unknown[]); const b = norm((fresh[name] ?? []) as unknown[]);
+        const sa = new Set(a); const sb = new Set(b);
+        return { name, mine: a.length, fresh: b.length, onlyMine: a.filter((x) => !sb.has(x)).length, onlyFresh: b.filter((x) => !sa.has(x)).length };
+      };
+      const parts = (['staffRoles', 'driverVehicles', 'memberships', 'audienceRoutes', 'tripAudiences', 'instances', 'subscriptions', 'followedStops'] as const).map(diff);
+      log.info('replication consistency', { parts: JSON.stringify(parts) });
+    });
+  });
+}
 let stopping = false;
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
 // The live API loads on its own, retried in the background: a broken live
@@ -175,6 +215,7 @@ void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS)
 void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   if (stopping) return;
   log.info('live API loaded');
+  if (config.replication) await startReplication(config.replication.publication);
   await liveHub.listen().catch((err: unknown) => {
     log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
   });
@@ -294,7 +335,8 @@ function shutdown(signal: string): void {
   const newsStopped = news?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
-  void streams.closeAll().then(() => liveHub.close()).then(() => {
+  replica?.close();
+  void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the
       // last sheet scans (none arrive any more), then close.

@@ -80,6 +80,8 @@ export interface HubOptions {
   onTimetableChange?: () => void;
   /** Imported operators from the timetable file (server#173). */
   imported?: ImportedLookup;
+  /** SPIKE (server#282): parts kept current by logical replication (live/replica.ts): no notify or periodic reloads. */
+  replicated?: readonly LivePart[];
 }
 
 /** More trip instance ids than this waiting for one reload: the whole trips part is reloaded instead (server#241). */
@@ -121,6 +123,7 @@ export class LiveHub implements TripObserver {
   readonly #maxAgeS: number;
   readonly #slowReloadS: number;
   readonly #onTimetableChange: () => void;
+  readonly #replicated: ReadonlySet<LivePart>;
   /** A timetable table changed since the last debounced reload. */
   #timetableChanged = false;
   #lastReloadStart = 0;
@@ -143,7 +146,7 @@ export class LiveHub implements TripObserver {
   #timer: NodeJS.Timeout | null = null;
   #unlisten: (() => Promise<void>) | null = null;
   readonly metrics = {
-    reloads: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
+    reloads: 0, replicaApplies: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
   };
 
   constructor(o: HubOptions) {
@@ -161,6 +164,36 @@ export class LiveHub implements TripObserver {
     this.#maxAgeS = o.maxAgeS ?? 300;
     this.#slowReloadS = o.slowReloadS ?? 900;
     this.#onTimetableChange = o.onTimetableChange ?? (() => undefined);
+    this.#replicated = new Set(o.replicated ?? []);
+  }
+
+  /**
+   * SPIKE (server#282): swaps in parts worked out from replicated rows, without
+   * a database read. `loadedParts`: parts that count as freshly loaded.
+   */
+  applyParts(loaded: Partial<LiveSnapshot>, loadedParts: readonly LivePart[], change: Change): void {
+    const now = this.#clock.now();
+    const merged = { ...(this.#snapshot ?? { loadedAt: now }), ...loaded } as LiveSnapshot;
+    this.#dir = new Directory(merged, this.#imported);
+    this.#snapshot = merged;
+    for (const p of loadedParts) {
+      this.#partLoadedAt.set(p, now);
+      this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
+    }
+    this.metrics.replicaApplies++;
+    this.#emit(change);
+  }
+
+  /** SPIKE (server#282): the current snapshot, for the consistency check. */
+  get snapshot(): LiveSnapshot | null {
+    return this.#snapshot;
+  }
+
+  /** SPIKE (server#282): the replication stream is alive (heartbeat): these parts are current as of now. */
+  markFresh(parts: readonly LivePart[]): void {
+    if (this.#snapshot === null) return;
+    const now = this.#clock.now();
+    for (const p of parts) if (this.#partLoadedAt.has(p)) this.#partLoadedAt.set(p, now);
   }
 
   get loaded(): boolean {
@@ -210,13 +243,13 @@ export class LiveHub implements TripObserver {
    * Everything while LISTEN is not set up: no notification would come.
    */
   async periodicReload(): Promise<void> {
-    if (!this.listening) { await this.reload(); return; }
+    if (!this.listening) { await this.reload(LIVE_PARTS.filter((p) => !this.#replicated.has(p))); return; }
     const now = this.#clock.now().getTime();
     const due = SLOW_PARTS.filter((p) => {
       const at = this.#partLoadedAt.get(p);
       return at === undefined || (now - at.getTime()) / 1000 >= this.#slowReloadS;
     });
-    await this.reload([...FAST_PARTS, ...due]);
+    await this.reload([...FAST_PARTS, ...due].filter((p) => !this.#replicated.has(p)));
   }
 
   get #coreLoaded(): boolean {
@@ -450,7 +483,9 @@ export class LiveHub implements TripObserver {
     this.metrics.notifications++;
     const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
-    if (table === 'trip_instance' && id !== null) {
+    if ((part && this.#replicated.has(part)) || (table === 'trip_instance' && this.#replicated.has('trips'))) {
+      // Kept current by replication (server#282).
+    } else if (table === 'trip_instance' && id !== null) {
       // A whole trips load still to come has it too.
       if (!this.#queued.has('trips')) {
         this.#queuedInstances.add(id);
@@ -463,7 +498,7 @@ export class LiveHub implements TripObserver {
       // No part of the live directory (a shape, server#264): only the
       // engine's timetables below.
     } else {
-      for (const p of LIVE_PARTS) this.#queued.add(p);
+      for (const p of LIVE_PARTS) if (!this.#replicated.has(p)) this.#queued.add(p);
       this.#queuedInstances.clear();
     }
     if (table === null || TIMETABLE_TABLES.has(table)) this.#timetableChanged = true;

@@ -230,6 +230,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
+  /** SPIKE (server#282): follow this publication by logical replication (ENGINE_REPLICATION=1); null: off. */
+  replication: { publication: string } | null;
   live: {
     /** Supabase project URL for the signing keys (JWKS); null: member endpoints are off (503). */
     supabaseUrl: string | null;
@@ -366,6 +368,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
+    replication: flag(env, 'ENGINE_REPLICATION', false) ? { publication: env.REPLICATION_PUBLICATION || 'buspilot_engine' } : null,
     live: {
       supabaseUrl,
       jwtIssuer: env.SUPABASE_JWT_ISSUER || null,
