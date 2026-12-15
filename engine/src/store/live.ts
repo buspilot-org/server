@@ -148,10 +148,12 @@ function tripsPartConditions(tx: Tx): postgres.Fragment[] {
 /**
  * The whole trips part: a union of one index scan per condition. The same
  * conditions OR'd in one `where` scan all of trip_instance (server#241).
+ * Exported for the db test of its plan.
  */
-function wholeTripsPart(tx: Tx): postgres.Fragment {
+export function wholeTripsPart(tx: Tx): postgres.Fragment {
   const branches = tripsPartConditions(tx).map((c) => tx`select ti.id from public.trip_instance ti where ${c}`);
-  const union = branches.slice(1).reduce((acc, b) => tx`${acc} union ${b}`, branches[0] ?? tx`select null::uuid`);
+  // `union all`: the `in` is a semi-join, duplicates do no harm.
+  const union = branches.slice(1).reduce((acc, b) => tx`${acc} union all ${b}`, branches[0] ?? tx`select null::uuid`);
   return tx`ti.id in (${union})`;
 }
 

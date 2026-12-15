@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { wholeTripsPart } from '../../src/store/live.ts';
 import { PgStore } from '../../src/store/pg.ts';
 
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:55322/postgres';
@@ -81,18 +82,19 @@ describe('live trips part against the seeded database (server#241)', () => {
   });
 
   it('uses the indexes, not a scan of trip_instance', async () => {
-    // Small tables are scanned anyway; without sequential scans the planner must find an index for every branch.
+    // The query the engine sends. Small tables are scanned anyway; without
+    // sequential scans the planner must find an index for every branch and
+    // for the outer semi-join.
     const plan = await sql.begin(async (tx) => {
       await tx`set local enable_seqscan = off`;
       return tx<{ 'QUERY PLAN': string }[]>`
-        explain select ti.id from public.trip_instance ti where ti.service_date between current_date - 2 and current_date + 2
-        union select ti.id from public.trip_instance ti where ti.status = 'active'
-        union select ti.id from public.trip_instance ti where ti.status = 'planned' and ti.service_date >= current_date - 1
-        union select ti.id from public.trip_instance ti where ti.ended_at > now() - interval '1 day'
-        union select s.trip_instance_id from public.subscription s where s.trip_instance_id is not null`;
+        explain select ti.id from public.trip_instance ti
+          join public.operator o on o.id = ti.operator_id
+         where ${wholeTripsPart(tx)}`;
     });
     const text = plan.map((r) => r['QUERY PLAN']).join('\n');
     assert.doesNotMatch(text, /Seq Scan on trip_instance/, text);
+    assert.doesNotMatch(text, /Disabled: true/, text);
     assert.match(text, /trip_instance_ended_at_idx/, text);
   });
 });
