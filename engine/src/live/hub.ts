@@ -139,6 +139,8 @@ export class LiveHub implements TripObserver {
   /** Told after each good versions load (operator topics of the topic stream, server#253). */
   readonly #versionListeners = new Set<() => void>();
   #reloading: Promise<void> | null = null;
+  /** SPIKE: the parts of the last load or apply (latency probe). */
+  #lastApplied = '';
   /** Parts asked for and not loaded yet. */
   readonly #queued = new Set<LivePart>();
   /** Trip instances notified and not loaded yet (server#241); dropped when the whole trips part is loaded. */
@@ -174,6 +176,7 @@ export class LiveHub implements TripObserver {
   applyParts(loaded: Partial<LiveSnapshot>, loadedParts: readonly LivePart[], change: Change): void {
     const now = this.#clock.now();
     const merged = { ...(this.#snapshot ?? { loadedAt: now }), ...loaded } as LiveSnapshot;
+    this.#lastApplied = `replica:${Object.keys(loaded).join('+')}`;
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
     for (const p of loadedParts) {
@@ -318,6 +321,10 @@ export class LiveHub implements TripObserver {
   }
 
   #emit(c: Change): void {
+    // SPIKE (server#282): latency probe (LIVE_APPLY_LOG=1): when a change reached the hub's state.
+    if (process.env.LIVE_APPLY_LOG === '1') {
+      this.#log.info('live applied', { at: new Date().toISOString(), all: c.all, trips: c.all ? '' : c.tripIds.slice(0, 20).join(','), parts: this.#lastApplied });
+    }
     for (const l of this.#listeners) {
       try {
         l(c);
@@ -399,6 +406,7 @@ export class LiveHub implements TripObserver {
     const startedAt = this.#clock.now();
     const loaded = await this.#store.loadLiveSnapshot(take);
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
+    this.#lastApplied = `load:${take.join('+')}`;
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
     for (const p of take) {
@@ -446,6 +454,7 @@ export class LiveHub implements TripObserver {
     const fresh = loaded.filter((i) => wanted.has(i.id));
     for (const i of fresh) if (i.routeId !== null) routeIds.add(i.routeId);
     const merged: LiveSnapshot = { ...snapshot, instances: [...keep, ...fresh] };
+    this.#lastApplied = 'load:instances';
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
     this.metrics.instanceReloads++;
