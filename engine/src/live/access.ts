@@ -395,6 +395,29 @@ export class AccessIndex {
     return { access, trips, follows };
   }
 
+  /**
+   * Equal for two viewers only when routeView and tripOnlyView give both
+   * the same: SSE streams share one built view per key (server#250).
+   * A viewer without own staff, bus-screen, driver or member rows (a rider
+   * or visitor with an account) sees what everybody without such rows sees,
+   * except the locations of stops they follow that they would not see
+   * otherwise (stopLocationVisible): the key lists those, so it is
+   * `plain:[]` for almost all riders. Everybody else gets a key of their
+   * own (their uid): staff, drivers and members are few.
+   */
+  viewKey(uid: string | null, now: Date): string {
+    if (uid !== null && (this.#staff.has(uid) || this.#bus.has(uid) || this.#drives.has(uid) || this.#member.has(uid) || this.#memberOf.has(uid))) {
+      return `uid:${uid}`;
+    }
+    const extra: string[] = [];
+    for (const key of uid === null ? [] : this.#followed.get(uid) ?? []) {
+      // `${operatorId}:${stopId}` (see followsStop).
+      const stopId = key.slice(key.indexOf(':') + 1);
+      if (this.followsStop(uid, stopId, now) && this.stopAccess(uid, stopId, now) < 2) extra.push(stopId);
+    }
+    return `plain:${JSON.stringify(extra.sort())}`;
+  }
+
   /** A row in public.stop_location for this user. */
   stopLocationVisible(uid: string | null, stopId: string, now: Date): boolean {
     return this.stopAccess(uid, stopId, now) >= 2 || this.followsStop(uid, stopId, now);

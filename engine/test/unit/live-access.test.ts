@@ -280,3 +280,50 @@ describe('live access: a bus screen (server#269)', () => {
     assert.equal(a.stopAccess(DRIVER, 's-none', NOW), 3);
   });
 });
+
+describe('live access: view keys of shared stream views (server#250)', () => {
+  const FAN = 'fan';
+  const PUB_FAN = 'pub-fan';
+  const sub = (deviceId: string, stopId: string, over: Partial<LiveSnapshot['subscriptions'][number]> = {}): LiveSnapshot['subscriptions'][number] => ({
+    deviceId, stopId, scope: 'stop', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false, ...over,
+  });
+  const base = snapshot();
+  const a = new AccessIndex(snapshot({
+    subscriptions: [
+      ...base.subscriptions,
+      // Follows s1 (only on an invited route) for the public route: sees its location, unlike other riders.
+      sub(FAN, 's1', { scope: 'routes', routeIds: ['r-pub'] }),
+      // Follows a stop of the public route: sees nothing more than anybody.
+      sub(PUB_FAN, 's4'),
+    ],
+    followedStops: [...base.followedStops, { deviceId: FAN, operatorId: OP, stopId: 's1' }, { deviceId: PUB_FAN, operatorId: OP, stopId: 's4' }],
+  }));
+
+  it('riders without own rows share one key; it lists followed stops whose location only the follow shows', () => {
+    assert.equal(a.viewKey('stranger', NOW), 'plain:[]');
+    assert.equal(a.viewKey(null, NOW), 'plain:[]');
+    assert.equal(a.viewKey(PUB_FAN, NOW), 'plain:[]');
+    assert.equal(a.viewKey(FAN, NOW), 'plain:["s1"]');
+  });
+
+  it('staff, drivers and members get keys of their own', () => {
+    for (const uid of [EDITOR, DRIVER, MEMBER, MAP_MEMBER, TOURIST]) assert.equal(a.viewKey(uid, NOW), `uid:${uid}`);
+  });
+
+  it('viewers with the same key get the same access everywhere', () => {
+    const uids = [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, TOURIST];
+    const s = snapshot();
+    const of = (uid: string | null): string => JSON.stringify([
+      s.routes.map((r) => a.routeAccess(uid, r.id)),
+      s.patterns.map((p) => a.patternAccess(uid, p.id)),
+      s.instances.map((i) => a.tripAccess(uid, i.id, NOW)),
+      s.stops.map((st) => [a.stopAccess(uid, st.id, NOW), a.stopLocationVisible(uid, st.id, NOW)]),
+    ]);
+    for (const x of uids) {
+      for (const y of uids) {
+        if (a.viewKey(x, NOW) === a.viewKey(y, NOW)) assert.equal(of(x), of(y), `${String(x)} / ${String(y)}`);
+      }
+    }
+    assert.notEqual(of(FAN), of('stranger'), 'the test covers a follow that changes a view');
+  });
+});

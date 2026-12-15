@@ -32,6 +32,7 @@ import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { Change, LiveHub } from './hub.ts';
+import type { ViewDigest } from './shared-views.ts';
 
 export interface StreamLimits {
   maxTotal: number;
@@ -143,11 +144,20 @@ function decrement(m: Map<string, number>, key: string): void {
   else m.set(key, n);
 }
 
+/**
+ * A built view; `digest` when its hashes are computed once for several
+ * streams (SharedViews, server#250). Treat `view` as read only.
+ */
+export interface BuiltView {
+  readonly view: object;
+  digest?(): ViewDigest;
+}
+
 export interface StreamSpec {
   /** SSE event name of the content messages (`route`, `trip`). */
   event: string;
-  /** Builds the current content; null = no longer visible. */
-  build(): object | null;
+  /** Builds (or takes from SharedViews) the current content; null = no longer visible. */
+  build(): BuiltView | null;
   /** False while the data may not be used (stale directory): checked with every heartbeat too. */
   isLive?(): boolean;
   /** Why build() returned null (not_found: access lost or gone; unavailable; trip_ended). */
@@ -191,34 +201,43 @@ export class ContentDiffer {
     this.#tripsOnly = tripsOnly;
   }
 
-  /** What to send for this content, or null if nothing changed. */
-  next(content: object): object | null {
-    return this.#tripsOnly ? this.#tripChanges(content) : this.#wholeChange(content);
+  /**
+   * What to send for this content, or null if nothing changed. `digest`:
+   * the content's hashes, computed once for every stream that shares it
+   * (server#250); without it they are computed here.
+   */
+  next(content: object, digest?: ViewDigest): object | null {
+    return this.#tripsOnly ? this.#tripChanges(content, digest) : this.#wholeChange(content, digest);
   }
 
   /** The content if it changed (compared without the timestamp), else null. */
-  #wholeChange(content: object): object | null {
-    const rest: Record<string, unknown> = { ...content };
-    delete rest.generatedAt;
-    const h = hashOf(rest);
+  #wholeChange(content: object, digest?: ViewDigest): object | null {
+    let h = digest?.whole;
+    if (h === undefined) {
+      const rest: Record<string, unknown> = { ...content };
+      delete rest.generatedAt;
+      h = hashOf(rest);
+    }
     if (h === this.#lastHash) return null;
     this.#lastHash = h;
     return content;
   }
 
   /** The whole content first and when the route part changed; then only changed and removed trips; null if nothing changed. */
-  #tripChanges(content: object): object | null {
+  #tripChanges(content: object, digest?: ViewDigest): object | null {
     const head: Record<string, unknown> = { ...content };
     const trips = Array.isArray(head.trips) ? head.trips as { id?: unknown }[] : [];
     delete head.generatedAt;
     delete head.trips;
-    const headHash = hashOf(head);
+    const headHash = digest?.head ?? hashOf(head);
     const next = new Map<string, string>();
     const changed: unknown[] = [];
-    for (const t of trips) {
-      const h = hashOf(t);
+    for (let i = 0; i < trips.length; i++) {
+      const t = trips[i];
+      const pre = digest?.trips[i];
+      const h = pre?.[1] ?? hashOf(t);
       // Trip views always have an id (views.ts); the hash only guards the type.
-      const id = typeof t.id === 'string' ? t.id : h;
+      const id = pre?.[0] ?? (typeof t?.id === 'string' ? t.id : h);
       next.set(id, h);
       if (this.#lastTrips?.get(id) !== h) changed.push(t);
     }
@@ -271,23 +290,23 @@ function format(messages: readonly SseMessage[]): string {
 export async function runStream(
   stream: SSEStreamingApi,
   spec: StreamSpec,
-  first: object,
+  first: BuiltView,
   hub: LiveHub,
   slot: { release(): void; register(s: Omit<Slot, 'user'>): void },
   limits: StreamLimits,
   log: Logger,
 ): Promise<void> {
   const differ = new ContentDiffer(spec.tripsOnly);
-  const message = (content: object): SseMessage[] => {
-    const data = differ.next(content);
+  const message = (built: BuiltView): SseMessage[] => {
+    const data = differ.next(built.view, built.digest?.());
     return data === null ? [] : [{ event: spec.event, data }];
   };
   const firstMessages = message(first);
   await runSse(stream, {
     pull: () => {
-      const content = spec.build();
-      if (content === null) return { messages: [], end: spec.goneReason?.() ?? 'not_found' };
-      return { messages: message(content) };
+      const built = spec.build();
+      if (built === null) return { messages: [], end: spec.goneReason?.() ?? 'not_found' };
+      return { messages: message(built) };
     },
     subscribe: (wake) => hub.onChange((c) => { if (spec.relevant(c)) wake(); }),
     ...(spec.isLive ? { isLive: () => spec.isLive?.() ?? true } : {}),
