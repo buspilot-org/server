@@ -87,3 +87,37 @@ comment on function public.bus_end_trip_early(uuid, public.trip_end_reason) is
 
 revoke execute on function public.bus_end_trip_early(uuid, public.trip_end_reason) from public, anon;
 grant execute on function public.bus_end_trip_early(uuid, public.trip_end_reason) to authenticated;
+
+-- One shift of this bus, as Crew reads it on a phone (the shift row and who
+-- is on its crew now), so the screen notices when a shift ends elsewhere
+-- (Office, a takeover). Null for a shift of another bus or an unknown one.
+create function public.bus_shift(p_shift_id uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_screen public.bus_screen := private.my_bus_screen();
+  v_shift public.shift;
+begin
+  select * into v_shift from public.shift s where s.id = p_shift_id and s.vehicle_id = v_screen.vehicle_id;
+  if v_shift.id is null then
+    return null;
+  end if;
+  return private.shift_json(v_shift.id) || jsonb_build_object(
+    'ended_by', v_shift.ended_by,
+    'crew', coalesce((
+      select jsonb_agg(jsonb_build_object('user_id', c.user_id, 'role', c.role) order by c.joined_at, c.user_id)
+        from public.shift_crew c
+       where c.shift_id = v_shift.id and c.left_at is null), '[]'::jsonb)
+  );
+end;
+$$;
+
+comment on function public.bus_shift(uuid) is
+  'A bus screen (server#271): one shift of its bus with its current crew (user IDs and roles); null otherwise.';
+
+revoke execute on function public.bus_shift(uuid) from public, anon;
+grant execute on function public.bus_shift(uuid) to authenticated;

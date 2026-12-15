@@ -1,5 +1,5 @@
 -- Bus screens, part 2 (20270127100000_bus_screen_trips.sql, server#271):
--- today's trips and ending a trip early for the picked driver.
+-- today's trips, ending a trip early, and the bus's shift for the picked driver.
 --
 -- Fixture (operator A, about noon in its time zone; operator O)
 --   vehicles: B1, B2 (A), BO (O)
@@ -10,7 +10,7 @@
 --   bus accounts: S1 (B1), S2 (B2)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(28);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -189,12 +189,25 @@ select is(pg_temp.trips(public.bus_trips_today('b7000000-0000-4000-8000-00000000
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d2')$$,
   '42501', null, 'others still do not');
 
+-- The shift as the screen polls it.
+insert into t values ('shift', public.bus_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start')));
+select is((select val ->> 'ended_at' from t where key = 'shift'), null, 'the screen reads its open shift');
+select is((select val -> 'crew' from t where key = 'shift'),
+  '[{"user_id": "b7000000-0000-4000-8000-0000000000d1", "role": "driver"}]'::jsonb, 'with its crew');
+select is(public.bus_shift('a7700000-0000-4000-8000-000000000001'), null, 'not something else by its ID');
+
 -- Another bus's screen.
 select pg_temp.as_user('b7000000-0000-4000-8000-000000000052');
+select is(public.bus_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start')), null,
+  'nor another bus''s shift');
 select throws_ok($$select public.bus_end_trip_early('a7700000-0000-4000-8000-000000000002')$$,
   '42501', null, 'a bus with no open shift ends nothing, even its own trip');
 select throws_ok($$select public.bus_trips_today('b7000000-0000-4000-8000-0000000000d1')$$,
   '42501', null, 'and cannot ask as another bus''s driver');
+
+select pg_temp.as_user('b7000000-0000-4000-8000-0000000000d1');
+select throws_ok(format('select public.bus_shift(%L)', (select val -> 'shift' ->> 'id' from t where key = 'start')),
+  '42501', null, 'a person reads shifts the usual way');
 
 select * from finish();
 rollback;
