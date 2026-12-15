@@ -56,7 +56,7 @@ type Env = { Variables: { claims: Claims } };
 /** How long an access answer is kept, unless shifts or access data were reloaded (server#249). */
 export const ACCESS_TTL_MS = 30_000;
 /** How long the database check is kept (server#249). */
-export const DATABASE_TTL_MS = 15_000;
+export const DATABASE_TTL_MS = 30_000;
 /** Access answers kept at most (users × vehicles); expired ones are dropped first. */
 const MAX_ACCESS_ENTRIES = 5_000;
 

@@ -167,7 +167,7 @@ Shifts on inactive vehicles route no positions but still end this way. The crew 
 | `GET /v1/staff/vehicles/:vehicleId/check` | Owners and editors of the vehicle's operator, the crew of its open shift (not left), drivers set for the vehicle (`driver_vehicle`) | One vehicle, for the crew app |
 | `GET /v1/staff/operators/:operatorId/status` | Owners and editors | Every active vehicle of the operator, for Office |
 
-Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is read from the database and kept for 30 s per user and vehicle (or operator), unless the engine reloads its shifts (a change of a shift, its crew or a vehicle, LISTEN `buspilot_shift`) or the live API its access data (staff roles, drivers' vehicles) first; a revoked role takes effect at that reload, within seconds. `service.database` is checked at most every 15 s. The rest comes from memory (server#249: the crew app asks every 15 s per bus).
+Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is read from the database and kept for 30 s per user and vehicle (or operator), unless the engine reloads its shifts (a change of a shift, its crew or a vehicle, LISTEN `buspilot_shift`) or the live API its access data (staff roles, drivers' vehicles) first; a revoked role takes effect at that reload, within seconds. `service.database` is checked at most every 30 s, for all callers together. The rest comes from memory (server#249: the crew app asks every 15 s per bus).
 
 **Response** (`v: 1`). **Status codes only**: the apps turn them into words, the engine never sends text for people (route names and live trip titles are operator data, as entered).
 
