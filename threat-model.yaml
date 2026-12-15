@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:e0555b7e7d99f7a24f40330d2e34002d5bdbcf3b3225fa56beb2a321d003aa2b
+prose_version: threat-model.md@sha256:99fc4be06c46ede6b61129e18b8c8240ab0160a759be18ddb9ac3205b3e55a34
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2185,8 +2185,9 @@ properties_claimed:
   - database
   - engine-positions
   tier: security-critical
-  conditions: a screen that goes (revoked, replaced, its bus or staff role deleted) takes its device ID off the bus's open shift in
-    the same transaction and the Engine's shift reload is notified; the ID cannot go on an open shift again
+  conditions: a screen that is revoked or replaced (or its staff role deleted) takes its device ID off the bus's open shift in the
+    same transaction and the Engine's shift reload is notified; the ID cannot go on an open shift again (checked under a lock
+    on the screen row)
   violation_symptoms:
   - integrity-bypass
   provenance:
@@ -2680,8 +2681,8 @@ downstream_responsibilities:
     source: README "Route visibility"
 - id: R-BUS-SCREEN-CODE
   component: database
-  statement: show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the bus
-    .
+  statement: show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the
+    bus.
   enforces:
   - P-BUS-SCREEN-CODE
   provenance:

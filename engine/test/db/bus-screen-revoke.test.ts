@@ -5,7 +5,7 @@
  * open shift's tracking device and notifies buspilot_shift, so the shift
  * reload no longer routes the screen's device ID, while the shift stays
  * open. Creates its own users, vehicle and screen on the demo operator and
- * removes them (shift and crew go by cascade).
+ * removes them with the shift.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -25,6 +25,7 @@ let notified = 0;
 let unlisten: (() => Promise<void>) | null = null;
 
 async function cleanup(): Promise<void> {
+  await sql`delete from public.shift where vehicle_id = ${VEHICLE}`;
   await sql`delete from public.vehicle where id = ${VEHICLE}`;
   await sql`delete from auth.users where id in (${EDITOR}, ${DRIVER}, ${SCREEN_USER})`;
 }

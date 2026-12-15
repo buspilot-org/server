@@ -11,7 +11,7 @@
 --   replaced), S3 (B3, staff role deleted), SO (BO, operator deleted)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(27);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b6400000-0000-4000-8000-0000000000e1', 'e-revoke@example.test', false, '{}'),
@@ -112,8 +112,8 @@ select is(
   (select array[t.status::text, t.vehicle_id::text] from public.trip_instance t where t.id = 'a6470000-0000-4000-8000-000000000001'),
   array['active', 'a6410000-0000-4000-8000-000000000001'], 'and the bus''s trip runs on');
 select is((private.open_shift_json(pg_temp.shift('start1')) ->> 'tracking')::boolean, false, 'the shift shows as not tracking');
-select ok(not exists (select 1 from public.tracking_device where device_id = pg_temp.device('s1')),
-  'the screen''s device binding is gone');
+select is((select operator_id from public.tracking_device where device_id = pg_temp.device('s1')),
+  'a6400000-0000-4000-8000-000000000001'::uuid, 'the ID stays bound to the operator (until the retention job)');
 
 -- The revoked screen's ID cannot go on a shift again.
 select pg_temp.as_user('b6400000-0000-4000-8000-0000000000d1');
@@ -183,10 +183,27 @@ select lives_ok($$delete from public.operator where id = 'a6400000-0000-4000-800
 select ok(not exists (select 1 from auth.users where id = 'b6400000-0000-4000-8000-000000000056'),
   'and its screen''s account goes with it');
 
--- A shift that ends keeps a screen's ID that is gone (nothing checks it then).
+-- A deleted bus: its open shift ends first (vehicle_end_shifts) and keeps the ID.
+select pg_temp.as_user('b6400000-0000-4000-8000-000000000055');
+set local role authenticated;
+insert into t values ('start2c', public.bus_start_shift('b6400000-0000-4000-8000-0000000000d1', null, true));
+reset role;
+select is((select tracking_device_id from public.shift where id = pg_temp.shift('start2c')), pg_temp.device('s2b'),
+  'the new screen on B2 takes the shift over');
+delete from public.vehicle where id = 'a6410000-0000-4000-8000-000000000002';
+select is(
+  (select array[(s.ended_at is not null)::text, s.tracking_device_id] from public.shift s where s.id = pg_temp.shift('start2c')),
+  array['true', pg_temp.device('s2b')], 'a deleted bus ends its shift, which keeps the ID for the log');
+select ok(not exists (select 1 from auth.users where id = 'b6400000-0000-4000-8000-000000000055'),
+  'and its screen''s account goes');
+
+-- An open shift left with a gone screen's ID (from before this change) can still end.
+alter table public.shift disable trigger shift_bus_screen_device_check;
+update public.shift set tracking_device_id = pg_temp.device('s3') where id = pg_temp.shift('start3');
+alter table public.shift enable trigger shift_bus_screen_device_check;
 select lives_ok(
-  format('update public.shift set ended_at = now(), ended_how = %L where id = %L', 'by_hand', pg_temp.shift('start2')),
-  'ending or editing an ended shift with a gone screen''s ID works');
+  format('update public.shift set ended_at = now(), ended_how = %L where id = %L', 'by_hand', pg_temp.shift('start3')),
+  'a shift with a gone screen''s ID still ends');
 
 select * from finish();
 rollback;
