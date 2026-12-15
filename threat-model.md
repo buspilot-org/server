@@ -12,7 +12,10 @@
   buspilot-org/server#82 (the app-review script), #84 (the Engine image
   workflow and the update timer on the host), #88 (deployment docs) and
   #89 and #90 (trip vehicle and progress hidden from riders, the fix for
-  #87).
+  #87). Later feature changes updated the prose with their pull requests;
+  bus screens (buspilot-org/server#269 and #271, merged as #270 and #272)
+  were added afterwards in buspilot-org/server#273, bound to `ff3b72f`
+  (2026-12-15).
   The repository has no release tags, so the model is bound to the commit. A
   report against a later commit is triaged against the model as it stood at
   that commit.
@@ -58,7 +61,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 233 documented / 52 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 263 documented / 53 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -158,6 +161,15 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 - **Position sender**: a phone (crew app) or tracker that posts positions
   with a device ID. It holds no account on this route; the device ID is its
   only credential (§1.11 `P-POSITION-SENDER-BOUND`).
+- **Bus screen**: a tablet or a car's centre screen that stays in one bus,
+  signed in as a hidden Auth user of its own (a *bus account*) with a
+  one-time code that an owner or editor made in Office. At the start of a
+  shift a person taps their name in today's crew list of the bus, and the
+  screen runs the shift for them through the `bus_*` functions
+  *(documented, README "Bus screens"; `supabase/migrations/20270126100000_bus_screen.sql` header)*. The
+  screen holds the bus account's session; the person who taps holds
+  nothing. Trusted for its own bus within what those functions allow;
+  **untrusted towards every other bus and operator**.
 - **Public visitor**: anyone on the internet who reads a public route or
   stop by its short code, or reports a scan of a printed sheet.
 - **Operator of the deployment** (the Buspilot team): holds the Supabase
@@ -173,6 +185,7 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 | --- | --- | --- | --- |
 | `database` | the Data API (PostgREST) on `public` tables and views, RPCs such as `redeem_invite_code`, `follow_stop`, `resolve_public_code`, `save_pattern_stops`; triggers; pg_cron jobs; the custom access token hook | Postgres only; `pg_notify` to the Engine | yes |
 | `edge-invite-staff` | `POST /functions/v1/invite-staff` | Supabase Auth admin API (invite email), Postgres | yes |
+| `edge-bus-screen-sign-in` | `POST /functions/v1/bus-screen-sign-in` (no session) | Supabase Auth admin API (creates the bus account, a sign-in link that is used at once and never sent), Postgres | yes |
 | `engine-positions` | `GET`/`POST /v1/positions` (OsmAnd), the trip assigner, matcher, privacy windows, the tick and scheduler | Postgres | yes |
 | `engine-live` | `GET /v1/live/…`, `GET /v1/public/…`, `POST /v1/public/scans`, `GET /v1/staff/…`, `GET /healthz` | Postgres; JWKS at `SUPABASE_URL` | yes |
 | `engine-alerts` | the follows loader, due logic and FCM dispatcher | Google OAuth token endpoint, FCM HTTP v1, Postgres | yes |
@@ -232,6 +245,7 @@ flowchart LR
     RD[Rider device\nanonymous user]
     PV[Public visitor]
     ST[Staff of another operator]
+    BS[Bus screen\nbus account]
   end
   subgraph Cloudflare
     CF[Edge + tunnel]
@@ -243,6 +257,7 @@ flowchart LR
     AU[Auth] --> HK[access token hook]
     PR[PostgREST Data API] --> DB[(Postgres + RLS)]
     EF[invite-staff] --> DB
+    EB[bus-screen-sign-in] --> DB
   end
   PH -- device ID + fix --> CF --> CFD
   RD -- access token --> CF
@@ -250,6 +265,8 @@ flowchart LR
   RD -- anon key + access token --> PR
   ST -- access token --> PR
   ST -- access token --> EF
+  BS -- one-time code --> EB
+  BS -- access token, bus_* RPCs --> PR
   EN -- RLS-bypassing role --> DB
   DB -- pg_notify --> EN
   EN -- JWKS --> AU
@@ -291,6 +308,9 @@ Reachability preconditions:
   Edge Function and the operator.
 - `edge-invite-staff`: reachable with any access token; acts only for an
   owner of the named operator.
+- `edge-bus-screen-sign-in`: reachable by anyone, without a session; it does
+  anything beyond a `400` only for a code that an owner or editor issued
+  less than 30 minutes before and that was not used yet.
 - `engine-positions`: reachable from the body or query string of
   `/v1/positions` by anyone; it changes trip state only for a device ID that
   belongs to an open tracking shift or a vehicle without sign-in.
@@ -484,6 +504,12 @@ are trigger functions or are granted to `service_role` only.
 | `service_days(from, to, operator_id)` | date range, operator | yes: anyone | data, size | none — at most 400 days (`supabase/migrations/20261126100000_national_holidays.sql:153`); calendars by RLS | *(documented, README "National holidays": "`service_days(from, to, operator_id)` returns the dates each visible calendar runs")* |
 | `tracking_shift_open(device_id)` | a phone ID | yes: anyone (anon) | resource-name | none — answers only true or false for an open shift with that phone (`D-SHIFT-OPEN-ORACLE`) | *(documented, `supabase/migrations/20261205100000_system_check.sql` header: "Reveals nothing else: no shift, vehicle or operator.")* |
 | `end_trip_early(trip_instance, reason)` | trip instance, reason | yes: staff of any operator | resource-name | none — crew (not left) of the open shift of the trip's vehicle, for its running trip or one of today's, or owners and editors of its operator; a trip any vehicle may run only by owners and editors through this function (staff may still set `status` directly under the older staff update policy); `ended_by`/`end_reason` only through it (trigger) | *(documented, engine/README.md "Ending a trip early"; `supabase/tests/54_end_trip_early_test.sql`)* |
+| `issue_bus_screen_code(vehicle)`, `revoke_bus_screen(vehicle)` | vehicle id | yes: staff | resource-name | none — issuing: real owners and editors of the vehicle's operator, not support, for an active vehicle; revoking: owners and editors (support with open access too, through `private.can_edit` at `supabase/migrations/20270126100000_bus_screen.sql:475`) | *(documented, `supabase/migrations/20270126100000_bus_screen.sql` comment on `issue_bus_screen_code`: "Owners and editors (not support)."; `supabase/tests/60_bus_screen_test.sql`)* |
+| `POST /functions/v1/bus-screen-sign-in` body `{ code }` | a one-time code | yes: anyone, no session | data | none — a code that is unknown, used or expired gets one answer (`400 invalid_code`); every `POST` answer takes at least 1 s; a code works once | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header: "a wrong code is not told apart from a right one by time")* |
+| `claim_bus_screen_code(code)`, `attach_bus_screen(user, vehicle, created_by)` | code, new user, vehicle | no: `service_role` only (the Edge Function) | data | trusted | *(documented, `supabase/migrations/20270126100000_bus_screen.sql` grants)* |
+| `bus_screen_status()`, `bus_checklists()`, `bus_shift(shift)` | none, or a shift id | yes: a bus account | resource-name | none — the caller's own screen (`private.my_bus_screen`, else `42501`); its bus, today's crew (names only), its open shift, its operator's active checklists for its bus; `bus_shift` only a shift of its own bus (else null) | *(documented, README "Bus screens"; `supabase/tests/60_bus_screen_test.sql`, `61_bus_screen_trips_test.sql`)* |
+| `bus_start_shift(user, planned, takeover)`, `bus_submit_checklist(user, …)`, `bus_trips_today(user)` | a person (user id), planned shift, answers | yes: a bus account | resource-name | none — the person must be on today's crew of the caller's bus (staff who may drive it: its drivers, and owners or editors planned on it today); `bus_trips_today` also takes anyone still on the bus's open shift, and a checklist for the open shift only that shift's driver (`bus_shift_driver`: the driver, or an assistant when no driver is left); then the usual function runs as that person, on that bus, with the screen's device ID; `bus_trips_today` keeps only this bus | *(documented, README "Bus screens"; `supabase/migrations/20270127100000_bus_screen_trips.sql` header)* |
+| `bus_record_shift_check(shift, result)`, `bus_end_shift(shift)`, `bus_end_trip_early(trip_instance, reason)` | shift, trip instance, reason | yes: a bus account | resource-name | none — only the open shift of the caller's bus, run as its driver; `bus_end_trip_early` only a trip of this bus (its own vehicle, else its timetable trip's) that is running or of today or yesterday in the operator's time zone, the row locked while checked | *(documented, `supabase/migrations/20270127100000_bus_screen_trips.sql` header; `supabase/tests/61_bus_screen_trips_test.sql`)* |
 | `start_shift`, `join_shift`, `end_shift`, `change_shift_vehicle`, `vehicle_trips_today` | vehicle, phone ID, shift, takeover | yes: staff of any operator | resource-name | none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves | *(documented, engine/README.md "Shifts"; `supabase/migrations/20261130100000_shifts.sql` header: "positions of one operator's phone must never reach another's vehicle")* |
 | `submit_checklist`, `confirm_checklist_record`, `create_alcohol_check_template`, `checklist_prefill`, `record_shift_check` | answers, readings, record id | yes: staff | data | none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check | *(documented, `supabase/migrations/20261130100000_shifts.sql` header)* |
 | `issue_vehicle_phone_id(vehicle, replace)` | vehicle id | yes: staff | resource-name | none — owners and editors of the vehicle's operator | *(documented, README "Bus phones")* |
@@ -538,6 +564,10 @@ are trigger functions or are granted to `service_role` only.
   items per checklist, 50 choices per item; `trigger_value` at most 120
   minutes or 50 stops (`P-INPUT-SIZE`) *(documented,
   `supabase/migrations/20261223100000_input_limits.sql` header)*.
+- Bus screens: one open code and one screen per bus; a code is 12 letters
+  and digits, valid 30 minutes; the sign-in function answers a `POST` in no
+  less than 1 s *(documented, README "Bus screens"; `supabase/functions/bus-screen-sign-in/handler.ts`
+  header)*.
 - Rows the apps create per operator (routes, stops, audiences, checklists and
   other catalogue data in total; posts, invite codes, live trips, route
   recordings and planned shifts per day) are capped too, counted under a
@@ -565,7 +595,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | database | resource complexity | claimed | text and jsonb sizes, follows per device, routes per follow and the lists RPCs save are capped, and so are the rows the apps create per operator (in total or per day); what the service role writes is not (`D-INPUT-SIZE`) | §1.11 `P-INPUT-SIZE` | *(documented, `supabase/migrations/20261223100000_input_limits.sql` header)* |
 | database | x-tenant-isolation | claimed | RLS on every `public` table (`catalog_version` and `catalog_change` have no policy and no client privileges: only triggers write them; the Engine reads the counters, clients the change log only through `catalog_changes()`, server#253); composite foreign keys; RPCs check the operator | §1.11 `P-TENANT-RLS`, `P-ANON-READ-ONLY` | *(documented, README "RLS"; `supabase/migrations/20261123111629_row_level_security.sql` header)* |
 | database | x-location-privacy | claimed | staff never read follows; stop locations only at map level or for two followed stops; coordinates only on and after a trip | §1.11 `P-STAFF-NO-FOLLOWS`, `P-POSITION-ONLY-ACTIVE-TRIP`, `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, README "Access (RLS)", "Route visibility")* |
-| edge-invite-staff | numeric domain | claimed | email ≤ 254 (`supabase/functions/invite-staff/handler.ts:100`), display name ≤ 60, role from a closed set | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
+| edge-invite-staff | numeric domain | claimed | email ≤ 254 (`supabase/functions/invite-staff/handler.ts:106`), display name ≤ 60, role from a closed set | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
 | edge-invite-staff | failure atomicity | claimed | the role is added only after the invitation succeeds; the answer is the same for new and existing accounts | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
 | edge-invite-staff | recursive/cyclic topology | N/A — flat JSON body | — | — | *(maintainer, 2026-12)* |
 | edge-invite-staff | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
@@ -573,6 +603,14 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | edge-invite-staff | reference lifecycle | N/A — stateless per request | — | — | *(maintainer, 2026-12)* |
 | edge-invite-staff | concurrency/reentrancy | claimed | quotas are counted in the database | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": "At most 10 people added per operator and 15 in the whole project per hour")* |
 | edge-invite-staff | resource complexity | claimed | quotas of 10 per operator and 15 per project per hour (the project quota is shared by every operator, `D-SHARED-CAPACITY`); answer times rounded to 3 s | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
+| edge-bus-screen-sign-in | numeric domain | claimed | the code is a string of at most 40 characters that is 12 letters and digits once spaces and dashes are taken out (`supabase/functions/bus-screen-sign-in/handler.ts:91`); anything else is `400 invalid_request` | §1.11 `P-BUS-SCREEN-CODE` | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header)* |
+| edge-bus-screen-sign-in | failure atomicity | claimed | the code is taken before the account is made, so a later failure uses it up (`500 failed`: Office issues a new one); an account that could not be attached is deleted again; when only the session step fails, the new account is already attached, so the bus's previous screen is already signed out | §1.11 `P-BUS-SCREEN-CODE` | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header: "the code is used up: Office issues a new one")* |
+| edge-bus-screen-sign-in | recursive/cyclic topology | N/A — flat JSON body | — | — | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header: "POST { code }")* |
+| edge-bus-screen-sign-in | callback execution | N/A — no client-supplied code | — | — | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header)* |
+| edge-bus-screen-sign-in | serialization/reconstruction | claimed | the body is parsed as JSON and only `code` is read | §1.11 `P-BUS-SCREEN-CODE` | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header)* |
+| edge-bus-screen-sign-in | reference lifecycle | claimed | the bus's previous screen account is deleted when a new one is attached, with its sessions | §1.11 `P-BUS-SCREEN-CODE` | *(documented, README "Bus screens")* |
+| edge-bus-screen-sign-in | concurrency/reentrancy | claimed | the code is deleted when claimed, so two requests with one code cannot both get it; the vehicle row is locked while the screen is attached | §1.11 `P-BUS-SCREEN-CODE` | *(documented, `supabase/migrations/20270126100000_bus_screen.sql` comment on `claim_bus_screen_code`: "Takes a code (once)")* |
+| edge-bus-screen-sign-in | resource complexity | claimed | every `POST` answer takes at least 1 s; no per-IP limit; an account is made only for a valid code | §1.11 `P-BUS-SCREEN-CODE`, §1.12 `D-SHARED-CAPACITY` | *(documented, `supabase/functions/bus-screen-sign-in/handler.ts` header: "Answers take at least MIN_ANSWER_MS")* |
 | engine-positions | numeric domain | claimed | coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in `engine/src/config.ts:169`); anything else dropped with `200`; `speed` and `accuracy` have no upper bound | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "How a position is processed", step 2)* |
 | engine-positions | failure atomicity | claimed | one transaction per position; memory updated only after the write; a failed write answers `503` and the phone resends | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "How a position is processed", step 8)* |
 | engine-positions | recursive/cyclic topology | N/A — flat form fields | — | — | *(documented, engine/README.md "Request")* |
@@ -690,6 +728,8 @@ paragraph)*. A self-hosted deployment has the same actors.
 | **Public visitor with a printed code** | yes | read a public route or stop; report scans | private routes | learn more than the public route shows | *(documented, engine/README.md "Short codes (public addresses)")* |
 | **Email account holder without a role** (sign-ups are on) | yes | the same as an anonymous rider, with an email account | password sign-in (refused by the hook unless a review account) | as an anonymous rider | *(documented, README "Hosted project (demo)": "sign-ups allowed")* |
 | **Person who reads the review account's mailbox** | yes, as a limited actor | receive its email codes | signing in with them (the hook refuses the review account's codes) | sign in as the review driver | *(documented, README "Sign-in for app review")* |
+| **Holder of a bus screen or its session** (anyone in the bus, a stolen tablet, a copied refresh token) | yes | the bus account: read its operator's routes and its bus's trips with the map, today's crew names of the bus; start shifts, answer checklists (the alcohol check too), record the phone check, end the open shift and end the bus's trips of today, each in the name of a person on today's crew or of the open shift's driver; send positions with the screen's device ID while its shift is open, also after the screen was revoked (`D-BUS-SCREEN-REVOKE-KEEPS-SHIFT`); the Engine's system check of its own bus (`/v1/staff/…`, through its `driver_vehicle` row) | any staff right of its own (it is never staff: `has_role`, `is_staff`, `can_edit`, `can_drive`, `can_book` are false); other buses, other operators; people not on today's crew of its bus; trips of other days | act or record in another person's name; end a shift or trip early; read the bus's trips | *(documented, README "Bus screens"; `supabase/migrations/20270126100000_bus_screen.sql` header)* |
+| **Person who sees a bus screen code** (over the shoulder, a photo) within its 30 minutes | yes | redeem it once, before the real screen does: the code's bus gets a new screen account, and the bus's previous screen is signed out | codes of other buses; a used or expired code; guessing a code (60 random bits) | take over the bus screen | *(documented, README "Bus screens": "A new code redeemed replaces the bus's previous screen")* |
 | **Operator of the deployment, holder of the host, the Supabase project, the Cloudflare zone, the Firebase key, merge rights on `main`** | no — has already won | everything | — | — | *(documented, deploy/README.md "Settings"; README "Deploys")* |
 | **Contributor without merge rights** (a pull request) | no — no workflow runs on a pull request, and nothing deploys before a merge | open a pull request | merging; running workflows; any secret | — | *(maintainer, 2026-12)* |
 | **Holder of write access to the GHCR package `buspilot-engine`** (the workflow's token on `main`, organization owners) | no — trusted like the operator | replace the image the host runs within about 5 minutes | — | — | *(maintainer, 2026-12)* |
@@ -715,6 +755,8 @@ plugin's closed set use an `x-` value.
 - **`P-ANON-NOT-STAFF`** — an anonymous account can never hold a staff role; a trigger refuses it on every insert and update of `staff_role`. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, `supabase/migrations/20261123111627_schema.sql` comment on `staff_role_reject_anonymous`: "Anonymous (rider) sessions must never hold a staff role.")*. Voided by: nothing a client can switch. Search: `grep -n "is_anonymous" supabase/migrations/20261123111627_schema.sql` — the check at `supabase/migrations/20261123111627_schema.sql:133`.
 - **`P-PASSWORD-SIGNIN-REVIEW-ONLY`** — with the custom access token hook configured, no account gets an access token from a password sign-in unless it is listed in `private.review_account` (a driver of one operator), and a review account gets no token from an email code. Symptom: `x-authentication-bypass`. Tier: security-critical. *(documented, README "Sign-in for app review": "Nobody else can sign in with a password")*. Voided by: a deployment without the hook (§1.6), where Supabase Auth allows password sign-in for any account that has set a password. Search: `grep -n "review_account_roles_ok" supabase/migrations/20261208100000_app_review_sign_in.sql` — the refusal at `supabase/migrations/20261208100000_app_review_sign_in.sql:147`.
 - **`P-INVITE-STAFF-OWNER-ONLY`** — only an owner of the named operator adds staff (in `invite-staff`, through `add_staff_by_email`, which only the service role may run); at most 10 per operator and 15 per project per hour; the answer is the same for new and existing addresses, rounded to 3-second steps, except when the Auth email limit is used up. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, README "Staff")*. Voided by: nothing a client can switch. Search: `grep -n "sr.role = 'owner'" supabase/migrations/20261203100000_staff.sql` — the check at `supabase/migrations/20261203100000_staff.sql:467`.
+- **`P-BUS-SCREEN-OWN-BUS`** — a bus account acts only for its own bus and only for the people of that bus: it holds the staff role "driver" only at its own operator and drives only its own bus (triggers refuse anything else), it is never staff otherwise (`private.staff_has_role` is false for it, and with it `has_role`, `is_staff`, `can_edit`, `can_drive`, `can_book` and `staff_trip_access`), it reads trips of its own bus and trips with no bus at map level and writes none, and each `bus_*` function acts as a person only after checking that the person is on today's crew of the bus or on (or the driver of) its open shift; the impersonation (`private.bus_act_as`) sets the request's subject for the transaction only, inside those functions; ending a trip is limited to the bus's running trip or its trips of today or yesterday. Symptom: `integrity-bypass`, `info-leak`. Tier: security-critical. *(documented, `supabase/migrations/20270126100000_bus_screen.sql` header: "It is never staff otherwise"; `supabase/migrations/20270127100000_bus_screen_trips.sql` header)*. Voided by: a later migration that replaces `private.staff_has_role`, `private.can_book` or `private.trip_instance_access` without the bus account check, or calls `private.bus_act_as` outside the `bus_*` functions; nothing a client can switch. Search: `grep -n "bus_account b where b.user_id = sr.user_id" supabase/migrations/*.sql` — the check in `private.staff_has_role` at `supabase/migrations/20270126100000_bus_screen.sql:160`; the triggers at `supabase/migrations/20270126100000_bus_screen.sql:296` and `supabase/migrations/20270126100000_bus_screen.sql:321`; the impersonation at `supabase/migrations/20270126100000_bus_screen.sql:604`; the trip check at `supabase/migrations/20270127100000_bus_screen_trips.sql:80`; `supabase/tests/60_bus_screen_test.sql` and `61_bus_screen_trips_test.sql`.
+- **`P-BUS-SCREEN-CODE`** — a bus screen code has 60 random bits, is stored only as a hash, works once and for 30 minutes, and is issued only by real owners and editors (not support) for an active vehicle; a new code replaces the bus's open one; the sign-in function gives the same answer to an unknown, used or expired code and takes at least 1 s for every `POST` answer; revoking a screen (which also deletes the bus's open code), redeeming a new code for its bus, or deleting its bus or its staff role deletes the bus account with its sessions and refresh tokens. The issuer's role is checked when the code is made, not again when it is redeemed. Symptom: `x-authentication-bypass`. Tier: security-critical. *(documented, README "Bus screens"; `supabase/functions/bus-screen-sign-in/handler.ts` header: "Codes have 60 random bits and live 30 minutes")*. Voided by: nothing a client can switch; a code that leaks within its 30 minutes (`R-BUS-SCREEN-CODE`). Search: `grep -n "gen_random_bytes(12)" supabase/migrations/20270126100000_bus_screen.sql` — the code at `supabase/migrations/20270126100000_bus_screen.sql:426`, the claim at `supabase/migrations/20270126100000_bus_screen.sql:499`; the minimum answer time at `supabase/functions/bus-screen-sign-in/handler.ts:69`.
 - **`P-PUSH-NO-POSITIONS`** — push messages carry IDs, kind, times, an ETA and a text with route and stop names the rider already follows, never a position; an alert goes only to a device that may still see the route or trip, checked again before each send. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Push message format": "No positions: only IDs, times and names the rider already follows."; "Sending")*. Voided by: nothing.
 - **`P-LOGS-NO-POSITIONS`** — the Engine's logs never hold coordinates or request paths, and its alert logs never hold push targets or access tokens; device IDs appear only at `LOG_LEVEL=debug` and only for known devices. Symptom: `info-leak`. Tier: security-critical. *(documented, deploy/README.md "Logs and status": "The engine never logs coordinates or request paths"; engine/README.md "Arrival alerts": "never push targets, access tokens or positions")*. Voided by: `LOG_LEVEL=debug` for device IDs (§1.6); error messages of the database driver and other dependencies are logged as they come (`engine/src/log.ts` `errorMessage`), and the project does not promise what they contain. Search: `grep -rn "log\.\(debug\|info\|warn\|error\)(" engine/src` and check the fields of each call.
 - **`P-RETENTION`** — the database deletes these on a schedule: raw positions after 48 hours (hourly), the catalog change log (`catalog_change`, ids of changed catalog rows, no personal data) after 7 days (hourly), alert deliveries, follow notices, vehicle and boarding events after 30 days, rider devices and their anonymous accounts after 90 days without activity, one-time follows two days after their date, live-trip follows after the trip, the shift log and trip tracks after the operator's retention (30–1830 days, default 365), alcohol-check records after one year. Coordinates in `vehicle_state` are cleared by the Engine's tick, not by the database. Not deleted by time: `trip_instance`, `stop_event`, `route_recording.track` until it is turned into a pattern, scan counts. Symptom: `x-data-retained`. Tier: security-critical. *(documented, README "Follows", "Live trips"; deploy/README.md "Positions in the database"; `supabase/migrations/20261123111634_retention.sql` header table)*. Voided by: a pg_cron job that is not running on the hosted project (§1.13 `R-PLATFORM-SETTINGS`).
@@ -762,6 +804,8 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-DEMO-REVIEW-CODE` | a private demo operator: the rider app's review code is the seed's invite code, published in this repository, and exists on the demo project with no expiry or use limit, so anyone can join the demo operator's audience | `database`, the demo operator only. Basis: a maintainer ruling: the demo operator stays fictional (`R-DEMO-OPERATOR-FICTIONAL`) | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-SHARED-CAPACITY` | capacity reserved per operator: one operator's riders or staff can use up what all share (2000 Engine streams, Supabase's hourly email limit, 15 staff invitations per project and hour, the free plan's quotas) | every family. Basis: a maintainer ruling | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-DB-TLS-UNVERIFIED` | a claim that the Engine's connection to the session pooler is encrypted: it depends on the host's `DATABASE_URL`, which the maintainer has not checked yet | `engine-*`, `deploy-host`. Basis: a maintainer ruling | security-critical | no | *(maintainer, 2026-12)* |
+| `D-BUS-SCREEN-PICK-NOT-AUTHENTICATED` | authentication of the person on a bus screen: whoever uses the screen (or holds its session) can act in the name of anyone on today's crew of its bus, or of its open shift's driver (start and end the shift, answer its checklists, end its trips), with no PIN or second factor; the records then name the person picked, not who tapped, and `shift.bus_screen` marks shifts started there | `database`, the `bus_*` functions; limited to the screen's own bus and today's crew (`P-BUS-SCREEN-OWN-BUS`); the screen stays signed in until revoked. Basis: a maintainer ruling: tap the name only, no PIN (buspilot-org/server#269) | security-critical | yes: a checklist or alcohol-check record from a bus screen looks as if the named person answered it | *(maintainer, 2026-12)* |
+| `D-BUS-SCREEN-REVOKE-KEEPS-SHIFT` | ending the bus's open shift when its screen is revoked: the shift and its tracking stay until the driver or an editor ends it, or the Engine ends it when idle; the shift keeps the screen's device ID, which the screen received at sign-in, so a revoked (for example stolen) screen can still send positions for the bus until the shift ends (buspilot-org/server#274) | `database`, `revoke_bus_screen`, `engine-positions`; server `D-POSITION-ID-IS-CREDENTIAL`. Basis: stated | security-critical | yes: a disconnected screen sounds as if it can do nothing more | *(documented, `supabase/migrations/20270126100000_bus_screen.sql` comment in `revoke_bus_screen`: "Its open shift (if any) stays")* |
 | `D-ALERT-DELIVERY-GUARANTEE` | that every alert arrives: at most once, not at least once | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Sending", "Known limits")* |
 
 Well-known attack classes the project leaves to others: denial of service
@@ -834,6 +878,12 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **`R-VISIBILITY-CHOICE`** — operators (through Office) set `public` only
   on routes whose stops may be public; Office should say so where it is set
   *(documented, README "Route visibility")*.
+- **`R-BUS-SCREEN-CODE`** — owners and editors show a bus screen code only
+  to the screen it is for, never in a photo, chat or notice; revoke a bus
+  screen that is lost, stolen or no longer in the bus (Office: "この画面を
+  使えなくする"), and end the bus's open shift too, since the shift keeps the
+  screen's device ID (`D-BUS-SCREEN-REVOKE-KEEPS-SHIFT`) *(documented, buspilot-org/office `i18n/locales/ja.json`,
+  `busScreen.keepPrivate` and `busScreen.disconnect`)*.
 - **`R-ESCAPE-STAFF-TEXT`** — clients escape staff-written names, titles
   and posts before rendering them *(maintainer, 2026-12)*.
 - **`R-MIN-BUILD`** — raise `latest_build` and `min_build` in `public.app_version_policy`
@@ -850,6 +900,13 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **Sharing the setup QR code or a bus phone's ID** in a chat or a photo:
   it lets the holder post positions for that bus. Replace the ID in Office
   if it leaked (`D-POSITION-ID-IS-CREDENTIAL`).
+- **Treating a record from a bus screen as signed by the person it names**:
+  anyone at the screen can tap any name on today's crew list; read
+  `shift.bus_screen` before relying on who answered
+  (`D-BUS-SCREEN-PICK-NOT-AUTHENTICATED`).
+- **Sending a bus screen code as a photo or in a chat**: whoever uses it
+  first gets the bus's screen and signs out the one in the bus
+  (`R-BUS-SCREEN-CODE`).
 - **Running the Engine with `LOG_LEVEL=debug`** in normal production: logs
   then hold device IDs (`P-LOGS-NO-POSITIONS`).
 - **Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while
@@ -892,6 +949,9 @@ Revise the model when any of these happens:
   (buspilot-org/server#44, #45, #46, #47).
 - A per-device token for position senders, hardware trackers or an adapter
   in front of `/v1/positions`.
+- A change to bus screens: a PIN or another check of the person who taps, a
+  longer or reusable code, more than one screen per bus, or a bus account
+  with more rights than its `bus_*` functions.
 - A change to who may see what: a new visibility level, a new role, a policy
   on `subscription`, `follow_notice`, `alert_delivery`, `device` or
   `vehicle_state`, or a change to `private.route_access`.
