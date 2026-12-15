@@ -450,6 +450,15 @@ export class Engine {
   }
 
   /**
+   * Changes whenever open shifts are loaded (a shift reload or a snapshot):
+   * answers worked out from shifts and their crews may be stale then
+   * (the staff endpoints' access cache, server#249).
+   */
+  get shiftsVersion(): number {
+    return this.#shiftLoadApplied;
+  }
+
+  /**
    * The vehicle a device sends for: the vehicle of the device's open
    * shift, else a vehicle without sign-in whose own device it is
    * (shifts.ts). Other devices are not Buspilot vehicles (now).

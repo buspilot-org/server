@@ -167,6 +167,14 @@ export class LiveHub implements TripObserver {
   }
 
   /**
+   * When a part was last loaded (null: never), e.g. to drop answers worked
+   * out from the access data after it was reloaded (server#249).
+   */
+  partLoadedAt(part: LivePart): Date | null {
+    return this.#partLoadedAt.get(part) ?? null;
+  }
+
+  /**
    * Age (s) of the older of access and follows, which the safety net reloads
    * every `LIVE_RELOAD_SECONDS`; null before the first load. Schedule and
    * trips are reloaded less often (`fresh` allows for that), so they are not

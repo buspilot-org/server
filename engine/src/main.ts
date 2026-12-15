@@ -187,8 +187,9 @@ timers.push(every('live reload', config.live.reloadS, async () => {
   await liveHub.periodicReload();
 }));
 // Shifts decide which phone tracks for which vehicle: reloaded on every
-// change (LISTEN buspilot_shift) and every SHIFT_RELOAD_SECONDS. Changes
-// that arrive while a reload runs trigger one more.
+// change (LISTEN buspilot_shift: shifts, their crews and planned ends, and
+// vehicles, server#249) and, as a safety net, every SHIFT_RELOAD_SECONDS.
+// Changes that arrive while a reload runs trigger one more.
 let shiftReload: Promise<void> | null = null;
 let shiftRequests = 0;
 function reloadShifts(): Promise<void> {
