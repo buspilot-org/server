@@ -46,6 +46,8 @@ export class AccessIndex {
   readonly #instances: Map<string, LiveInstanceRow>;
   /** userId → operatorId → role */
   readonly #staff = new Map<string, Map<string, StaffRole>>();
+  /** Bus screens' accounts (server#269): staff_role "driver" rows, but never private.is_staff. */
+  readonly #bus = new Set<string>();
   /** userId → "operatorId:vehicleId" */
   readonly #drives = new Map<string, Set<string>>();
   /** deviceId → audience IDs (active memberships) */
@@ -85,6 +87,7 @@ export class AccessIndex {
       let m = this.#staff.get(r.userId);
       if (!m) this.#staff.set(r.userId, m = new Map<string, StaffRole>());
       m.set(r.operatorId, r.role);
+      if (r.bus) this.#bus.add(r.userId);
     }
     for (const d of s.driverVehicles) {
       let m = this.#drives.get(d.userId);
@@ -150,7 +153,18 @@ export class AccessIndex {
     return uid === null ? undefined : this.#staff.get(uid)?.get(operatorId);
   }
 
+  /** private.is_staff: false for a bus screen's account. */
   isStaff(uid: string | null, operatorId: string): boolean {
+    return uid !== null && this.#role(uid, operatorId) !== undefined && !this.#bus.has(uid);
+  }
+
+  /**
+   * A staff_role row, bus screens' accounts included: the staff check that
+   * route_access and trip_instance_access write out
+   * (20270118100000_trip_access_speed.sql), so a bus screen reads its bus's
+   * trips like a driver (20270126100000_bus_screen.sql).
+   */
+  #hasStaffRow(uid: string | null, operatorId: string): boolean {
     return this.#role(uid, operatorId) !== undefined;
   }
 
@@ -159,10 +173,10 @@ export class AccessIndex {
     return r === 'owner' || r === 'editor';
   }
 
-  /** private.staff_trip_access */
+  /** private.staff_trip_access (a bus screen's account as a driver of its bus) */
   staffTripAccess(uid: string | null, operatorId: string, vehicleId: string | null, tripId: string | null): boolean {
     if (uid === null) return false;
-    if (this.canEdit(uid, operatorId)) return true;
+    if (this.canEdit(uid, operatorId) && !this.#bus.has(uid)) return true;
     if (this.#role(uid, operatorId) !== 'driver') return false;
     // Imported trips have no vehicle.
     const v = vehicleId ?? (tripId === null ? null : this.#tripVehicle.get(tripId) ?? null);
@@ -180,7 +194,7 @@ export class AccessIndex {
   routeAccess(uid: string | null, routeId: string): Level {
     const r = this.#routes.get(routeId);
     if (!r) return 0;
-    if (uid !== null && this.isStaff(uid, r.operatorId)) return 3;
+    if (uid !== null && this.#hasStaffRow(uid, r.operatorId)) return 3;
     if (!r.active) return 0;
     if (r.visibility === 'public') return 2;
     if (uid === null) return 0;
@@ -209,7 +223,7 @@ export class AccessIndex {
   tripAccess(uid: string | null, instanceId: string, now: Date): Level {
     const ti = this.#instances.get(instanceId);
     if (!ti) return 0;
-    if (uid !== null && this.isStaff(uid, ti.operatorId)) {
+    if (uid !== null && this.#hasStaffRow(uid, ti.operatorId)) {
       return this.staffTripAccess(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 3 : 0;
     }
     if (ti.visibleUntil !== null && ti.visibleUntil <= now) return 0;
