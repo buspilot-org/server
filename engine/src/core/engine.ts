@@ -26,7 +26,7 @@ import {
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
 import { positionCheck, tripCheck } from './check.ts';
-import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow, stopSequences } from './cache.ts';
+import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
@@ -240,9 +240,10 @@ export class Engine {
       for (;;) {
         const seen = this.#reloadRequests;
         await this.#reloadOnce();
+        // A pass merged its snapshot: changes during it are read again, even if a later pass fails.
+        ok = true;
         if (this.#reloadRequests === seen) break;
       }
-      ok = true;
     })().finally(() => {
       this.#reloading = null;
       hooks?.finished(ok);
@@ -388,9 +389,13 @@ export class Engine {
     const mem = existing?.progress;
     const scheduledVehicleId = row.vehicleId ?? row.defaultVehicleId;
     if (existing && mem && !this.#trustRow.has(instance.id) && row.status === mem.status && row.vehicleId === mem.vehicleId
-      && row.run === mem.run && sameSequences(stopSequences(existing.instance), stopSequences(instance))) {
+      && row.run === mem.run && alignStops(mem, row, instance, existing.instance) === mem) {
       existing.instance = instance;
       existing.scheduledVehicleId = scheduledVehicleId;
+      // What #mergeRow would clear for this row.
+      if (row.status !== 'planned' && row.status !== 'active') this.#endedSeen.delete(instance.id);
+      const releasedFrom = this.#released.get(instance.id);
+      if (releasedFrom !== undefined && (row.status !== 'active' || row.startedAt?.getTime() !== releasedFrom?.getTime())) this.#released.delete(instance.id);
       return;
     }
     this.#mergeRow(instance, row, cache, new Map());
@@ -1510,8 +1515,4 @@ function samePlannedStops(a: InstanceRow, b: InstanceRow): boolean {
     const q = b.plannedStops[i];
     return q !== undefined && q.sequence === p.sequence && q.stopId === p.stopId && q.lon === p.lon && q.lat === p.lat;
   });
-}
-
-function sameSequences(a: readonly number[], b: readonly number[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
