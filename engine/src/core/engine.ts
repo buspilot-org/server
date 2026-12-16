@@ -26,7 +26,7 @@ import {
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
 import { positionCheck, tripCheck } from './check.ts';
-import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow } from './cache.ts';
+import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow, stopSequences } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
@@ -174,6 +174,12 @@ export class Engine {
   #routing: DeviceRouting = buildRouting([], []);
   /** Shift loads started / the newest applied: an older load never replaces a newer one. */
   #reloading: Promise<void> | null = null;
+  /**
+   * Told when a full reload starts and ends (core/replica.ts): rows the
+   * change log applies meanwhile may be older than its snapshot's or be
+   * overwritten by it, so they are read again afterwards (server#283).
+   */
+  reloadHooks: { started(): void; finished(ok: boolean): void } | null = null;
   #reloadRequests = 0;
   #shiftLoads = 0;
   #shiftLoadApplied = 0;
@@ -227,13 +233,20 @@ export class Engine {
     // snapshot never overwrites a newer one.
     this.#reloadRequests++;
     if (this.#reloading) return this.#reloading;
+    const hooks = this.reloadHooks;
+    hooks?.started();
+    let ok = false;
     this.#reloading = (async () => {
       for (;;) {
         const seen = this.#reloadRequests;
         await this.#reloadOnce();
         if (this.#reloadRequests === seen) break;
       }
-    })().finally(() => { this.#reloading = null; });
+      ok = true;
+    })().finally(() => {
+      this.#reloading = null;
+      hooks?.finished(ok);
+    });
     return this.#reloading;
   }
 
@@ -351,7 +364,7 @@ export class Engine {
       const instance = instanceFromRow(cache, row);
       if (!instance) { drop(row.id); continue; }
       cache.instances.set(row.id, { instance, row });
-      this.#mergeRow(instance, row, cache, new Map());
+      this.#applyRow(instance, row, cache);
       const tr = this.#trips.get(row.id);
       if (tr) changed.push(tr);
     }
@@ -361,6 +374,26 @@ export class Engine {
     }
     if (changed.length > 0 || gone.length > 0) this.#notify((o) => { o.tripsChanged?.(changed, gone); });
     return true;
+  }
+
+  /**
+   * One row from the change log: merged only when it says something memory
+   * does not know (a status, vehicle or run of its own, other stops, or a
+   * row to trust after a failed write). Most rows are the engine's own
+   * writes coming back; merging those would replace the progress object
+   * under a position being processed, which then loses its update.
+   */
+  #applyRow(instance: TripInstance, row: InstanceRow, cache: Cache): void {
+    const existing = this.#trips.get(instance.id);
+    const mem = existing?.progress;
+    const scheduledVehicleId = row.vehicleId ?? row.defaultVehicleId;
+    if (existing && mem && !this.#trustRow.has(instance.id) && row.status === mem.status && row.vehicleId === mem.vehicleId
+      && row.run === mem.run && sameSequences(stopSequences(existing.instance), stopSequences(instance))) {
+      existing.instance = instance;
+      existing.scheduledVehicleId = scheduledVehicleId;
+      return;
+    }
+    this.#mergeRow(instance, row, cache, new Map());
   }
 
   /** The cached database row of a trip instance (the change log patches it, server#283). */
@@ -1477,4 +1510,8 @@ function samePlannedStops(a: InstanceRow, b: InstanceRow): boolean {
     const q = b.plannedStops[i];
     return q !== undefined && q.sequence === p.sequence && q.stopId === p.stopId && q.lon === p.lon && q.lat === p.lat;
   });
+}
+
+function sameSequences(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }

@@ -115,6 +115,29 @@ describe('engine cache: change log', () => {
     assert.equal(s.engine.instanceRow('T2')?.vehicleId, 'veh-2');
   });
 
+  it('a full reload whose snapshot predates a change: the change is read again after it', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, { subscriptions: [subscription('B', 5)] });
+    s.clock.set(new Date(s.tripStart('T1').getTime() - 30 * 60_000));
+    const r = replica(s);
+    // The reload reads now, and finishes only after the cancellation arrived.
+    const read = s.store.loadSnapshot();
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    s.store.loadSnapshot = () => gate.then(() => read);
+    const reload = s.engine.reload();
+    const row = s.store.instance('T1');
+    row.status = 'cancelled';
+    r.apply([update(row)]);
+    assert.equal(s.engine.trips.get('T1')?.progress.status, 'cancelled');
+    release();
+    await reload;
+    await settle(s);
+    await settle(s);
+    assert.equal(s.engine.trips.get('T1')?.progress.status, 'cancelled', 'not undone by the older snapshot');
+    assert.equal(s.engine.instanceRow('T1')?.status, 'cancelled');
+    assert.deepEqual(s.sender.kinds(), ['cancelled@5'], 'one alert');
+  });
+
   it('truncating trip_instance asks for a new sync', () => {
     return Scenario.create(exampleRoute(T1)).then((s) => {
       assert.throws(() => { replica(s).apply([{ op: 'truncate', table: 'trip_instance' }]); }, /truncated/);

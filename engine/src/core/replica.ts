@@ -26,6 +26,7 @@ type Change = Exclude<RowChange, { op: 'truncate' }>;
 
 /** What the replica needs of the engine (core/engine.ts). */
 export interface CacheTarget {
+  reloadHooks: { started(): void; finished(ok: boolean): void } | null;
   instanceRow(id: string): InstanceRow | undefined;
   applyInstanceRows(rows: readonly InstanceRow[], removed: readonly string[]): boolean;
   reload(): Promise<void>;
@@ -53,13 +54,26 @@ export class EngineReplica {
   #epoch = 0;
   /** Instances being read by id, with the changes that arrived meanwhile. */
   readonly #fetching = new Map<string, Change[]>();
-  readonly metrics = { applied: 0, instanceFetches: 0, fullReloads: 0, readFailures: 0 };
+  /** Instances changed while a full reload runs: read again after it (its snapshot may be older). */
+  #touched: Set<string> | null = null;
+  readonly metrics = { applied: 0, instanceFetches: 0, fullReloads: 0, readFailures: 0, rereadAfterReload: 0 };
 
   constructor(o: EngineReplicaOptions) {
     this.#engine = o.engine;
     this.#load = o.loadInstanceRows;
     this.#log = o.log;
     this.#now = o.now ?? (() => new Date());
+    o.engine.reloadHooks = {
+      started: () => { this.#touched ??= new Set(); },
+      finished: (ok) => {
+        const ids = this.#touched;
+        this.#touched = null;
+        if (!ok || !ids) return;
+        const again = [...ids].filter((id) => !this.#fetching.has(id));
+        this.metrics.rereadAfterReload += again.length;
+        if (again.length > 0) void this.#fetchRows(again);
+      },
+    };
   }
 
   /** After each (re)connect: a full reload (the slot already exists, so nothing after it is missed). */
@@ -89,6 +103,7 @@ export class EngineReplica {
     }
     this.#commit(next);
     const toFetch = [...fetch].filter((id) => !this.#fetching.has(id));
+    if (this.#touched) for (const id of fetch) this.#touched.add(id);
     if (toFetch.length > 0) void this.#fetchRows(toFetch);
   }
 
@@ -168,6 +183,7 @@ export class EngineReplica {
 
   #commit(next: ReadonlyMap<string, InstanceRow | null>): void {
     if (next.size === 0) return;
+    if (this.#touched) for (const id of next.keys()) this.#touched.add(id);
     const rows: InstanceRow[] = [];
     const removed: string[] = [];
     for (const [id, row] of next) {
@@ -198,6 +214,7 @@ export class EngineReplica {
       this.#commit(next);
       if (fetch.size > 0) void this.#fetchRows([...fetch].filter((id) => !this.#fetching.has(id)));
     } catch (err) {
+      if (epoch !== this.#epoch) return;
       for (const id of ids) this.#fetching.delete(id);
       this.metrics.readFailures++;
       this.#log.warn('reading trip instances for the cache failed; reloading the cache', { error: errorMessage(err), count: ids.length });
