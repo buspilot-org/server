@@ -37,7 +37,7 @@
 --
 -- Staff (none can sign in on the hosted project: no mail reaches them and
 -- they have no password):
---   山本 (owner), 高橋 (driver of the bus, planned every day 6:45–22:15)
+--   山本 (owner), 高橋 (driver of the bus, planned every day 0:00–23:59)
 -- To issue the bus-screen code and show Office from your own account, make
 -- it an editor:
 --   insert into public.staff_role (operator_id, user_id, role)
@@ -350,9 +350,9 @@ begin
     where (v.name, v.capacity, v.active, v.sign_in_required, v.traccar_device_id)
           is distinct from (excluded.name, excluded.capacity, true, true, null::text);
 
-  -- Every 30 minutes 7:00–21:30.
+  -- Every 30 minutes round the clock, so the demo runs at any hour.
   perform pg_temp.put_trips('d3000000', c_op, 1, 1, 'loop', c_pat, c_cal_daily, c_bus,
-    '{"ja": "東京駅（皇居一周）", "en": "Tokyo Station (Imperial Palace Loop)"}', pg_temp.every('07:00', '21:30', 30));
+    '{"ja": "東京駅（皇居一周）", "en": "Tokyo Station (Imperial Palace Loop)"}', pg_temp.every('00:00', '23:30', 30));
 
   perform pg_temp.put_staff(c_op, c_owner, 'yamamoto@imperial-palace-loop-demo.invalid', 'owner', '山本');
   perform pg_temp.put_staff(c_op, c_driver, 'takahashi@imperial-palace-loop-demo.invalid', 'driver', '高橋');
@@ -367,15 +367,15 @@ begin
   select (now() at time zone 'Asia/Tokyo')::date into v_today;
   update public.planned_shift ps
      set user_id = c_driver,
-         starts_at = (ps.service_date + time '06:45') at time zone 'Asia/Tokyo',
-         ends_at = (ps.service_date + time '22:15') at time zone 'Asia/Tokyo'
+         starts_at = (ps.service_date + time '00:00') at time zone 'Asia/Tokyo',
+         ends_at = (ps.service_date + time '23:59') at time zone 'Asia/Tokyo'
    where ps.operator_id = c_op and ps.vehicle_id = c_bus and ps.service_date >= v_today
      and (ps.user_id, ps.starts_at, ps.ends_at) is distinct from
-         (c_driver, (ps.service_date + time '06:45') at time zone 'Asia/Tokyo',
-          (ps.service_date + time '22:15') at time zone 'Asia/Tokyo');
+         (c_driver, (ps.service_date + time '00:00') at time zone 'Asia/Tokyo',
+          (ps.service_date + time '23:59') at time zone 'Asia/Tokyo');
   insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at, note)
   select c_op, d::date, c_driver, c_bus,
-         (d::date + time '06:45') at time zone 'Asia/Tokyo', (d::date + time '22:15') at time zone 'Asia/Tokyo', null
+         (d::date + time '00:00') at time zone 'Asia/Tokyo', (d::date + time '23:59') at time zone 'Asia/Tokyo', null
     from generate_series(v_today, c_last_day, interval '1 day') as d
    where not exists (
      select 1 from public.planned_shift ps
