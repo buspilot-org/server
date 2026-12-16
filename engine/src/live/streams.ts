@@ -85,7 +85,9 @@ export class StreamRegistry {
   readonly #perUser = new Map<string, number>();
   readonly #perIp = new Map<string, number>();
   #closing = false;
-  metrics = { opened: 0, rejected: 0, probes: 0 };
+  metrics = { opened: 0, rejected: 0 };
+  /** Users at their limit whose streams were just pinged (reserveProbing). */
+  readonly #probes = new Map<string, Probe>();
 
   constructor(limits: StreamLimits) {
     this.limits = limits;
@@ -126,6 +128,8 @@ export class StreamRegistry {
         this.#open.delete(slot ?? placeholder);
         decrement(this.#perUser, user);
         if (ip !== null) decrement(this.#perIp, ip);
+        const probe = this.#probes.get(user);
+        if (probe) wakeAll(probe);
       },
     };
   }
@@ -135,23 +139,44 @@ export class StreamRegistry {
    * streams pinged: one the client has closed is usually noticed only when a
    * write fails (behind a proxy, at the next heartbeat), and the new stream
    * waits up to `probeWaitMs` for such a slot to be freed (server#292).
+   * One probe per user at a time: concurrent requests share its pings and
+   * its deadline, are woken when a slot of the user is released (nothing
+   * waits on the streams themselves), and at most `maxPerUser` of them wait.
    */
   async reserveProbing(user: string, clientIp: string | null = null): Promise<ReservedSlot | null> {
-    const slot = this.reserve(user, clientIp);
-    if (slot || this.#closing || (this.#perUser.get(user) ?? 0) < this.limits.maxPerUser) return slot;
+    const first = this.reserve(user, clientIp);
+    if (first || this.#closing || (this.#perUser.get(user) ?? 0) < this.limits.maxPerUser) return first;
     // Running streams only: a slot still being set up (no ping yet) is no dead stream.
     const mine = [...this.#open].filter((s) => s.user === user && s.ping !== undefined);
-    for (const s of mine) s.ping?.();
-    this.metrics.probes++;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      Promise.race(mine.map((s) => s.done)),
-      new Promise<void>((r) => { timer = setTimeout(r, this.limits.probeWaitMs); }),
-    ]);
-    clearTimeout(timer);
-    // A rejected first try was counted: this one is the request's answer.
+    let probe = this.#probes.get(user);
+    if (!probe) {
+      if (mine.length === 0) return null;
+      const started: Probe = { over: false, waiters: new Set() };
+      probe = started;
+      this.#probes.set(user, started);
+      setTimeout(() => {
+        started.over = true;
+        if (this.#probes.get(user) === started) this.#probes.delete(user);
+        wakeAll(started);
+      }, this.limits.probeWaitMs).unref();
+      for (const s of mine) s.ping?.();
+    }
+    if (probe.waiters.size >= this.limits.maxPerUser) return null;
+    // The first try's rejection is not counted: the answer below is.
     this.metrics.rejected--;
-    return this.reserve(user, clientIp);
+    const p = probe;
+    for (;;) {
+      // Tried before each wait: a ping can free a slot at once.
+      const slot = this.reserve(user, clientIp);
+      if (slot || p.over || this.#isClosing()) return slot;
+      this.metrics.rejected--;
+      await new Promise<void>((resolve) => { p.waiters.add(resolve); });
+    }
+  }
+
+  /** (A method: the flag can change during an await, which narrowing does not see.) */
+  #isClosing(): boolean {
+    return this.#closing;
   }
 
   /** Ends every stream (`event: end`, reason shutdown) and waits until they are closed, at most `timeoutMs`. */
@@ -164,6 +189,19 @@ export class StreamRegistry {
       new Promise((r) => setTimeout(r, timeoutMs).unref()),
     ]);
   }
+}
+
+/** A probe of a user's streams: until when new streams wait, and who waits. */
+interface Probe {
+  /** The wait is over (probeWaitMs passed). */
+  over: boolean;
+  waiters: Set<() => void>;
+}
+
+function wakeAll(probe: Probe): void {
+  const waiters = [...probe.waiters];
+  probe.waiters.clear();
+  for (const w of waiters) w();
 }
 
 /** IPv6 addresses count per /64 (one client usually has a whole /64); IPv4 as is. */

@@ -271,14 +271,29 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     c: Context<Env>, kind: SharedKind, id: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
     goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
   ): Promise<Response> => {
-    const ctx = hub.context();
-    if (!ctx) return notReady(c);
-    const viewer = viewerOf(c);
-    const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer));
-    const first = view(ctx);
-    if (first === null) return notFound(c, NO_STORE);
+    if (!hub.context()) return notReady(c);
+    // The slot first (a client at its limit costs no build), then the view
+    // as it is after a possible wait (reserveSlot, server#292).
     const slot = await reserveSlot(c);
     if (slot instanceof Response) return slot;
+    const ctx = hub.context();
+    if (!ctx) {
+      slot.release();
+      return notReady(c);
+    }
+    const viewer = viewerOf(c);
+    const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer));
+    let first: ReturnType<typeof view>;
+    try {
+      first = view(ctx);
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (first === null) {
+      slot.release();
+      return notFound(c, NO_STORE);
+    }
     return openSse(c, slot, (s, sl, sse) => runStream(s, {
       event: kind,
       build: () => {

@@ -73,13 +73,46 @@ describe('live streams', () => {
     slot.release();
     open(false);
     await new Promise((r) => setTimeout(r, 10));
-    // All four live now: the next one waits the probe time and is refused.
+    // All four live now: once that probe is over, the next one waits a whole probe time and is refused.
+    await new Promise((r) => setTimeout(r, 250));
     const t1 = Date.now();
     assert.equal(await registry.reserveProbing('user'), null);
     assert.ok(Date.now() - t1 >= 190);
     // Another user is not held up.
     assert.ok(await registry.reserveProbing('other'));
     await registry.closeAll(100);
+  });
+
+  it('concurrent requests at the limit share one probe; only setup slots: refused at once', async () => {
+    const registry = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 200 });
+    let pings = 0;
+    const ends: (() => void)[] = [];
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) {
+      const slot = registry.reserve('user');
+      assert.ok(slot);
+      let resolve!: () => void;
+      const done = new Promise<void>((r) => { resolve = r; });
+      slot.register({ end: () => undefined, ping: () => { pings++; }, done });
+      ends.push(() => { slot.release(); resolve(); });
+    }
+    const t0 = Date.now();
+    const waiting = [registry.reserveProbing('user'), registry.reserveProbing('user'), registry.reserveProbing('user')];
+    assert.equal(pings, defaultStreamLimits.maxPerUser, 'pinged once, not once per request');
+    // Two streams turn out dead, one after the other.
+    ends[0]?.();
+    await new Promise((r) => setTimeout(r, 20));
+    ends[1]?.();
+    const got = await Promise.all(waiting);
+    assert.equal(got.filter(Boolean).length, 2, 'both freed slots are taken');
+    assert.ok(Date.now() - t0 >= 190, 'the third waited the probe time');
+    assert.equal(registry.metrics.rejected, 1, 'one answer counted as rejected');
+
+    // Slots still being set up are no dead streams: no wait.
+    const fresh = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 5000 });
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) assert.ok(fresh.reserve('u2'));
+    const t1 = Date.now();
+    assert.equal(await fresh.reserveProbing('u2'), null);
+    assert.ok(Date.now() - t1 < 100);
   });
 
   it('at shutdown, a client that does not take the end message is dropped', async () => {
