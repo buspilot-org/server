@@ -105,7 +105,7 @@ describe('live streams', () => {
     const got = await Promise.all(waiting);
     assert.equal(got.filter(Boolean).length, 2, 'both freed slots are taken');
     assert.ok(Date.now() - t0 >= 190, 'the third waited the probe time');
-    assert.equal(registry.metrics.rejected, 1, 'one answer counted as rejected');
+    assert.deepEqual(registry.metrics.refused, { user: 1, ip: 0, total: 0 }, 'one answer counted as refused');
 
     // Slots still being set up are no dead streams: no wait.
     const fresh = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 5000 });
@@ -113,6 +113,29 @@ describe('live streams', () => {
     const t1 = Date.now();
     assert.equal(await fresh.reserveProbing('u2'), null);
     assert.ok(Date.now() - t1 < 100);
+  });
+
+  it('soft limits: above the warn level only logged; refusals counted by limit and logged once per report (server#294)', () => {
+    const lines: { msg: string; fields: Record<string, unknown> }[] = [];
+    const log = { ...silentLogger, warn: (msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields: fields ?? {} }); } };
+    const registry = new StreamRegistry({ ...defaultStreamLimits, warnPerUser: 2, maxPerUser: 3, maxPerIp: 4, maxTotal: 5 }, log, 3600_000);
+    registry.report();
+    assert.equal(lines.length, 0, 'nothing to report');
+    for (let i = 0; i < 3; i++) assert.ok(registry.reserve('a', '203.0.113.7'), 'up to the hard limit');
+    assert.equal(registry.reserve('a', '203.0.113.7'), null, 'refused per user');
+    assert.ok(registry.reserve('b', '203.0.113.7'));
+    assert.equal(registry.reserve('c', '203.0.113.7'), null, 'refused per IP');
+    assert.ok(registry.reserve('d', '198.51.100.1'));
+    assert.equal(registry.reserve('e', '198.51.100.2'), null, 'refused in all');
+    assert.deepEqual(registry.metrics.refused, { user: 1, ip: 1, total: 1 });
+    assert.equal(registry.metrics.opened, 5);
+    registry.report();
+    assert.equal(lines.length, 1);
+    assert.deepEqual(lines[0]?.fields, { refusedPerUser: 1, refusedPerIp: 1, refusedTotal: 1, usersOverWarn: 1, peak: 5, maxTotal: 5 });
+    assert.ok(!JSON.stringify(lines).includes('203.0.113.7'), 'no IPs or user ids in the log');
+    // Still near the total: reported again, counts start over.
+    registry.report();
+    assert.deepEqual(lines[1]?.fields, { refusedPerUser: 0, refusedPerIp: 0, refusedTotal: 0, usersOverWarn: 0, peak: 5, maxTotal: 5 });
   });
 
   it('at shutdown, a client that does not take the end message is dropped', async () => {

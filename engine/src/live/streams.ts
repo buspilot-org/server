@@ -16,7 +16,10 @@
  * - Limits: `maxTotal` open streams in all, `maxPerUser` per user and, when
  *   a trusted proxy header gives the client IP, `maxPerIp` per IP (anonymous
  *   accounts cost nothing, so the per-user limit alone does not stop one
- *   client from taking every slot); more answer 429. A client that does not
+ *   client from taking every slot); more answer 429. They are backstops set
+ *   well above normal use (server#294): a user above `warnPerUser` streams
+ *   and a total above 80 % of `maxTotal` are only logged, like every
+ *   refusal (one line a minute at most, counts only). A client that does not
  *   read for `writeTimeoutS` is dropped.
  * - A stream the client closed behind a proxy is often noticed only when the
  *   next write fails (server#292): a user at their limit first gets their
@@ -41,6 +44,8 @@ import type { ViewDigest } from './shared-views.ts';
 export interface StreamLimits {
   maxTotal: number;
   maxPerUser: number;
+  /** More open streams of one user than this are logged (not refused): normal use is one per app or visible page. */
+  warnPerUser: number;
   /** Per client IP; only applied when the IP comes from a trusted proxy header (LIVE_CLIENT_IP_HEADER). */
   maxPerIp: number;
   heartbeatS: number;
@@ -54,8 +59,10 @@ export interface StreamLimits {
 
 export const defaultStreamLimits: StreamLimits = {
   maxTotal: 2000,
-  maxPerUser: 4,
-  maxPerIp: 20,
+  maxPerUser: 10,
+  warnPerUser: 4,
+  // Many phones share one address behind a mobile carrier's NAT: a backstop only.
+  maxPerIp: 200,
   heartbeatS: 20,
   minIntervalMs: 1000,
   retryMs: 5000,
@@ -73,6 +80,22 @@ interface Slot {
   done: Promise<void>;
 }
 
+/** Which limit refused a stream. */
+export type Refusal = 'user' | 'ip' | 'total';
+
+/** Since the last log line: what is worth a warning. */
+interface Notes {
+  refused: Record<Refusal, number>;
+  /** Users who opened a stream while they already had `warnPerUser` or more (kept only until the report). */
+  usersOverWarn: Set<string>;
+  /** The most streams open at once. */
+  peak: number;
+}
+
+function emptyNotes(size: number): Notes {
+  return { refused: { user: 0, ip: 0, total: 0 }, usersOverWarn: new Set(), peak: size };
+}
+
 export interface ReservedSlot {
   release(): void;
   register(s: Omit<Slot, 'user'>): void;
@@ -85,12 +108,33 @@ export class StreamRegistry {
   readonly #perUser = new Map<string, number>();
   readonly #perIp = new Map<string, number>();
   #closing = false;
-  metrics = { opened: 0, rejected: 0 };
+  /** Since the engine started (`/healthz`). */
+  readonly metrics = { opened: 0, refused: { user: 0, ip: 0, total: 0 } as Record<Refusal, number> };
   /** Users at their limit whose streams were just pinged (reserveProbing). */
   readonly #probes = new Map<string, Probe>();
+  readonly #log: Logger | null;
+  #notes = emptyNotes(0);
+  readonly #reporter: NodeJS.Timeout | null;
 
-  constructor(limits: StreamLimits) {
+  /** `log`: warnings once every `reportEveryMs` at most, when a limit refused or a warn level was passed. */
+  constructor(limits: StreamLimits, log: Logger | null = null, reportEveryMs = 60_000) {
     this.limits = limits;
+    this.#log = log;
+    this.#reporter = log ? setInterval(() => { this.report(); }, reportEveryMs) : null;
+    this.#reporter?.unref();
+  }
+
+  /** Logs one warning with the counts since the last one, if a limit refused or a warn level was passed. */
+  report(): void {
+    const n = this.#notes;
+    this.#notes = emptyNotes(this.#open.size);
+    const refused = n.refused.user + n.refused.ip + n.refused.total;
+    const nearTotal = n.peak >= this.limits.maxTotal * 0.8;
+    if (refused === 0 && n.usersOverWarn.size === 0 && !nearTotal) return;
+    this.#log?.warn('live stream limits', {
+      refusedPerUser: n.refused.user, refusedPerIp: n.refused.ip, refusedTotal: n.refused.total,
+      usersOverWarn: n.usersOverWarn.size, peak: n.peak, maxTotal: this.limits.maxTotal,
+    });
   }
 
   get size(): number {
@@ -99,22 +143,35 @@ export class StreamRegistry {
 
   /** Reserves a slot for a user (and client IP, if known), or null when a limit is reached (or the engine is shutting down). */
   reserve(user: string, clientIp: string | null = null): ReservedSlot | null {
+    const r = this.#try(user, clientIp);
+    if (typeof r !== 'string') return r;
+    this.#refused(r);
+    return null;
+  }
+
+  #refused(r: Refusal | 'closing'): void {
+    if (r === 'closing') return;
+    this.metrics.refused[r]++;
+    this.#notes.refused[r]++;
+  }
+
+  /** A slot, or which limit refused it (not counted: the caller counts its answer). */
+  #try(user: string, clientIp: string | null): ReservedSlot | Refusal | 'closing' {
     const ip = clientIp === null ? null : ipKey(clientIp);
-    if (
-      this.#closing || this.#open.size >= this.limits.maxTotal
-      || (this.#perUser.get(user) ?? 0) >= this.limits.maxPerUser
-      || (ip !== null && (this.#perIp.get(ip) ?? 0) >= this.limits.maxPerIp)
-    ) {
-      this.metrics.rejected++;
-      return null;
-    }
-    this.#perUser.set(user, (this.#perUser.get(user) ?? 0) + 1);
+    if (this.#closing) return 'closing';
+    if (this.#open.size >= this.limits.maxTotal) return 'total';
+    const mine = this.#perUser.get(user) ?? 0;
+    if (mine >= this.limits.maxPerUser) return 'user';
+    if (ip !== null && (this.#perIp.get(ip) ?? 0) >= this.limits.maxPerIp) return 'ip';
+    if (mine >= this.limits.warnPerUser) this.#notes.usersOverWarn.add(user);
+    this.#perUser.set(user, mine + 1);
     if (ip !== null) this.#perIp.set(ip, (this.#perIp.get(ip) ?? 0) + 1);
     let slot: Slot | null = null;
     // Counted at once, so concurrent requests cannot pass the limits.
     const placeholder: Slot = { user, end: () => undefined, done: Promise.resolve() };
     this.#open.add(placeholder);
     this.metrics.opened++;
+    this.#notes.peak = Math.max(this.#notes.peak, this.#open.size);
     let released = false;
     return {
       register: (s) => {
@@ -144,13 +201,21 @@ export class StreamRegistry {
    * waits on the streams themselves), and at most `maxPerUser` of them wait.
    */
   async reserveProbing(user: string, clientIp: string | null = null): Promise<ReservedSlot | null> {
-    const first = this.reserve(user, clientIp);
-    if (first || this.#closing || (this.#perUser.get(user) ?? 0) < this.limits.maxPerUser) return first;
+    const first = this.#try(user, clientIp);
+    if (typeof first !== 'string') return first;
+    if (first !== 'user') {
+      this.#refused(first);
+      return null;
+    }
+    const refuse = (): null => {
+      this.#refused('user');
+      return null;
+    };
     // Running streams only: a slot still being set up (no ping yet) is no dead stream.
     const mine = [...this.#open].filter((s) => s.user === user && s.ping !== undefined);
     let probe = this.#probes.get(user);
     if (!probe) {
-      if (mine.length === 0) return null;
+      if (mine.length === 0) return refuse();
       const started: Probe = { over: false, waiters: new Set() };
       probe = started;
       this.#probes.set(user, started);
@@ -161,15 +226,16 @@ export class StreamRegistry {
       }, this.limits.probeWaitMs).unref();
       for (const s of mine) s.ping?.();
     }
-    if (probe.waiters.size >= this.limits.maxPerUser) return null;
-    // The first try's rejection is not counted: the answer below is.
-    this.metrics.rejected--;
+    if (probe.waiters.size >= this.limits.maxPerUser) return refuse();
     const p = probe;
     for (;;) {
-      // Tried before each wait: a ping can free a slot at once.
-      const slot = this.reserve(user, clientIp);
-      if (slot || p.over || this.#isClosing()) return slot;
-      this.metrics.rejected--;
+      // Tried before each wait: a ping can free a slot at once. Only the answer is counted.
+      const r = this.#try(user, clientIp);
+      if (typeof r !== 'string') return r;
+      if (r !== 'user' || p.over || this.#isClosing()) {
+        this.#refused(r);
+        return null;
+      }
       await new Promise<void>((resolve) => { p.waiters.add(resolve); });
     }
   }
@@ -182,6 +248,8 @@ export class StreamRegistry {
   /** Ends every stream (`event: end`, reason shutdown) and waits until they are closed, at most `timeoutMs`. */
   async closeAll(timeoutMs = 3000): Promise<void> {
     this.#closing = true;
+    if (this.#reporter) clearInterval(this.#reporter);
+    this.report();
     const slots = [...this.#open];
     for (const s of slots) s.end('shutdown');
     await Promise.race([
