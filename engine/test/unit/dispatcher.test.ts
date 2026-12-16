@@ -145,3 +145,42 @@ describe('send limiter', () => {
     assert.deepEqual(order, Array.from({ length: 11 }, (_, i) => i));
   });
 });
+
+describe('alert dispatcher: what the change log watches (server#243)', () => {
+  it('knows the devices with follows and the live trips followed', async () => {
+    const { s, d } = await setup();
+    const sub = s.store.subscriptions[0];
+    assert.ok(sub);
+    assert.deepEqual([...d.followedNow().devices], [sub.deviceId]);
+    assert.deepEqual([...d.followedNow().liveTrips], [], 'no live_trip follow');
+    s.store.subscriptions = [...s.store.subscriptions, { ...sub, id: 'live-follow', scope: 'live_trip', tripInstanceId: 'LT1', stopSequence: 2 }];
+    await d.reloadSubscriptions();
+    assert.deepEqual([...d.followedNow().liveTrips], ['LT1']);
+  });
+});
+
+describe('alert dispatcher: overlapping subscription reads (server#243)', () => {
+  it('a read that started earlier but ends later is dropped', async () => {
+    const { s, d } = await setup();
+    const sub = s.store.subscriptions[0];
+    assert.ok(sub);
+    const real = s.store.loadSubscriptions.bind(s.store);
+    let release!: () => void;
+    const slow = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    s.store.loadSubscriptions = async (opts) => {
+      n++;
+      const snapshot = await real(opts);
+      if (n === 1) await slow;
+      return snapshot;
+    };
+    const older = d.reloadSubscriptions();
+    // The follow is ended meanwhile; the newer read sees that.
+    s.store.subscriptions = [];
+    await d.reloadSubscriptions();
+    assert.equal(d.metrics.subscriptions, 0);
+    release();
+    await older;
+    assert.equal(d.metrics.subscriptions, 0, 'the older read did not bring the follow back');
+  });
+});

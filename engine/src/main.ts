@@ -25,6 +25,7 @@ import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
 import { EngineReplica } from './core/replica.ts';
 import { loadLiveSnapshot } from './store/live.ts';
 import { ReplicationFollower } from './store/replication.ts';
+import { SubscriptionChanges } from './alerts/subscription-changes.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
@@ -87,6 +88,14 @@ if (config.alertsDryRun) {
 } else if (alerts === null) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
+// Alert subscriptions follow the change log, the timetable and catalog
+// versions (server#243); the periodic reload below is the fallback.
+const subscriptionChanges = alerts === null ? null : new SubscriptionChanges({
+  reload: () => alerts.reloadSubscriptions(),
+  followed: () => alerts.followedNow(),
+  sendNotices: () => { alerts.sendNotices(); },
+  log,
+});
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and as a
 // safety net every LIVE_RELOAD_SECONDS (schedule and trips only every
@@ -109,8 +118,12 @@ const liveHub = new LiveHub({
   ...(config.replication ? { replicated: REPLICATED_PARTS } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
+    // Route visibility, stop and route names are part of the follows too.
+    subscriptionChanges?.request();
   },
 });
+// An operator's visibility or time zone (catalog versions move with them).
+liveHub.onVersionsChange(() => { subscriptionChanges?.request(); });
 timetableFile?.onChange(() => { liveHub.importedChanged(); });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
@@ -203,10 +216,15 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
       databaseUrl: rc.databaseUrl,
       publication: rc.publication,
       log,
-      onSync: async (current) => { await Promise.all([rr.sync(current), cacheReplica.sync(current)]); },
+      onSync: async (current) => {
+        await Promise.all([rr.sync(current), cacheReplica.sync(current)]);
+        // Changes while the stream was down were not delivered.
+        subscriptionChanges?.request();
+      },
       onChanges: (changes) => {
         rr.apply(changes);
         cacheReplica.apply(changes);
+        subscriptionChanges?.apply(changes);
       },
       onLiveChange: (live) => {
         liveHub.setReplicationLive(live);
@@ -367,7 +385,15 @@ void start().then(async () => {
     every('tick', config.tickS, () => engine.tick()),
   );
   if (alerts) {
-    timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
+    // While the change log is live, changes reload at once (subscriptionChanges); this is the safety net.
+    let subscriptionsLoadedAt = Date.now();
+    timers.push(every('subscription reload', config.subscriptionReloadS, async () => {
+      const last = alerts.metrics.lastSubscriptionReloadAt;
+      if (last !== null) subscriptionsLoadedAt = Math.max(subscriptionsLoadedAt, Date.parse(last));
+      if (changeLogLive() && Date.now() - subscriptionsLoadedAt < config.subscriptionFallbackReloadS * 1000) return;
+      await alerts.reloadSubscriptions();
+      subscriptionsLoadedAt = Date.now();
+    }));
     // Timetable-based alerts for routes without realtime (server#94), and the first stop of trips not
     // started yet (server#133): in memory, no database reads until one is due.
     timers.push(every('timetable alerts', TIMETABLE_EVAL_SECONDS, () => {
@@ -394,6 +420,7 @@ function shutdown(signal: string): void {
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   replica?.close();
+  subscriptionChanges?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the

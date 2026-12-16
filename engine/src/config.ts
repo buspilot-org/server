@@ -233,6 +233,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
+  /** While the change log is live: subscriptions are read whole only this often (server#243). */
+  subscriptionFallbackReloadS: number;
   /**
    * The change log (server#283): the engine follows the publication by
    * logical replication on its own connection. null: off (ENGINE_REPLICATION=0,
@@ -429,6 +431,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
+    subscriptionFallbackReloadS: int(env, 'SUBSCRIPTION_FALLBACK_RELOAD_SECONDS', 1800),
     ...replicationConfig(env),
     live: {
       supabaseUrl,
