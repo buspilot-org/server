@@ -45,6 +45,12 @@ export interface Cache {
   skippedPatterns: string[];
   /** Pattern stops without dist_along_shape (projected by the engine). */
   stopsWithoutDist: number;
+  /**
+   * Operators without shapes: their plane is placed around their live trips'
+   * planned stops as loaded. A live trip with planned stops of theirs that
+   * arrives later through the change log needs a full reload (server#283).
+   */
+  planeFromStops: Set<string>;
 }
 
 export function buildCache(rows: SnapshotRows): Cache {
@@ -131,11 +137,19 @@ export function buildCache(rows: SnapshotRows): Cache {
     if (instance) instances.set(r.id, { row: r, instance });
   }
 
-  return { operators, vehicles, shifts: rows.shifts.map(openShift), patterns, instances, skippedPatterns, stopsWithoutDist: missingDist };
+  const planeFromStops = new Set(rows.operators.map((o) => o.id).filter((id) => !withShapes.has(id)));
+  return { operators, vehicles, shifts: rows.shifts.map(openShift), patterns, instances, skippedPatterns, stopsWithoutDist: missingDist, planeFromStops };
 }
 
 export function openShift(r: ShiftRow): OpenShift {
   return { id: r.id, operatorId: r.operatorId, vehicleId: r.vehicleId, deviceId: r.deviceId, startedAt: r.startedAt, plannedEndAt: r.plannedEndAt };
+}
+
+/** The trip instance of a row, with the cache's operators and patterns; null if its operator or pattern is not loaded (server#283). */
+export function instanceFromRow(cache: Pick<Cache, 'operators' | 'patterns'>, r: InstanceRow): TripInstance | null {
+  const op = cache.operators.get(r.operatorId);
+  if (!op) return null;
+  return r.kind === 'scheduled' ? scheduledInstance(r, op, cache.patterns) : liveInstance(r, op, cache.patterns);
 }
 
 function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>): TripInstance | null {

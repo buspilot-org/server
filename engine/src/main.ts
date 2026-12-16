@@ -22,6 +22,7 @@ import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
 import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
+import { EngineReplica } from './core/replica.ts';
 import { loadLiveSnapshot } from './store/live.ts';
 import { ReplicationFollower } from './store/replication.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
@@ -177,6 +178,14 @@ const timers: NodeJS.Timeout[] = [];
 // reloads below keep everything current, as before.
 let follower: ReplicationFollower | null = null;
 let replica: LiveReplica | null = null;
+/** The engine's cache follows the change log too (core/replica.ts). */
+const cacheReplica = new EngineReplica({ engine, loadInstanceRows: (now, ids) => store.loadInstanceRows(now, ids), log });
+/** UTC date and time of the last full cache reload by the timer (the change log's fallback). */
+let cacheLoadedOn = new Date().toISOString().slice(0, 10);
+let cacheLoadedAt = Date.now();
+function changeLogLive(): boolean {
+  return follower?.live ?? false;
+}
 if (config.replicationOff !== null) log.warn('change log off: the live API follows notifications and reloads', { reason: config.replicationOff });
 async function startChangeLog(rc: ReplicationConfig): Promise<void> {
   let f: ReplicationFollower | null = null;
@@ -185,8 +194,11 @@ async function startChangeLog(rc: ReplicationConfig): Promise<void> {
     databaseUrl: rc.databaseUrl,
     publication: rc.publication,
     log,
-    onSync: (current) => r.sync(current),
-    onChanges: (changes) => { r.apply(changes); },
+    onSync: async (current) => { await Promise.all([r.sync(current), cacheReplica.sync(current)]); },
+    onChanges: (changes) => {
+      r.apply(changes);
+      cacheReplica.apply(changes);
+    },
     onLiveChange: (live) => {
       liveHub.setReplicationLive(live);
       if (live) liveHub.markFresh();
@@ -301,7 +313,11 @@ async function refreshShifts(): Promise<void> {
 let unlistenTripEnds: (() => Promise<void>) | null = null;
 async function listenTripEnds(): Promise<void> {
   if (unlistenTripEnds || stopping) return;
-  const reload = (): void => { engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); }); };
+  const reload = (): void => {
+    // The change log already brought the trip's row (server#283).
+    if (changeLogLive()) return;
+    engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); });
+  };
   // (Re)connected: ends may have been missed meanwhile, also between start()'s load and the first connect.
   unlistenTripEnds = await store.listenTripEnds(reload, reload);
 }
@@ -317,11 +333,22 @@ void start().then(async () => {
   timers.push(
     every('cache reload', config.cacheReloadS, async () => {
       if (!unlistenTripEnds) await listenTripEnds().catch((err: unknown) => { log.warn('LISTEN for trip ends failed', { error: errorMessage(err) }); });
+      // While the change log is live (server#283), trip rows arrive as they
+      // change: a full reload only when the date moves the cache's window,
+      // and as a slow fallback (CACHE_FALLBACK_RELOAD_SECONDS).
+      if (changeLogLive()) {
+        engine.expireRefusals();
+        const today = new Date().toISOString().slice(0, 10);
+        if (today === cacheLoadedOn && Date.now() - cacheLoadedAt < config.cacheFallbackReloadS * 1000) return;
+      }
       await engine.reload();
+      cacheLoadedOn = new Date().toISOString().slice(0, 10);
+      cacheLoadedAt = Date.now();
     }),
     every('shift reload', config.shiftReloadS, () => refreshShifts()),
     every('trip instance creation', config.schedulerIntervalS, async () => {
-      if (await createInstances() > 0) await engine.reload();
+      // New instances reach the cache through the change log when it is live.
+      if (await createInstances() > 0 && !changeLogLive()) await engine.reload();
     }),
     every('tick', config.tickS, () => engine.tick()),
   );

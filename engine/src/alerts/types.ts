@@ -150,6 +150,12 @@ export interface TripUpdate {
 export interface TripObserver {
   tripUpdated(u: TripUpdate): void;
   tripsReloaded(trips: Iterable<TripRuntime>): void;
+  /**
+   * Some trips changed in the database (the change log, server#283): like
+   * tripsReloaded for these trips only. `removed`: trips that left the cache.
+   * Optional.
+   */
+  tripsChanged?(trips: readonly TripRuntime[], removed: readonly string[]): void;
   /** A position of a Buspilot vehicle was processed (and its changes written). Optional. */
   vehicleUpdated?(fix: VehicleFix): void;
   /** A position outside a trip (privacy windows): forget the vehicle's last fix. Optional. */

@@ -213,6 +213,8 @@ export interface AppConfig {
   port: number;
   host: string;
   cacheReloadS: number;
+  /** While the change log is live, the cache is read whole only this often, and when the date changes (server#283). */
+  cacheFallbackReloadS: number;
   /** Safety-net reload of open shifts (s); shift changes are also picked up by LISTEN. */
   shiftReloadS: number;
   schedulerIntervalS: number;
@@ -400,6 +402,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     port: int(env, 'PORT', 8080),
     host: env.HOST ?? '0.0.0.0',
     cacheReloadS: int(env, 'CACHE_RELOAD_SECONDS', 300),
+    cacheFallbackReloadS: int(env, 'CACHE_FALLBACK_RELOAD_SECONDS', 6 * 3600),
     shiftReloadS: int(env, 'SHIFT_RELOAD_SECONDS', 300),
     schedulerIntervalS: int(env, 'SCHEDULER_INTERVAL_SECONDS', 3600),
     tickS: int(env, 'TICK_SECONDS', 30),

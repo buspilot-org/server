@@ -17,7 +17,7 @@ import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import type { PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
+import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
 import type { StartStreak } from './assigner.ts';
 import {
   activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance, startCandidates,
@@ -26,7 +26,7 @@ import {
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
 import { positionCheck, tripCheck } from './check.ts';
-import { alignStops, buildCache, openShift, progressFromRow } from './cache.ts';
+import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
@@ -36,6 +36,7 @@ import type { DeviceRouting, OpenShift } from './shifts.ts';
 import { buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
 import { localDate, secondsBetween } from './time.ts';
 import type {
+  TripInstance,
   TripStatus,
   PositionInput,
   StopEventWrite,
@@ -274,84 +275,7 @@ export class Engine {
     const seen = new Set<string>();
     for (const { instance, row } of cache.instances.values()) {
       seen.add(instance.id);
-      const scheduledVehicleId = row.vehicleId ?? row.defaultVehicleId;
-      const existing = this.#trips.get(instance.id);
-      if (!existing) {
-        const progress = progressFromRow(row, instance);
-        // After a restart: the last fix of the vehicle, not only the last accepted one.
-        const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId);
-        if (progress.status === 'active' && vehicleFix && (!progress.lastFixAt || vehicleFix > progress.lastFixAt)) progress.lastFixAt = vehicleFix;
-        // ... and where it was (recent_position), so the course from the
-        // movement since the previous fix works across the restart.
-        const lp = progress.vehicleId === null ? undefined : lastPositions.get(progress.vehicleId);
-        const plane = cache.operators.get(instance.operatorId)?.plane;
-        if (progress.status === 'active' && progress.lastFixXY === null && lp && plane && progress.lastFixAt && lp.at >= progress.lastFixAt) {
-          progress.lastFixXY = plane.toXY(lp);
-        }
-        this.#trips.set(instance.id, { instance, scheduledVehicleId, progress });
-        continue;
-      }
-      const before = existing.instance;
-      existing.instance = instance;
-      existing.scheduledVehicleId = scheduledVehicleId;
-      const mem = existing.progress;
-      if (this.#trustRow.delete(instance.id)) {
-        existing.progress = progressFromRow(row, instance);
-        this.#released.delete(instance.id);
-        this.#endedSeen.delete(instance.id);
-        continue;
-      }
-      const ended = this.#endedSeen.get(instance.id);
-      if (ended !== undefined) {
-        if (row.status === 'planned' || row.status === 'active') continue; // An older snapshot: memory is newer.
-        this.#endedSeen.delete(instance.id);
-      }
-      const releasedFrom = this.#released.get(instance.id);
-      if (releasedFrom !== undefined && (row.status !== 'active' || row.startedAt?.getTime() !== releasedFrom?.getTime())) {
-        this.#released.delete(instance.id);
-      }
-      const staleRelease = mem.status === 'planned' && releasedFrom !== undefined && row.status === 'active'
-        && row.vehicleId === mem.vehicleId && row.startedAt?.getTime() === releasedFrom?.getTime();
-      if (staleRelease) {
-        // Read before the release committed: memory is newer.
-        existing.progress = alignStops(mem, { ...row, status: 'planned', startedAt: null, progressM: 0 }, instance, before);
-      } else if (mem.status === 'active' && row.run > mem.run) {
-        // Released (and maybe started again) elsewhere, e.g. by another
-        // engine: this run is over, the database's is the trip (server#9).
-        existing.progress = progressFromRow(row, instance);
-        this.#log.warn('trip run taken over from the database', { tripInstanceId: instance.id, run: row.run });
-      } else if (mem.status === 'planned' || mem.status === 'cancelled') {
-        // Take the row only if it changed, so a trip start being written
-        // right now is not discarded by a stale copy.
-        if (row.status !== mem.status || row.vehicleId !== mem.vehicleId) existing.progress = progressFromRow(row, instance);
-        else existing.progress = alignStops(mem, row, instance, before);
-      } else if (mem.status === 'active' && (row.status === 'cancelled' || row.status === 'completed')) {
-        existing.progress = { ...existing.progress, status: row.status, endedAt: row.endedAt ?? existing.progress.endedAt };
-        this.#log.info('trip ended in the database', { tripInstanceId: instance.id, status: row.status });
-      } else if (
-        mem.status === 'active' && row.vehicleId !== null && row.vehicleId !== mem.vehicleId
-        && (row.status === 'active' || row.status === 'planned')
-      ) {
-        // (A planned row without a vehicle is only an older snapshot of a
-        // start being written right now: memory is newer.)
-        // The database disagrees about who runs the trip (a staff assignment
-        // or driver start elsewhere, or a lost race): the database wins.
-        existing.progress = progressFromRow(row, instance);
-        this.#log.warn('trip taken over from the database', { tripInstanceId: instance.id, status: row.status });
-      } else if (mem.status === 'active' && instance.kind === 'live' && row.vehicleId === null && row.status === 'active') {
-        // Staff took the vehicle off a running live trip (save_live_trip
-        // with "any vehicle"): the trip is released; the vehicle is free.
-        existing.progress = progressFromRow(row, instance);
-        this.#log.warn('live trip released by staff', { tripInstanceId: instance.id });
-      } else if (mem.status === 'active') {
-        // A live trip's planned stops can change while it runs.
-        existing.progress = alignStops(mem, row, instance, before);
-      }
-      // Runs only go up here (server#9): a run the database counted is taken;
-      // one counted here first (a release the snapshot predates) is kept.
-      // (The #trustRow path above takes the row's run as it is: after a
-      // write that failed, the row says whether the release counted.)
-      if (existing.progress.run < row.run) existing.progress = { ...existing.progress, run: row.run };
+      this.#mergeRow(instance, row, cache, lastPositions);
     }
     // Drop instances that left the snapshot (past service dates, inactive
     // routes), except trips still running in memory.
@@ -391,6 +315,157 @@ export class Engine {
       patterns: cache.patterns.size,
       tripInstances: cache.instances.size,
     });
+  }
+
+  /**
+   * Trip instance rows from the change log (server#283): the same merge as a
+   * reload, for these instances only, so a cancellation, a vehicle change or
+   * a new trip takes effect at once. `removed`: instances deleted or out of
+   * the cache's window (a trip still running in memory stays, as on a
+   * reload). Observers hear of the changed trips (tripsChanged). Returns
+   * false, changing nothing, when only a full reload will do: no cache yet,
+   * or a live trip with planned stops of an operator without shapes (its
+   * plane is placed around the planned stops as loaded).
+   */
+  applyInstanceRows(rows: readonly InstanceRow[], removed: readonly string[]): boolean {
+    const cache = this.#cache;
+    if (!cache) return false;
+    for (const row of rows) {
+      if (row.kind !== 'live' || row.plannedStops.length === 0 || !cache.planeFromStops.has(row.operatorId)) continue;
+      const prev = cache.instances.get(row.id)?.row;
+      if (!prev || !samePlannedStops(prev, row)) return false;
+    }
+    const changed: TripRuntime[] = [];
+    const gone: string[] = [];
+    const drop = (id: string): void => {
+      cache.instances.delete(id);
+      const tr = this.#trips.get(id);
+      if (tr && tr.progress.status !== 'active') {
+        this.#trips.delete(id);
+        gone.push(id);
+      } else if (tr) {
+        changed.push(tr);
+      }
+    };
+    for (const row of rows) {
+      const instance = instanceFromRow(cache, row);
+      if (!instance) { drop(row.id); continue; }
+      cache.instances.set(row.id, { instance, row });
+      this.#mergeRow(instance, row, cache, new Map());
+      const tr = this.#trips.get(row.id);
+      if (tr) changed.push(tr);
+    }
+    for (const id of removed) drop(id);
+    for (const streaks of this.#streaks.values()) {
+      for (const id of streaks.keys()) if (this.#trips.get(id)?.progress.status !== 'planned') streaks.delete(id);
+    }
+    if (changed.length > 0 || gone.length > 0) this.#notify((o) => { o.tripsChanged?.(changed, gone); });
+    return true;
+  }
+
+  /** The cached database row of a trip instance (the change log patches it, server#283). */
+  instanceRow(id: string): InstanceRow | undefined {
+    return this.#cache?.instances.get(id)?.row;
+  }
+
+  /**
+   * Refused starts and releases are tried again, and a pending takeover is
+   * dropped: what used to happen at every cache reload, which the change log
+   * makes rare (server#283).
+   */
+  expireRefusals(): void {
+    this.#refused.clear();
+    this.#releaseRefused.clear();
+    this.#pendingTakeover.clear();
+  }
+
+  /**
+   * Merges one instance's database row with its runtime state, for a reload
+   * and for the change log (server#283):
+   * - a trip not yet started in memory takes its database row as it is;
+   * - a trip cancelled or completed in the database is taken over;
+   * - a trip running in memory keeps its memory state, which is at least as
+   *   new as the database (every change is written before it is kept).
+   */
+  #mergeRow(instance: TripInstance, row: InstanceRow, cache: Cache, lastPositions: ReadonlyMap<string, { at: Date; lon: number; lat: number }>): void {
+    const scheduledVehicleId = row.vehicleId ?? row.defaultVehicleId;
+    const existing = this.#trips.get(instance.id);
+    if (!existing) {
+      const progress = progressFromRow(row, instance);
+      // After a restart: the last fix of the vehicle, not only the last accepted one.
+      const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId);
+      if (progress.status === 'active' && vehicleFix && (!progress.lastFixAt || vehicleFix > progress.lastFixAt)) progress.lastFixAt = vehicleFix;
+      // ... and where it was (recent_position), so the course from the
+      // movement since the previous fix works across the restart.
+      const lp = progress.vehicleId === null ? undefined : lastPositions.get(progress.vehicleId);
+      const plane = cache.operators.get(instance.operatorId)?.plane;
+      if (progress.status === 'active' && progress.lastFixXY === null && lp && plane && progress.lastFixAt && lp.at >= progress.lastFixAt) {
+        progress.lastFixXY = plane.toXY(lp);
+      }
+      this.#trips.set(instance.id, { instance, scheduledVehicleId, progress });
+      return;
+    }
+    const before = existing.instance;
+    existing.instance = instance;
+    existing.scheduledVehicleId = scheduledVehicleId;
+    const mem = existing.progress;
+    if (this.#trustRow.delete(instance.id)) {
+      existing.progress = progressFromRow(row, instance);
+      this.#released.delete(instance.id);
+      this.#endedSeen.delete(instance.id);
+      return;
+    }
+    const ended = this.#endedSeen.get(instance.id);
+    if (ended !== undefined) {
+      if (row.status === 'planned' || row.status === 'active') return; // An older snapshot: memory is newer.
+      this.#endedSeen.delete(instance.id);
+    }
+    const releasedFrom = this.#released.get(instance.id);
+    if (releasedFrom !== undefined && (row.status !== 'active' || row.startedAt?.getTime() !== releasedFrom?.getTime())) {
+      this.#released.delete(instance.id);
+    }
+    const staleRelease = mem.status === 'planned' && releasedFrom !== undefined && row.status === 'active'
+      && row.vehicleId === mem.vehicleId && row.startedAt?.getTime() === releasedFrom?.getTime();
+    if (staleRelease) {
+      // Read before the release committed: memory is newer.
+      existing.progress = alignStops(mem, { ...row, status: 'planned', startedAt: null, progressM: 0 }, instance, before);
+    } else if (mem.status === 'active' && row.run > mem.run) {
+      // Released (and maybe started again) elsewhere, e.g. by another
+      // engine: this run is over, the database's is the trip (server#9).
+      existing.progress = progressFromRow(row, instance);
+      this.#log.warn('trip run taken over from the database', { tripInstanceId: instance.id, run: row.run });
+    } else if (mem.status === 'planned' || mem.status === 'cancelled') {
+      // Take the row only if it changed, so a trip start being written
+      // right now is not discarded by a stale copy.
+      if (row.status !== mem.status || row.vehicleId !== mem.vehicleId) existing.progress = progressFromRow(row, instance);
+      else existing.progress = alignStops(mem, row, instance, before);
+    } else if (mem.status === 'active' && (row.status === 'cancelled' || row.status === 'completed')) {
+      existing.progress = { ...existing.progress, status: row.status, endedAt: row.endedAt ?? existing.progress.endedAt };
+      this.#log.info('trip ended in the database', { tripInstanceId: instance.id, status: row.status });
+    } else if (
+      mem.status === 'active' && row.vehicleId !== null && row.vehicleId !== mem.vehicleId
+      && (row.status === 'active' || row.status === 'planned')
+    ) {
+      // (A planned row without a vehicle is only an older snapshot of a
+      // start being written right now: memory is newer.)
+      // The database disagrees about who runs the trip (a staff assignment
+      // or driver start elsewhere, or a lost race): the database wins.
+      existing.progress = progressFromRow(row, instance);
+      this.#log.warn('trip taken over from the database', { tripInstanceId: instance.id, status: row.status });
+    } else if (mem.status === 'active' && instance.kind === 'live' && row.vehicleId === null && row.status === 'active') {
+      // Staff took the vehicle off a running live trip (save_live_trip
+      // with "any vehicle"): the trip is released; the vehicle is free.
+      existing.progress = progressFromRow(row, instance);
+      this.#log.warn('live trip released by staff', { tripInstanceId: instance.id });
+    } else if (mem.status === 'active') {
+      // A live trip's planned stops can change while it runs.
+      existing.progress = alignStops(mem, row, instance, before);
+    }
+    // Runs only go up here (server#9): a run the database counted is taken;
+    // one counted here first (a release the snapshot predates) is kept.
+    // (The #trustRow path above takes the row's run as it is: after a
+    // write that failed, the row says whether the release counted.)
+    if (existing.progress.run < row.run) existing.progress = { ...existing.progress, run: row.run };
   }
 
   /**
@@ -1394,4 +1469,12 @@ function stopEventWrite(tripInstanceId: string, s: TripProgress['stops'][number]
     departedAt: s.departedAt,
     passedAt: s.passedAt,
   };
+}
+
+/** The same planned stops (sequence, stop and position): an itinerary built again would be the same. */
+function samePlannedStops(a: InstanceRow, b: InstanceRow): boolean {
+  return a.plannedStops.length === b.plannedStops.length && a.plannedStops.every((p, i) => {
+    const q = b.plannedStops[i];
+    return q !== undefined && q.sequence === p.sequence && q.stopId === p.stopId && q.lon === p.lon && q.lat === p.lat;
+  });
 }

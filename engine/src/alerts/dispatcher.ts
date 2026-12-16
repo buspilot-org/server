@@ -378,6 +378,31 @@ export class AlertDispatcher implements TripObserver {
     }
   }
 
+  /**
+   * Some trips changed in the database (the change log, server#283): as
+   * tripsReloaded, for these trips only. A cancelled one sends its
+   * `cancelled` alerts now (claims keep them to one per pass).
+   */
+  tripsChanged(trips: readonly TripRuntime[], removed: readonly string[]): void {
+    try {
+      const now = this.#clock.now();
+      for (const tr of trips) {
+        if (tr.progress.status === 'planned') this.#planned.set(tr.instance.id, { instance: tr.instance, run: tr.progress.run });
+        else this.#planned.delete(tr.instance.id);
+        if (tr.instance.tripId !== null) this.#instanceTrips.add(tripDateKey(tr.instance.tripId, tr.instance.serviceDate));
+        if (this.#latest.has(tr.instance.id)) this.#latest.set(tr.instance.id, { status: tr.progress.status, run: tr.progress.run, stops: tr.progress.stops });
+        if (tr.progress.status === 'cancelled') this.#cancelled(tr.instance, tr.progress, now);
+      }
+      for (const id of removed) {
+        this.#claimed.delete(id);
+        this.#latest.delete(id);
+        this.#planned.delete(id);
+      }
+    } catch (err) {
+      this.#log.error('alert evaluation failed', { error: errorMessage(err) });
+    }
+  }
+
   /** Replaces the timetables: each is indexed as it comes, so only one operator's rows are in memory at a time (server#211). */
   timetablesReloaded(timetables: Iterable<ImportedTimetable>): void {
     const indexes = new Map<string, TimetableIndex>();
