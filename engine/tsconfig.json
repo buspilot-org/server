@@ -17,5 +17,5 @@
     "isolatedModules": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "tools", "eslint.config.js"]
+  "include": ["src", "test", "tools", "loadtest", "eslint.config.js"]
 }
