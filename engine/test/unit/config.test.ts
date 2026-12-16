@@ -73,4 +73,22 @@ describe('config', () => {
     // A leftover TRACCAR_FORWARD_SECRET in an old .env is ignored.
     assert.equal(loadConfig({ ...base, TRACCAR_FORWARD_SECRET: 'short' }).port, 8080);
   });
+
+  it('the change log is on by default, needs its own URL, and verify-full off the local machine (server#283)', () => {
+    assert.equal(loadConfig(base).replication, null);
+    assert.match(loadConfig(base).replicationOff ?? '', /REPLICATION_DATABASE_URL is not set/);
+    const off = loadConfig({ ...base, ENGINE_REPLICATION: '0', REPLICATION_DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/postgres' });
+    assert.deepEqual([off.replication, off.replicationOff], [null, null]);
+    const local = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@127.0.0.1:5432/postgres' });
+    assert.deepEqual(local.replication, { databaseUrl: 'postgres://u:p@127.0.0.1:5432/postgres', publication: 'buspilot_engine' });
+    const plain = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@db.example.org:5432/postgres?sslmode=require' });
+    assert.equal(plain.replication, null);
+    assert.match(plain.replicationOff ?? '', /verify-full/);
+    assert.doesNotMatch(plain.replicationOff ?? '', /example|u:p/, 'the reason never contains the URL');
+    const verified = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@db.example.org:5432/postgres?sslmode=verify-full&sslrootcert=/run/ca.crt' });
+    assert.equal(verified.replication?.publication, 'buspilot_engine');
+    const bad = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p/x@db.example.org/postgres?sslmode=verify-full' });
+    assert.equal(bad.replication, null);
+    clearSecrets();
+  });
 });

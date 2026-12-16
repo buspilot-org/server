@@ -230,6 +230,14 @@ export interface AppConfig {
   alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
+  /**
+   * The change log (server#283): the engine follows the publication by
+   * logical replication on its own connection. null: off (ENGINE_REPLICATION=0,
+   * or REPLICATION_DATABASE_URL missing or refused: see `replicationOff`).
+   */
+  replication: ReplicationConfig | null;
+  /** Why the change log is off although ENGINE_REPLICATION is on, for the start log; null otherwise. Never contains the URL. */
+  replicationOff: string | null;
   live: {
     /** Supabase project URL for the signing keys (JWKS); null: member endpoints are off (503). */
     supabaseUrl: string | null;
@@ -310,6 +318,45 @@ export function checkDatabaseUrl(value: string): string[] {
   return [password, decoded].filter((p) => p !== '');
 }
 
+export interface ReplicationConfig {
+  /** postgres:// URL of the replication role (buspilot_engine_replication); a direct connection, not a pooler. */
+  databaseUrl: string;
+  publication: string;
+}
+
+/** Hosts reached without leaving the machine (a local Supabase): plain connections are allowed there. */
+function isLocalHost(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127\./.test(host);
+}
+
+/**
+ * The change log's connection (server#283). It crosses the internet, so
+ * certificate verification is required (`sslmode=verify-full`, with
+ * `sslrootcert` for a private CA), except on the local machine. A missing or
+ * refused URL turns the change log off (the engine falls back to reloads)
+ * instead of stopping the engine.
+ */
+export function replicationConfig(env: NodeJS.ProcessEnv): { replication: ReplicationConfig | null; replicationOff: string | null } {
+  if (!flag(env, 'ENGINE_REPLICATION', true)) return { replication: null, replicationOff: null };
+  const databaseUrl = env.REPLICATION_DATABASE_URL ?? '';
+  if (databaseUrl === '') return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL is not set' };
+  try {
+    addSecrets(...checkDatabaseUrl(databaseUrl));
+  } catch {
+    return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL is not a valid postgres:// URL (percent-encode special characters)' };
+  }
+  let url: URL;
+  try {
+    url = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'http:'));
+  } catch {
+    return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL is not a valid postgres:// URL' };
+  }
+  if (!isLocalHost(url.hostname) && url.searchParams.get('sslmode') !== 'verify-full') {
+    return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL must use sslmode=verify-full (and sslrootcert=<CA file> for a private CA)' };
+  }
+  return { replication: { databaseUrl, publication: env.REPLICATION_PUBLICATION || 'buspilot_engine' }, replicationOff: null };
+}
+
 /** Reads the configuration from the environment. Throws on missing or invalid values. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL ?? '';
@@ -366,6 +413,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
+    ...replicationConfig(env),
     live: {
       supabaseUrl,
       jwtIssuer: env.SUPABASE_JWT_ISSUER || null,

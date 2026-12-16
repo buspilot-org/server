@@ -11,6 +11,7 @@ import { FcmSender } from './alerts/fcm.ts';
 import { NewsPusher } from './alerts/news.ts';
 import { pushMode } from './alerts/push-mode.ts';
 import { RetentionWarner } from './alerts/retention.ts';
+import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
@@ -20,6 +21,9 @@ import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
+import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
+import { loadLiveSnapshot } from './store/live.ts';
+import { ReplicationFollower } from './store/replication.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
@@ -100,6 +104,7 @@ const liveHub = new LiveHub({
   // A pattern's stops or shape, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
+  ...(config.replication ? { replicated: REPLICATED_PARTS } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
   },
@@ -167,6 +172,58 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 });
 
 const timers: NodeJS.Timeout[] = [];
+// The change log (server#283): access, follows and trips follow the database
+// by logical replication. While it is down (or off), the notifications and
+// reloads below keep everything current, as before.
+let follower: ReplicationFollower | null = null;
+let replica: LiveReplica | null = null;
+if (config.replicationOff !== null) log.warn('change log off: the live API follows notifications and reloads', { reason: config.replicationOff });
+async function startChangeLog(rc: ReplicationConfig): Promise<void> {
+  let f: ReplicationFollower | null = null;
+  const r = new LiveReplica({ sql: store.sql, hub: liveHub, log, resync: () => { f?.resync(); } });
+  f = new ReplicationFollower({
+    databaseUrl: rc.databaseUrl,
+    publication: rc.publication,
+    log,
+    onSync: (current) => r.sync(current),
+    onChanges: (changes) => { r.apply(changes); },
+    onLiveChange: (live) => {
+      liveHub.setReplicationLive(live);
+      if (live) liveHub.markFresh();
+    },
+  });
+  const live = f;
+  replica = r;
+  follower = live;
+  r.start();
+  // The heartbeat row comes back through the stream and shows it is alive.
+  timers.push(every('change log heartbeat', 30, async () => {
+    await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
+  }));
+  timers.push(every('change log check', 10, () => {
+    live.checkLive();
+    if (live.live) liveHub.markFresh();
+    return Promise.resolve();
+  }));
+  timers.push(every('change log metrics', 600, () => {
+    log.info('change log metrics', { follower: JSON.stringify(live.metrics), replica: JSON.stringify(r.metrics), hub: JSON.stringify(liveHub.metrics) });
+    return Promise.resolve();
+  }));
+  // SIGUSR1: compares the replicated parts with a fresh read (counts only).
+  process.on('SIGUSR1', () => {
+    void loadLiveSnapshot(store.sql, REPLICATED_PARTS).then((fresh) => {
+      const mine = liveHub.snapshot;
+      if (mine) log.info('change log consistency', { parts: JSON.stringify(compareParts(mine, fresh)) });
+    }).catch((err: unknown) => { log.warn('change log consistency check failed', { error: errorMessage(err) }); });
+  });
+  try {
+    await live.start();
+    log.info('change log started', { publication: rc.publication });
+  } catch (err) {
+    log.error('change log could not start: the live API follows notifications and reloads', { error: errorMessage(err) });
+    await live.close();
+  }
+}
 let stopping = false;
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
 // The live API loads on its own, retried in the background: a broken live
@@ -175,6 +232,7 @@ void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS)
 void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   if (stopping) return;
   log.info('live API loaded');
+  if (config.replication) await startChangeLog(config.replication);
   await liveHub.listen().catch((err: unknown) => {
     log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
   });
@@ -294,7 +352,8 @@ function shutdown(signal: string): void {
   const newsStopped = news?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
-  void streams.closeAll().then(() => liveHub.close()).then(() => {
+  replica?.close();
+  void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the
       // last sheet scans (none arrive any more), then close.
