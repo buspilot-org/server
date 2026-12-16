@@ -826,7 +826,7 @@ describe('live API: Server-Sent Events', () => {
     await a.until((x) => x.includes('event: route'));
     const second = await t.get(`/v1/live/routes/${ROUTE}/stream`);
     assert.equal(second.status, 429);
-    assert.equal(second.headers.get('retry-after'), '30');
+    assert.equal(second.headers.get('retry-after'), '20', 'the heartbeat: a dead stream frees its slot by then');
     t.live.extras.memberships.push({ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: TOURIST, audienceId: AUDIENCE, operatorId: OPERATOR });
     await changed(t);
     const b = new SseReader(await t.get(`/v1/live/routes/${ROUTE}/stream`, OTHER));

@@ -40,6 +40,48 @@ describe('live streams', () => {
     for (let i = 0; i < defaultStreamLimits.maxPerIp; i++) assert.ok(registry.reserve(`u${String(i)}`, '203.0.113.7'));
   });
 
+  it('at the per-user limit, pings the user\'s streams and takes the slot of one the client closed (server#292)', async () => {
+    const registry = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 200 });
+    /** A connected stream; `dead`: the client has gone, noticed at the next write (as behind a proxy). */
+    const open = (dead: boolean) => {
+      const slot = registry.reserve('user');
+      assert.ok(slot);
+      let onAbort = (): void => undefined;
+      let writes = 0;
+      const stream = {
+        get aborted() { return false; },
+        write: () => {
+          writes++;
+          // retry: and the first message went out while the client was there.
+          if (dead && writes > 2) onAbort();
+          return Promise.resolve();
+        },
+        onAbort: (f: () => void) => { onAbort = f; },
+      } as unknown as SSEStreamingApi;
+      void runStream(stream, {
+        event: 'route', build: () => ({ view: {} }), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => undefined,
+      }, { view: { a: 1 } }, hub, slot, registry.limits, silentLogger);
+    };
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) open(i === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(registry.reserve('user'), null, 'the plain reserve still refuses');
+    const t0 = Date.now();
+    const slot = await registry.reserveProbing('user');
+    assert.ok(slot, 'the dead stream was noticed and its slot taken');
+    assert.ok(Date.now() - t0 < 150, 'without waiting the whole probe time');
+    // The new stream runs in that slot.
+    slot.release();
+    open(false);
+    await new Promise((r) => setTimeout(r, 10));
+    // All four live now: the next one waits the probe time and is refused.
+    const t1 = Date.now();
+    assert.equal(await registry.reserveProbing('user'), null);
+    assert.ok(Date.now() - t1 >= 190);
+    // Another user is not held up.
+    assert.ok(await registry.reserveProbing('other'));
+    await registry.closeAll(100);
+  });
+
   it('at shutdown, a client that does not take the end message is dropped', async () => {
     const registry = new StreamRegistry(defaultStreamLimits);
     const slot = registry.reserve('user');

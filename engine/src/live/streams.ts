@@ -18,6 +18,10 @@
  *   accounts cost nothing, so the per-user limit alone does not stop one
  *   client from taking every slot); more answer 429. A client that does not
  *   read for `writeTimeoutS` is dropped.
+ * - A stream the client closed behind a proxy is often noticed only when the
+ *   next write fails (server#292): a user at their limit first gets their
+ *   streams pinged at once, and the new stream waits up to `probeWaitMs` for
+ *   a dead one to free its slot, so a reload does not answer 429.
  * - The stream ends with `event: end` and `data: {"reason": …}`:
  *   `token_expired` (at the access token's expiry: reconnect with a fresh
  *   token), `not_found` (access lost, or the route is gone), `trip_ended`
@@ -44,6 +48,8 @@ export interface StreamLimits {
   /** Reconnect delay suggested to clients (`retry:`), ms. */
   retryMs: number;
   writeTimeoutS: number;
+  /** At the per-user limit: how long a new stream waits for the user's pinged streams to free a slot (ms). */
+  probeWaitMs: number;
 }
 
 export const defaultStreamLimits: StreamLimits = {
@@ -54,6 +60,7 @@ export const defaultStreamLimits: StreamLimits = {
   minIntervalMs: 1000,
   retryMs: 5000,
   writeTimeoutS: 30,
+  probeWaitMs: 1500,
 };
 
 export type EndReason = 'token_expired' | 'not_found' | 'trip_ended' | 'unavailable' | 'shutdown' | 'slow_client';
@@ -61,7 +68,14 @@ export type EndReason = 'token_expired' | 'not_found' | 'trip_ended' | 'unavaila
 interface Slot {
   user: string;
   end(reason: EndReason): void;
+  /** Writes a ping now, so that a connection the client closed is noticed. */
+  ping?(): void;
   done: Promise<void>;
+}
+
+export interface ReservedSlot {
+  release(): void;
+  register(s: Omit<Slot, 'user'>): void;
 }
 
 /** Open streams, their limits and shutdown. */
@@ -71,7 +85,7 @@ export class StreamRegistry {
   readonly #perUser = new Map<string, number>();
   readonly #perIp = new Map<string, number>();
   #closing = false;
-  metrics = { opened: 0, rejected: 0 };
+  metrics = { opened: 0, rejected: 0, probes: 0 };
 
   constructor(limits: StreamLimits) {
     this.limits = limits;
@@ -82,7 +96,7 @@ export class StreamRegistry {
   }
 
   /** Reserves a slot for a user (and client IP, if known), or null when a limit is reached (or the engine is shutting down). */
-  reserve(user: string, clientIp: string | null = null): { release(): void; register(s: Omit<Slot, 'user'>): void } | null {
+  reserve(user: string, clientIp: string | null = null): ReservedSlot | null {
     const ip = clientIp === null ? null : ipKey(clientIp);
     if (
       this.#closing || this.#open.size >= this.limits.maxTotal
@@ -114,6 +128,30 @@ export class StreamRegistry {
         if (ip !== null) decrement(this.#perIp, ip);
       },
     };
+  }
+
+  /**
+   * Like `reserve`, but a user at their own limit first gets their open
+   * streams pinged: one the client has closed is usually noticed only when a
+   * write fails (behind a proxy, at the next heartbeat), and the new stream
+   * waits up to `probeWaitMs` for such a slot to be freed (server#292).
+   */
+  async reserveProbing(user: string, clientIp: string | null = null): Promise<ReservedSlot | null> {
+    const slot = this.reserve(user, clientIp);
+    if (slot || this.#closing || (this.#perUser.get(user) ?? 0) < this.limits.maxPerUser) return slot;
+    // Running streams only: a slot still being set up (no ping yet) is no dead stream.
+    const mine = [...this.#open].filter((s) => s.user === user && s.ping !== undefined);
+    for (const s of mine) s.ping?.();
+    this.metrics.probes++;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.race(mine.map((s) => s.done)),
+      new Promise<void>((r) => { timer = setTimeout(r, this.limits.probeWaitMs); }),
+    ]);
+    clearTimeout(timer);
+    // A rejected first try was counted: this one is the request's answer.
+    this.metrics.rejected--;
+    return this.reserve(user, clientIp);
   }
 
   /** Ends every stream (`event: end`, reason shutdown) and waits until they are closed, at most `timeoutMs`. */
@@ -292,7 +330,7 @@ export async function runStream(
   spec: StreamSpec,
   first: BuiltView,
   hub: LiveHub,
-  slot: { release(): void; register(s: Omit<Slot, 'user'>): void },
+  slot: ReservedSlot,
   limits: StreamLimits,
   log: Logger,
 ): Promise<void> {
@@ -325,7 +363,7 @@ export async function runSse(
   stream: SSEStreamingApi,
   source: SseSource,
   first: readonly SseMessage[],
-  slot: { release(): void; register(s: Omit<Slot, 'user'>): void },
+  slot: ReservedSlot,
   limits: StreamLimits,
   log: Logger,
 ): Promise<void> {
@@ -418,7 +456,11 @@ export async function runSse(
   }
 
   const unsubscribe = source.subscribe(schedule);
-  slot.register({ end: (reason) => { void finish(reason); }, done });
+  slot.register({
+    end: (reason) => { void finish(reason); },
+    ping: () => { if (!writing && !finished) void write(': ping\n\n'); },
+    done,
+  });
   stream.onAbort(() => { void finish(null); });
 
   // Timers before the first write: finish() (abort, shutdown, slow client)
