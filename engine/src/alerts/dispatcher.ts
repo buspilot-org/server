@@ -186,6 +186,8 @@ export class AlertDispatcher implements TripObserver {
   #followingDevices: ReadonlySet<string> = new Set();
   /** Live trips a `live_trip` follow points at. */
   #followedLiveTrips: ReadonlySet<string> = new Set();
+  #loadGen = 0;
+  #appliedGen = 0;
   /** Notices being pushed by this process. */
   readonly #noticesInflight = new Set<string>();
   /** Keys claimed (or being claimed) by this process, per trip instance: `run:subscription:stop_sequence:kind`. */
@@ -258,7 +260,11 @@ export class AlertDispatcher implements TripObserver {
   }
 
   async reloadSubscriptions(): Promise<void> {
+    // Several callers (start, the timer, changes): a read that started earlier but ends later is dropped.
+    const gen = ++this.#loadGen;
     const { subscriptions: subs, routes, followingDevices } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
+    if (gen < this.#appliedGen) return;
+    this.#appliedGen = gen;
     this.#index = indexFollows(subs);
     this.#byId = new Map(subs.map((s) => [s.id, s]));
     this.#followingDevices = new Set([...(followingDevices ?? []), ...subs.map((s) => s.deviceId)]);

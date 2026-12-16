@@ -7,7 +7,7 @@ import type { RowChange } from '../../src/store/replication.ts';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function setup(opts: { reload?: () => Promise<void> } = {}) {
+function setup(opts: { reload?: () => Promise<void>; deviceDelayMs?: number; retryMs?: number[] } = {}) {
   let reloads = 0;
   let notices = 0;
   const changes = new SubscriptionChanges({
@@ -16,6 +16,8 @@ function setup(opts: { reload?: () => Promise<void> } = {}) {
     sendNotices: () => { notices++; },
     log: silentLogger,
     debounceMs: 20,
+    deviceDelayMs: opts.deviceDelayMs ?? 100,
+    retryMs: opts.retryMs ?? [1000],
   });
   return { changes, reloads: () => reloads, notices: () => notices };
 }
@@ -28,6 +30,7 @@ describe('subscription changes', () => {
     t.changes.apply([upd('subscription', { id: 's1', device_id: 'd1' }), upd('membership', { id: 'm1', device_id: 'd2' })]);
     t.changes.apply([upd('subscription_route', { subscription_id: 's1', route_id: 'r1' })]);
     t.changes.apply([{ op: 'insert', table: 'trip_instance_audience', row: { trip_instance_id: 't', audience_id: 'a' } }]);
+    t.changes.apply([{ op: 'delete', table: 'audience_route', row: { audience_id: 'a', route_id: 'r' } }]);
     assert.equal(t.reloads(), 0, 'debounced');
     await wait(50);
     assert.equal(t.reloads(), 1);
@@ -46,11 +49,36 @@ describe('subscription changes', () => {
     await wait(50);
     assert.equal(t.reloads(), 0);
     t.changes.apply([upd('device', { id: 'dev-follows' })]);
+    t.changes.apply([upd('device', { id: 'dev-follows' })]);
     await wait(50);
-    assert.equal(t.reloads(), 1, 'a device with follows');
+    assert.equal(t.reloads(), 0, 'a device change waits (app starts touch the row)');
+    await wait(100);
+    assert.equal(t.reloads(), 1, 'a device with follows, once');
     t.changes.apply([upd('trip_instance_stop', { trip_instance_id: 'trip-followed', stop_sequence: 2 })]);
     await wait(50);
     assert.equal(t.reloads(), 2, 'the planned stops of a followed live trip');
+    t.changes.close();
+  });
+
+  it('a reload before the device delay serves the device change too', async () => {
+    const t = setup({ deviceDelayMs: 200 });
+    t.changes.apply([upd('device', { id: 'dev-follows' })]);
+    t.changes.apply([upd('membership', { id: 'm', device_id: 'x' })]);
+    await wait(60);
+    assert.equal(t.reloads(), 1);
+    await wait(250);
+    assert.equal(t.reloads(), 1, 'no second read for the device');
+    t.changes.close();
+  });
+
+  it('a failed read is tried again after the backoff', async () => {
+    let calls = 0;
+    const t = setup({ retryMs: [40], reload: () => { calls++; return calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve(); } });
+    t.changes.request();
+    await wait(35);
+    assert.equal(calls, 1);
+    await wait(80);
+    assert.equal(calls, 2, 'tried again');
     t.changes.close();
   });
 

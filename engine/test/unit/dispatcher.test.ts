@@ -158,3 +158,29 @@ describe('alert dispatcher: what the change log watches (server#243)', () => {
     assert.deepEqual([...d.followedNow().liveTrips], ['LT1']);
   });
 });
+
+describe('alert dispatcher: overlapping subscription reads (server#243)', () => {
+  it('a read that started earlier but ends later is dropped', async () => {
+    const { s, d } = await setup();
+    const sub = s.store.subscriptions[0];
+    assert.ok(sub);
+    const real = s.store.loadSubscriptions.bind(s.store);
+    let release!: () => void;
+    const slow = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    s.store.loadSubscriptions = async (opts) => {
+      n++;
+      const snapshot = await real(opts);
+      if (n === 1) await slow;
+      return snapshot;
+    };
+    const older = d.reloadSubscriptions();
+    // The follow is ended meanwhile; the newer read sees that.
+    s.store.subscriptions = [];
+    await d.reloadSubscriptions();
+    assert.equal(d.metrics.subscriptions, 0);
+    release();
+    await older;
+    assert.equal(d.metrics.subscriptions, 0, 'the older read did not bring the follow back');
+  });
+});
