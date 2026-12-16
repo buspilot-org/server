@@ -297,7 +297,7 @@ export class AccessIndex {
    * (20270118100000_trip_access_speed.sql), so a bus screen reads its bus's
    * trips (20270126100000_bus_screen.sql).
    */
-  #hasStaffRow(uid: string | null, operatorId: string): boolean {
+  hasStaffRow(uid: string | null, operatorId: string): boolean {
     return this.#role(uid, operatorId) !== undefined;
   }
 
@@ -320,6 +320,11 @@ export class AccessIndex {
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
   }
 
+  /** A bus screen's account for this vehicle (server#286: `shift:` topics). */
+  isBusOf(uid: string | null, operatorId: string, vehicleId: string): boolean {
+    return uid !== null && this.#bus.has(uid) && (this.#drives.get(uid)?.has(`${operatorId}:${vehicleId}`) ?? false);
+  }
+
   /** private.can_see_operator: staff, an active public route, or an active membership. */
   canSeeOperator(uid: string | null, operatorId: string): boolean {
     if (this.#publicOperators.has(operatorId)) return true;
@@ -331,7 +336,7 @@ export class AccessIndex {
   routeAccess(uid: string | null, routeId: string): Level {
     const r = this.#routes.get(routeId);
     if (!r) return 0;
-    if (uid !== null && this.#hasStaffRow(uid, r.operatorId)) return 3;
+    if (uid !== null && this.hasStaffRow(uid, r.operatorId)) return 3;
     if (!r.active) return 0;
     if (r.visibility === 'public') return 2;
     if (uid === null) return 0;
@@ -360,7 +365,7 @@ export class AccessIndex {
   tripAccess(uid: string | null, instanceId: string, now: Date): Level {
     const ti = this.#instances.get(instanceId);
     if (!ti) return 0;
-    if (uid !== null && this.#hasStaffRow(uid, ti.operatorId)) {
+    if (uid !== null && this.hasStaffRow(uid, ti.operatorId)) {
       // A bus screen: its own bus's trips with the map, never as staff
       // (20270126100000_bus_screen.sql).
       if (this.#bus.has(uid)) return this.#drivesOrNone(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 2 : 0;

@@ -102,17 +102,19 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   async loadShifts(): Promise<ShiftRow[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; vehicle_id: string; tracking_device_id: string | null; started_at: Date; planned_end_at: Date | null;
-      vehicle_active: boolean;
+      vehicle_active: boolean; crew_key: string | null;
     }[]>`
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, ps.ends_at as planned_end_at,
-             v.active as vehicle_active
+             v.active as vehicle_active,
+             (select string_agg(c.user_id::text || ':' || c.role::text || ':' || c.tracking::text, ',' order by c.user_id)
+                from public.shift_crew c where c.shift_id = s.id and c.left_at is null) as crew_key
         from public.shift s
         join public.vehicle v on v.id = s.vehicle_id
         left join public.planned_shift ps on ps.id = s.planned_shift_id
        where s.ended_at is null`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
-      plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active,
+      plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
     }));
   }
 

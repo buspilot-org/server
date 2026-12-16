@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
+import type { OpenShift } from '../../src/core/shifts.ts';
 import { AccessIndex } from '../../src/live/access.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
@@ -22,6 +23,9 @@ const TRIP = '00000000-0000-4000-8000-0000000007a1';
 const MEMBER = '0f000000-0000-4000-8000-00000000000a';
 const OTHER = '0f000000-0000-4000-8000-00000000000b';
 const UNKNOWN_OP = '00000000-0000-4000-8000-00000000dead';
+const EDITOR = '0f000000-0000-4000-8000-00000000000e';
+
+interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number }
 const ALL = `me,operator:${OPERATOR},route:${ROUTE},trip:${TRIP}`;
 
 interface Setup {
@@ -36,13 +40,14 @@ interface Setup {
   changed(table?: string): Promise<void>;
 }
 
-async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean } = {}): Promise<Setup> {
+async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean; shifts?: OpenShift[] } = {}): Promise<Setup> {
   const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
   if (opts.failVersions) live.failPart = 'versions';
   const hub = new LiveHub({
     store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS,
     debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: 7 * 24 * 3600,
+    shifts: () => opts.shifts ?? [],
   });
   s.observers.push(hub);
   await s.restart();
@@ -346,6 +351,71 @@ describe('live API: topic stream (server#253)', () => {
     await r.cancel();
   });
 
+  it('staff: counters of the operator\'s trips, positions and shifts for its staff only (server#286)', async () => {
+    const t = await setup({ extras: { staffRoles: [{ operatorId: OPERATOR, userId: EDITOR, role: 'editor' }] } });
+    const r = await t.open(`staff:${OPERATOR}`, EDITOR);
+    await r.until((x) => x.includes('event: staff\n'));
+    const first = r.events('staff')[0] as StaffEvent;
+    assert.equal(first.topic, `staff:${OPERATOR}`);
+    assert.equal(first.v, 1);
+    // The bus drives its trip: positions and trips move, shifts do not.
+    const track = new Track(t.s.shape, new Date(t.s.tripStart(TRIP).getTime() - 60_000));
+    track.dwell(60).drive(STOP_M[2] - 5, 30);
+    await t.s.feed(track.fixes);
+    await r.until(() => {
+      const last = r.events('staff').at(-1) as StaffEvent;
+      return last.positions > first.positions && last.trips > first.trips;
+    });
+    assert.equal((r.events('staff').at(-1) as StaffEvent).shifts, first.shifts);
+    // Shifts of another operator: nothing; of this one: the shifts counter.
+    const before = r.events('staff').length;
+    t.hub.shiftsChanged([UNKNOWN_OP]);
+    await pause(30);
+    assert.equal(r.events('staff').length, before);
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).shifts === first.shifts + 1);
+    await r.cancel();
+  });
+
+  it('staff: a member, a driver, and an unknown operator are answered alike (404)', async () => {
+    const t = await setup({ extras: { staffRoles: [{ operatorId: OPERATOR, userId: EDITOR, role: 'editor' }, { operatorId: OPERATOR, userId: OTHER, role: 'driver' }] } });
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${OPERATOR}`, MEMBER)).status, 404);
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${OPERATOR}`, OTHER)).status, 404);
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${UNKNOWN_OP}`, EDITOR)).status, 404);
+    const r = await t.open(`me,staff:${OPERATOR}`, MEMBER);
+    await r.until((x) => x.includes('event: gone\n'));
+    assert.deepEqual(r.events('gone'), [{ topic: `staff:${OPERATOR}`, reason: 'not_found' }]);
+    await r.cancel();
+  });
+
+  it('shift: its crew gets the shift\'s state when it changes, and gone when it ends; others 404 (server#286)', async () => {
+    const SHIFT = '00000000-0000-4000-8000-00000000051f';
+    const open: OpenShift = {
+      id: SHIFT, operatorId: OPERATOR, vehicleId: 'v-1', deviceId: null, startedAt: new Date('2026-11-27T06:00:00Z'), plannedEndAt: null,
+      crewKey: `${MEMBER}:driver:true`,
+    };
+    const shifts: OpenShift[] = [open];
+    const t = await setup({ shifts, extras: { staffRoles: [{ operatorId: OPERATOR, userId: OTHER, role: 'driver' }] } });
+    // Another driver of the operator, not on this shift.
+    assert.equal((await t.get(`/v1/live/stream?topics=shift:${SHIFT}`, OTHER)).status, 404);
+    const r = await t.open(`me,shift:${SHIFT}`, MEMBER);
+    await r.until((x) => x.includes('event: shift\n'));
+    const first = r.events('shift')[0] as { topic: string; v: number; state: string };
+    assert.equal(first.topic, `shift:${SHIFT}`);
+    assert.equal(first.state.length, 16);
+    // A second person joins: a new state.
+    shifts[0] = { ...open, crewKey: `${MEMBER}:driver:true,${OTHER}:guide:false` };
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => r.events('shift').length === 2);
+    assert.notEqual((r.events('shift')[1] as { state: string }).state, first.state);
+    // It ends.
+    shifts.length = 0;
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => r.events('gone').length === 1);
+    assert.deepEqual(r.events('gone'), [{ topic: `shift:${SHIFT}`, reason: 'not_found' }]);
+    await r.cancel();
+  });
+
   it('equal access of two viewers gives different me hashes', async () => {
     const t = await setup({ extras: { memberships: [
       { deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR },
@@ -366,9 +436,9 @@ describe('live API: topic stream (server#253)', () => {
     const t = await setup({ limits: { maxPerUser: 1 } });
     const base = t.hub.listenerCount;
     const a = await t.open(`me,route:${ROUTE}`);
-    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1, staff: base.staff + 1 });
     assert.equal((await t.get(`/v1/live/stream?topics=me`)).status, 429);
-    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1, staff: base.staff + 1 });
     await a.cancel();
     await pause();
     assert.deepEqual(t.hub.listenerCount, base);

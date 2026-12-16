@@ -99,6 +99,7 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   patternLine: (id) => engineRef?.patternLine(id),
   linesLoaded: () => engineRef?.loaded ?? false,
+  shifts: () => engineRef?.openShifts ?? [],
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
   slowReloadS: config.live.slowReloadS,

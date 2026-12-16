@@ -34,6 +34,7 @@
  * everything after a part load (`onChange`), and when versions were loaded
  * (`onVersionsChange`).
  */
+import type { OpenShift } from '../core/shifts.ts';
 import type { ImportedLookup } from '../timetables/directory.ts';
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
 import type { AtStartStop, Clock } from '../core/engine.ts';
@@ -52,6 +53,12 @@ export type Change = { all: true } | { all: false; routeIds: readonly string[]; 
 
 export type ChangeListener = (c: Change) => void;
 
+/** What a staff topic counts (server#286): changes of an operator's trips, its vehicles' positions and its open shifts. */
+export interface StaffCounters { trips: number; positions: number; shifts: number }
+export type StaffPart = keyof StaffCounters;
+/** Operators whose staff counters moved; null: all of them (a part reload). */
+export type StaffListener = (operatorIds: ReadonlySet<string> | null) => void;
+
 export interface HubOptions {
   store: LiveStore;
   clock: Clock;
@@ -64,6 +71,8 @@ export interface HubOptions {
   patternLine?: (patternId: string) => readonly (readonly [number, number])[] | undefined;
   /** False until the engine has loaded its timetables (Engine.loaded). */
   linesLoaded?: () => boolean;
+  /** The open shifts (Engine.openShifts), for `shift:` topics (server#286). */
+  shifts?: () => readonly OpenShift[];
   staleAfterS: number;
   /** Wait this long after a change notification before reloading (coalesces bursts) (ms). */
   debounceMs?: number;
@@ -125,6 +134,7 @@ export class LiveHub implements TripObserver {
   readonly #clock: Clock;
   readonly #log: Logger;
   readonly #trips: () => ReadonlyMap<string, TripRuntime>;
+  readonly #shifts: () => readonly OpenShift[];
   readonly #imported: ImportedLookup | null;
   readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
   readonly #patternLine: (patternId: string) => readonly (readonly [number, number])[] | undefined;
@@ -157,6 +167,10 @@ export class LiveHub implements TripObserver {
   readonly #listeners = new Set<ChangeListener>();
   /** Told after each good versions load (operator topics of the topic stream, server#253). */
   readonly #versionListeners = new Set<() => void>();
+  readonly #staff = new Map<string, StaffCounters>();
+  /** Part reloads: added to every operator's trips counter (the reload may hold any trip change). */
+  #staffReloads = 0;
+  readonly #staffListeners = new Set<StaffListener>();
   #reloading: Promise<void> | null = null;
   /** Parts asked for and not loaded yet. */
   readonly #queued = new Set<LivePart>();
@@ -173,6 +187,7 @@ export class LiveHub implements TripObserver {
     this.#clock = o.clock;
     this.#log = o.log;
     this.#trips = o.trips;
+    this.#shifts = o.shifts ?? (() => []);
     this.#imported = o.imported ?? null;
     this.#atStartStop = o.atStartStop ?? (() => undefined);
     this.#patternLine = o.patternLine ?? (() => undefined);
@@ -348,8 +363,8 @@ export class LiveHub implements TripObserver {
   }
 
   /** Registered listeners (health and tests: a closed stream leaves none behind). */
-  get listenerCount(): { change: number; versions: number } {
-    return { change: this.#listeners.size, versions: this.#versionListeners.size };
+  get listenerCount(): { change: number; versions: number; staff: number } {
+    return { change: this.#listeners.size, versions: this.#versionListeners.size, staff: this.#staffListeners.size };
   }
 
   onChange(l: ChangeListener): () => void {
@@ -367,7 +382,69 @@ export class LiveHub implements TripObserver {
     return () => { this.#versionListeners.delete(l); };
   }
 
+  /**
+   * An operator's staff counters (server#286): they only go up while the
+   * engine runs, and start at 0 again after a restart; a client re-reads
+   * everything when its stream (re)connects.
+   */
+  staffCounters(operatorId: string): StaffCounters {
+    const c = this.#staff.get(operatorId);
+    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0 };
+  }
+
+  /** An open shift by id (server#286); undefined when it is not open (ended, or unknown). */
+  openShift(id: string): OpenShift | undefined {
+    return this.#shifts().find((s) => s.id === id);
+  }
+
+  onStaffChange(l: StaffListener): () => void {
+    this.#staffListeners.add(l);
+    return () => { this.#staffListeners.delete(l); };
+  }
+
+  #bumpStaff(part: StaffPart, operatorIds: Iterable<string>): void {
+    const ops = new Set<string>();
+    for (const op of operatorIds) {
+      const c = this.#staff.get(op) ?? { trips: 0, positions: 0, shifts: 0 };
+      c[part]++;
+      this.#staff.set(op, c);
+      ops.add(op);
+    }
+    if (ops.size > 0) this.#tellStaff(ops);
+  }
+
+  #tellStaff(ops: ReadonlySet<string> | null): void {
+    for (const l of this.#staffListeners) {
+      try {
+        l(ops);
+      } catch (err) {
+        this.#log.error('live staff listener failed', { error: errorMessage(err) });
+      }
+    }
+  }
+
+  /** The operators of changed routes and trips. */
+  #operatorsOf(c: Extract<Change, { all: false }>): Set<string> {
+    const ops = new Set<string>();
+    const dir = this.#dir;
+    for (const id of c.routeIds) {
+      const op = dir?.routes.get(id)?.operatorId;
+      if (op) ops.add(op);
+    }
+    for (const id of c.tripIds) {
+      const op = this.#trips().get(id)?.instance.operatorId ?? dir?.instances.get(id)?.operatorId;
+      if (op) ops.add(op);
+    }
+    return ops;
+  }
+
   #emit(c: Change): void {
+    if (c.all) {
+      this.#staffReloads++;
+      this.#tellStaff(null);
+    } else {
+      this.#bumpStaff('trips', this.#operatorsOf(c));
+    }
     for (const l of this.#listeners) {
       try {
         l(c);
@@ -641,6 +718,7 @@ export class LiveHub implements TripObserver {
     const prev = this.#fixes.get(fix.vehicleId);
     if (prev && prev.at >= fix.at) return;
     this.#fixes.set(fix.vehicleId, fix);
+    this.#bumpStaff('positions', [fix.operatorId]);
     // Only a position linked to a trip is shown to anyone.
     this.#emitTrips([fix.tripInstanceId, prev?.tripInstanceId]);
   }
@@ -650,7 +728,12 @@ export class LiveHub implements TripObserver {
     const prev = this.#fixes.get(vehicleId);
     if (!prev) return;
     this.#fixes.delete(vehicleId);
+    this.#bumpStaff('positions', [prev.operatorId]);
     this.#emitTrips([prev.tripInstanceId]);
+  }
+
+  shiftsChanged(operatorIds: readonly string[]): void {
+    this.#bumpStaff('shifts', operatorIds);
   }
 
   atStartStopChanged(instance: TripInstance): void {

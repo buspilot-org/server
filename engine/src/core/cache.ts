@@ -142,7 +142,10 @@ export function buildCache(rows: SnapshotRows): Cache {
 }
 
 export function openShift(r: ShiftRow): OpenShift {
-  return { id: r.id, operatorId: r.operatorId, vehicleId: r.vehicleId, deviceId: r.deviceId, startedAt: r.startedAt, plannedEndAt: r.plannedEndAt };
+  return {
+    id: r.id, operatorId: r.operatorId, vehicleId: r.vehicleId, deviceId: r.deviceId, startedAt: r.startedAt, plannedEndAt: r.plannedEndAt,
+    crewKey: r.crewKey ?? '',
+  };
 }
 
 /** The trip instance of a row, with the cache's operators and patterns; null if its operator or pattern is not loaded (server#283). */

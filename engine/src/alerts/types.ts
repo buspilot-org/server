@@ -162,6 +162,8 @@ export interface TripObserver {
   vehicleCleared?(vehicleId: string): void;
   /** A vehicle started or stopped waiting at the first stop of this planned trip (Engine.atStartStop). Optional. */
   atStartStopChanged?(instance: TripInstance): void;
+  /** The open shifts of these operators changed (started, ended, moved, crew or planned end; server#286). Optional. */
+  shiftsChanged?(operatorIds: readonly string[]): void;
 }
 
 /**
