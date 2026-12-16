@@ -182,6 +182,10 @@ export class AlertDispatcher implements TripObserver {
   #index: FollowIndex = indexFollows([]);
   #byId = new Map<string, Subscription>();
   #routes = new Map<string, RouteInfo>();
+  /** Devices with any follow, loaded or not (server#243: which device changes matter). */
+  #followingDevices: ReadonlySet<string> = new Set();
+  /** Live trips a `live_trip` follow points at. */
+  #followedLiveTrips: ReadonlySet<string> = new Set();
   /** Notices being pushed by this process. */
   readonly #noticesInflight = new Set<string>();
   /** Keys claimed (or being claimed) by this process, per trip instance: `run:subscription:stop_sequence:kind`. */
@@ -254,14 +258,26 @@ export class AlertDispatcher implements TripObserver {
   }
 
   async reloadSubscriptions(): Promise<void> {
-    const { subscriptions: subs, routes } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
+    const { subscriptions: subs, routes, followingDevices } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
     this.#index = indexFollows(subs);
     this.#byId = new Map(subs.map((s) => [s.id, s]));
+    this.#followingDevices = new Set([...(followingDevices ?? []), ...subs.map((s) => s.deviceId)]);
+    this.#followedLiveTrips = new Set(subs.flatMap((s) => (s.scope === 'live_trip' && s.tripInstanceId !== null ? [s.tripInstanceId] : [])));
     this.#routes = new Map(routes.map((r) => [r.id, r]));
     this.#invalidTargets.clear();
     this.metrics.subscriptions = subs.length;
     this.metrics.lastSubscriptionReloadAt = this.#clock.now().toISOString();
     this.refreshTimetables();
+    this.#sendNotices();
+  }
+
+  /** Which device and live trip changes may change the loaded follows (alerts/subscription-changes.ts). */
+  followedNow(): { devices: ReadonlySet<string>; liveTrips: ReadonlySet<string> } {
+    return { devices: this.#followingDevices, liveTrips: this.#followedLiveTrips };
+  }
+
+  /** Pushes new follow notices now (a notice was written; also done after every reload). */
+  sendNotices(): void {
     this.#sendNotices();
   }
 

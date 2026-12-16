@@ -516,7 +516,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       feed_key: string | null; stop_ref: string | null;
     };
     const sql = this.sql;
-    const [ofStops, ofTrips, ofAudiences, ofRefs, routes] = await Promise.all([
+    const [ofStops, ofTrips, ofAudiences, ofRefs, routes, following] = await Promise.all([
       sql<Row[]>`
         with visible as (
           select f.device_id, r.id as route_id
@@ -649,6 +649,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
+      sql<{ device_id: string }[]>`select distinct device_id from public.subscription`,
     ]);
     const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
     const isRef = new Set(byRef);
@@ -666,6 +667,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
       })),
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
+      followingDevices: following.map((r) => r.device_id),
     };
   }
 
@@ -918,7 +920,7 @@ async function loadCoreTimetables(sql: postgres.TransactionSql): Promise<Map<str
       select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes from public.operator o where ${office(sql, 'o.id')}`,
     sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
       select sh.id, sh.operator_id,
-             (extensions.st_asgeojson(sh.geom::extensions.geometry)::json -> 'coordinates') as coordinates,
+             (extensions.st_asgeojson(sh.geom::extensions.geometry, 6)::json -> 'coordinates') as coordinates,
              extensions.st_length(sh.geom) as length_m
         from public.shape sh
        where ${office(sql, 'sh.operator_id')}`,
