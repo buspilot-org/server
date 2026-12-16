@@ -352,6 +352,10 @@ export function replicationConfig(env: NodeJS.ProcessEnv): { replication: Replic
   } catch {
     return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL is not a valid postgres:// URL' };
   }
+  // The client takes the last of repeated parameters, these checks the first: refuse repeats.
+  if (['sslmode', 'ssl', 'sslrootcert', 'host', 'hostaddr'].some((k) => url.searchParams.getAll(k).length > 1)) {
+    return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL repeats a connection parameter (sslmode, sslrootcert, host)' };
+  }
   // The client would take a host from these over the URL's (and skip the TLS rule below for "localhost").
   if (url.searchParams.has('host') || url.searchParams.has('hostaddr')) {
     return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL must name its host in the URL, not in host= or hostaddr=' };

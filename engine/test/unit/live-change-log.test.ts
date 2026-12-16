@@ -250,6 +250,7 @@ describe('live hub: change log and reloads', () => {
       clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, replicated: ['access', 'trips', 'follows'],
     });
     await hub.reload();
+    hub.setReplicationLive(true);
     const before = hub.snapshot?.memberships.length ?? 0;
     assert.ok(before > 0);
     // A fallback reload of access reads now (all memberships) ...
@@ -262,5 +263,29 @@ describe('live hub: change log and reloads', () => {
     await reload;
     assert.deepEqual(hub.snapshot?.memberships, [], 'the older read did not overwrite the change log');
     assert.equal(hub.metrics.reloadsDropped, 1);
+  });
+
+  it('a follows apply does not drop a read of another part', async () => {
+    let gate: Promise<void> = Promise.resolve();
+    let reads = 0;
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: async () => { reads++; const s = snapshot(); await gate; return s; },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: () => Promise.resolve(() => Promise.resolve()),
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, replicated: ['access', 'trips', 'follows'],
+    });
+    await hub.reload();
+    let release = (): void => {};
+    gate = new Promise<void>((resolve) => { release = resolve; });
+    const reload = hub.reload(['access']);
+    // A follows read of the change log (down) does not drop the access read.
+    hub.applyChangeLog({ subscriptions: [] }, { changed: new Set<AccessGroup>(['follows']) }, { all: true });
+    release();
+    await reload;
+    assert.equal(hub.metrics.reloadsDropped, 0);
+    assert.ok((hub.snapshot?.memberships.length ?? 0) > 0, 'the access read was applied');
+    assert.ok(reads > 0);
   });
 });
