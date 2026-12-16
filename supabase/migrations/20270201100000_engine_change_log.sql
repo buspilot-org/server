@@ -49,8 +49,8 @@ create publication buspilot_engine for table
   public.membership (id, operator_id, device_id, audience_id, revoked_at),
   public.audience_route (audience_id, route_id, can_see_map),
   public.trip_instance_audience (trip_instance_id, audience_id, can_see_map),
-  -- Follows: which device's follows changed (the Engine reads that device's follows).
-  public.subscription (id, device_id),
+  -- Follows: which device's follows changed (the Engine reads that device's follows), and a trip follow's instance.
+  public.subscription (id, device_id, trip_instance_id),
   public.subscription_route,
   private.followed_stop_log (id, device_id),
   -- Live trips and the Engine's cache.

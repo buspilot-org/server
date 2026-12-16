@@ -11,7 +11,6 @@ import { Directory } from '../../src/live/directory.ts';
 import type { Change, LiveHub } from '../../src/live/hub.ts';
 import { LiveReplica } from '../../src/live/replica.ts';
 import type { LiveInstanceRow, LiveSnapshot } from '../../src/live/types.ts';
-import type { RowChange } from '../../src/store/replication.ts';
 
 const NOW = new Date('2026-11-27T01:00:00Z');
 const OP = 'op';
@@ -177,29 +176,33 @@ describe('change log: the replica applies row changes', () => {
       { op: 'update', table: 'staff_role', row: { operator_id: 'op2', user_id: 'u1', role: 'editor' }, old: { operator_id: OP, user_id: 'u1' } },
     ]);
     const last = applied.at(-1);
-    assert.deepEqual(last?.loaded.memberships, []);
-    assert.deepEqual(last?.loaded.staffRoles, [{ operatorId: 'op2', userId: 'u1', role: 'editor', bus: false }]);
-    assert.deepEqual([...(last?.opts.changed ?? [])], ['people']);
-    assert.deepEqual(last?.change, { all: true });
+    assert.ok(last);
+    assert.deepEqual(last.loaded.memberships, []);
+    assert.deepEqual(last.loaded.staffRoles, [{ operatorId: 'op2', userId: 'u1', role: 'editor', bus: false }]);
+    assert.deepEqual([...(last.opts.changed ?? [])], ['people']);
+    assert.deepEqual(last.change, { all: true });
   });
 
   it('trip rows: an instance, its stop events (blank ones dropped), each change a new object', () => {
     const { r, applied } = replica();
     r.apply([{ op: 'insert', table: 'trip_instance', row: tripRow() }]);
     const first = applied.at(-1)?.opts.delta?.upserts[0];
-    assert.equal(first?.status, 'planned');
+    assert.ok(first);
+    assert.equal(first.status, 'planned');
     r.apply([
       { op: 'update', table: 'trip_instance', row: tripRow({ status: 'active', vehicle_id: 'bus-1' }) },
       { op: 'insert', table: 'stop_event', row: { trip_instance_id: 'ti-1', stop_sequence: 1, state: 'departed', eta: null, arrived_at: null, departed_at: NOW, passed_at: null } },
       { op: 'insert', table: 'stop_event', row: { trip_instance_id: 'ti-1', stop_sequence: 2, state: 'upcoming', eta: NOW, arrived_at: null, departed_at: null, passed_at: null } },
     ]);
     const second = applied.at(-1);
-    const row = second?.opts.delta?.upserts[0];
-    assert.equal(row?.status, 'active');
-    assert.deepEqual(row?.stopEvents.map((e) => e.sequence), [1, 2]);
+    assert.ok(second);
+    const row = second.opts.delta?.upserts[0];
+    assert.ok(row);
+    assert.equal(row.status, 'active');
+    assert.deepEqual(row.stopEvents.map((e) => e.sequence), [1, 2]);
     assert.notEqual(row, first, 'a new object');
-    assert.equal(first?.status, 'planned', 'the old object is unchanged');
-    assert.deepEqual(second?.change, { all: false, routeIds: ['r-1'], tripIds: ['ti-1'] });
+    assert.equal(first.status, 'planned', 'the old object is unchanged');
+    assert.deepEqual(second.change, { all: false, routeIds: ['r-1'], tripIds: ['ti-1'] });
     r.apply([{ op: 'update', table: 'stop_event', row: { trip_instance_id: 'ti-1', stop_sequence: 2, state: 'upcoming', eta: null, arrived_at: null, departed_at: null, passed_at: null } }]);
     assert.deepEqual(applied.at(-1)?.opts.delta?.upserts[0]?.stopEvents.map((e) => e.sequence), [1]);
   });
@@ -227,6 +230,6 @@ describe('change log: the replica applies row changes', () => {
 
   it('a truncate cannot be applied (the follower reads the snapshot again)', () => {
     const { r } = replica();
-    assert.throws(() => { r.apply([{ op: 'truncate', table: 'membership' } as RowChange]); }, /truncated/);
+    assert.throws(() => { r.apply([{ op: 'truncate', table: 'membership' }]); }, /truncated/);
   });
 });
