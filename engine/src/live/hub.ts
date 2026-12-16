@@ -633,6 +633,10 @@ export class LiveHub implements TripObserver {
     this.#emit({ all: true });
   }
 
+  tripsChanged(trips: readonly TripRuntime[], removed: readonly string[]): void {
+    this.#emitTrips([...trips.map((tr) => tr.instance.id), ...removed]);
+  }
+
   vehicleUpdated(fix: VehicleFix): void {
     const prev = this.#fixes.get(fix.vehicleId);
     if (prev && prev.at >= fix.at) return;
