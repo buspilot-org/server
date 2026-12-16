@@ -119,8 +119,10 @@ interface TopicState {
   /** route: the route id (a ref is resolved once, at the start); undefined: unknown ref. */
   routeId?: string | undefined;
   differ: ContentDiffer;
-  /** shift: the shift's operator, once seen. */
+  /** shift: the shift's operator, once seen open. */
   operatorId?: string;
+  /** shift: seen open on this stream (before that, nothing is sent). */
+  seen?: boolean;
   /** operator and staff: the counters last sent; me and shift: the hashes last sent. */
   last: string | null;
   dirty: boolean;
@@ -217,15 +219,20 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       for (const s of this.#states.values()) if (s.topic.kind === 'operator') marked = s.dirty = true;
       if (marked) wake();
     });
-    const offStaff = this.#hub.onStaffChange((ops) => {
+    // Only streams with staff or shift topics listen: the counters move with every position.
+    const staffy = [...this.#states.values()].some((s) => s.topic.kind === 'staff' || s.topic.kind === 'shift');
+    const offStaff = staffy ? this.#hub.onStaffChange((ops, part) => {
       let marked = false;
       for (const s of this.#states.values()) {
-        const op = s.topic.kind === 'staff' ? s.topic.id : s.topic.kind === 'shift' ? s.operatorId : undefined;
-        if (s.topic.kind === 'shift' && op === undefined) marked = s.dirty = true;
-        else if (op !== undefined && (ops === null || ops.has(op))) marked = s.dirty = true;
+        if (s.topic.kind === 'staff') {
+          if (ops === null || ops.has(s.topic.id)) marked = s.dirty = true;
+        } else if (s.topic.kind === 'shift' && (ops === null || part === 'shifts')) {
+          // Not seen open yet: its operator is not known.
+          if (ops === null || s.operatorId === undefined || ops.has(s.operatorId)) marked = s.dirty = true;
+        }
       }
       if (marked) wake();
-    });
+    }) : () => undefined;
     return () => { offChange(); offVersions(); offStaff(); };
   }
 
@@ -280,14 +287,19 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
         return { event: 'staff', data: { topic: topic.name, v: FORMAT_VERSION, ...counters } };
       }
       case 'shift': {
-        // Ended, unknown, or not the viewer's: alike.
+        // Unknown, not open (yet: the engine reads a new shift within
+        // seconds, and after a restart), or not the viewer's: nothing, alike.
+        // Once seen open, `gone` when it no longer is or the viewer left it.
         const shift = this.#hub.openShift(topic.id);
-        if (shift === undefined) return 'not_found';
-        state.operatorId = shift.operatorId;
         const access = ctx.dir.access;
-        const mine = crewUserIds(shift).includes(uid) || access.isBusOf(uid, shift.operatorId, shift.vehicleId) || access.canEdit(uid, shift.operatorId);
-        if (!mine) return 'not_found';
-        const key = shortHash(uid, shiftKey(shift));
+        const mine = shift !== undefined && (
+          (crewUserIds(shift).includes(uid) && access.isStaff(uid, shift.operatorId))
+          || access.isBusOf(uid, shift.operatorId, shift.vehicleId)
+          || access.canEdit(uid, shift.operatorId));
+        if (!mine) return state.seen === true ? 'not_found' : null;
+        state.seen = true;
+        state.operatorId = shift.operatorId;
+        const key = shortHash(uid, `${this.#hub.shiftSalt}\n${shiftKey(shift)}`);
         if (key === state.last) return null;
         state.last = key;
         return { event: 'shift', data: { topic: topic.name, v: FORMAT_VERSION, state: key } };

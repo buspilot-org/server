@@ -34,6 +34,7 @@
  * everything after a part load (`onChange`), and when versions were loaded
  * (`onVersionsChange`).
  */
+import { randomBytes } from 'node:crypto';
 import type { OpenShift } from '../core/shifts.ts';
 import type { ImportedLookup } from '../timetables/directory.ts';
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
@@ -56,8 +57,8 @@ export type ChangeListener = (c: Change) => void;
 /** What a staff topic counts (server#286): changes of an operator's trips, its vehicles' positions and its open shifts. */
 export interface StaffCounters { trips: number; positions: number; shifts: number }
 export type StaffPart = keyof StaffCounters;
-/** Operators whose staff counters moved; null: all of them (a part reload). */
-export type StaffListener = (operatorIds: ReadonlySet<string> | null) => void;
+/** Operators whose staff counter `part` moved; null: all of them (a part reload). */
+export type StaffListener = (operatorIds: ReadonlySet<string> | null, part: StaffPart) => void;
 
 export interface HubOptions {
   store: LiveStore;
@@ -392,14 +393,24 @@ export class LiveHub implements TripObserver {
     return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0 };
   }
 
-  /** An open shift by id (server#286); undefined when it is not open (ended, or unknown). */
-  openShift(id: string): OpenShift | undefined {
-    return this.#shifts().find((s) => s.id === id);
-  }
-
   onStaffChange(l: StaffListener): () => void {
     this.#staffListeners.add(l);
     return () => { this.#staffListeners.delete(l); };
+  }
+
+  /** Salts the `shift:` topic's hashes (server#286): random per process, so a hash cannot be checked offline against a guessed phone id. */
+  readonly shiftSalt = randomBytes(16).toString('base64url');
+  #openShiftsOf: readonly OpenShift[] | null = null;
+  #openShiftById = new Map<string, OpenShift>();
+
+  /** An open shift by id (server#286); undefined when the engine does not hold it open (ended, unknown, or not loaded yet). */
+  openShift(id: string): OpenShift | undefined {
+    const list = this.#shifts();
+    if (list !== this.#openShiftsOf) {
+      this.#openShiftsOf = list;
+      this.#openShiftById = new Map(list.map((s) => [s.id, s]));
+    }
+    return this.#openShiftById.get(id);
   }
 
   #bumpStaff(part: StaffPart, operatorIds: Iterable<string>): void {
@@ -410,13 +421,13 @@ export class LiveHub implements TripObserver {
       this.#staff.set(op, c);
       ops.add(op);
     }
-    if (ops.size > 0) this.#tellStaff(ops);
+    if (ops.size > 0) this.#tellStaff(ops, part);
   }
 
-  #tellStaff(ops: ReadonlySet<string> | null): void {
+  #tellStaff(ops: ReadonlySet<string> | null, part: StaffPart): void {
     for (const l of this.#staffListeners) {
       try {
-        l(ops);
+        l(ops, part);
       } catch (err) {
         this.#log.error('live staff listener failed', { error: errorMessage(err) });
       }
@@ -438,12 +449,18 @@ export class LiveHub implements TripObserver {
     return ops;
   }
 
-  #emit(c: Change): void {
+  /**
+   * Tells listeners. `staff`: the staff counter the change moves; changes
+   * driven by a vehicle's position (progress, ETAs, at the first stop) count
+   * as positions, so `trips` stays for the rest (starts, ends, cancellations,
+   * edits). A reload of any part moves every operator's `trips`.
+   */
+  #emit(c: Change, staff: StaffPart | null = 'trips'): void {
     if (c.all) {
       this.#staffReloads++;
-      this.#tellStaff(null);
-    } else {
-      this.#bumpStaff('trips', this.#operatorsOf(c));
+      this.#tellStaff(null, 'trips');
+    } else if (staff !== null) {
+      this.#bumpStaff(staff, this.#operatorsOf(c));
     }
     for (const l of this.#listeners) {
       try {
@@ -703,7 +720,7 @@ export class LiveHub implements TripObserver {
   // --- TripObserver (from the engine) -----------------------------------
 
   tripUpdated(u: TripUpdate): void {
-    this.#emit({ all: false, routeIds: u.instance.routeId === null ? [] : [u.instance.routeId], tripIds: [u.instance.id] });
+    this.#emit({ all: false, routeIds: u.instance.routeId === null ? [] : [u.instance.routeId], tripIds: [u.instance.id] }, 'positions');
   }
 
   tripsReloaded(): void {
@@ -720,7 +737,7 @@ export class LiveHub implements TripObserver {
     this.#fixes.set(fix.vehicleId, fix);
     this.#bumpStaff('positions', [fix.operatorId]);
     // Only a position linked to a trip is shown to anyone.
-    this.#emitTrips([fix.tripInstanceId, prev?.tripInstanceId]);
+    this.#emitTrips([fix.tripInstanceId, prev?.tripInstanceId], null);
   }
 
   /** The vehicle is off its trip (privacy windows): its last fix is not kept. */
@@ -729,7 +746,7 @@ export class LiveHub implements TripObserver {
     if (!prev) return;
     this.#fixes.delete(vehicleId);
     this.#bumpStaff('positions', [prev.operatorId]);
-    this.#emitTrips([prev.tripInstanceId]);
+    this.#emitTrips([prev.tripInstanceId], null);
   }
 
   shiftsChanged(operatorIds: readonly string[]): void {
@@ -737,10 +754,10 @@ export class LiveHub implements TripObserver {
   }
 
   atStartStopChanged(instance: TripInstance): void {
-    this.#emitTrips([instance.id]);
+    this.#emitTrips([instance.id], 'positions');
   }
 
-  #emitTrips(ids: (string | null | undefined)[]): void {
+  #emitTrips(ids: (string | null | undefined)[], staff: StaffPart | null = 'trips'): void {
     const tripIds = ids.filter((x): x is string => x !== null && x !== undefined);
     if (tripIds.length === 0) return;
     const routeIds = new Set<string>();
@@ -748,6 +765,6 @@ export class LiveHub implements TripObserver {
       const routeId = this.#trips().get(id)?.instance.routeId ?? this.#dir?.instances.get(id)?.routeId;
       if (routeId) routeIds.add(routeId);
     }
-    this.#emit({ all: false, routeIds: [...routeIds], tripIds: [...new Set(tripIds)] });
+    this.#emit({ all: false, routeIds: [...routeIds], tripIds: [...new Set(tripIds)] }, staff);
   }
 }
