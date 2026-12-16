@@ -117,7 +117,7 @@ const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   ...(config.live.jwtIssuer ? { issuer: config.live.jwtIssuer } : {}),
 });
 if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for members (/v1/live) answers 503; public endpoints work');
-const streams = new StreamRegistry(config.live.streams);
+const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
 const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });

@@ -99,6 +99,9 @@ export function createApp(deps: AppDeps): Hono {
         lastReloadAt: deps.live.hub.metrics.lastReloadAt,
         reloadFailures: deps.live.hub.metrics.reloadFailures,
         streams: deps.live.streams.size,
+        // Since the engine started; refusals by limit (server#294).
+        streamsOpened: deps.live.streams.metrics.opened,
+        streamsRefused: { ...deps.live.streams.metrics.refused },
       } : null,
       areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
     }, ok ? 200 : 503);

@@ -441,6 +441,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         ...defaultStreamLimits,
         maxTotal: int(env, 'LIVE_STREAMS_MAX', defaultStreamLimits.maxTotal),
         maxPerUser: int(env, 'LIVE_STREAMS_PER_USER', defaultStreamLimits.maxPerUser),
+        warnPerUser: int(env, 'LIVE_STREAMS_WARN_PER_USER', defaultStreamLimits.warnPerUser),
         maxPerIp: int(env, 'LIVE_STREAMS_PER_IP', defaultStreamLimits.maxPerIp),
         heartbeatS: int(env, 'LIVE_HEARTBEAT_SECONDS', defaultStreamLimits.heartbeatS),
       },

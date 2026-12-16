@@ -263,7 +263,7 @@
       "parameter": "number of open streams",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — 4 per user, 20 per client IP, 2000 in all (429)",
+      "caller_must_enforce": "none — 10 per user, 200 per client IP, 2000 in all (429), backstops; refusals logged and counted (server#294)",
       "provenance": "documented",
       "source": "engine/README.md \"Polling, caching and streams\""
     },

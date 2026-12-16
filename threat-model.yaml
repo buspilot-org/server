@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:10bb8183ed1feb2d8b34ced8ab645b73c30057b0cd21a944165ae08374ca69bb
+prose_version: threat-model.md@sha256:993323f3772250c60daef8dcd343bc57a69bea8e7465ad58916d597c25bfe95f
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -260,7 +260,7 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - rate
-    caller_must_enforce: none — 4 per user, 20 per client IP, 2000 in all (429)
+    caller_must_enforce: none — 10 per user, 200 per client IP, 2000 in all (429), backstops; refusals logged and counted (server#294)
     provenance:
       kind: documented
       source: engine/README.md "Polling, caching and streams"
@@ -2351,7 +2351,7 @@ properties_disclaimed:
   - database
   - engine-live
   statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per
-    hour, 4 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
+    hour, 10 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
     Engine''s per-IP limits bound it; there is no CAPTCHA'
   conditions: 'database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)'
   tier: security-critical
