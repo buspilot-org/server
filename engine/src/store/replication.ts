@@ -63,6 +63,12 @@ export class ReplicationFollower {
   #flush: NodeJS.Immediate | null = null;
   #syncs = 0;
   #heardAt = 0;
+  /**
+   * The heartbeat stopped while streaming: the engine's fallback reloads ran
+   * meanwhile, so the next heartbeat starts a new sync instead of going live
+   * on top of them.
+   */
+  #syncOnHeartbeat = false;
   #live = false;
   readonly metrics = { changes: 0, batches: 0, syncs: 0, syncFailures: 0, applyFailures: 0, streamErrors: 0, lastChangeAt: null as string | null };
 
@@ -101,6 +107,7 @@ export class ReplicationFollower {
     const live = this.live;
     if (live === this.#live) return;
     this.#live = live;
+    if (!live && this.#state === 'streaming') this.#syncOnHeartbeat = true;
     this.#o.log.info(live ? 'change log live' : 'change log down; fallback reloads run', { state: this.#state });
     this.#o.onLiveChange?.(live);
   }
@@ -124,12 +131,20 @@ export class ReplicationFollower {
     this.metrics.changes++;
     this.metrics.lastChangeAt = new Date(this.#now()).toISOString();
     if (table === HEARTBEAT_TABLE) {
-      if (this.#state === 'streaming') { this.#heardAt = this.#now(); this.checkLive(); }
+      if (this.#state !== 'streaming') return;
+      this.#heardAt = this.#now();
+      if (this.#syncOnHeartbeat) {
+        this.#syncOnHeartbeat = false;
+        void this.#sync();
+        return;
+      }
+      this.checkLive();
       return;
     }
     if (this.#state !== 'streaming') { this.#buffer.push(change); return; }
     this.#pending.push(change);
-    // One batch per turn of the event loop: a transaction's rows arrive together.
+    // One batch per turn of the event loop: usually a transaction's rows, but
+    // a large one can span batches (nothing relies on a batch being whole).
     this.#flush ??= setImmediate(() => { this.#emit(); });
   }
 
@@ -149,6 +164,7 @@ export class ReplicationFollower {
   }
 
   async #sync(): Promise<void> {
+    this.#syncOnHeartbeat = false;
     const n = ++this.#syncs;
     const current = (): boolean => n === this.#syncs && this.#state !== 'closed';
     this.#state = 'syncing';

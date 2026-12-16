@@ -293,6 +293,8 @@ The change log has its own connection and role. One-time setup:
    create role buspilot_engine_replication with login replication noinherit nocreatedb nocreaterole nobypassrls connection limit 3;
    ```
 
+   What the role can see: Postgres cannot limit a replication role to one publication. With its password, a client can open a slot of its own and read every table's changes (table grants do not apply to replication). Treat the password like the database password for reading, keep it only in the engine's `.env`, and check `select slot_name, plugin, active from pg_replication_slots` now and then for slots that are neither the engine's nor Supabase's own.
+
 2. **Its password**: a new, long random one, kept as a secret of its own (not the database password). Set it with `psql` (`\password` sends only a hash; a statement in the SQL editor would stay in its history), connected as `postgres` through the session pooler:
 
    ```bash
@@ -312,6 +314,8 @@ The change log has its own connection and role. One-time setup:
    ```bash
    REPLICATION_DATABASE_URL='postgres://buspilot_engine_replication:<password>@db.<project-ref>.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert=/run/secrets/supabase-ca.crt'
    ```
+
+If the URL is refused (no `sslmode=verify-full`, a CA file that does not exist, a `host=` parameter), the engine logs `change log off` with the reason and works as before; if the connection fails, it logs `change log could not start` and tries again after 1, 2, 5 and then every 10 minutes.
 
 **Check.** The log shows `change log started` and `change log live`. `docker compose kill -s USR1 engine` compares what the change log built with a fresh read and logs `change log consistency`: every `onlyMine` and `onlyFresh` should be 0. `/healthz` shows the live API as fresh.
 

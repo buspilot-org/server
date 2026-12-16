@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AlertConfig } from './alerts/dispatcher.ts';
@@ -352,6 +353,14 @@ export function replicationConfig(env: NodeJS.ProcessEnv): { replication: Replic
     url = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'http:'));
   } catch {
     return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL is not a valid postgres:// URL' };
+  }
+  // The client would take a host from these over the URL's (and skip the TLS rule below for "localhost").
+  if (url.searchParams.has('host') || url.searchParams.has('hostaddr')) {
+    return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL must name its host in the URL, not in host= or hostaddr=' };
+  }
+  const ca = url.searchParams.get('sslrootcert');
+  if (ca !== null && ca !== 'system' && !existsSync(ca)) {
+    return { replication: null, replicationOff: 'the CA file in REPLICATION_DATABASE_URL (sslrootcert) does not exist' };
   }
   if (!isLocalHost(url.hostname) && url.searchParams.get('sslmode') !== 'verify-full') {
     return { replication: null, replicationOff: 'REPLICATION_DATABASE_URL must use sslmode=verify-full (and sslrootcert=<CA file> for a private CA)' };

@@ -226,7 +226,7 @@ async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
 }
 
 async function loadFollows(tx: Tx, deviceIds?: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
-  // SPIKE (server#282): deviceIds limits the read to those devices' follows.
+  // deviceIds: only those devices' follows (the change log reads a changed device's, server#283).
   const ids = deviceIds ? [...deviceIds] : null;
   const onlyS = ids ? tx`and s.device_id = any(${ids}::uuid[])` : tx``;
   const onlyL = ids ? tx`and l.device_id = any(${ids}::uuid[])` : tx``;
@@ -305,15 +305,15 @@ const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> 
   versions: loadVersions,
 };
 
-/**
- * Loads the given parts (default: all) in one repeatable-read transaction, so
- * they are from the same moment.
- */
-/** SPIKE (server#282): the follows part of some devices only. */
+/** The follows part of some devices only (the change log, server#283). */
 export async function loadDeviceFollows(sql: postgres.Sql, deviceIds: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
   return sql.begin('isolation level repeatable read read only', (tx) => loadFollows(tx, deviceIds));
 }
 
+/**
+ * Loads the given parts (default: all) in one repeatable-read transaction, so
+ * they are from the same moment.
+ */
 export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePart[]): Promise<LiveSnapshotPart> {
   return sql.begin('isolation level repeatable read read only', async (tx) => {
     // A hung load must not block every later reload.

@@ -21,6 +21,7 @@
 import type postgres from 'postgres';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import { localDate } from '../core/time.ts';
 import type { RowChange } from '../store/replication.ts';
 import { loadDeviceFollows, loadLiveInstances, loadLiveSnapshot } from '../store/live.ts';
 import type { AccessGroup } from './access.ts';
@@ -83,6 +84,10 @@ export class LiveReplica {
   #pendingSubs = new Set<string>();
   #deviceLoading = false;
   #followsTimer: NodeJS.Timeout | null = null;
+  /** Devices whose follows were read while a read of the whole follows part ran: read again after it (it may be older). */
+  #followsReadDevices: Set<string> | null = null;
+  /** Wait before reading the whole follows part again after a failure (doubles up to a minute). */
+  #followsRetryMs = FOLLOWS_DEBOUNCE_MS;
   readonly #timers: NodeJS.Timeout[] = [];
   readonly metrics = { applied: 0, syncs: 0, instanceFetches: 0, followsReloads: 0, deviceFollowsReloads: 0, pruned: 0, readFailures: 0 };
 
@@ -264,6 +269,16 @@ export class LiveReplica {
       || this.#subscribed(r.id);
   }
 
+  /**
+   * Whether the trips part holds this instance's stop events (store/live.ts
+   * loadInstances: active, or of the operator's today or later).
+   */
+  #shown(r: Pick<LiveInstanceRow, 'operatorId' | 'serviceDate' | 'status'>): boolean {
+    if (r.status === 'active') return true;
+    const tz = this.#hub.snapshot?.operators.find((o) => o.id === r.operatorId)?.timezone;
+    return tz === undefined || r.serviceDate >= localDate(this.#now(), tz);
+  }
+
   /** `next`: the instances changed in this batch (null: removed), as new objects. */
   #applyTrip(c: Change, next: Map<string, LiveInstanceRow | null>, fetch: Set<string>): void {
     const r = c.row;
@@ -287,12 +302,15 @@ export class LiveReplica {
         visibleUntil: d(r.visible_until), title, startedAt: d(r.started_at), endedAt: d(r.ended_at), offRouteSince: d(r.off_route_since),
         stopEvents: prev?.stopEvents ?? [], plannedStops: prev?.plannedStops ?? [],
       };
+      const shown = this.#shown(row);
+      if (!shown) row.stopEvents = [];
       if (!this.#inPart(row)) {
         if (prev) next.set(id, null);
         return;
       }
       // Entering the part from outside: its stop events and planned stops were never read.
-      if (!prev && c.op === 'update') { fetch.add(id); return; }
+      // Shown again (e.g. active again on an earlier day): its stop events were not kept.
+      if ((!prev && c.op === 'update') || (prev && shown && !this.#shown(prev))) { fetch.add(id); return; }
       next.set(id, row);
       return;
     }
@@ -301,6 +319,7 @@ export class LiveReplica {
     if (!inst) return;
     const seq = Number(r.stop_sequence);
     if (c.table === 'stop_event') {
+      if (!this.#shown(inst)) return;
       const stopEvents = inst.stopEvents.filter((e) => e.sequence !== seq);
       // Blank rows read like missing ones (store/live.ts skips them too).
       const blank = r.state === 'upcoming' && r.eta == null && r.arrived_at == null && r.departed_at == null && r.passed_at == null;
@@ -373,7 +392,11 @@ export class LiveReplica {
       return;
     }
     const next = new Map<string, LiveInstanceRow | null>();
-    for (const [id, i] of this.#instances) if (!this.#inPart(i)) next.set(id, null);
+    for (const [id, i] of this.#instances) {
+      if (!this.#inPart(i)) next.set(id, null);
+      // The operator's day ended: a finished trip's stop events leave the part.
+      else if (i.stopEvents.length > 0 && !this.#shown(i)) next.set(id, { ...i, stopEvents: [] });
+    }
     this.metrics.pruned += next.size;
     if (next.size > 0) this.#commitInstances(next);
   }
@@ -396,6 +419,7 @@ export class LiveReplica {
         this.metrics.deviceFollowsReloads++;
         const loaded = await loadDeviceFollows(this.#sql, [...devices]);
         const cur = this.#hub.snapshot;
+        if (this.#followsReadDevices) for (const d of devices) this.#followsReadDevices.add(d);
         if (cur && epoch === this.#epoch) {
           this.#hub.applyChangeLog({
             subscriptions: [...cur.subscriptions.filter((x) => !devices.has(x.deviceId)), ...(loaded.subscriptions ?? [])],
@@ -419,21 +443,29 @@ export class LiveReplica {
       this.#followsTimer = null;
       const epoch = this.#epoch;
       this.metrics.followsReloads++;
+      const readMeanwhile = new Set<string>();
+      this.#followsReadDevices = readMeanwhile;
       loadLiveSnapshot(this.#sql, ['follows'])
         .then((loaded) => {
+          this.#followsRetryMs = FOLLOWS_DEBOUNCE_MS;
           if (epoch !== this.#epoch) return;
           this.#hub.applyChangeLog(
             { subscriptions: loaded.subscriptions ?? [], followedStops: loaded.followedStops ?? [] },
             { loadedParts: ['follows'], changed: new Set<AccessGroup>(['follows']) },
             { all: true },
           );
+          // Devices read on their own meanwhile may be newer than this read.
+          for (const d of readMeanwhile) this.#pendingDevices.add(d);
+          void this.#reloadDevices();
         })
         .catch((err: unknown) => {
           this.metrics.readFailures++;
-          this.#log.warn('reading the follows part failed; retrying', { error: errorMessage(err) });
+          this.#followsRetryMs = Math.min(this.#followsRetryMs * 2, 60_000);
+          this.#log.warn('reading the follows part failed; retrying', { error: errorMessage(err), retryInMs: this.#followsRetryMs });
           this.#reloadFollowsSoon();
-        });
-    }, FOLLOWS_DEBOUNCE_MS);
+        })
+        .finally(() => { if (this.#followsReadDevices === readMeanwhile) this.#followsReadDevices = null; });
+    }, this.#followsRetryMs);
     this.#followsTimer.unref();
   }
 
