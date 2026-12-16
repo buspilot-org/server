@@ -10,8 +10,12 @@
 -- 2. TLS with certificate verification: enforced by the Engine (REPLICATION_DATABASE_URL).
 -- 3. A role of its own: buspilot_engine_replication, LOGIN and REPLICATION,
 --    no grants on any table, its own password. The password is not set here:
---    the operator sets it once (alter role ... password ...) and gives it to
---    the Engine only.
+--    the operator sets it once (\password in psql) and gives it to the
+--    Engine only. Limits: Postgres cannot restrict a replication role to one
+--    publication (with the password, a client can open its own slot and
+--    decode every table's changes), and like every role it keeps PUBLIC's
+--    EXECUTE on functions. So its password is as sensitive as the database
+--    password for reading (deploy/README.md).
 -- 4. No row contents in logs: the Engine logs table names and counts only.
 --
 -- Row filters: Postgres allows a row filter on a table that publishes

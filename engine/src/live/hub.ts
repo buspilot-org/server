@@ -132,6 +132,8 @@ export class LiveHub implements TripObserver {
   readonly #replicated: ReadonlySet<LivePart>;
   /** The change log is streaming and recent (store/replication.ts `live`). */
   #replicationLive = false;
+  /** Counts change-log applies: a reload that overlapped one keeps none of the replicated parts it read (they may be older). */
+  #changeLogGen = 0;
   /** A timetable table changed since the last debounced reload. */
   #timetableChanged = false;
   #lastReloadStart = 0;
@@ -154,7 +156,7 @@ export class LiveHub implements TripObserver {
   #timer: NodeJS.Timeout | null = null;
   #unlisten: (() => Promise<void>) | null = null;
   readonly metrics = {
-    reloads: 0, changeLogApplies: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
+    reloads: 0, changeLogApplies: 0, reloadsDropped: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
   };
 
   constructor(o: HubOptions) {
@@ -194,6 +196,7 @@ export class LiveHub implements TripObserver {
       this.#partLoadedAt.set(p, now);
       this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
     }
+    this.#changeLogGen++;
     this.metrics.changeLogApplies++;
     this.#emit(change);
   }
@@ -428,9 +431,20 @@ export class LiveHub implements TripObserver {
     return this.#reloading;
   }
 
-  async #loadParts(take: readonly LivePart[]): Promise<void> {
+  async #loadParts(parts: readonly LivePart[]): Promise<void> {
     const startedAt = this.#clock.now();
-    const loaded = await this.#store.loadLiveSnapshot(take);
+    const gen = this.#changeLogGen;
+    let take = parts;
+    let loaded = await this.#store.loadLiveSnapshot(take);
+    if (gen !== this.#changeLogGen && take.some((p) => this.#replicated.has(p))) {
+      // The change log applied rows of its parts meanwhile: this read of
+      // them may be older, so keep the change log's and read the rest again
+      // (rare: a reload that overlapped a sync or the stream's return).
+      this.metrics.reloadsDropped++;
+      take = take.filter((p) => !this.#replicated.has(p));
+      if (take.length === 0) return;
+      loaded = await this.#store.loadLiveSnapshot(take);
+    }
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
@@ -466,9 +480,11 @@ export class LiveHub implements TripObserver {
    * not count as a load of the trips part (`fresh`, `periodicReload`).
    */
   async #loadInstances(ids: readonly string[]): Promise<void> {
+    const gen = this.#changeLogGen;
     const loaded = await this.#store.loadLiveInstances(ids);
     const snapshot = this.#snapshot;
-    if (snapshot === null) return;
+    // The change log applied trips meanwhile (it went live): its rows are newer.
+    if (snapshot === null || (gen !== this.#changeLogGen && this.#replicated.has('trips'))) return;
     const wanted = new Set(ids);
     const routeIds = new Set<string>();
     const keep: LiveInstanceRow[] = [];

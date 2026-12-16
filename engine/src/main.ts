@@ -178,35 +178,56 @@ const timers: NodeJS.Timeout[] = [];
 let follower: ReplicationFollower | null = null;
 let replica: LiveReplica | null = null;
 if (config.replicationOff !== null) log.warn('change log off: the live API follows notifications and reloads', { reason: config.replicationOff });
-async function startChangeLog(rc: ReplicationConfig): Promise<void> {
+let stopping = false;
+const CHANGE_LOG_RETRY_S = [60, 120, 300, 600];
+let changeLogTimersStarted = false;
+/** Starts the change log; on failure, logs, keeps the fallbacks and tries again later. Never throws. */
+async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void> {
+  if (stopping) return;
   let f: ReplicationFollower | null = null;
-  const r = new LiveReplica({ sql: store.sql, hub: liveHub, log, resync: () => { f?.resync(); } });
-  f = new ReplicationFollower({
-    databaseUrl: rc.databaseUrl,
-    publication: rc.publication,
-    log,
-    onSync: (current) => r.sync(current),
-    onChanges: (changes) => { r.apply(changes); },
-    onLiveChange: (live) => {
-      liveHub.setReplicationLive(live);
-      if (live) liveHub.markFresh();
-    },
-  });
-  const live = f;
-  replica = r;
-  follower = live;
-  r.start();
+  let r: LiveReplica | null = null;
+  try {
+    const rr = new LiveReplica({ sql: store.sql, hub: liveHub, log, resync: () => { f?.resync(); } });
+    r = rr;
+    f = new ReplicationFollower({
+      databaseUrl: rc.databaseUrl,
+      publication: rc.publication,
+      log,
+      onSync: (current) => rr.sync(current),
+      onChanges: (changes) => { rr.apply(changes); },
+      onLiveChange: (live) => {
+        liveHub.setReplicationLive(live);
+        if (live) liveHub.markFresh();
+      },
+    });
+    replica = rr;
+    follower = f;
+    rr.start();
+    await f.start();
+    log.info('change log started', { publication: rc.publication });
+  } catch (err) {
+    const retryInS = CHANGE_LOG_RETRY_S[Math.min(attempt, CHANGE_LOG_RETRY_S.length - 1)] ?? 600;
+    log.error('change log could not start: the live API follows notifications and reloads; trying again later', { error: errorMessage(err), retryInS });
+    r?.close();
+    await f?.close().catch(() => undefined);
+    replica = null;
+    follower = null;
+    setTimeout(() => { void startChangeLog(rc, attempt + 1); }, retryInS * 1000).unref();
+    return;
+  }
+  if (changeLogTimersStarted) return;
+  changeLogTimersStarted = true;
   // The heartbeat row comes back through the stream and shows it is alive.
   timers.push(every('change log heartbeat', 30, async () => {
-    await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
+    if (follower) await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
   }));
   timers.push(every('change log check', 10, () => {
-    live.checkLive();
-    if (live.live) liveHub.markFresh();
+    follower?.checkLive();
+    if (follower?.live) liveHub.markFresh();
     return Promise.resolve();
   }));
   timers.push(every('change log metrics', 600, () => {
-    log.info('change log metrics', { follower: JSON.stringify(live.metrics), replica: JSON.stringify(r.metrics), hub: JSON.stringify(liveHub.metrics) });
+    if (follower) log.info('change log metrics', { follower: JSON.stringify(follower.metrics), replica: JSON.stringify(replica?.metrics), hub: JSON.stringify(liveHub.metrics) });
     return Promise.resolve();
   }));
   // SIGUSR1: compares the replicated parts with a fresh read (counts only).
@@ -216,15 +237,7 @@ async function startChangeLog(rc: ReplicationConfig): Promise<void> {
       if (mine) log.info('change log consistency', { parts: JSON.stringify(compareParts(mine, fresh)) });
     }).catch((err: unknown) => { log.warn('change log consistency check failed', { error: errorMessage(err) }); });
   });
-  try {
-    await live.start();
-    log.info('change log started', { publication: rc.publication });
-  } catch (err) {
-    log.error('change log could not start: the live API follows notifications and reloads', { error: errorMessage(err) });
-    await live.close();
-  }
 }
-let stopping = false;
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
 // The live API loads on its own, retried in the background: a broken live
 // snapshot must never keep trips and alerts from starting. Until it has
@@ -236,7 +249,7 @@ void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   await liveHub.listen().catch((err: unknown) => {
     log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
   });
-});
+}).catch((err: unknown) => { log.error('live API start failed', { error: errorMessage(err) }); });
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
 
 timers.push(every('live reload', config.live.reloadS, async () => {

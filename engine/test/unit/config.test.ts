@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { defaultThresholds, loadConfig } from '../../src/config.ts';
 import { clearSecrets, errorMessage } from '../../src/log.ts';
@@ -85,8 +88,17 @@ describe('config', () => {
     assert.equal(plain.replication, null);
     assert.match(plain.replicationOff ?? '', /verify-full/);
     assert.doesNotMatch(plain.replicationOff ?? '', /example|u:p/, 'the reason never contains the URL');
-    const verified = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@db.example.org:5432/postgres?sslmode=verify-full&sslrootcert=/run/ca.crt' });
+    // The CA file must exist (a missing one would stop the engine at connect).
+    const ca = join(mkdtempSync(join(tmpdir(), 'ca-')), 'ca.crt');
+    const missing = loadConfig({ ...base, REPLICATION_DATABASE_URL: `postgres://u:p@db.example.org:5432/postgres?sslmode=verify-full&sslrootcert=${ca}` });
+    assert.match(missing.replicationOff ?? '', /CA file/);
+    writeFileSync(ca, 'test');
+    const verified = loadConfig({ ...base, REPLICATION_DATABASE_URL: `postgres://u:p@db.example.org:5432/postgres?sslmode=verify-full&sslrootcert=${ca}` });
     assert.equal(verified.replication?.publication, 'buspilot_engine');
+    // host= would connect elsewhere than the URL's (local) host, without TLS.
+    const redirected = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@localhost:5432/postgres?host=db.example.org' });
+    assert.equal(redirected.replication, null);
+    assert.match(redirected.replicationOff ?? '', /host=/);
     const bad = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p/x@db.example.org/postgres?sslmode=verify-full' });
     assert.equal(bad.replication, null);
     clearSecrets();

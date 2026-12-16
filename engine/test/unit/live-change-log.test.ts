@@ -8,7 +8,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AccessGroup } from '../../src/live/access.ts';
 import { Directory } from '../../src/live/directory.ts';
-import type { Change, LiveHub } from '../../src/live/hub.ts';
+import type { Change } from '../../src/live/hub.ts';
+import { LiveHub } from '../../src/live/hub.ts';
+import { silentLogger } from '../../src/log.ts';
+import { systemClock } from '../../src/core/engine.ts';
 import { LiveReplica } from '../../src/live/replica.ts';
 import type { LiveInstanceRow, LiveSnapshot } from '../../src/live/types.ts';
 
@@ -231,5 +234,33 @@ describe('change log: the replica applies row changes', () => {
   it('a truncate cannot be applied (the follower reads the snapshot again)', () => {
     const { r } = replica();
     assert.throws(() => { r.apply([{ op: 'truncate', table: 'membership' }]); }, /truncated/);
+  });
+});
+
+describe('live hub: change log and reloads', () => {
+  it('a reload that overlapped a change-log apply keeps the change log\'s rows of its parts', async () => {
+    const read: () => LiveSnapshot = () => snapshot();
+    let gate: Promise<void> = Promise.resolve();
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: async () => { const s = read(); await gate; return s; },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: () => Promise.resolve(() => Promise.resolve()),
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, replicated: ['access', 'trips', 'follows'],
+    });
+    await hub.reload();
+    const before = hub.snapshot?.memberships.length ?? 0;
+    assert.ok(before > 0);
+    // A fallback reload of access reads now (all memberships) ...
+    let release = (): void => {};
+    gate = new Promise<void>((resolve) => { release = resolve; });
+    const reload = hub.reload(['access']);
+    // ... and the change log applies a newer state (all revoked) before it lands.
+    hub.applyChangeLog({ memberships: [] }, { changed: new Set<AccessGroup>(['people']) }, { all: true });
+    release();
+    await reload;
+    assert.deepEqual(hub.snapshot?.memberships, [], 'the older read did not overwrite the change log');
+    assert.equal(hub.metrics.reloadsDropped, 1);
   });
 });
