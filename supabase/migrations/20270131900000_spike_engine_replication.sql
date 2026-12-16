@@ -18,6 +18,8 @@ revoke all on private.replication_heartbeat from public, anon, authenticated;
 -- A table without a primary key cannot publish updates and deletes with the
 -- default replica identity: they would fail (55000) once it is published.
 alter table public.subscription_route replica identity full;
+-- A delete must name its device, so the Engine reloads only that device's follows.
+alter table public.subscription replica identity full;
 
 create publication buspilot_engine for table
   public.staff_role, private.bus_account, public.driver_vehicle, public.membership,

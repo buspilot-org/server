@@ -19,7 +19,7 @@ import type postgres from 'postgres';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { RowChange } from '../store/replication.ts';
-import { loadLiveInstances, loadLiveSnapshot } from '../store/live.ts';
+import { loadDeviceFollows, loadLiveInstances, loadLiveSnapshot } from '../store/live.ts';
 import type { LiveHub } from './hub.ts';
 import type { LiveInstanceRow, LiveSnapshot, StaffRole } from './types.ts';
 
@@ -57,7 +57,10 @@ export class LiveReplica {
   // trips
   #instances = new Map<string, LiveInstanceRow>();
   #followsTimer: NodeJS.Timeout | null = null;
-  readonly metrics = { applied: 0, instanceFetches: 0, followsReloads: 0, heartbeatLagMs: null as number | null };
+  #pendingDevices = new Set<string>();
+  #pendingSubs = new Set<string>();
+  #deviceLoading = false;
+  readonly metrics = { applied: 0, instanceFetches: 0, followsReloads: 0, deviceFollowsReloads: 0, heartbeatLagMs: null as number | null };
 
   constructor(o: ReplicaOptions) {
     this.#sql = o.sql;
@@ -121,7 +124,14 @@ export class LiveReplica {
         continue;
       }
       if (ACCESS_TABLES.has(c.table)) { this.#applyAccess(c); access = true; continue; }
-      if (FOLLOWS_TABLES.has(c.table)) { follows = true; continue; }
+      if (FOLLOWS_TABLES.has(c.table)) {
+        // Reload only the devices whose follows changed; a row without its device (a log delete) reloads all.
+        const dev = c.row.device_id;
+        if (c.table === 'subscription_route' && c.row.subscription_id) this.#pendingSubs.add(s(c.row.subscription_id));
+        else if (dev) this.#pendingDevices.add(s(dev));
+        else follows = true;
+        continue;
+      }
       if (TRIPS_TABLES.has(c.table)) this.#applyTrip(c, trips, fetch);
       // An audience's stop use depends on trip_instance_audience and trip_instance_stop.
       if (c.table === 'trip_instance_stop') follows = true;
@@ -137,6 +147,39 @@ export class LiveReplica {
     }
     if (fetch.size > 0) void this.#fetchInstances([...fetch]);
     if (follows) this.#reloadFollowsSoon();
+    else void this.#reloadDevices();
+  }
+
+  /** One device-scoped follows read at a time, so an older read never overwrites a newer one. */
+  async #reloadDevices(): Promise<void> {
+    if (this.#deviceLoading || (this.#pendingDevices.size === 0 && this.#pendingSubs.size === 0)) return;
+    this.#deviceLoading = true;
+    const devices = new Set(this.#pendingDevices);
+    const subs = [...this.#pendingSubs];
+    this.#pendingDevices.clear();
+    this.#pendingSubs.clear();
+    try {
+      if (subs.length > 0) {
+        const rows = await this.#sql<{ device_id: string }[]>`select device_id from public.subscription where id = any(${subs}::uuid[])`;
+        for (const r of rows) devices.add(r.device_id);
+      }
+      if (devices.size > 0) {
+        this.metrics.deviceFollowsReloads++;
+        const loaded = await loadDeviceFollows(this.#sql, [...devices]);
+        const cur = this.#hub.snapshot;
+        if (!cur) throw new Error('the live snapshot is not loaded yet');
+        this.#hub.applyParts({
+          subscriptions: [...cur.subscriptions.filter((x) => !devices.has(x.deviceId)), ...(loaded.subscriptions ?? [])],
+          followedStops: [...cur.followedStops.filter((x) => !devices.has(x.deviceId)), ...(loaded.followedStops ?? [])],
+        }, [], { all: true });
+      }
+    } catch (err) {
+      this.#log.warn('device follows reload failed', { error: errorMessage(err) });
+      this.#reloadFollowsSoon();
+    } finally {
+      this.#deviceLoading = false;
+    }
+    void this.#reloadDevices();
   }
 
   #applyAccess(c: Exclude<RowChange, { op: 'truncate' }>): void {

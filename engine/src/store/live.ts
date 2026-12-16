@@ -225,7 +225,11 @@ async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   return { instances: await loadInstances(tx, wholeTripsPart(tx)) };
 }
 
-async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+async function loadFollows(tx: Tx, deviceIds?: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
+  // SPIKE (server#282): deviceIds limits the read to those devices' follows.
+  const ids = deviceIds ? [...deviceIds] : null;
+  const onlyS = ids ? tx`and s.device_id = any(${ids}::uuid[])` : tx``;
+  const onlyL = ids ? tx`and l.device_id = any(${ids}::uuid[])` : tx``;
   // Only devices with logged followed stops can see a stop location through
   // a subscription (private.follows_stop).
   const [subscriptions, followed] = await Promise.all([
@@ -252,17 +256,20 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
        where s.scope <> 'live_trip'
          and s.stop_id is not null -- follows by ref (server#174) have no live alerts
          and (s.scope = 'audience' or exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id))
+         ${onlyS}
       union all
       select s.device_id, tis.stop_id, s.scope::text, '{}'::uuid[], null::uuid, null::uuid, s.trip_instance_id, null::uuid, false
         from public.subscription s
         join public.trip_instance_stop tis
           on tis.operator_id = s.operator_id and tis.trip_instance_id = s.trip_instance_id and tis.stop_sequence = s.stop_sequence
-       where exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id)`,
+       where exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id)
+         ${onlyS}`,
     tx<{ device_id: string; operator_id: string; stop_id: string }[]>`
       select device_id, operator_id, stop_id
         from (select l.device_id, l.operator_id, l.stop_id,
                      row_number() over (partition by l.device_id, l.operator_id order by l.id) as rank
-                from private.followed_stop_log l) x
+                from private.followed_stop_log l
+               where true ${onlyL}) x
        where rank <= 2`,
   ]);
   return {
@@ -302,6 +309,11 @@ const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> 
  * Loads the given parts (default: all) in one repeatable-read transaction, so
  * they are from the same moment.
  */
+/** SPIKE (server#282): the follows part of some devices only. */
+export async function loadDeviceFollows(sql: postgres.Sql, deviceIds: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
+  return sql.begin('isolation level repeatable read read only', (tx) => loadFollows(tx, deviceIds));
+}
+
 export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePart[]): Promise<LiveSnapshotPart> {
   return sql.begin('isolation level repeatable read read only', async (tx) => {
     // A hung load must not block every later reload.
