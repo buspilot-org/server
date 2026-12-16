@@ -86,14 +86,14 @@ export type Refusal = 'user' | 'ip' | 'total';
 /** Since the last log line: what is worth a warning. */
 interface Notes {
   refused: Record<Refusal, number>;
-  /** Streams opened while their user already had `warnPerUser` or more. */
-  overWarnPerUser: number;
+  /** Users who opened a stream while they already had `warnPerUser` or more (kept only until the report). */
+  usersOverWarn: Set<string>;
   /** The most streams open at once. */
   peak: number;
 }
 
 function emptyNotes(size: number): Notes {
-  return { refused: { user: 0, ip: 0, total: 0 }, overWarnPerUser: 0, peak: size };
+  return { refused: { user: 0, ip: 0, total: 0 }, usersOverWarn: new Set(), peak: size };
 }
 
 export interface ReservedSlot {
@@ -130,10 +130,10 @@ export class StreamRegistry {
     this.#notes = emptyNotes(this.#open.size);
     const refused = n.refused.user + n.refused.ip + n.refused.total;
     const nearTotal = n.peak >= this.limits.maxTotal * 0.8;
-    if (refused === 0 && n.overWarnPerUser === 0 && !nearTotal) return;
+    if (refused === 0 && n.usersOverWarn.size === 0 && !nearTotal) return;
     this.#log?.warn('live stream limits', {
       refusedPerUser: n.refused.user, refusedPerIp: n.refused.ip, refusedTotal: n.refused.total,
-      overWarnPerUser: n.overWarnPerUser, peak: n.peak, maxTotal: this.limits.maxTotal,
+      usersOverWarn: n.usersOverWarn.size, peak: n.peak, maxTotal: this.limits.maxTotal,
     });
   }
 
@@ -163,7 +163,7 @@ export class StreamRegistry {
     const mine = this.#perUser.get(user) ?? 0;
     if (mine >= this.limits.maxPerUser) return 'user';
     if (ip !== null && (this.#perIp.get(ip) ?? 0) >= this.limits.maxPerIp) return 'ip';
-    if (mine >= this.limits.warnPerUser) this.#notes.overWarnPerUser++;
+    if (mine >= this.limits.warnPerUser) this.#notes.usersOverWarn.add(user);
     this.#perUser.set(user, mine + 1);
     if (ip !== null) this.#perIp.set(ip, (this.#perIp.get(ip) ?? 0) + 1);
     let slot: Slot | null = null;

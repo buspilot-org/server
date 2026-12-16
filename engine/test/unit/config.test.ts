@@ -15,6 +15,15 @@ describe('config', () => {
     assert.deepEqual(c.thresholds, defaultThresholds);
   });
 
+  it('stream limits: soft warn level below the hard one (server#294)', () => {
+    const c = loadConfig(base);
+    assert.equal(c.live.streams.maxPerUser, 10);
+    assert.equal(c.live.streams.warnPerUser, 4);
+    assert.equal(c.live.streams.maxPerIp, 200);
+    assert.equal(loadConfig({ ...base, LIVE_STREAMS_WARN_PER_USER: '6' }).live.streams.warnPerUser, 6);
+    assert.throws(() => loadConfig({ ...base, LIVE_STREAMS_WARN_PER_USER: '10' }), /LIVE_STREAMS_WARN_PER_USER/);
+  });
+
   it('trip (privacy) windows and the start-stop radius are configurable', () => {
     const c = loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '10', TRIP_WINDOW_AFTER_MINUTES: '20', AT_START_STOP_RADIUS_METERS: '100' });
     assert.equal(c.thresholds.tripWindowBeforeS, 600);

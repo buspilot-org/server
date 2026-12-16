@@ -131,11 +131,11 @@ describe('live streams', () => {
     assert.equal(registry.metrics.opened, 5);
     registry.report();
     assert.equal(lines.length, 1);
-    assert.deepEqual(lines[0]?.fields, { refusedPerUser: 1, refusedPerIp: 1, refusedTotal: 1, overWarnPerUser: 1, peak: 5, maxTotal: 5 });
+    assert.deepEqual(lines[0]?.fields, { refusedPerUser: 1, refusedPerIp: 1, refusedTotal: 1, usersOverWarn: 1, peak: 5, maxTotal: 5 });
     assert.ok(!JSON.stringify(lines).includes('203.0.113.7'), 'no IPs or user ids in the log');
     // Still near the total: reported again, counts start over.
     registry.report();
-    assert.deepEqual(lines[1]?.fields, { refusedPerUser: 0, refusedPerIp: 0, refusedTotal: 0, overWarnPerUser: 0, peak: 5, maxTotal: 5 });
+    assert.deepEqual(lines[1]?.fields, { refusedPerUser: 0, refusedPerIp: 0, refusedTotal: 0, usersOverWarn: 0, peak: 5, maxTotal: 5 });
   });
 
   it('at shutdown, a client that does not take the end message is dropped', async () => {
