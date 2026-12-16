@@ -31,6 +31,10 @@ do (§1.13).
   citing the model.
 - Reports about the client apps (Office, the rider app, the crew app, the
   website) belong in their own repositories.
+- Problems with the hosted service itself, such as billing and payments on
+  office.buspilot.org, can be reported here too, even when the code is not in
+  a public repository. Use the same private vulnerability reporting and say
+  which page or address you tested.
 
 ## Supported versions
 
