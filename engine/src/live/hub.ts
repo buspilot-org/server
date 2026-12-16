@@ -40,6 +40,8 @@ import type { AtStartStop, Clock } from '../core/engine.ts';
 import type { TripInstance, TripRuntime } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import type { AccessGroup } from './access.ts';
+import type { InstanceDelta } from './directory.ts';
 import { Directory } from './directory.ts';
 import type { CatalogVersions, LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
 import { CORE_PARTS, FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
@@ -80,6 +82,12 @@ export interface HubOptions {
   onTimetableChange?: () => void;
   /** Imported operators from the timetable file (server#173). */
   imported?: ImportedLookup;
+  /**
+   * Parts the change log keeps current (live/replica.ts, server#283): while
+   * it is live (setReplicationLive), notifications and the periodic reload
+   * leave them alone.
+   */
+  replicated?: readonly LivePart[];
 }
 
 /** More trip instance ids than this waiting for one reload: the whole trips part is reloaded instead (server#241). */
@@ -106,6 +114,12 @@ function asError(err: unknown): Error {
 /** Tables the engine's cache is built from (patterns, their stops and shapes, trips, active routes, stop locations). */
 export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip', 'shape']);
 
+/** Which part a snapshot key the change log sets belongs to (live/replica.ts). */
+const CHANGE_LOG_KEY_PART: Partial<Record<string, LivePart>> = {
+  staffRoles: 'access', driverVehicles: 'access', memberships: 'access', audienceRoutes: 'access', tripAudiences: 'access',
+  instances: 'trips', subscriptions: 'follows', followedStops: 'follows',
+};
+
 export class LiveHub implements TripObserver {
   readonly #store: LiveStore;
   readonly #clock: Clock;
@@ -121,6 +135,14 @@ export class LiveHub implements TripObserver {
   readonly #maxAgeS: number;
   readonly #slowReloadS: number;
   readonly #onTimetableChange: () => void;
+  readonly #replicated: ReadonlySet<LivePart>;
+  /** The change log is streaming and recent (store/replication.ts `live`). */
+  #replicationLive = false;
+  /**
+   * Change-log applies per part: a reload of a part that overlapped one
+   * keeps the change log's rows of it (the read may be older).
+   */
+  readonly #changeLogGen = new Map<LivePart, number>();
   /** A timetable table changed since the last debounced reload. */
   #timetableChanged = false;
   #lastReloadStart = 0;
@@ -143,7 +165,7 @@ export class LiveHub implements TripObserver {
   #timer: NodeJS.Timeout | null = null;
   #unlisten: (() => Promise<void>) | null = null;
   readonly metrics = {
-    reloads: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
+    reloads: 0, changeLogApplies: 0, reloadsDropped: 0, instanceReloads: 0, versionReloads: 0, reloadFailures: 0, notifications: 0, lastReloadAt: null as string | null,
   };
 
   constructor(o: HubOptions) {
@@ -161,6 +183,67 @@ export class LiveHub implements TripObserver {
     this.#maxAgeS = o.maxAgeS ?? 300;
     this.#slowReloadS = o.slowReloadS ?? 900;
     this.#onTimetableChange = o.onTimetableChange ?? (() => undefined);
+    this.#replicated = new Set(o.replicated ?? []);
+  }
+
+  /**
+   * Swaps in parts worked out from the change log (live/replica.ts,
+   * server#283), without a database read. `loadedParts`: parts that count as
+   * freshly loaded (a sync). `changed` (with `delta` for trip instances): the
+   * directory reuses everything else of the one before; without it, the
+   * directory is built again.
+   */
+  applyChangeLog(
+    loaded: Partial<LiveSnapshot>, opts: { loadedParts?: readonly LivePart[]; changed?: ReadonlySet<AccessGroup>; delta?: InstanceDelta }, change: Change,
+  ): void {
+    const now = this.#clock.now();
+    const merged = { ...(this.#snapshot ?? { loadedAt: now }), ...loaded } as LiveSnapshot;
+    const base = this.#dir;
+    this.#dir = base && opts.changed ? new Directory(merged, this.#imported, base, opts.changed, opts.delta) : new Directory(merged, this.#imported);
+    this.#snapshot = merged;
+    for (const p of opts.loadedParts ?? []) {
+      this.#partLoadedAt.set(p, now);
+      this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
+    }
+    const parts = new Set<LivePart>(opts.loadedParts ?? []);
+    for (const k of Object.keys(loaded)) {
+      const part = CHANGE_LOG_KEY_PART[k];
+      if (part) parts.add(part);
+    }
+    for (const p of parts) this.#changeLogGen.set(p, (this.#changeLogGen.get(p) ?? 0) + 1);
+    this.metrics.changeLogApplies++;
+    this.#emit(change);
+  }
+
+  /** The current snapshot (the change log's consistency check, follows per device). */
+  get snapshot(): LiveSnapshot | null {
+    return this.#snapshot;
+  }
+
+  /** Replicated parts are current as of now (the change log's heartbeat arrived). */
+  markFresh(): void {
+    if (this.#snapshot === null || !this.#replicationLive) return;
+    const now = this.#clock.now();
+    for (const p of this.#replicated) if (this.#partLoadedAt.has(p)) this.#partLoadedAt.set(p, now);
+  }
+
+  /**
+   * The change log went live or down. Down: the replicated parts are
+   * reloaded at once and follow notifications and the periodic reload
+   * again, as without a change log.
+   */
+  setReplicationLive(live: boolean): void {
+    if (live === this.#replicationLive) return;
+    this.#replicationLive = live;
+    if (!live && this.#snapshot !== null && this.#replicated.size > 0) {
+      for (const p of this.#replicated) this.#queued.add(p);
+      this.#arm();
+    }
+  }
+
+  /** Left to the change log right now. */
+  #skip(p: LivePart): boolean {
+    return this.#replicationLive && this.#replicated.has(p);
   }
 
   get loaded(): boolean {
@@ -210,13 +293,13 @@ export class LiveHub implements TripObserver {
    * Everything while LISTEN is not set up: no notification would come.
    */
   async periodicReload(): Promise<void> {
-    if (!this.listening) { await this.reload(); return; }
+    if (!this.listening) { await this.reload(LIVE_PARTS.filter((p) => !this.#skip(p))); return; }
     const now = this.#clock.now().getTime();
     const due = SLOW_PARTS.filter((p) => {
       const at = this.#partLoadedAt.get(p);
       return at === undefined || (now - at.getTime()) / 1000 >= this.#slowReloadS;
     });
-    await this.reload([...FAST_PARTS, ...due]);
+    await this.reload([...FAST_PARTS, ...due].filter((p) => !this.#skip(p)));
   }
 
   get #coreLoaded(): boolean {
@@ -362,9 +445,27 @@ export class LiveHub implements TripObserver {
     return this.#reloading;
   }
 
-  async #loadParts(take: readonly LivePart[]): Promise<void> {
+  async #loadParts(parts: readonly LivePart[]): Promise<void> {
     const startedAt = this.#clock.now();
-    const loaded = await this.#store.loadLiveSnapshot(take);
+    const gens = new Map(parts.map((p) => [p, this.#changeLogGen.get(p) ?? 0]));
+    let take = parts;
+    let loaded = await this.#store.loadLiveSnapshot(take);
+    const overlapped = take.filter((p) => (this.#changeLogGen.get(p) ?? 0) !== gens.get(p));
+    if (overlapped.length > 0) {
+      // The change log applied rows of these parts meanwhile: this read of
+      // them may be older, so keep the change log's and read the rest again
+      // (rare: a reload that overlapped a sync, the stream's return, or a
+      // follows read of the change log while it is down).
+      this.metrics.reloadsDropped++;
+      take = take.filter((p) => !overlapped.includes(p));
+      // While the change log is not live, these parts still follow reloads.
+      if (!this.#replicationLive) {
+        for (const p of overlapped) this.#queued.add(p);
+        this.#arm();
+      }
+      if (take.length === 0) return;
+      loaded = await this.#store.loadLiveSnapshot(take);
+    }
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
     this.#dir = new Directory(merged, this.#imported);
     this.#snapshot = merged;
@@ -400,9 +501,18 @@ export class LiveHub implements TripObserver {
    * not count as a load of the trips part (`fresh`, `periodicReload`).
    */
   async #loadInstances(ids: readonly string[]): Promise<void> {
+    const gen = this.#changeLogGen.get('trips') ?? 0;
     const loaded = await this.#store.loadLiveInstances(ids);
     const snapshot = this.#snapshot;
     if (snapshot === null) return;
+    if (gen !== (this.#changeLogGen.get('trips') ?? 0)) {
+      // The change log applied trips meanwhile: its rows may be newer than this read.
+      if (!this.#replicationLive) {
+        this.#queued.add('trips');
+        this.#arm();
+      }
+      return;
+    }
     const wanted = new Set(ids);
     const routeIds = new Set<string>();
     const keep: LiveInstanceRow[] = [];
@@ -450,7 +560,9 @@ export class LiveHub implements TripObserver {
     this.metrics.notifications++;
     const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
-    if (table === 'trip_instance' && id !== null) {
+    if ((part && this.#skip(part)) || (table === 'trip_instance' && this.#skip('trips'))) {
+      // The change log has it (server#283).
+    } else if (table === 'trip_instance' && id !== null) {
       // A whole trips load still to come has it too.
       if (!this.#queued.has('trips')) {
         this.#queuedInstances.add(id);
@@ -463,10 +575,15 @@ export class LiveHub implements TripObserver {
       // No part of the live directory (a shape, server#264): only the
       // engine's timetables below.
     } else {
-      for (const p of LIVE_PARTS) this.#queued.add(p);
+      for (const p of LIVE_PARTS) if (!this.#skip(p)) this.#queued.add(p);
       this.#queuedInstances.clear();
     }
     if (table === null || TIMETABLE_TABLES.has(table)) this.#timetableChanged = true;
+    this.#arm();
+  }
+
+  /** Starts the debounce timer for the queued parts, unless it runs. */
+  #arm(): void {
     if (this.#timer) return;
     const wait = Math.max(this.#debounceMs, this.#lastReloadStart + this.#minReloadIntervalMs - Date.now());
     this.#timer = setTimeout(() => {
