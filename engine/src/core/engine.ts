@@ -33,7 +33,7 @@ import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
 import type { DeviceRouting, OpenShift } from './shifts.ts';
-import { buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
 import { localDate, secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -546,8 +546,18 @@ export class Engine {
 
   #applyShifts(load: number, shifts: OpenShift[]): void {
     if (load > this.#shiftLoadApplied) {
+      const changed = changedShiftOperators(this.#shifts, shifts);
       this.#shiftLoadApplied = load;
       this.#shifts = shifts;
+      if (changed.length > 0) {
+        for (const o of this.#observers) {
+          try {
+            o.shiftsChanged?.(changed);
+          } catch (err) {
+            this.#log.error('shift observer failed', { error: errorMessage(err) });
+          }
+        }
+      }
     }
     this.#rebuildRouting();
   }

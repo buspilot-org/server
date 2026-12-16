@@ -16,8 +16,8 @@ const names = (r: Topic[] | string): string[] => {
 
 describe('parseTopics', () => {
   it('reads me, operator, route (id or ref) and trip topics in canonical names, without duplicates', () => {
-    assert.deepEqual(names(parseTopics(`me,operator:OP-1,route:${ROUTE.toUpperCase()},route:${REF},trip:${TRIP},me,trip:${TRIP.toUpperCase()}`)), [
-      'me', 'operator:op-1', `route:${ROUTE}`, `route:${REF}`, `trip:${TRIP}`,
+    assert.deepEqual(names(parseTopics(`me,operator:OP-1,route:${ROUTE.toUpperCase()},route:${REF},trip:${TRIP},me,trip:${TRIP.toUpperCase()},staff:OP-1,shift:${TRIP.toUpperCase()}`)), [
+      'me', 'operator:op-1', `route:${ROUTE}`, `route:${REF}`, `trip:${TRIP}`, 'staff:op-1', `shift:${TRIP}`,
     ]);
   });
 
@@ -38,7 +38,7 @@ describe('parseTopics', () => {
   it('rejects missing and empty lists, empty entries, unknown kinds and malformed ids', () => {
     for (const raw of [
       undefined, '', ',', 'me,', 'ME', 'me:', 'me:x', 'vehicle:v1', 'route', 'route:', 'route:not-an-id', 'trip:op-1', `trip:${REF}`,
-      'operator:', 'operator:a_b', `operator:${'x'.repeat(65)}`, 'operator:op 1',
+      'operator:', 'operator:a_b', `operator:${'x'.repeat(65)}`, 'operator:op 1', 'staff', 'staff:', 'staff:a_b', 'shift:', 'shift:op-1',
     ]) {
       assert.equal(typeof parseTopics(raw), 'string', raw);
     }
