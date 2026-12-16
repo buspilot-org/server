@@ -345,9 +345,10 @@ begin
   insert into public.vehicle as v (id, operator_id, name, capacity, active, sign_in_required, traccar_device_id)
   values (c_bus, c_op, '1号車', 28, true, true, null)
   on conflict (id) do update
-    set name = excluded.name, capacity = excluded.capacity, active = true, sign_in_required = true
-    where (v.name, v.capacity, v.active, v.sign_in_required)
-          is distinct from (excluded.name, excluded.capacity, true, true);
+    set name = excluded.name, capacity = excluded.capacity, active = true, sign_in_required = true,
+        traccar_device_id = null
+    where (v.name, v.capacity, v.active, v.sign_in_required, v.traccar_device_id)
+          is distinct from (excluded.name, excluded.capacity, true, true, null::text);
 
   -- Every 30 minutes 7:00–21:30.
   perform pg_temp.put_trips('d3000000', c_op, 1, 1, 'loop', c_pat, c_cal_daily, c_bus,
@@ -360,15 +361,25 @@ begin
   on conflict do nothing;
 
   -- The driver's planned shift on the bus, every day from today, so the bus
-  -- screen shows 高橋 with planned times.
+  -- screen shows 高橋 with planned times. One per day and bus: a plan of
+  -- the bus that Office changed (or whose driver lost the role, which
+  -- clears the person) is put back, and no second one is added.
   select (now() at time zone 'Asia/Tokyo')::date into v_today;
+  update public.planned_shift ps
+     set user_id = c_driver,
+         starts_at = (ps.service_date + time '06:45') at time zone 'Asia/Tokyo',
+         ends_at = (ps.service_date + time '22:15') at time zone 'Asia/Tokyo'
+   where ps.operator_id = c_op and ps.vehicle_id = c_bus and ps.service_date >= v_today
+     and (ps.user_id, ps.starts_at, ps.ends_at) is distinct from
+         (c_driver, (ps.service_date + time '06:45') at time zone 'Asia/Tokyo',
+          (ps.service_date + time '22:15') at time zone 'Asia/Tokyo');
   insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at, note)
   select c_op, d::date, c_driver, c_bus,
          (d::date + time '06:45') at time zone 'Asia/Tokyo', (d::date + time '22:15') at time zone 'Asia/Tokyo', null
     from generate_series(v_today, c_last_day, interval '1 day') as d
    where not exists (
      select 1 from public.planned_shift ps
-      where ps.operator_id = c_op and ps.service_date = d::date and ps.user_id = c_driver);
+      where ps.operator_id = c_op and ps.service_date = d::date and ps.vehicle_id = c_bus);
   get diagnostics v_planned = row_count;
 
   perform private.create_trip_instances(v_today, v_today + 1, c_op);
