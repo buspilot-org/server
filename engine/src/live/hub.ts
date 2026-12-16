@@ -114,6 +114,12 @@ function asError(err: unknown): Error {
 /** Tables the engine's cache is built from (patterns, their stops and shapes, trips, active routes, stop locations). */
 export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip', 'shape']);
 
+/** Which part a snapshot key the change log sets belongs to (live/replica.ts). */
+const CHANGE_LOG_KEY_PART: Partial<Record<string, LivePart>> = {
+  staffRoles: 'access', driverVehicles: 'access', memberships: 'access', audienceRoutes: 'access', tripAudiences: 'access',
+  instances: 'trips', subscriptions: 'follows', followedStops: 'follows',
+};
+
 export class LiveHub implements TripObserver {
   readonly #store: LiveStore;
   readonly #clock: Clock;
@@ -132,8 +138,11 @@ export class LiveHub implements TripObserver {
   readonly #replicated: ReadonlySet<LivePart>;
   /** The change log is streaming and recent (store/replication.ts `live`). */
   #replicationLive = false;
-  /** Counts change-log applies: a reload that overlapped one keeps none of the replicated parts it read (they may be older). */
-  #changeLogGen = 0;
+  /**
+   * Change-log applies per part: a reload of a part that overlapped one
+   * keeps the change log's rows of it (the read may be older).
+   */
+  readonly #changeLogGen = new Map<LivePart, number>();
   /** A timetable table changed since the last debounced reload. */
   #timetableChanged = false;
   #lastReloadStart = 0;
@@ -196,7 +205,12 @@ export class LiveHub implements TripObserver {
       this.#partLoadedAt.set(p, now);
       this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
     }
-    this.#changeLogGen++;
+    const parts = new Set<LivePart>(opts.loadedParts ?? []);
+    for (const k of Object.keys(loaded)) {
+      const part = CHANGE_LOG_KEY_PART[k];
+      if (part) parts.add(part);
+    }
+    for (const p of parts) this.#changeLogGen.set(p, (this.#changeLogGen.get(p) ?? 0) + 1);
     this.metrics.changeLogApplies++;
     this.#emit(change);
   }
@@ -433,15 +447,22 @@ export class LiveHub implements TripObserver {
 
   async #loadParts(parts: readonly LivePart[]): Promise<void> {
     const startedAt = this.#clock.now();
-    const gen = this.#changeLogGen;
+    const gens = new Map(parts.map((p) => [p, this.#changeLogGen.get(p) ?? 0]));
     let take = parts;
     let loaded = await this.#store.loadLiveSnapshot(take);
-    if (gen !== this.#changeLogGen && take.some((p) => this.#replicated.has(p))) {
-      // The change log applied rows of its parts meanwhile: this read of
+    const overlapped = take.filter((p) => (this.#changeLogGen.get(p) ?? 0) !== gens.get(p));
+    if (overlapped.length > 0) {
+      // The change log applied rows of these parts meanwhile: this read of
       // them may be older, so keep the change log's and read the rest again
-      // (rare: a reload that overlapped a sync or the stream's return).
+      // (rare: a reload that overlapped a sync, the stream's return, or a
+      // follows read of the change log while it is down).
       this.metrics.reloadsDropped++;
-      take = take.filter((p) => !this.#replicated.has(p));
+      take = take.filter((p) => !overlapped.includes(p));
+      // While the change log is not live, these parts still follow reloads.
+      if (!this.#replicationLive) {
+        for (const p of overlapped) this.#queued.add(p);
+        this.#arm();
+      }
       if (take.length === 0) return;
       loaded = await this.#store.loadLiveSnapshot(take);
     }
@@ -480,11 +501,18 @@ export class LiveHub implements TripObserver {
    * not count as a load of the trips part (`fresh`, `periodicReload`).
    */
   async #loadInstances(ids: readonly string[]): Promise<void> {
-    const gen = this.#changeLogGen;
+    const gen = this.#changeLogGen.get('trips') ?? 0;
     const loaded = await this.#store.loadLiveInstances(ids);
     const snapshot = this.#snapshot;
-    // The change log applied trips meanwhile (it went live): its rows are newer.
-    if (snapshot === null || (gen !== this.#changeLogGen && this.#replicated.has('trips'))) return;
+    if (snapshot === null) return;
+    if (gen !== (this.#changeLogGen.get('trips') ?? 0)) {
+      // The change log applied trips meanwhile: its rows may be newer than this read.
+      if (!this.#replicationLive) {
+        this.#queued.add('trips');
+        this.#arm();
+      }
+      return;
+    }
     const wanted = new Set(ids);
     const routeIds = new Set<string>();
     const keep: LiveInstanceRow[] = [];

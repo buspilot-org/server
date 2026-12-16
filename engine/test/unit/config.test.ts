@@ -99,6 +99,8 @@ describe('config', () => {
     const redirected = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p@localhost:5432/postgres?host=db.example.org' });
     assert.equal(redirected.replication, null);
     assert.match(redirected.replicationOff ?? '', /host=/);
+    const repeated = loadConfig({ ...base, REPLICATION_DATABASE_URL: `postgres://u:p@db.example.org:5432/postgres?sslmode=verify-full&sslrootcert=${ca}&sslmode=disable` });
+    assert.equal(repeated.replication, null);
     const bad = loadConfig({ ...base, REPLICATION_DATABASE_URL: 'postgres://u:p/x@db.example.org/postgres?sslmode=verify-full' });
     assert.equal(bad.replication, null);
     clearSecrets();
