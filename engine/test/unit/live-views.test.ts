@@ -27,6 +27,7 @@ function instance(id: string, over: Partial<LiveInstanceRow> = {}): LiveInstance
 function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
   return {
     loadedAt: NOW,
+    catalogVersions: [],
     operators: [{ id: OP, slug: 'op', name: { en: 'Op' }, timezone: 'Asia/Tokyo', defaultVisibility: 'invited_eta' }],
     routes: [{ id: 'r', operatorId: OP, slug: 'r', name: { en: 'R' }, shortName: null, color: null, textColor: null, visibility: 'invited_map', active: true }],
     stops: ['s1', 's2', 's3'].map((id, i) => ({ id, operatorId: OP, slug: id, name: { en: id }, lon: 135 + i / 100, lat: 34.7 })),
@@ -37,7 +38,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     instances: [instance('ti')],
     staffRoles: [],
     driverVehicles: [],
-    memberships: [{ deviceId: MEMBER, audienceId: 'eta' }, { deviceId: MAPPER, audienceId: 'map' }],
+    memberships: [{ deviceId: MEMBER, audienceId: 'eta', operatorId: OP }, { deviceId: MAPPER, audienceId: 'map', operatorId: OP }],
     audienceRoutes: [{ audienceId: 'eta', routeId: 'r', canSeeMap: false }, { audienceId: 'map', routeId: 'r', canSeeMap: true }],
     tripAudiences: [],
     subscriptions: [{ deviceId: MEMBER, stopId: 's3', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false }],
@@ -126,7 +127,7 @@ describe('live views', () => {
       patterns: [...base.patterns, { id: 'p-pub', operatorId: OP, routeId: 'r-pub' }],
       patternStops: [...base.patternStops, { patternId: 'p-pub', sequence: 1, stopId: 's2', arrivalOffsetS: 0, departureOffsetS: 0 }],
       instances: [instance('live', { kind: 'live', tripId: null, title: { en: 'Tour' } })],
-      memberships: [{ deviceId: 'tourist', audienceId: 'tour' }],
+      memberships: [{ deviceId: 'tourist', audienceId: 'tour', operatorId: OP }],
       tripAudiences: [{ tripInstanceId: 'live', audienceId: 'tour', canSeeMap: false }],
     });
     const c = ctx(s, undefined);

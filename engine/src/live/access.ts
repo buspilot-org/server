@@ -2,6 +2,7 @@
  * Who may see what in the live API. Mirrors the database's row-level
  * security exactly, so the live API never shows more than Supabase would:
  *
+ * - canSeeOperator     = private.can_see_operator(operator_id)
  * - routeAccess        = private.route_access(route_id)
  * - tripAccess         = private.trip_instance_access(trip_instance_id)
  * - stopAccess         = private.stop_access(stop_id)
@@ -36,79 +37,234 @@ function addDays(date: string, days: number): string {
   return utcDate(new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS));
 }
 
+/**
+ * Parts of the index a change can leave as they are (server#283): a new
+ * index built with `base` reuses the base's groups that are not in
+ * `changed`. Timetable changes rebuild everything.
+ */
+export type AccessGroup = 'people' | 'instances' | 'follows';
+
+interface TimetableGroup {
+  routes: Map<string, { operatorId: string; active: boolean; visibility: Visibility }>;
+  stopOperator: Map<string, string>;
+  patternRoute: Map<string, string>;
+  archived: Set<string>;
+  tripVehicle: Map<string, string | null>;
+  publicOperators: Set<string>;
+  stopRoutes: Map<string, Set<string>>;
+}
+
+interface PeopleGroup {
+  staff: Map<string, Map<string, StaffRole>>;
+  bus: Set<string>;
+  drives: Map<string, Set<string>>;
+  member: Map<string, Set<string>>;
+  memberOf: Map<string, Set<string>>;
+  audienceRoutes: Map<string, { audienceId: string; canSeeMap: boolean }[]>;
+  tripAudiences: Map<string, { audienceId: string; canSeeMap: boolean }[]>;
+  audienceRouteIds: Map<string, string[]>;
+  audienceTrips: Map<string, string[]>;
+}
+
+interface InstancesGroup {
+  instances: Map<string, LiveInstanceRow>;
+  stopPlanned: Map<string, LiveInstanceRow[]>;
+}
+
+interface FollowsGroup {
+  subs: Map<string, LiveSnapshot['subscriptions']>;
+  followed: Map<string, Set<string>>;
+}
+
+function timetableGroup(s: LiveSnapshot): TimetableGroup {
+  const defaults = new Map(s.operators.map((o) => [o.id, o.defaultVisibility]));
+  const routes = new Map(s.routes.map((r) => [r.id, {
+    operatorId: r.operatorId,
+    active: r.active,
+    visibility: r.visibility ?? defaults.get(r.operatorId) ?? 'invited_eta',
+  }]));
+  const patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
+  const archived = new Set(s.patterns.filter((p) => p.archived).map((p) => p.id));
+  const publicOperators = new Set<string>();
+  for (const r of routes.values()) {
+    if (r.active && r.visibility === 'public') publicOperators.add(r.operatorId);
+  }
+  const stopRoutes = new Map<string, Set<string>>();
+  for (const ps of s.patternStops) {
+    if (archived.has(ps.patternId)) continue;
+    const routeId = patternRoute.get(ps.patternId);
+    if (routeId === undefined) continue;
+    let set = stopRoutes.get(ps.stopId);
+    if (!set) stopRoutes.set(ps.stopId, set = new Set<string>());
+    set.add(routeId);
+  }
+  return {
+    routes,
+    stopOperator: new Map(s.stops.map((st) => [st.id, st.operatorId])),
+    patternRoute,
+    archived,
+    tripVehicle: new Map(s.trips.map((t) => [t.id, t.vehicleId])),
+    publicOperators,
+    stopRoutes,
+  };
+}
+
+function peopleGroup(s: LiveSnapshot): PeopleGroup {
+  const g: PeopleGroup = {
+    staff: new Map(), bus: new Set(), drives: new Map(), member: new Map(), memberOf: new Map(),
+    audienceRoutes: new Map(), tripAudiences: new Map(), audienceRouteIds: new Map(), audienceTrips: new Map(),
+  };
+  for (const r of s.staffRoles) {
+    let m = g.staff.get(r.userId);
+    if (!m) g.staff.set(r.userId, m = new Map<string, StaffRole>());
+    m.set(r.operatorId, r.role);
+    if (r.bus) g.bus.add(r.userId);
+  }
+  for (const d of s.driverVehicles) {
+    let m = g.drives.get(d.userId);
+    if (!m) g.drives.set(d.userId, m = new Set<string>());
+    m.add(`${d.operatorId}:${d.vehicleId}`);
+  }
+  for (const m of s.memberships) {
+    let set = g.member.get(m.deviceId);
+    if (!set) g.member.set(m.deviceId, set = new Set<string>());
+    set.add(m.audienceId);
+    let ops = g.memberOf.get(m.deviceId);
+    if (!ops) g.memberOf.set(m.deviceId, ops = new Set<string>());
+    ops.add(m.operatorId);
+  }
+  for (const ar of s.audienceRoutes) {
+    push(g.audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
+    push(g.audienceRouteIds, ar.audienceId, ar.routeId);
+  }
+  for (const ta of s.tripAudiences) {
+    push(g.tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
+    push(g.audienceTrips, ta.audienceId, `${ta.tripInstanceId}:${ta.canSeeMap ? 'map' : 'eta'}`);
+  }
+  return g;
+}
+
+function instancesGroup(s: LiveSnapshot, stopOperator: Map<string, string>): InstancesGroup {
+  const stopPlanned = new Map<string, LiveInstanceRow[]>();
+  for (const i of s.instances) {
+    for (const p of i.plannedStops) {
+      if (stopOperator.get(p.stopId) === i.operatorId) push(stopPlanned, p.stopId, i);
+    }
+  }
+  return { instances: new Map(s.instances.map((i) => [i.id, i])), stopPlanned };
+}
+
+/** instancesGroup for a few changed instances: copies the outer maps, and a stop's list once when first changed. */
+function patchInstances(
+  base: InstancesGroup, delta: { upserts: readonly LiveInstanceRow[]; removed: readonly string[] }, stopOperator: Map<string, string>,
+): InstancesGroup {
+  const instances = new Map(base.instances);
+  const stopPlanned = new Map(base.stopPlanned);
+  const copied = new Set<string>();
+  const list = (stopId: string): LiveInstanceRow[] => {
+    if (!copied.has(stopId)) {
+      copied.add(stopId);
+      stopPlanned.set(stopId, [...(stopPlanned.get(stopId) ?? [])]);
+    }
+    return stopPlanned.get(stopId) ?? [];
+  };
+  for (const id of [...delta.removed, ...delta.upserts.map((u) => u.id)]) {
+    const old = instances.get(id);
+    if (!old) continue;
+    instances.delete(id);
+    for (const p of old.plannedStops) {
+      const l = list(p.stopId);
+      const at = l.indexOf(old);
+      if (at !== -1) l.splice(at, 1);
+    }
+  }
+  for (const i of delta.upserts) {
+    instances.set(i.id, i);
+    for (const p of i.plannedStops) {
+      if (stopOperator.get(p.stopId) === i.operatorId) list(p.stopId).push(i);
+    }
+  }
+  // Empty ones only now: one dropped earlier would be copied again, detached.
+  for (const id of copied) if (stopPlanned.get(id)?.length === 0) stopPlanned.delete(id);
+  return { instances, stopPlanned };
+}
+
+function followsGroup(s: LiveSnapshot): FollowsGroup {
+  const subs = new Map<string, LiveSnapshot['subscriptions']>();
+  for (const sub of s.subscriptions) push(subs, sub.deviceId, sub);
+  const followed = new Map<string, Set<string>>();
+  for (const f of s.followedStops) {
+    let set = followed.get(f.deviceId);
+    if (!set) followed.set(f.deviceId, set = new Set<string>());
+    set.add(`${f.operatorId}:${f.stopId}`);
+  }
+  return { subs, followed };
+}
+
 export class AccessIndex {
-  readonly #routes: Map<string, { operatorId: string; active: boolean; visibility: Visibility }>;
+  readonly #t: TimetableGroup;
+  readonly #p: PeopleGroup;
+  readonly #i: InstancesGroup;
+  readonly #f: FollowsGroup;
+  readonly #routes: TimetableGroup['routes'];
   readonly #stopOperator: Map<string, string>;
   readonly #patternRoute: Map<string, string>;
   readonly #archived: Set<string>;
   readonly #tripVehicle: Map<string, string | null>;
   readonly #instances: Map<string, LiveInstanceRow>;
   /** userId → operatorId → role */
-  readonly #staff = new Map<string, Map<string, StaffRole>>();
+  readonly #staff: Map<string, Map<string, StaffRole>>;
+  /** Bus screens' accounts (server#269): staff_role "driver" rows, but never private.is_staff. */
+  readonly #bus: Set<string>;
   /** userId → "operatorId:vehicleId" */
-  readonly #drives = new Map<string, Set<string>>();
+  readonly #drives: Map<string, Set<string>>;
   /** deviceId → audience IDs (active memberships) */
-  readonly #member = new Map<string, Set<string>>();
-  readonly #audienceRoutes = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
-  readonly #tripAudiences = new Map<string, { audienceId: string; canSeeMap: boolean }[]>();
+  readonly #member: Map<string, Set<string>>;
+  /** deviceId → operator IDs of its active memberships */
+  readonly #memberOf: Map<string, Set<string>>;
+  /** Operators with an active public route (anyone may see them). */
+  readonly #publicOperators: Set<string>;
+  readonly #audienceRoutes: PeopleGroup['audienceRoutes'];
+  readonly #tripAudiences: PeopleGroup['tripAudiences'];
+  /** audienceId → "routeId" of its audience routes, and "tripInstanceId:map|eta" of its trip_instance_audience rows (viewerKeys) */
+  readonly #audienceRouteIds: Map<string, string[]>;
+  readonly #audienceTrips: Map<string, string[]>;
   /** stopId → route IDs of patterns in use serving it */
-  readonly #stopRoutes = new Map<string, Set<string>>();
+  readonly #stopRoutes: Map<string, Set<string>>;
   /** stopId → trip instances with a planned stop there (same operator) */
-  readonly #stopPlanned = new Map<string, LiveInstanceRow[]>();
-  readonly #subs = new Map<string, LiveSnapshot['subscriptions']>();
+  readonly #stopPlanned: Map<string, LiveInstanceRow[]>;
+  readonly #subs: FollowsGroup['subs'];
   /** deviceId → "operatorId:stopId" of the first two logged followed stops */
-  readonly #followed = new Map<string, Set<string>>();
+  readonly #followed: Map<string, Set<string>>;
   readonly #imported: ImportedScope | null;
 
-  constructor(s: LiveSnapshot, imported: ImportedScope | null = null) {
+  /**
+   * `base`: an index of the same timetables and imported scope; its groups
+   * not named in `changed` are reused as they are (server#283).
+   */
+  constructor(
+    s: LiveSnapshot, imported: ImportedScope | null = null, base?: AccessIndex, changed?: ReadonlySet<AccessGroup>,
+    delta?: { upserts: readonly LiveInstanceRow[]; removed: readonly string[] },
+  ) {
     this.#imported = imported;
-    const defaults = new Map(s.operators.map((o) => [o.id, o.defaultVisibility]));
-    this.#routes = new Map(s.routes.map((r) => [r.id, {
-      operatorId: r.operatorId,
-      active: r.active,
-      visibility: r.visibility ?? defaults.get(r.operatorId) ?? 'invited_eta',
-    }]));
-    this.#stopOperator = new Map(s.stops.map((st) => [st.id, st.operatorId]));
-    this.#patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
-    this.#archived = new Set(s.patterns.filter((p) => p.archived).map((p) => p.id));
-    this.#tripVehicle = new Map(s.trips.map((t) => [t.id, t.vehicleId]));
-    this.#instances = new Map(s.instances.map((i) => [i.id, i]));
-    for (const r of s.staffRoles) {
-      let m = this.#staff.get(r.userId);
-      if (!m) this.#staff.set(r.userId, m = new Map<string, StaffRole>());
-      m.set(r.operatorId, r.role);
-    }
-    for (const d of s.driverVehicles) {
-      let m = this.#drives.get(d.userId);
-      if (!m) this.#drives.set(d.userId, m = new Set<string>());
-      m.add(`${d.operatorId}:${d.vehicleId}`);
-    }
-    for (const m of s.memberships) {
-      let set = this.#member.get(m.deviceId);
-      if (!set) this.#member.set(m.deviceId, set = new Set<string>());
-      set.add(m.audienceId);
-    }
-    for (const ar of s.audienceRoutes) push(this.#audienceRoutes, ar.routeId, { audienceId: ar.audienceId, canSeeMap: ar.canSeeMap });
-    for (const ta of s.tripAudiences) push(this.#tripAudiences, ta.tripInstanceId, { audienceId: ta.audienceId, canSeeMap: ta.canSeeMap });
-    for (const ps of s.patternStops) {
-      if (this.#archived.has(ps.patternId)) continue;
-      const routeId = this.#patternRoute.get(ps.patternId);
-      if (routeId === undefined) continue;
-      let set = this.#stopRoutes.get(ps.stopId);
-      if (!set) this.#stopRoutes.set(ps.stopId, set = new Set<string>());
-      set.add(routeId);
-    }
-    for (const i of s.instances) {
-      for (const p of i.plannedStops) {
-        if (this.#stopOperator.get(p.stopId) === i.operatorId) push(this.#stopPlanned, p.stopId, i);
-      }
-    }
-    for (const sub of s.subscriptions) push(this.#subs, sub.deviceId, sub);
-    for (const f of s.followedStops) {
-      let set = this.#followed.get(f.deviceId);
-      if (!set) this.#followed.set(f.deviceId, set = new Set<string>());
-      set.add(`${f.operatorId}:${f.stopId}`);
-    }
+    const keep = (g: AccessGroup): boolean => base !== undefined && changed !== undefined && !changed.has(g);
+    this.#t = base ? base.#t : timetableGroup(s);
+    this.#p = keep('people') && base ? base.#p : peopleGroup(s);
+    this.#i = keep('instances') && base ? base.#i
+      : base && changed && delta ? patchInstances(base.#i, delta, this.#t.stopOperator)
+        : instancesGroup(s, this.#t.stopOperator);
+    this.#f = keep('follows') && base ? base.#f : followsGroup(s);
+    ({
+      routes: this.#routes, stopOperator: this.#stopOperator, patternRoute: this.#patternRoute, archived: this.#archived,
+      tripVehicle: this.#tripVehicle, publicOperators: this.#publicOperators, stopRoutes: this.#stopRoutes,
+    } = this.#t);
+    ({
+      staff: this.#staff, bus: this.#bus, drives: this.#drives, member: this.#member, memberOf: this.#memberOf,
+      audienceRoutes: this.#audienceRoutes, tripAudiences: this.#tripAudiences,
+      audienceRouteIds: this.#audienceRouteIds, audienceTrips: this.#audienceTrips,
+    } = this.#p);
+    ({ instances: this.#instances, stopPlanned: this.#stopPlanned } = this.#i);
+    ({ subs: this.#subs, followed: this.#followed } = this.#f);
   }
 
   #stopOperatorOf(stopId: string): string | undefined {
@@ -130,7 +286,18 @@ export class AccessIndex {
     return uid === null ? undefined : this.#staff.get(uid)?.get(operatorId);
   }
 
+  /** private.is_staff: false for a bus screen's account. */
   isStaff(uid: string | null, operatorId: string): boolean {
+    return uid !== null && this.#role(uid, operatorId) !== undefined && !this.#bus.has(uid);
+  }
+
+  /**
+   * A staff_role row, bus screens' accounts included: the staff check that
+   * route_access and trip_instance_access write out
+   * (20270118100000_trip_access_speed.sql), so a bus screen reads its bus's
+   * trips (20270126100000_bus_screen.sql).
+   */
+  #hasStaffRow(uid: string | null, operatorId: string): boolean {
     return this.#role(uid, operatorId) !== undefined;
   }
 
@@ -139,21 +306,32 @@ export class AccessIndex {
     return r === 'owner' || r === 'editor';
   }
 
-  /** private.staff_trip_access */
+  /** private.staff_trip_access (false for a bus screen's account: has_role) */
   staffTripAccess(uid: string | null, operatorId: string, vehicleId: string | null, tripId: string | null): boolean {
-    if (uid === null) return false;
+    if (uid === null || this.#bus.has(uid)) return false;
     if (this.canEdit(uid, operatorId)) return true;
     if (this.#role(uid, operatorId) !== 'driver') return false;
-    // Imported trips have no vehicle.
+    return this.#drivesOrNone(uid, operatorId, vehicleId, tripId);
+  }
+
+  /** private.drives_vehicle for the trip's vehicle, or true if it has none (imported trips have none). */
+  #drivesOrNone(uid: string, operatorId: string, vehicleId: string | null, tripId: string | null): boolean {
     const v = vehicleId ?? (tripId === null ? null : this.#tripVehicle.get(tripId) ?? null);
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
+  }
+
+  /** private.can_see_operator: staff, an active public route, or an active membership. */
+  canSeeOperator(uid: string | null, operatorId: string): boolean {
+    if (this.#publicOperators.has(operatorId)) return true;
+    if (uid === null) return false;
+    return this.isStaff(uid, operatorId) || (this.#memberOf.get(uid)?.has(operatorId) ?? false);
   }
 
   /** private.route_access */
   routeAccess(uid: string | null, routeId: string): Level {
     const r = this.#routes.get(routeId);
     if (!r) return 0;
-    if (uid !== null && this.isStaff(uid, r.operatorId)) return 3;
+    if (uid !== null && this.#hasStaffRow(uid, r.operatorId)) return 3;
     if (!r.active) return 0;
     if (r.visibility === 'public') return 2;
     if (uid === null) return 0;
@@ -182,7 +360,10 @@ export class AccessIndex {
   tripAccess(uid: string | null, instanceId: string, now: Date): Level {
     const ti = this.#instances.get(instanceId);
     if (!ti) return 0;
-    if (uid !== null && this.isStaff(uid, ti.operatorId)) {
+    if (uid !== null && this.#hasStaffRow(uid, ti.operatorId)) {
+      // A bus screen: its own bus's trips with the map, never as staff
+      // (20270126100000_bus_screen.sql).
+      if (this.#bus.has(uid)) return this.#drivesOrNone(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 2 : 0;
       return this.staffTripAccess(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 3 : 0;
     }
     if (ti.visibleUntil !== null && ti.visibleUntil <= now) return 0;
@@ -308,6 +489,78 @@ export class AccessIndex {
       followers,
       hidden: visibleUntil !== null && visibleUntil <= now,
     };
+  }
+
+  /**
+   * What decides one viewer's own access, audience trips and follows, as
+   * canonical strings (the `me` topic of the topic stream compares their
+   * hashes, server#253):
+   * - access: staff roles, driver vehicles, active memberships and the level
+   *   of each route of the viewer's audiences (so a route's visibility or
+   *   active flag counts too);
+   * - trips: the trip_instance_audience rows of the viewer's audiences (a
+   *   tour for their group, with or without map);
+   * - follows: the viewer's subscriptions and followed stops as loaded (the
+   *   follows that decide stop access and locations, see LiveSnapshot).
+   * Work in the size of the viewer's own rows, never in all viewers.
+   * Operator-wide changes everybody sees alike (a route made public, a new
+   * stop) are catalog changes (catalog versions), not counted here.
+   */
+  viewerKeys(uid: string): { access: string; trips: string; follows: string } {
+    const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
+    const audiences = sorted(this.#member.get(uid) ?? []);
+    const routes = sorted(audiences.flatMap((a) => this.#audienceRouteIds.get(a) ?? []))
+      .map((r) => `${r}:${String(this.routeAccess(uid, r))}`);
+    const access = JSON.stringify([
+      sorted([...(this.#staff.get(uid) ?? new Map<string, StaffRole>())].map(([op, role]) => `${op}:${role}`)),
+      sorted(this.#drives.get(uid) ?? []),
+      audiences,
+      sorted(this.#memberOf.get(uid) ?? []),
+      routes,
+    ]);
+    const trips = JSON.stringify(sorted(audiences.flatMap((a) => this.#audienceTrips.get(a) ?? [])));
+    const follows = JSON.stringify([
+      sorted((this.#subs.get(uid) ?? []).map((sub) => JSON.stringify([
+        sub.scope, sub.stopId, [...sub.routeIds].sort(), sub.tripId, sub.tripPatternId, sub.tripInstanceId, sub.audienceId, sub.audienceUsesStop,
+      ]))),
+      sorted(this.#followed.get(uid) ?? []),
+    ]);
+    return { access, trips, follows };
+  }
+
+  /**
+   * Equal for two viewers only when routeView and tripOnlyView give both
+   * the same: SSE streams share one built view per key (server#250). Views
+   * read the viewer only through routeAccess, patternAccess, tripAccess,
+   * stopAccess and stopLocationVisible, so the key holds what those read:
+   * - staff, bus screens and drivers: their uid (a key of their own; few);
+   * - everybody else: their audiences (routes and live trips they reach),
+   *   the stops of their audience follows that grant stop access (the
+   *   audience branch of stopAccess), and the stops whose location only
+   *   their follows show (stopLocationVisible). Riders without
+   *   memberships and members of the same audiences share a key, almost
+   *   always `plain:[]` or `member:[audiences]:[]:[]`.
+   * Computed with `now`; a shared view may be up to a second older (a trip
+   * past its visible_until, or an ended follow, shows for that second).
+   */
+  viewKey(uid: string | null, now: Date): string {
+    if (uid !== null && (this.#staff.has(uid) || this.#bus.has(uid) || this.#drives.has(uid))) return `uid:${uid}`;
+    const audiences = uid === null ? undefined : this.#member.get(uid);
+    const audienceStops = new Set<string>();
+    if (uid !== null && audiences) {
+      for (const s of this.#subs.get(uid) ?? []) {
+        if (s.scope === 'audience' && s.audienceUsesStop && s.audienceId !== null && audiences.has(s.audienceId)) audienceStops.add(s.stopId);
+      }
+    }
+    const extra: string[] = [];
+    for (const key of uid === null ? [] : this.#followed.get(uid) ?? []) {
+      // `${operatorId}:${stopId}` (see followsStop).
+      const stopId = key.slice(key.indexOf(':') + 1);
+      if (this.followsStop(uid, stopId, now) && this.stopAccess(uid, stopId, now) < 2) extra.push(stopId);
+    }
+    const follows = JSON.stringify(extra.sort());
+    if (!audiences || audiences.size === 0) return `plain:${follows}`;
+    return `member:${JSON.stringify([...audiences].sort())}:${JSON.stringify([...audienceStops].sort())}:${follows}`;
   }
 
   /** A row in public.stop_location for this user. */

@@ -10,3 +10,13 @@ services:
     # Then set FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm.json in .env.
     volumes:
       - /etc/buspilot/fcm.json:/run/secrets/fcm.json:ro
+      # Change log (README.md, "Change log"): the database's CA certificate,
+      # for sslmode=verify-full in REPLICATION_DATABASE_URL.
+      - /etc/buspilot/supabase-ca.crt:/run/secrets/supabase-ca.crt:ro
+
+# Change log over IPv6 (the database's direct host has no IPv4 address
+# without the add-on): IPv6 on the Compose network. Docker Engine 27 or
+# later gives it an address range of its own and routes outgoing IPv6.
+# networks:
+#   default:
+#     enable_ipv6: true

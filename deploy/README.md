@@ -273,7 +273,53 @@ docker compose --profile demo rm -f demo-drive    # and remove the container
 
 It runs the engine's image. With automatic updates, `engine-update.sh` restarts it on the new image after each engine update (if that fails, it logs a warning and the service follows at the next engine update). With manual updates, include the profile so it is rebuilt and restarted too: `git pull && docker compose --profile demo up -d --build` (and `docker compose --profile demo down` to stop everything).
 
-It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's other keys. That is the engine's database login: the script only runs `select`s, but the login itself could write. For a tighter setup, point it at a role that may only read the tables it needs, in `compose.override.yaml`. It sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot. `DEMO_OPERATORS` and `DEMO_INTERVAL_SECONDS` (see the script) can be set in `.env`.
+It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's other keys. That is the engine's database login: the script only runs `select`s, but the login itself could write. For a tighter setup, point it at a role that may only read the tables it needs, in `compose.override.yaml`. It sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot (after the next reload: the trip rows are read every 30 minutes, each shape only once, server#247). `DEMO_OPERATORS`, `DEMO_INTERVAL_SECONDS` and `DEMO_RELOAD_SECONDS` (see the script) can be set in `.env`.
+
+## Change log
+
+The engine follows the database's changes through a change log (logical replication, server#283), instead of reading tables again on timers. Changes reach the engine within milliseconds, and it reads far less from the database (most of the project's egress was those reads). Without `REPLICATION_DATABASE_URL`, or while the change log is down, the engine works as before (notifications and reloads) and logs `change log off` or `change log down`.
+
+The change log has its own connection and role. One-time setup:
+
+1. **The role.** The migration `20270201100000_engine_change_log.sql` creates `buspilot_engine_replication` (LOGIN, REPLICATION, no table grants) where the migrating role may. Check in the SQL editor:
+
+   ```sql
+   select rolname, rolreplication, rolcanlogin from pg_roles where rolname = 'buspilot_engine_replication';
+   ```
+
+   If there is no row (the migration logged a notice), create it as a role that may:
+
+   ```sql
+   create role buspilot_engine_replication with login replication noinherit nocreatedb nocreaterole nobypassrls connection limit 3;
+   ```
+
+   What the role can see: Postgres cannot limit a replication role to one publication. With its password, a client can open a slot of its own and read every table's changes (table grants do not apply to replication). Treat the password like the database password for reading, keep it only in the engine's `.env`, and check `select slot_name, plugin, active from pg_replication_slots` now and then for slots that are neither the engine's nor Supabase's own.
+
+2. **Its password**: a new, long random one, kept as a secret of its own (not the database password). Set it with `psql` (`\password` sends only a hash; a statement in the SQL editor would stay in its history), connected as `postgres` through the session pooler:
+
+   ```bash
+   psql 'postgres://postgres.<project-ref>@<pooler-host>:5432/postgres' -c '\password buspilot_engine_replication'
+   ```
+
+3. **The CA certificate.** The connection is verified (`sslmode=verify-full`). Download the project's certificate (Supabase dashboard → Database settings → SSL configuration), put it on the host and mount it into the engine in `compose.override.yaml` (see `compose.override.example.yaml`):
+
+   ```bash
+   sudo install -m 644 /path/to/downloaded.crt /etc/buspilot/supabase-ca.crt
+   ```
+
+4. **A direct connection.** Replication does not pass Supabase's poolers: the engine connects to `db.<project-ref>.supabase.co:5432` directly. That host has an IPv6 address only, unless the project has the IPv4 add-on. With IPv6 on the host, give the Compose network IPv6 (Docker Engine 27 or later; see `compose.override.example.yaml`). Check from the host first: `getent ahostsv6 db.<project-ref>.supabase.co` and `curl -6 -sI https://example.com`.
+
+5. **`.env`**, then `docker compose up -d`:
+
+   ```bash
+   REPLICATION_DATABASE_URL='postgres://buspilot_engine_replication:<password>@db.<project-ref>.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert=/run/secrets/supabase-ca.crt'
+   ```
+
+If the URL is refused (no `sslmode=verify-full`, a CA file that does not exist, a `host=` parameter), the engine logs `change log off` with the reason and works as before; if the connection fails, it logs `change log could not start` and tries again after 1, 2, 5 and then every 10 minutes.
+
+**Check.** The log shows `change log started` and `change log live`. `docker compose kill -s USR1 engine` compares what the change log built with a fresh read and logs `change log consistency`: every `onlyMine` and `onlyFresh` should be 0. `/healthz` shows the live API as fresh.
+
+**Turn it off**: `ENGINE_REPLICATION=0` in `.env`, then `docker compose up -d`. The slot is temporary: Postgres keeps no backlog for a stopped engine, so nothing needs cleaning up.
 
 ## Logs and status
 

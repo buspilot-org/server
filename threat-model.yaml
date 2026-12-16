@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:eb1775644e30b09672938583d8706f5abd26b70b35d522e42bc9afb1bc55ebe2
+prose_version: threat-model.md@sha256:99fc4be06c46ede6b61129e18b8c8240ab0160a759be18ddb9ac3205b3e55a34
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 233
-  maintainer: 52
+  documented: 263
+  maintainer: 54
   inferred: 0
   assumption: 0
 generation:
@@ -35,6 +35,13 @@ components:
   provenance:
     kind: documented
     source: README "Staff"
+- name: edge-bus-screen-sign-in
+  scope: in
+  reachability_precondition: reachable by anyone without a session; does anything beyond a 400 only for an unused code issued less than
+    30 minutes before
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
 - name: engine-positions
   scope: in
   reachability_precondition: reachable from the body or query string of /v1/positions by anyone; changes trip state only for
@@ -537,6 +544,74 @@ entry_points:
       kind: documented
       source: supabase/migrations/20261130100000_shifts.sql header
     obligation_id: ob-none-staff-of-the-operator-answers-checked-per-i
+- id: issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)
+  component: database
+  parameters:
+  - name: vehicle id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — issuing owners and editors (not support) for an active vehicle; revoking owners, editors and support
+    provenance:
+      kind: documented
+      source: README "Bus screens"
+    obligation_id: ob-none-issuing-owners-and-editors-not-support
+- id: POST /functions/v1/bus-screen-sign-in
+  component: edge-bus-screen-sign-in
+  parameters:
+  - name: code
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — P-BUS-SCREEN-CODE
+    provenance:
+      kind: documented
+      source: supabase/functions/bus-screen-sign-in/handler.ts header
+- id: claim_bus_screen_code(code), attach_bus_screen(user, vehicle, created_by)
+  component: database
+  parameters:
+  - name: code, new user, vehicle
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270126100000_bus_screen.sql grants
+    obligation_id: ob-trusted-service-role-only-bus-screen
+- id: bus_screen_status(), bus_checklists(), bus_shift(shift)
+  component: database
+  parameters:
+  - name: shift id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-BUS-SCREEN-OWN-BUS
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270126100000_bus_screen.sql header
+- id: bus_start_shift(user, planned, takeover), bus_submit_checklist(user, ...), bus_trips_today(user)
+  component: database
+  parameters:
+  - name: person, planned shift, answers
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-BUS-SCREEN-OWN-BUS
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270127100000_bus_screen_trips.sql header
+- id: bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)
+  component: database
+  parameters:
+  - name: shift, trip instance, reason
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-BUS-SCREEN-OWN-BUS
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270127100000_bus_screen_trips.sql header
 - id: issue_vehicle_phone_id(vehicle, replace)
   component: database
   parameters:
@@ -809,7 +884,7 @@ contract_dimensions:
 - component: edge-invite-staff
   dimension: numeric-domain
   status: claimed
-  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:100), display name ≤ 60, role from a closed set
+  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:106), display name ≤ 60, role from a closed set
   property_id: P-INVITE-STAFF-OWNER-ONLY
   provenance:
     kind: documented
@@ -868,6 +943,68 @@ contract_dimensions:
   provenance:
     kind: documented
     source: README "Staff"
+- component: edge-bus-screen-sign-in
+  dimension: numeric-domain
+  status: claimed
+  conditions: the code is a string of at most 40 characters, 12 letters and digits without spaces and dashes; anything else is 400
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-bus-screen-sign-in
+  dimension: failure-atomicity
+  status: claimed
+  conditions: the code is taken before the account is made, so a later failure uses it up; an account not attached is deleted again
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-bus-screen-sign-in
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-bus-screen-sign-in
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-bus-screen-sign-in
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and only code is read
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-bus-screen-sign-in
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: the bus's previous screen account is deleted with its sessions when a new one is attached
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: README "Bus screens"
+- component: edge-bus-screen-sign-in
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: the code is deleted when claimed; the vehicle row is locked while the screen is attached
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270126100000_bus_screen.sql comment on claim_bus_screen_code
+- component: edge-bus-screen-sign-in
+  dimension: resource-complexity
+  status: claimed
+  conditions: every answer takes at least 1 s; no per-IP limit; an account is made only for a valid code
+  property_id: P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: supabase/functions/bus-screen-sign-in/handler.ts header
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
@@ -1461,6 +1598,35 @@ adversaries:
   provenance:
     kind: documented
     source: 'engine/README.md "Security": "A shift phone''s random ID (128 bits'
+- name: holder-of-a-bus-screen-or-its-session
+  scope: in
+  capabilities:
+  - read its operator's routes and its bus's trips with the map, today's crew names of the bus
+  - start shifts, answer checklists, record the phone check, end the open shift and the bus's trips of today, in the name of a
+    person on today's crew or of the open shift's driver
+  - send positions with the screen's device ID while the screen is connected and its shift is open
+  - the Engine's system check of its own bus
+  excluded_capabilities:
+  - send positions once the screen is revoked or replaced
+  - any staff right of its own
+  - other buses, other operators, people not on today's crew, trips of other days
+  goals:
+  - act or record in another person's name
+  - end a shift or trip early
+  provenance:
+    kind: documented
+    source: README "Bus screens"; supabase/migrations/20270126100000_bus_screen.sql header
+- name: person-who-sees-a-bus-screen-code
+  scope: in
+  capabilities:
+  - redeem it once within its 30 minutes, before the real screen does
+  excluded_capabilities:
+  - codes of other buses; a used or expired code; guessing a code (60 random bits)
+  goals:
+  - take over the bus screen
+  provenance:
+    kind: documented
+    source: README "Bus screens"
 - name: unauthenticated-internet-client
   scope: in
   capabilities:
@@ -1987,6 +2153,46 @@ properties_claimed:
   provenance:
     kind: documented
     source: README "Staff"
+- id: P-BUS-SCREEN-OWN-BUS
+  kind: integrity
+  components:
+  - database
+  tier: security-critical
+  conditions: a bus account is never staff otherwise, drives only its own bus, reads its bus's trips at map level; bus_* functions act
+    as a person only on today's crew of the bus or its open shift
+  violation_symptoms:
+  - integrity-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270126100000_bus_screen.sql header; supabase/migrations/20270127100000_bus_screen_trips.sql header
+- id: P-BUS-SCREEN-CODE
+  kind: authentication
+  components:
+  - database
+  - edge-bus-screen-sign-in
+  tier: security-critical
+  conditions: 60 random bits, stored hashed, once, 30 minutes, owners and editors only; one answer for every bad code, at least 1 s
+    per POST
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: README "Bus screens"; supabase/functions/bus-screen-sign-in/handler.ts header
+- id: P-BUS-SCREEN-REVOKE-STOPS-TRACKING
+  kind: integrity
+  components:
+  - database
+  - engine-positions
+  tier: security-critical
+  conditions: a screen that is revoked or replaced (or its staff role deleted) takes its device ID off the bus's open shift in the
+    same transaction and the Engine's shift reload is notified; the ID cannot go on an open shift again (checked under a lock
+    on the screen row)
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql header
 - id: P-PUSH-NO-POSITIONS
   kind: confidentiality
   components:
@@ -2312,6 +2518,28 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-BUS-SCREEN-PICK-NOT-AUTHENTICATED
+  components:
+  - database
+  statement: authentication of the person on a bus screen; whoever uses the screen acts in the name of anyone on today's crew of its bus,
+    or of its open shift's driver
+  conditions: 'bus_* functions, own bus and today''s crew only. Basis: a maintainer ruling (buspilot-org/server#269)'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-BUS-SCREEN-REVOKE-KEEPS-SHIFT
+  components:
+  - database
+  statement: ending the bus's open shift when its screen is revoked or replaced; the shift, its crew and trips stay, without the
+    screen's tracking, until someone or the Engine ends it; the driver's phone or a new screen takes it over to track
+  conditions: 'revoke_bus_screen, engine-positions; P-BUS-SCREEN-REVOKE-STOPS-TRACKING. Basis: a maintainer ruling (buspilot-org/server#274)'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
 - id: D-ALERT-DELIVERY-GUARANTEE
   components:
   - engine-alerts
@@ -2451,6 +2679,15 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: README "Route visibility"
+- id: R-BUS-SCREEN-CODE
+  component: database
+  statement: show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the
+    bus.
+  enforces:
+  - P-BUS-SCREEN-CODE
+  provenance:
+    kind: documented
+    source: buspilot-org/office i18n/locales/ja.json, busScreen.keepPrivate and busScreen.disconnect
 - id: R-ESCAPE-STAFF-TEXT
   component: engine-live
   statement: clients escape staff-written names, titles and posts before rendering them .
@@ -2485,6 +2722,22 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-bus-screen-record-as-signature
+  components:
+  - database
+  pattern: treating a record from a bus screen as signed by the person it names
+  safer_alternative: read shift.bus_screen before relying on who answered
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Bus screens"
+- id: mu-bus-screen-code-shared
+  components:
+  - edge-bus-screen-sign-in
+  pattern: sending a bus screen code as a photo or in a chat
+  safer_alternative: show the code only on the screen it is for; revoke the screen if it leaked
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Bus screens"
 - id: mu-debug-logs
   components:
   - engine-positions

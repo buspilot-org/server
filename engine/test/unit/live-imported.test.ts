@@ -89,7 +89,7 @@ function snapshot(claimed = false, deleted = false): LiveSnapshot {
     loadedAt: NOW,
     operators, routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
+    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
     importedOperatorIds: claimed || deleted ? [] : [OP],
   };
 }
@@ -219,7 +219,7 @@ describe('imported operators in the live directory (server#173)', () => {
   it('a new file: the live hub builds its directory again with the file\'s operators', async () => {
     let db: DatabaseSync | null = null;
     const hub = new LiveHub({
-      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
       clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60,
       imported: new ImportedLookup(() => db),
     });
@@ -286,7 +286,7 @@ describe('imported routes and stops by ref over HTTP (server#174)', () => {
 
   async function app(l: ImportedLookup = lookup): Promise<(path: string, auth?: boolean) => Promise<Response>> {
     const hub = new LiveHub({
-      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
       clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, imported: l,
     });
     await hub.reload();

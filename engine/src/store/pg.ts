@@ -20,9 +20,9 @@ import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarn
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
-import type { LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
+import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
-import { listenLiveChanges, loadLiveSnapshot } from './live.ts';
+import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.ts';
 import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
@@ -91,7 +91,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return loadLiveSnapshot(this.sql, parts ?? LIVE_PARTS);
   }
 
-  listenLiveChanges(onChange: (table: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
+  loadLiveInstances(ids: readonly string[]): Promise<LiveInstanceRow[]> {
+    return loadLiveInstances(this.sql, ids);
+  }
+
+  listenLiveChanges(onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
     return listenLiveChanges(this.sql, onChange, onConnect);
   }
 
@@ -141,6 +145,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return () => req.unlisten();
   }
 
+  /** A trip ended early or was cancelled (server#237): the engine reloads at once. */
+  async listenTripEnds(onChange: () => void, onConnect: () => void): Promise<() => Promise<void>> {
+    const req = await this.sql.listen('buspilot_trip_ended', () => { onChange(); }, () => { onConnect(); });
+    return () => req.unlisten();
+  }
+
   async loadSnapshot(now: Date): Promise<SnapshotRows> {
     const shifts = await this.loadShifts();
     return this.sql.begin('isolation level repeatable read read only', async (sql) => {
@@ -152,7 +162,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   async #loadSnapshot(sql: postgres.TransactionSql, now: Date, shifts: ShiftRow[]): Promise<SnapshotRows> {
     // Office operators only: imported operators have no vehicles or trip instances (server#167),
     // and alerts read their timetables from the timetable file (server#173).
-    const [office, vehicles, instances, live] = await Promise.all([
+    const [office, vehicles, instanceRows] = await Promise.all([
       loadCoreTimetables(sql),
       // Every active vehicle: a vehicle without its own device runs through
       // the phone of an open shift.
@@ -173,6 +183,41 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
              where r.vehicle_id = v.id order by r.fix_time desc limit 1
           ) rp on true
          where v.active`,
+      this.#loadInstanceRows(sql, now, null),
+    ]);
+
+    const timetable = mergeTimetables(office);
+    return {
+      operators: timetable.operators,
+      vehicles: vehicles.map((v) => ({
+        id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
+        lastFixAt: v.recorded_at, phase: v.phase,
+        lastPosition: v.rp_fix_time === null || v.rp_lon === null || v.rp_lat === null
+          ? null : { at: v.rp_fix_time, lon: v.rp_lon, lat: v.rp_lat },
+      })),
+      shifts,
+      shapes: timetable.shapes,
+      patterns: timetable.patterns,
+      patternStops: timetable.patternStops,
+      instances: instanceRows,
+    };
+  }
+
+  /**
+   * Trip instances in the cache's window (±2 days, active routes), with their
+   * stop events and planned stops; `ids`: only these (the change log reads
+   * an instance that is new to the cache, server#283).
+   */
+  async loadInstanceRows(now: Date, ids: readonly string[]): Promise<InstanceRow[]> {
+    return this.sql.begin('isolation level repeatable read read only', async (sql) => {
+      await sql`set local statement_timeout = '30s'`;
+      return this.#loadInstanceRows(sql, now, ids);
+    });
+  }
+
+  async #loadInstanceRows(sql: postgres.TransactionSql, now: Date, onlyIds: readonly string[] | null): Promise<InstanceRow[]> {
+    const only = onlyIds === null ? sql`` : sql`and ti.id = any(${[...onlyIds]}::uuid[])`;
+    const [instances, live] = await Promise.all([
       sql<{
         id: string; operator_id: string; service_date: string; trip_id: string; pattern_id: string; route_id: string;
         start_time: number; vehicle_id: string | null; default_vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
@@ -189,7 +234,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
          where ti.kind = 'scheduled'
            and r.active
            and ti.service_date between (${now}::timestamptz - interval '2 days')::date
-                                   and (${now}::timestamptz + interval '2 days')::date`,
+                                   and (${now}::timestamptz + interval '2 days')::date
+           ${only}`,
       // Live trips: on a pattern of an active route, or without a pattern (any route, or none).
       sql<{
         id: string; operator_id: string; service_date: string; pattern_id: string | null; route_id: string | null;
@@ -207,7 +253,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
          where ti.kind = 'live'
            and (ti.pattern_id is null or r.active)
            and ti.service_date between (${now}::timestamptz - interval '2 days')::date
-                                   and (${now}::timestamptz + interval '2 days')::date`,
+                                   and (${now}::timestamptz + interval '2 days')::date
+           ${only}`,
     ]);
 
     const ids = [...instances.map((i) => i.id), ...live.map((i) => i.id)];
@@ -218,7 +265,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       }[]>`
         select trip_instance_id, stop_sequence, state, eta, arrived_at, departed_at, passed_at
           from public.stop_event
-         where trip_instance_id = any(${ids}::uuid[])`,
+         where trip_instance_id = any(${ids}::uuid[])
+           -- Blank rows read like missing ones (progressFromRow); skipping them saves most of the rows (server#239).
+           and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
       sql<{
         trip_instance_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
         planned_arrival: Date | null; planned_departure: Date | null;
@@ -244,39 +293,25 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
-    const timetable = mergeTimetables(office);
-    return {
-      operators: timetable.operators,
-      vehicles: vehicles.map((v) => ({
-        id: v.id, operatorId: v.operator_id, deviceId: v.traccar_device_id, signInRequired: v.sign_in_required,
-        lastFixAt: v.recorded_at, phase: v.phase,
-        lastPosition: v.rp_fix_time === null || v.rp_lon === null || v.rp_lat === null
-          ? null : { at: v.rp_fix_time, lon: v.rp_lon, lat: v.rp_lat },
+    return [
+      ...instances.map((i): InstanceRow => ({
+        id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'scheduled', tripId: i.trip_id, patternId: i.pattern_id,
+        routeId: i.route_id, startTimeS: i.start_time, vehicleId: i.vehicle_id, defaultVehicleId: i.default_vehicle_id, status: i.status,
+        startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
+        offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
+        stopEvents: eventsByInstance.get(i.id) ?? [],
+        title: null, visibleUntil: null, createdAt: i.created_at, notBefore: null, plannedStops: [],
       })),
-      shifts,
-      shapes: timetable.shapes,
-      patterns: timetable.patterns,
-      patternStops: timetable.patternStops,
-      instances: [
-        ...instances.map((i): InstanceRow => ({
-          id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'scheduled', tripId: i.trip_id, patternId: i.pattern_id,
-          routeId: i.route_id, startTimeS: i.start_time, vehicleId: i.vehicle_id, defaultVehicleId: i.default_vehicle_id, status: i.status,
-          startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
-          stopEvents: eventsByInstance.get(i.id) ?? [],
-          title: null, visibleUntil: null, createdAt: i.created_at, notBefore: null, plannedStops: [],
-        })),
-        ...live.map((i): InstanceRow => ({
-          id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'live', tripId: null, patternId: i.pattern_id,
-          routeId: i.route_id, startTimeS: null, vehicleId: i.vehicle_id, defaultVehicleId: null, status: i.status,
-          startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-          offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
-          stopEvents: eventsByInstance.get(i.id) ?? [],
-          title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at, notBefore: i.not_before,
-          plannedStops: (plannedByInstance.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
-        })),
-      ],
-    };
+      ...live.map((i): InstanceRow => ({
+        id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'live', tripId: null, patternId: i.pattern_id,
+        routeId: i.route_id, startTimeS: null, vehicleId: i.vehicle_id, defaultVehicleId: null, status: i.status,
+        startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
+        offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
+        stopEvents: eventsByInstance.get(i.id) ?? [],
+        title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at, notBefore: i.not_before,
+        plannedStops: (plannedByInstance.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
+      })),
+    ];
   }
 
   async persist(input: Writes): Promise<PersistResult> {

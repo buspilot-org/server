@@ -102,6 +102,7 @@ services:
       ENGINE_URL: http://engine:8080
       DEMO_OPERATORS: ${DEMO_OPERATORS:-yamabuki-driving-school,hotel-asagi-kobe}
       DEMO_INTERVAL_SECONDS: ${DEMO_INTERVAL_SECONDS:-5}
+      DEMO_RELOAD_SECONDS: ${DEMO_RELOAD_SECONDS:-1800}
     depends_on:
       engine:
         condition: service_healthy
@@ -121,7 +122,7 @@ services:
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
-    image: cloudflare/cloudflared:2026.11.2
+    image: cloudflare/cloudflared:2026.12.0
     # Info level logs no paths of successful requests. Failed ones (engine not
     # reachable, e.g. during an update) are logged with the full URL: see
     # "What reaches the logs" in README.md.

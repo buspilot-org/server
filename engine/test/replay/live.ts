@@ -4,9 +4,10 @@
  * replay Scenario (operator, route, stops, trips and their state in the
  * memory store) plus access rows set by the test.
  */
+import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { TokenVerifier } from '../../src/live/auth.ts';
-import type { LivePart, LiveSnapshot, LiveStore, Visibility } from '../../src/live/types.ts';
+import type { LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, Visibility } from '../../src/live/types.ts';
 import { LIVE_PARTS } from '../../src/live/types.ts';
 import { OPERATOR, PATTERN, ROUTE, TZ, type Scenario } from './harness.ts';
 
@@ -79,6 +80,7 @@ export interface LiveExtras {
   operatorSlugHistory: LiveSnapshot['operatorSlugHistory'];
   printSheets: LiveSnapshot['printSheets'];
   publicCodes: LiveSnapshot['publicCodes'];
+  catalogVersions: LiveSnapshot['catalogVersions'];
   /** Live trips (and other instances) not in the scenario. */
   instances: LiveSnapshot['instances'];
   stops: LiveSnapshot['stops'];
@@ -90,12 +92,15 @@ export class MemoryLiveStore implements LiveStore {
   loads = 0;
   /** Parts asked for, per load. */
   partsLoaded: LivePart[][] = [];
+  /** Trip instance ids asked for, per loadLiveInstances (server#241). */
+  instancesLoaded: string[][] = [];
   failNext = 0;
   /** Make every load fail (e.g. a missing migration). */
   failAlways = false;
   /** Make loads that include this part fail (e.g. one broken query). */
   failPart: LivePart | null = null;
-  #notify: ((table: string) => void) | null = null;
+  #notify: ((payload: string) => void) | null = null;
+  #reconnect: (() => void) | null = null;
 
   constructor(s: Scenario, extras: Partial<LiveExtras> = {}) {
     this.s = s;
@@ -103,7 +108,7 @@ export class MemoryLiveStore implements LiveStore {
       visibility: null, defaultVisibility: 'invited_eta', active: true,
       memberships: [], audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: false }],
       staffRoles: [], driverVehicles: [], tripAudiences: [], subscriptions: [], followedStops: [], instances: [], stops: [],
-      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [],
+      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
       ...extras,
     };
   }
@@ -119,6 +124,10 @@ export class MemoryLiveStore implements LiveStore {
       this.failNext--;
       return Promise.reject(new Error('simulated database failure'));
     }
+    return Promise.resolve(this.#snapshot());
+  }
+
+  #snapshot(): LiveSnapshot {
     const s = this.s;
     const e = this.extras;
     const rows = s.store.rows;
@@ -128,7 +137,7 @@ export class MemoryLiveStore implements LiveStore {
       const first = s.def.stops.find((x) => at !== undefined && x.at.x === at.x && x.at.y === at.y);
       return stopId(first?.sequence ?? seq);
     };
-    return Promise.resolve(structuredClone({
+    return structuredClone({
       loadedAt: s.clock.now(),
       operators: [{ id: OPERATOR, slug: OPERATOR_SLUG, name: { en: 'Demo operator' }, timezone: TZ, defaultVisibility: e.defaultVisibility }],
       routes: [{
@@ -169,19 +178,73 @@ export class MemoryLiveStore implements LiveStore {
       operatorSlugHistory: e.operatorSlugHistory,
       printSheets: e.printSheets, importedOperatorIds: [],
       publicCodes: e.publicCodes,
-    } satisfies LiveSnapshot));
+      catalogVersions: e.catalogVersions,
+    } satisfies LiveSnapshot);
   }
 
-  listenLiveChanges(onChange: (table: string) => void): Promise<() => Promise<void>> {
+  /** The trip instances of a full load with these ids (the scenario's and `extras.instances`). */
+  loadLiveInstances(ids: readonly string[]): Promise<LiveInstanceRow[]> {
+    this.instancesLoaded.push([...ids]);
+    if (this.failAlways || this.failPart === 'trips') return Promise.reject(new Error('relation "public.trip_instance" does not exist'));
+    if (this.failNext > 0) {
+      this.failNext--;
+      return Promise.reject(new Error('simulated database failure'));
+    }
+    const wanted = new Set(ids);
+    return Promise.resolve(this.#snapshot().instances.filter((i) => wanted.has(i.id)));
+  }
+
+  listenLiveChanges(onChange: (payload: string) => void, onReconnect: () => void): Promise<() => Promise<void>> {
     this.#notify = onChange;
+    this.#reconnect = onReconnect;
     return Promise.resolve(() => {
       this.#notify = null;
+      this.#reconnect = null;
       return Promise.resolve();
     });
   }
 
-  /** Simulates a NOTIFY on buspilot_live with the table as payload. */
-  notify(table = 'membership'): void {
-    this.#notify?.(table);
+  /** Simulates LISTEN connecting again (notifications may have been missed). */
+  reconnect(): void {
+    this.#reconnect?.();
+  }
+
+  /** Simulates a NOTIFY on buspilot_live with the table (or `trip_instance:<id>`) as payload. */
+  notify(payload = 'membership'): void {
+    this.#notify?.(payload);
+  }
+}
+
+/** Reads an SSE response incrementally. */
+export class SseReader {
+  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #decoder = new TextDecoder();
+  text = '';
+  done = false;
+
+  constructor(res: Response) {
+    assert.ok(res.body);
+    this.#reader = res.body.getReader();
+  }
+
+  async until(pred: (text: string) => boolean, timeoutMs = 3000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred(this.text)) {
+      if (this.done) throw new Error(`stream ended; got:\n${this.text}`);
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`timeout; got:\n${this.text}`);
+      const chunk = await Promise.race([this.#reader.read(), new Promise<null>((r) => setTimeout(() => { r(null); }, left))]);
+      if (chunk === null) continue;
+      if (chunk.done) this.done = true;
+      else this.text += this.#decoder.decode(chunk.value, { stream: true });
+    }
+  }
+
+  events(name: string): unknown[] {
+    return [...this.text.matchAll(new RegExp(`event: ${name}\\ndata: (.*)\\n\\n`, 'g'))].map((m) => JSON.parse(m[1] ?? 'null') as unknown);
+  }
+
+  async cancel(): Promise<void> {
+    await this.#reader.cancel();
   }
 }

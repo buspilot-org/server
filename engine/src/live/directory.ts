@@ -1,6 +1,7 @@
 /**
- * Lookup tables over one LiveSnapshot, built once per reload. Immutable:
- * a reload builds a new Directory and swaps it in.
+ * Lookup tables over one LiveSnapshot. Immutable: a reload or a change
+ * builds a new Directory and swaps it in; a change of access, follows or
+ * trip instances reuses the timetable lookups of the one before (server#283).
  *
  * Imported operators come from the timetable file (`imported`, server#173),
  * not from the snapshot: their operators and routes are added to the
@@ -10,6 +11,7 @@
  * as Office, one deleted since is gone.
  */
 import type { ImportedLookup, ImportedScope, RouteShape } from '../timetables/directory.ts';
+import type { AccessGroup } from './access.ts';
 import { AccessIndex } from './access.ts';
 import type {
   LiveInstanceRow,
@@ -43,70 +45,184 @@ export interface Resolved<T> {
   moved: boolean;
 }
 
+/** The trip instances a change replaced or removed (server#283): a directory built with it changes only their lookups. */
+export interface InstanceDelta {
+  upserts: readonly LiveInstanceRow[];
+  removed: readonly string[];
+}
+
+interface StaticGroup {
+  operators: Map<string, LiveOperatorRow>;
+  routes: Map<string, LiveRouteRow>;
+  stops: Map<string, LiveStopRow>;
+  trips: Map<string, LiveTripRow>;
+  imported: ImportedScope | null;
+  operatorBySlug: Map<string, LiveOperatorRow>;
+  routeBySlug: Map<string, LiveRouteRow>;
+  stopBySlug: Map<string, LiveStopRow>;
+  operatorByOldSlug: Map<string, LiveOperatorRow>;
+  routeByOldSlug: Map<string, LiveRouteRow>;
+  stopByOldSlug: Map<string, string>;
+  publicOperators: Set<string>;
+  sheets: Map<string, LiveOperatorRow>;
+  codes: Map<string, PublicCodeRow>;
+  patternStops: Map<string, LivePatternStopRow[]>;
+  patternRoute: Map<string, string>;
+}
+
+function staticGroup(s: LiveSnapshot, imported: ImportedLookup | null): StaticGroup {
+  const importedIds = new Set(s.operators.filter((o) => o.imported).map((o) => o.id));
+  const operators = new Map(s.operators.map((o) => [o.id, o]));
+  const routes = new Map(s.routes.map((r) => [r.id, r]));
+  const g: StaticGroup = {
+    operators,
+    routes,
+    stops: new Map(s.stops.map((st) => [st.id, st])),
+    trips: new Map(s.trips.map((tr) => [tr.id, tr])),
+    imported: imported?.scoped((id) => importedIds.has(id)) ?? null,
+    operatorBySlug: new Map(s.operators.map((o) => [o.slug, o])),
+    routeBySlug: new Map(), stopBySlug: new Map(), operatorByOldSlug: new Map(), routeByOldSlug: new Map(),
+    stopByOldSlug: new Map(), publicOperators: new Set(), sheets: new Map(), codes: new Map(), patternStops: new Map(),
+    patternRoute: new Map(s.patterns.map((pt) => [pt.id, pt.routeId])),
+  };
+  for (const r of s.routes) g.routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
+  for (const st of s.stops) g.stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
+  for (const h of s.operatorSlugHistory) {
+    const o = h.operatorId === null ? undefined : operators.get(h.operatorId);
+    if (o) g.operatorByOldSlug.set(h.slug, o);
+  }
+  for (const h of s.routeSlugHistory) {
+    const r = routes.get(h.routeId);
+    if (r) g.routeByOldSlug.set(`${h.operatorId}/${h.slug}`, r);
+  }
+  for (const h of s.stopSlugHistory) g.stopByOldSlug.set(`${h.operatorId}/${h.slug}`, h.stopId);
+  for (const r of s.routes) {
+    if (r.active && (r.visibility ?? operators.get(r.operatorId)?.defaultVisibility) === 'public') g.publicOperators.add(r.operatorId);
+  }
+  for (const sh of s.printSheets) {
+    const o = operators.get(sh.operatorId);
+    if (o) g.sheets.set(sh.id, o);
+  }
+  for (const c of s.publicCodes) g.codes.set(c.code, c);
+  for (const ps of s.patternStops) {
+    const list = g.patternStops.get(ps.patternId);
+    if (list) list.push(ps);
+    else g.patternStops.set(ps.patternId, [ps]);
+  }
+  for (const list of g.patternStops.values()) list.sort((a, b) => a.sequence - b.sequence);
+  return g;
+}
+
 export class Directory {
   readonly access: AccessIndex;
   readonly operators: Map<string, LiveOperatorRow>;
   readonly routes: Map<string, LiveRouteRow>;
+  readonly #static: StaticGroup;
   readonly #stops: Map<string, LiveStopRow>;
   readonly #trips: Map<string, LiveTripRow>;
   readonly #imported: ImportedScope | null;
   readonly instances: Map<string, LiveInstanceRow>;
   readonly #operatorBySlug: Map<string, LiveOperatorRow>;
-  readonly #routeBySlug = new Map<string, LiveRouteRow>();
-  readonly #stopBySlug = new Map<string, LiveStopRow>();
-  readonly #operatorByOldSlug = new Map<string, LiveOperatorRow>();
-  readonly #routeByOldSlug = new Map<string, LiveRouteRow>();
+  readonly #routeBySlug: Map<string, LiveRouteRow>;
+  readonly #stopBySlug: Map<string, LiveStopRow>;
+  readonly #operatorByOldSlug: Map<string, LiveOperatorRow>;
+  readonly #routeByOldSlug: Map<string, LiveRouteRow>;
   /** "operatorId/old slug" → stop ID (resolved per request: imported stops are in the file). */
-  readonly #stopByOldSlug = new Map<string, string>();
+  readonly #stopByOldSlug: Map<string, string>;
   /** Operators with at least one active public route. */
-  readonly #publicOperators = new Set<string>();
+  readonly #publicOperators: Set<string>;
   /** Printed sheet ID → operator. */
   readonly sheets: Map<string, LiveOperatorRow>;
   /** Short code → its row (also revoked codes and tombstones, for the 404 body). */
-  readonly #codes = new Map<string, PublicCodeRow>();
-  readonly #patternStops = new Map<string, LivePatternStopRow[]>();
+  readonly #codes: Map<string, PublicCodeRow>;
+  readonly #patternStops: Map<string, LivePatternStopRow[]>;
   readonly #patternRoute: Map<string, string>;
-  readonly #instancesByRoute = new Map<string, LiveInstanceRow[]>();
-  readonly #instancesByStop = new Map<string, Set<LiveInstanceRow>>();
+  readonly #instancesByRoute: Map<string, LiveInstanceRow[]>;
+  readonly #instancesByStop: Map<string, Set<LiveInstanceRow>>;
 
-  constructor(snapshot: LiveSnapshot, imported: ImportedLookup | null = null) {
+  /**
+   * `base`, `changed` (server#283): a directory of the same timetables and
+   * imported file, whose timetable lookups are reused as they are; only the
+   * instance lookups (if `changed` has 'instances') and the access groups
+   * in `changed` are built again. Without them, everything is built.
+   */
+  constructor(snapshot: LiveSnapshot, imported: ImportedLookup | null = null, base?: Directory, changed?: ReadonlySet<AccessGroup>, delta?: InstanceDelta) {
     const s = withImported(snapshot, imported);
-    const importedIds = new Set(s.operators.filter((o) => o.imported).map((o) => o.id));
-    this.#imported = imported?.scoped((id) => importedIds.has(id)) ?? null;
-    this.access = new AccessIndex(s, this.#imported);
-    this.operators = new Map(s.operators.map((o) => [o.id, o]));
-    this.#operatorBySlug = new Map(s.operators.map((o) => [o.slug, o]));
-    this.routes = new Map(s.routes.map((r) => [r.id, r]));
-    this.#stops = new Map(s.stops.map((st) => [st.id, st]));
-    this.#trips = new Map(s.trips.map((t) => [t.id, t]));
+    const reuse = base !== undefined && changed !== undefined;
+    const g = reuse ? base.#static : staticGroup(s, imported);
+    this.#static = g;
+    this.#imported = g.imported;
+    this.access = reuse ? new AccessIndex(s, this.#imported, base.access, changed, delta) : new AccessIndex(s, this.#imported);
+    this.operators = g.operators;
+    this.#operatorBySlug = g.operatorBySlug;
+    this.routes = g.routes;
+    this.#stops = g.stops;
+    this.#trips = g.trips;
+    this.#patternRoute = g.patternRoute;
+    this.#routeBySlug = g.routeBySlug;
+    this.#stopBySlug = g.stopBySlug;
+    this.#operatorByOldSlug = g.operatorByOldSlug;
+    this.#routeByOldSlug = g.routeByOldSlug;
+    this.#stopByOldSlug = g.stopByOldSlug;
+    this.#publicOperators = g.publicOperators;
+    this.sheets = g.sheets;
+    this.#codes = g.codes;
+    this.#patternStops = g.patternStops;
+    if (reuse && !changed.has('instances')) {
+      this.instances = base.instances;
+      this.#instancesByRoute = base.#instancesByRoute;
+      this.#instancesByStop = base.#instancesByStop;
+      return;
+    }
+    if (reuse && delta) {
+      // Per changed instance: the outer maps are copied (pointers only); a
+      // route's list or a stop's set is copied once, when first changed.
+      this.instances = new Map(base.instances);
+      this.#instancesByRoute = new Map(base.#instancesByRoute);
+      this.#instancesByStop = new Map(base.#instancesByStop);
+      const copiedRoutes = new Set<string>();
+      const copiedStops = new Set<string>();
+      const routeList = (routeId: string): LiveInstanceRow[] => {
+        if (!copiedRoutes.has(routeId)) {
+          copiedRoutes.add(routeId);
+          this.#instancesByRoute.set(routeId, [...(this.#instancesByRoute.get(routeId) ?? [])]);
+        }
+        return this.#instancesByRoute.get(routeId) ?? [];
+      };
+      const stopSet = (stopId: string): Set<LiveInstanceRow> => {
+        if (!copiedStops.has(stopId)) {
+          copiedStops.add(stopId);
+          this.#instancesByStop.set(stopId, new Set(this.#instancesByStop.get(stopId)));
+        }
+        return this.#instancesByStop.get(stopId) ?? new Set();
+      };
+      for (const id of [...delta.removed, ...delta.upserts.map((u) => u.id)]) {
+        const old = this.instances.get(id);
+        if (!old) continue;
+        this.instances.delete(id);
+        if (old.routeId !== null) {
+          const list = routeList(old.routeId);
+          const at = list.indexOf(old);
+          if (at !== -1) list.splice(at, 1);
+        }
+        for (const v of base.visits(old)) {
+          const set = stopSet(v.stopId);
+          set.delete(old);
+        }
+      }
+      for (const i of delta.upserts) {
+        this.instances.set(i.id, i);
+        if (i.routeId !== null) routeList(i.routeId).push(i);
+        for (const v of this.visits(i)) stopSet(v.stopId).add(i);
+      }
+      // Empty ones only now: a list or set dropped earlier would be copied again, detached.
+      for (const id of copiedRoutes) if (this.#instancesByRoute.get(id)?.length === 0) this.#instancesByRoute.delete(id);
+      for (const id of copiedStops) if (this.#instancesByStop.get(id)?.size === 0) this.#instancesByStop.delete(id);
+      return;
+    }
     this.instances = new Map(s.instances.map((i) => [i.id, i]));
-    this.#patternRoute = new Map(s.patterns.map((p) => [p.id, p.routeId]));
-    for (const r of s.routes) this.#routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
-    for (const st of s.stops) this.#stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
-    for (const h of s.operatorSlugHistory) {
-      const o = h.operatorId === null ? undefined : this.operators.get(h.operatorId);
-      if (o) this.#operatorByOldSlug.set(h.slug, o);
-    }
-    for (const h of s.routeSlugHistory) {
-      const r = this.routes.get(h.routeId);
-      if (r) this.#routeByOldSlug.set(`${h.operatorId}/${h.slug}`, r);
-    }
-    for (const h of s.stopSlugHistory) this.#stopByOldSlug.set(`${h.operatorId}/${h.slug}`, h.stopId);
-    for (const r of s.routes) {
-      if (r.active && (r.visibility ?? this.operators.get(r.operatorId)?.defaultVisibility) === 'public') this.#publicOperators.add(r.operatorId);
-    }
-    this.sheets = new Map();
-    for (const sh of s.printSheets) {
-      const o = this.operators.get(sh.operatorId);
-      if (o) this.sheets.set(sh.id, o);
-    }
-    for (const c of s.publicCodes) this.#codes.set(c.code, c);
-    for (const ps of s.patternStops) {
-      const list = this.#patternStops.get(ps.patternId);
-      if (list) list.push(ps);
-      else this.#patternStops.set(ps.patternId, [ps]);
-    }
-    for (const list of this.#patternStops.values()) list.sort((a, b) => a.sequence - b.sequence);
+    this.#instancesByRoute = new Map();
+    this.#instancesByStop = new Map();
     for (const i of s.instances) {
       if (i.routeId !== null) {
         const list = this.#instancesByRoute.get(i.routeId);
@@ -119,6 +235,12 @@ export class Directory {
         set.add(i);
       }
     }
+  }
+
+  /** An Office operator (not imported), which has catalog versions (server#253). */
+  isOfficeOperator(operatorId: string): boolean {
+    const o = this.operators.get(operatorId);
+    return o !== undefined && o.imported !== true;
   }
 
   /** A stop by ID: an Office operator's from the snapshot, an imported one's from the timetable file. */

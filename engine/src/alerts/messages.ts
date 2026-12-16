@@ -72,6 +72,8 @@ export interface MessageInput {
   planned?: boolean;
   /** `passed`: the bus stopped at the stop before it left (server#26), not drove past. */
   stopped?: boolean;
+  /** `cancelled`: the trip ran and ended early (server#237); the text says the bus won't come. */
+  endedEarly?: boolean;
   /** alert_delivery.id */
   deliveryId: string;
   now: Date;
@@ -170,7 +172,15 @@ export function notificationText(m: MessageInput): { title: string; body: string
       }[lang];
       break;
     case 'cancelled':
-      body = m.tripKind === 'live' ? {
+      // A trip that ran and ended early: the bus won't come; a scheduled one by its start time,
+      // so a rider of a stop many trips serve knows which bus.
+      body = m.endedEarly === true ? (m.tripKind === 'live' ? {
+        ja: `この運行は途中で終了しました。バスは${stop}には来ません。`,
+        en: `This trip has ended early. The bus won't come to ${stop}.`,
+      } : {
+        ja: `${start}発の便は途中で運行を終了しました。バスは${stop}には来ません。`,
+        en: `The ${start} trip has ended early. The bus won't come to ${stop}.`,
+      })[lang] : m.tripKind === 'live' ? {
         ja: 'この運行は中止になりました。',
         en: 'This trip is cancelled.',
       }[lang] : {

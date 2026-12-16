@@ -15,7 +15,7 @@ import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import type { RouteView, StopView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
-import { DEVICE_2, ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2 } from './harness.ts';
+import { DEVICE_2, OPERATOR, ROUTE, Scenario, TZ, Track, VEHICLE, VEHICLE_2 } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, stopId, TokenSigner } from './live.ts';
 import { STOP_M, germanSchool } from './routes.ts';
 
@@ -43,7 +43,7 @@ async function setup(): Promise<Setup> {
   // invited_map: map-level members see the bus; arrival-only members never do.
   const live = new MemoryLiveStore(s, {
     visibility: 'invited_map',
-    memberships: [{ deviceId: ETA_MEMBER, audienceId: AUDIENCE }, { deviceId: MAP_MEMBER, audienceId: MAP_AUDIENCE }],
+    memberships: [{ deviceId: ETA_MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: MAP_MEMBER, audienceId: MAP_AUDIENCE, operatorId: OPERATOR }],
     audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: false }, { audienceId: MAP_AUDIENCE, routeId: ROUTE, canSeeMap: true }],
   });
   const hub = new LiveHub({

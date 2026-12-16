@@ -1,9 +1,11 @@
 /**
  * Database reads of the live API (src/live/): the snapshot of names, slugs,
  * schedule, trip instances around today and the access tables, in parts so a
- * change notification reloads only what its table affects, and the change
- * notifications on channel `buspilot_live` (migration
- * 20261127100000_live_api.sql).
+ * change notification reloads only what its table affects (and single trip
+ * instances by id, server#241), and the change notifications on channel
+ * `buspilot_live` (migrations 20261127100000_live_api.sql,
+ * 20270120100000_live_trip_instance_ids.sql,
+ * 20270121100000_catalog_versions.sql).
  *
  * LISTEN needs a direct or session-mode connection: through Supavisor's
  * transaction mode (port 6543) notifications never arrive.
@@ -102,52 +104,98 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
 
 async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   const [staff, drivers, memberships, audienceRoutes, tripAudiences] = await Promise.all([
-    tx<{ operator_id: string; user_id: string; role: StaffRole }[]>`
-      select operator_id, user_id, role from public.staff_role`,
+    tx<{ operator_id: string; user_id: string; role: StaffRole; bus: boolean }[]>`
+      select sr.operator_id, sr.user_id, sr.role,
+             exists (select 1 from private.bus_account b where b.user_id = sr.user_id) as bus
+        from public.staff_role sr`,
     tx<{ operator_id: string; user_id: string; vehicle_id: string }[]>`
       select operator_id, user_id, vehicle_id from public.driver_vehicle`,
-    tx<{ device_id: string; audience_id: string }[]>`
-      select device_id, audience_id from public.membership where revoked_at is null`,
+    tx<{ device_id: string; audience_id: string; operator_id: string }[]>`
+      select device_id, audience_id, operator_id from public.membership where revoked_at is null`,
     tx<{ audience_id: string; route_id: string; can_see_map: boolean }[]>`
       select audience_id, route_id, can_see_map from public.audience_route`,
     tx<{ trip_instance_id: string; audience_id: string; can_see_map: boolean }[]>`
       select trip_instance_id, audience_id, can_see_map from public.trip_instance_audience`,
   ]);
   return {
-    staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role })),
+    staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role, bus: s.bus })),
     driverVehicles: drivers.map((d) => ({ operatorId: d.operator_id, userId: d.user_id, vehicleId: d.vehicle_id })),
-    memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id })),
+    memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id, operatorId: m.operator_id })),
     audienceRoutes: audienceRoutes.map((a) => ({ audienceId: a.audience_id, routeId: a.route_id, canSeeMap: a.can_see_map })),
     tripAudiences: tripAudiences.map((a) => ({ tripInstanceId: a.trip_instance_id, audienceId: a.audience_id, canSeeMap: a.can_see_map })),
   };
 }
 
-async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
-  // Trip instances around today, plus every one the access rules can look
-  // at: active ones, planned ones from yesterday on and those ended within a
-  // day (stop_access), and those with a subscription (follows_stop).
+/**
+ * The trip instances the trips part holds, one condition per reason: those
+ * around today, plus every one the access rules can look at: active ones,
+ * planned ones from yesterday on and those ended within a day
+ * (stop_access), and those with a subscription (follows_stop). Each
+ * condition has an index (server#241: trip_instance_service_date_trip_id_key,
+ * trip_instance_active_idx, trip_instance_planned_date_idx,
+ * trip_instance_ended_at_idx, subscription_trip_instance_stop_idx).
+ */
+function tripsPartConditions(tx: Tx): postgres.Fragment[] {
+  return [
+    tx`ti.service_date between current_date - 2 and current_date + 2`,
+    tx`ti.status = 'active'`,
+    tx`ti.status = 'planned' and ti.service_date >= current_date - 1`,
+    tx`ti.ended_at > now() - interval '1 day'`,
+    tx`ti.id in (select s.trip_instance_id from public.subscription s where s.trip_instance_id is not null)`,
+  ];
+}
+
+/**
+ * The whole trips part: a union of one index scan per condition. The same
+ * conditions OR'd in one `where` scan all of trip_instance (server#241).
+ * Exported for the db test of its plan.
+ */
+export function wholeTripsPart(tx: Tx): postgres.Fragment {
+  const branches = tripsPartConditions(tx).map((c) => tx`select ti.id from public.trip_instance ti where ${c}`);
+  // `union all`: the `in` is a semi-join, duplicates do no harm.
+  const union = branches.slice(1).reduce((acc, b) => tx`${acc} union all ${b}`, branches[0] ?? tx`select null::uuid`);
+  return tx`ti.id in (${union})`;
+}
+
+/** These ids, if the trips part holds them (the conditions OR'd: the primary key finds the rows). */
+function idsInTripsPart(tx: Tx, ids: readonly string[]): postgres.Fragment {
+  const any = tripsPartConditions(tx).reduce((acc, c) => tx`${acc} or (${c})`, tx`false`);
+  return tx`ti.id = any(${[...ids]}::uuid[]) and (${any})`;
+}
+
+/**
+ * Trip instances selected by `selection` (wholeTripsPart, idsInTripsPart),
+ * with their planned stops and stop events. Stop events only of instances
+ * the live views can show (views.ts isCurrent, isFuture): active ones and
+ * those of the operator's today or later. Finished trips of earlier days
+ * are in the part for the access rules, not for their events (server#241).
+ */
+async function loadInstances(tx: Tx, selection: postgres.Fragment): Promise<LiveInstanceRow[]> {
   const instances = await tx<{
     id: string; operator_id: string; kind: 'scheduled' | 'live'; trip_id: string | null; pattern_id: string | null;
     route_id: string | null; service_date: string; status: TripStatus; vehicle_id: string | null;
     visible_until: Date | null; title: I18nText | null; started_at: Date | null; ended_at: Date | null;
-    off_route_since: Date | null;
+    off_route_since: Date | null; shown: boolean;
   }[]>`
     select ti.id, ti.operator_id, ti.kind, ti.trip_id, ti.pattern_id, ti.route_id, ti.service_date::text as service_date,
-           ti.status, ti.vehicle_id, ti.visible_until, ti.title, ti.started_at, ti.ended_at, ti.off_route_since
+           ti.status, ti.vehicle_id, ti.visible_until, ti.title, ti.started_at, ti.ended_at, ti.off_route_since,
+           (ti.status = 'active' or ti.service_date >= (now() at time zone o.timezone)::date) as shown
       from public.trip_instance ti
-     where ti.service_date between current_date - 2 and current_date + 2
-        or ti.status = 'active'
-        or (ti.status = 'planned' and ti.service_date >= current_date - 1)
-        or ti.ended_at > now() - interval '1 day'
-        or exists (select 1 from public.subscription s where s.trip_instance_id = ti.id)`;
+      join public.operator o on o.id = ti.operator_id
+     where ${selection}`;
+  if (instances.length === 0) return [];
   const ids = instances.map((i) => i.id);
+  const shownIds = instances.filter((i) => i.shown).map((i) => i.id);
   const [events, planned] = await Promise.all([
     tx<{
       trip_instance_id: string; stop_sequence: number; state: StopState; eta: Date | null;
       arrived_at: Date | null; departed_at: Date | null; passed_at: Date | null;
     }[]>`
       select trip_instance_id, stop_sequence, state, eta, arrived_at, departed_at, passed_at
-        from public.stop_event where trip_instance_id = any(${ids}::uuid[])`,
+        from public.stop_event
+       where trip_instance_id = any(${shownIds}::uuid[])
+         -- Blank rows (planned trips) read like missing ones (views.ts); skipping them saves most of the rows (server#239).
+         and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
     tx<{ trip_instance_id: string; stop_sequence: number; stop_id: string; planned_arrival: Date | null; planned_departure: Date | null }[]>`
       select trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure
         from public.trip_instance_stop where trip_instance_id = any(${ids}::uuid[])`,
@@ -164,18 +212,24 @@ async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     list.push({ sequence: p.stop_sequence, stopId: p.stop_id, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
     plannedBy.set(p.trip_instance_id, list);
   }
-  return {
-    instances: instances.map((i) => ({
-      id: i.id, operatorId: i.operator_id, kind: i.kind, tripId: i.trip_id, patternId: i.pattern_id, routeId: i.route_id,
-      serviceDate: i.service_date, status: i.status, vehicleId: i.vehicle_id, visibleUntil: i.visible_until, title: i.title,
-      startedAt: i.started_at, endedAt: i.ended_at, offRouteSince: i.off_route_since,
-      stopEvents: eventsBy.get(i.id) ?? [],
-      plannedStops: (plannedBy.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
-    })),
-  };
+  return instances.map((i) => ({
+    id: i.id, operatorId: i.operator_id, kind: i.kind, tripId: i.trip_id, patternId: i.pattern_id, routeId: i.route_id,
+    serviceDate: i.service_date, status: i.status, vehicleId: i.vehicle_id, visibleUntil: i.visible_until, title: i.title,
+    startedAt: i.started_at, endedAt: i.ended_at, offRouteSince: i.off_route_since,
+    stopEvents: eventsBy.get(i.id) ?? [],
+    plannedStops: (plannedBy.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
+  }));
 }
 
-async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+  return { instances: await loadInstances(tx, wholeTripsPart(tx)) };
+}
+
+async function loadFollows(tx: Tx, deviceIds?: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
+  // deviceIds: only those devices' follows (the change log reads a changed device's, server#283).
+  const ids = deviceIds ? [...deviceIds] : null;
+  const onlyS = ids ? tx`and s.device_id = any(${ids}::uuid[])` : tx``;
+  const onlyL = ids ? tx`and l.device_id = any(${ids}::uuid[])` : tx``;
   // Only devices with logged followed stops can see a stop location through
   // a subscription (private.follows_stop).
   const [subscriptions, followed] = await Promise.all([
@@ -202,17 +256,20 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
        where s.scope <> 'live_trip'
          and s.stop_id is not null -- follows by ref (server#174) have no live alerts
          and (s.scope = 'audience' or exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id))
+         ${onlyS}
       union all
       select s.device_id, tis.stop_id, s.scope::text, '{}'::uuid[], null::uuid, null::uuid, s.trip_instance_id, null::uuid, false
         from public.subscription s
         join public.trip_instance_stop tis
           on tis.operator_id = s.operator_id and tis.trip_instance_id = s.trip_instance_id and tis.stop_sequence = s.stop_sequence
-       where exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id)`,
+       where exists (select 1 from private.followed_stop_log l where l.device_id = s.device_id)
+         ${onlyS}`,
     tx<{ device_id: string; operator_id: string; stop_id: string }[]>`
       select device_id, operator_id, stop_id
         from (select l.device_id, l.operator_id, l.stop_id,
                      row_number() over (partition by l.device_id, l.operator_id order by l.id) as rank
-                from private.followed_stop_log l) x
+                from private.followed_stop_log l
+               where true ${onlyL}) x
        where rank <= 2`,
   ]);
   return {
@@ -225,12 +282,33 @@ async function loadFollows(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   };
 }
 
+/**
+ * Catalog versions (server#253): one row per Office operator whose catalog
+ * changed since the migration. Bigints arrive as strings; they stay far
+ * below 2^53.
+ */
+async function loadVersions(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+  const rows = await tx<{ operator_id: string; timetable: string; places: string; posts: string }[]>`
+    select operator_id, timetable, places, posts from public.catalog_version`;
+  return {
+    catalogVersions: rows.map((r) => ({
+      operatorId: r.operator_id, timetable: Number(r.timetable), places: Number(r.places), posts: Number(r.posts),
+    })),
+  };
+}
+
 const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> = {
   schedule: loadSchedule,
   access: loadAccess,
   trips: loadTrips,
   follows: loadFollows,
+  versions: loadVersions,
 };
+
+/** The follows part of some devices only (the change log, server#283). */
+export async function loadDeviceFollows(sql: postgres.Sql, deviceIds: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
+  return sql.begin('isolation level repeatable read read only', (tx) => loadFollows(tx, deviceIds));
+}
 
 /**
  * Loads the given parts (default: all) in one repeatable-read transaction, so
@@ -247,11 +325,25 @@ export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePa
 }
 
 /**
- * LISTEN on buspilot_live. `onChange` gets the table name (the payload);
+ * The trip instances with these ids that the trips part would load now, in
+ * one repeatable-read transaction (server#241). Ids not returned are gone
+ * from the trips part.
+ */
+export async function loadLiveInstances(sql: postgres.Sql, ids: readonly string[]): Promise<LiveInstanceRow[]> {
+  if (ids.length === 0) return [];
+  return sql.begin('isolation level repeatable read read only', async (tx) => {
+    await tx`set local statement_timeout = '30s'`;
+    return loadInstances(tx, idsInTripsPart(tx, ids));
+  });
+}
+
+/**
+ * LISTEN on buspilot_live. `onChange` gets the payload: the table name, or
+ * `trip_instance:<id>` (migration 20270120100000_live_trip_instance_ids.sql);
  * `onConnect` runs on every (re)connect, as notifications may have been
  * missed meanwhile.
  */
-export async function listenLiveChanges(sql: postgres.Sql, onChange: (table: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
+export async function listenLiveChanges(sql: postgres.Sql, onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
   const req = await sql.listen(LIVE_CHANNEL, (payload) => { onChange(payload); }, () => { onConnect(); });
   return () => req.unlisten();
 }

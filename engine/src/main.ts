@@ -11,6 +11,7 @@ import { FcmSender } from './alerts/fcm.ts';
 import { NewsPusher } from './alerts/news.ts';
 import { pushMode } from './alerts/push-mode.ts';
 import { RetentionWarner } from './alerts/retention.ts';
+import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
@@ -20,6 +21,10 @@ import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
 import { PgStore } from './store/pg.ts';
+import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
+import { EngineReplica } from './core/replica.ts';
+import { loadLiveSnapshot } from './store/live.ts';
+import { ReplicationFollower } from './store/replication.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
@@ -83,19 +88,24 @@ if (config.alertsDryRun) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
 // The live API is answered from memory: the engine's trips plus the live
-// directory (names, schedule, access), reloaded on change (LISTEN) and every
-// LIVE_RELOAD_SECONDS.
+// directory (names, schedule, access), reloaded on change (LISTEN) and as a
+// safety net every LIVE_RELOAD_SECONDS (schedule and trips only every
+// LIVE_SLOW_RELOAD_SECONDS while LISTEN works, server#239).
 const liveHub = new LiveHub({
   store,
   clock: systemClock,
   log,
   trips: () => engineRef?.trips ?? new Map(),
   atStartStop: (id) => engineRef?.atStartStop(id),
+  patternLine: (id) => engineRef?.patternLine(id),
+  linesLoaded: () => engineRef?.loaded ?? false,
   staleAfterS: config.thresholds.staleAfterS,
   maxAgeS: config.live.maxAgeS,
-  // A pattern's stops, a trip or a route changed (Office): reload the
+  slowReloadS: config.live.slowReloadS,
+  // A pattern's stops or shape, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
+  ...(config.replication ? { replicated: REPLICATED_PARTS } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
   },
@@ -163,7 +173,83 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 });
 
 const timers: NodeJS.Timeout[] = [];
+// The change log (server#283): access, follows and trips follow the database
+// by logical replication. While it is down (or off), the notifications and
+// reloads below keep everything current, as before.
+let follower: ReplicationFollower | null = null;
+let replica: LiveReplica | null = null;
+/** The engine's cache follows the change log too (core/replica.ts). */
+const cacheReplica = new EngineReplica({ engine, loadInstanceRows: (now, ids) => store.loadInstanceRows(now, ids), log });
+/** UTC date and time of the last full cache reload by the timer (the change log's fallback). */
+let cacheLoadedOn = new Date().toISOString().slice(0, 10);
+let cacheLoadedAt = Date.now();
+function changeLogLive(): boolean {
+  return follower?.live ?? false;
+}
+if (config.replicationOff !== null) log.warn('change log off: the live API follows notifications and reloads', { reason: config.replicationOff });
 let stopping = false;
+const CHANGE_LOG_RETRY_S = [60, 120, 300, 600];
+let changeLogTimersStarted = false;
+/** Starts the change log; on failure, logs, keeps the fallbacks and tries again later. Never throws. */
+async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void> {
+  if (stopping) return;
+  let f: ReplicationFollower | null = null;
+  let r: LiveReplica | null = null;
+  try {
+    const rr = new LiveReplica({ sql: store.sql, hub: liveHub, log, resync: () => { f?.resync(); } });
+    r = rr;
+    f = new ReplicationFollower({
+      databaseUrl: rc.databaseUrl,
+      publication: rc.publication,
+      log,
+      onSync: async (current) => { await Promise.all([rr.sync(current), cacheReplica.sync(current)]); },
+      onChanges: (changes) => {
+        rr.apply(changes);
+        cacheReplica.apply(changes);
+      },
+      onLiveChange: (live) => {
+        liveHub.setReplicationLive(live);
+        if (live) liveHub.markFresh();
+      },
+    });
+    replica = rr;
+    follower = f;
+    rr.start();
+    await f.start();
+    log.info('change log started', { publication: rc.publication });
+  } catch (err) {
+    const retryInS = CHANGE_LOG_RETRY_S[Math.min(attempt, CHANGE_LOG_RETRY_S.length - 1)] ?? 600;
+    log.error('change log could not start: the live API follows notifications and reloads; trying again later', { error: errorMessage(err), retryInS });
+    r?.close();
+    await f?.close().catch(() => undefined);
+    replica = null;
+    follower = null;
+    setTimeout(() => { void startChangeLog(rc, attempt + 1); }, retryInS * 1000).unref();
+    return;
+  }
+  if (changeLogTimersStarted) return;
+  changeLogTimersStarted = true;
+  // The heartbeat row comes back through the stream and shows it is alive.
+  timers.push(every('change log heartbeat', 30, async () => {
+    if (follower) await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
+  }));
+  timers.push(every('change log check', 10, () => {
+    follower?.checkLive();
+    if (follower?.live) liveHub.markFresh();
+    return Promise.resolve();
+  }));
+  timers.push(every('change log metrics', 600, () => {
+    if (follower) log.info('change log metrics', { follower: JSON.stringify(follower.metrics), replica: JSON.stringify(replica?.metrics), hub: JSON.stringify(liveHub.metrics) });
+    return Promise.resolve();
+  }));
+  // SIGUSR1: compares the replicated parts with a fresh read (counts only).
+  process.on('SIGUSR1', () => {
+    void loadLiveSnapshot(store.sql, REPLICATED_PARTS).then((fresh) => {
+      const mine = liveHub.snapshot;
+      if (mine) log.info('change log consistency', { parts: JSON.stringify(compareParts(mine, fresh)) });
+    }).catch((err: unknown) => { log.warn('change log consistency check failed', { error: errorMessage(err) }); });
+  });
+}
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
 // The live API loads on its own, retried in the background: a broken live
 // snapshot must never keep trips and alerts from starting. Until it has
@@ -171,20 +257,25 @@ void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS)
 void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
   if (stopping) return;
   log.info('live API loaded');
+  if (config.replication) await startChangeLog(config.replication);
   await liveHub.listen().catch((err: unknown) => {
     log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
   });
-});
+}).catch((err: unknown) => { log.error('live API start failed', { error: errorMessage(err) }); });
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
 
 timers.push(every('live reload', config.live.reloadS, async () => {
   if (!liveHub.loaded) return; // still loading in the background
   if (!liveHub.listening) await liveHub.listen().catch((err: unknown) => { log.warn('LISTEN for live changes failed', { error: errorMessage(err) }); });
-  await liveHub.reload();
+  await liveHub.periodicReload();
 }));
 // Shifts decide which phone tracks for which vehicle: reloaded on every
-// change (LISTEN buspilot_shift) and every SHIFT_RELOAD_SECONDS. Changes
-// that arrive while a reload runs trigger one more.
+// change (LISTEN buspilot_shift: shifts, their crews and planned ends, and
+// vehicles, server#249) and, as a safety net, every SHIFT_RELOAD_SECONDS.
+// Changes that arrive while a reload runs trigger one more. While LISTEN is
+// not set up, or after a failed reload (also of the snapshot after a device
+// change), it is tried again after SHIFT_RETRY_MS, not only by the timer.
+const SHIFT_RETRY_MS = 30_000;
 let shiftReload: Promise<void> | null = null;
 let shiftRequests = 0;
 function reloadShifts(): Promise<void> {
@@ -203,24 +294,74 @@ let unlistenShifts: (() => Promise<void>) | null = null;
 async function listenShifts(): Promise<void> {
   if (unlistenShifts || stopping) return;
   unlistenShifts = await store.listenShiftChanges(
-    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+    () => { void refreshShifts(); },
     // (Re)connected: changes may have been missed meanwhile.
-    () => { reloadShifts().catch((err: unknown) => { log.warn('shift reload failed', { error: errorMessage(err) }); }); },
+    () => { void refreshShifts(); },
   );
+}
+let shiftRetry: ReturnType<typeof setTimeout> | null = null;
+function retryShiftsSoon(): void {
+  if (shiftRetry || stopping) return;
+  shiftRetry = setTimeout(() => { shiftRetry = null; void refreshShifts(); }, SHIFT_RETRY_MS);
+  shiftRetry.unref();
+}
+/** Sets up LISTEN if needed and reloads the shifts; on failure, tries again after SHIFT_RETRY_MS. */
+async function refreshShifts(): Promise<void> {
+  if (stopping) return;
+  if (!unlistenShifts) {
+    await listenShifts().catch((err: unknown) => {
+      log.warn('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err), retryInS: SHIFT_RETRY_MS / 1000 });
+      retryShiftsSoon();
+    });
+  }
+  await reloadShifts().catch((err: unknown) => {
+    log.warn('shift reload failed; trying again soon', { error: errorMessage(err), retryInS: SHIFT_RETRY_MS / 1000 });
+    retryShiftsSoon();
+  });
+}
+
+// A trip ended early by the crew or cancelled in Office (server#237): reload
+// now, so the bus is free and riders are told within seconds, not at the next
+// periodic reload.
+let unlistenTripEnds: (() => Promise<void>) | null = null;
+async function listenTripEnds(): Promise<void> {
+  if (unlistenTripEnds || stopping) return;
+  const reload = (): void => {
+    // The change log already brought the trip's row (server#283).
+    if (changeLogLive()) return;
+    engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); });
+  };
+  // (Re)connected: ends may have been missed meanwhile, also between start()'s load and the first connect.
+  unlistenTripEnds = await store.listenTripEnds(reload, reload);
 }
 
 void start().then(async () => {
   await listenShifts().catch((err: unknown) => {
-    log.error('LISTEN for shift changes failed; relying on the periodic shift reload', { error: errorMessage(err) });
+    log.error('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err) });
+    retryShiftsSoon();
+  });
+  await listenTripEnds().catch((err: unknown) => {
+    log.error('LISTEN for trip ends failed; relying on the periodic cache reload', { error: errorMessage(err) });
   });
   timers.push(
-    every('cache reload', config.cacheReloadS, () => engine.reload()),
-    every('shift reload', config.shiftReloadS, async () => {
-      if (!unlistenShifts) await listenShifts().catch((err: unknown) => { log.warn('LISTEN for shift changes failed', { error: errorMessage(err) }); });
-      await reloadShifts();
+    every('cache reload', config.cacheReloadS, async () => {
+      if (!unlistenTripEnds) await listenTripEnds().catch((err: unknown) => { log.warn('LISTEN for trip ends failed', { error: errorMessage(err) }); });
+      // While the change log is live (server#283), trip rows arrive as they
+      // change: a full reload only when the date moves the cache's window,
+      // and as a slow fallback (CACHE_FALLBACK_RELOAD_SECONDS).
+      if (changeLogLive()) {
+        engine.expireRefusals();
+        const today = new Date().toISOString().slice(0, 10);
+        if (today === cacheLoadedOn && Date.now() - cacheLoadedAt < config.cacheFallbackReloadS * 1000) return;
+      }
+      await engine.reload();
+      cacheLoadedOn = new Date().toISOString().slice(0, 10);
+      cacheLoadedAt = Date.now();
     }),
+    every('shift reload', config.shiftReloadS, () => refreshShifts()),
     every('trip instance creation', config.schedulerIntervalS, async () => {
-      if (await createInstances() > 0) await engine.reload();
+      // New instances reach the cache through the change log when it is live.
+      if (await createInstances() > 0 && !changeLogLive()) await engine.reload();
     }),
     every('tick', config.tickS, () => engine.tick()),
   );
@@ -251,7 +392,8 @@ function shutdown(signal: string): void {
   const newsStopped = news?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
-  void streams.closeAll().then(() => liveHub.close()).then(() => {
+  replica?.close();
+  void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the
       // last sheet scans (none arrive any more), then close.

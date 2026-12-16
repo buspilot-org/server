@@ -26,6 +26,7 @@ function instance(over: Partial<LiveInstanceRow> & { id: string }): LiveInstance
 function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
   return {
     loadedAt: NOW,
+    catalogVersions: [],
     operators: [{ id: OP, slug: 'op', name: { en: 'Op' }, timezone: 'Asia/Tokyo', defaultVisibility: 'invited_eta' }],
     routes: [
       { id: 'r-eta', operatorId: OP, slug: 'r-eta', name: { en: 'eta' }, shortName: null, color: null, textColor: null, visibility: null, active: true },
@@ -66,9 +67,9 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     staffRoles: [{ operatorId: OP, userId: EDITOR, role: 'editor' }, { operatorId: OP, userId: DRIVER, role: 'driver' }],
     driverVehicles: [{ operatorId: OP, userId: DRIVER, vehicleId: 'bus-1' }],
     memberships: [
-      { deviceId: MEMBER, audienceId: 'a-eta' },
-      { deviceId: MAP_MEMBER, audienceId: 'a-map' },
-      { deviceId: TOURIST, audienceId: 'a-tour' },
+      { deviceId: MEMBER, audienceId: 'a-eta', operatorId: OP },
+      { deviceId: MAP_MEMBER, audienceId: 'a-map', operatorId: OP },
+      { deviceId: TOURIST, audienceId: 'a-tour', operatorId: OP },
     ],
     audienceRoutes: [
       { audienceId: 'a-eta', routeId: 'r-eta', canSeeMap: true }, // map flag ignored: route is invited_eta
@@ -115,6 +116,31 @@ describe('live access: routes (private.route_access)', () => {
   for (const [name, uid, route, level] of cases) {
     it(name, () => { assert.equal(a.routeAccess(uid, route), level); });
   }
+});
+
+describe('live access: operators (private.can_see_operator)', () => {
+  const pub = new AccessIndex(snapshot());
+  const invited = new AccessIndex(snapshot({ routes: snapshot().routes.filter((r) => r.id !== 'r-pub') }));
+  it('anyone sees an operator with an active public route', () => {
+    assert.equal(pub.canSeeOperator(null, OP), true);
+    assert.equal(pub.canSeeOperator('stranger', OP), true);
+  });
+  it('without one (only an inactive public route): staff and members with an active membership', () => {
+    assert.equal(invited.canSeeOperator(null, OP), false);
+    assert.equal(invited.canSeeOperator('stranger', OP), false);
+    assert.equal(invited.canSeeOperator(EDITOR, OP), true);
+    assert.equal(invited.canSeeOperator(DRIVER, OP), true);
+    assert.equal(invited.canSeeOperator(TOURIST, OP), true, 'a membership in an audience without routes counts');
+    assert.equal(invited.canSeeOperator(MEMBER, 'other-op'), false);
+  });
+  it('a route without its own visibility is public when the operator\'s default is', () => {
+    const base = snapshot();
+    const byDefault = new AccessIndex(snapshot({
+      operators: base.operators.map((o) => ({ ...o, defaultVisibility: 'public' as const })),
+      routes: base.routes.filter((r) => r.id === 'r-eta'),
+    }));
+    assert.equal(byDefault.canSeeOperator(null, OP), true);
+  });
 });
 
 describe('live access: trip instances (private.trip_instance_access)', () => {
@@ -188,7 +214,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
       id: 'live-club', kind: 'live', status: 'completed', serviceDate: '2026-11-21', endedAt: new Date('2026-11-21T08:00:00Z'),
       plannedStops: [{ sequence: 1, stopId: 's-club', plannedArrival: null, plannedDeparture: null }],
     })],
-    memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }, { deviceId: OTHER_PARENT, audienceId: 'a-club' }],
+    memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club', operatorId: OP }, { deviceId: OTHER_PARENT, audienceId: 'a-club', operatorId: OP }],
     tripAudiences: [...base.tripAudiences, { tripInstanceId: 'live-club', audienceId: 'a-club', canSeeMap: false }],
     subscriptions: [...base.subscriptions, sub(PARENT), sub(FORMER), sub(OTHER_PARENT, { stopId: 's4' })],
     followedStops: [...base.followedStops, { deviceId: PARENT, operatorId: OP, stopId: 's-club' }, { deviceId: FORMER, operatorId: OP, stopId: 's-club' }],
@@ -204,7 +230,7 @@ describe('live access: a stop followed for an audience (server#122)', () => {
   it('not once no trip of the audience plans the stop (staff took it off)', () => {
     const b = new AccessIndex(snapshot({
       stops: [...base.stops, { id: 's-club', operatorId: OP, slug: 's-club', name: { en: 'club' }, lon: 135, lat: 34 }],
-      memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club' }],
+      memberships: [...base.memberships, { deviceId: PARENT, audienceId: 'a-club', operatorId: OP }],
       subscriptions: [...base.subscriptions, sub(PARENT, { audienceUsesStop: false })],
     }));
     assert.equal(b.stopAccess(PARENT, 's-club', NOW), 0);
@@ -222,5 +248,98 @@ describe('live access: a stop followed for an audience (server#122)', () => {
 
   it('rider reach counts members following the audience at a stop the trip plans, not a former member', () => {
     assert.equal(a.riderReach('live-club', null, null, 'live', null, NOW).followers, 1, 'OTHER_PARENT follows s4, which this trip does not plan');
+  });
+});
+
+describe('live access: a bus screen (server#269)', () => {
+  const BUS = 'bus-screen-1';
+  const base = snapshot();
+  const a = new AccessIndex(snapshot({
+    stops: [...base.stops, { id: 's-none', operatorId: OP, slug: 's-none', name: { en: 'none' }, lon: 135, lat: 34 }],
+    staffRoles: [...base.staffRoles, { operatorId: OP, userId: BUS, role: 'driver', bus: true }],
+    driverVehicles: [...base.driverVehicles, { operatorId: OP, userId: BUS, vehicleId: 'bus-1' }],
+  }));
+
+  it('is no staff (private.is_staff)', () => {
+    assert.equal(a.isStaff(BUS, OP), false);
+    assert.equal(a.canEdit(BUS, OP), false);
+    assert.equal(a.isStaff(DRIVER, OP), true);
+  });
+  it('reads its own bus\'s trips with the map, never as staff (no writes)', () => {
+    assert.equal(a.tripAccess(BUS, 'ti-eta', NOW), 2);
+    assert.equal(a.tripAccess(BUS, 'ti-any', NOW), 2);
+    assert.equal(a.staffTripAccess(BUS, OP, 'bus-1', null), false);
+    assert.equal(a.routeAccess(BUS, 'r-off'), 3);
+  });
+  it('not another bus\'s trips', () => {
+    assert.equal(a.tripAccess(BUS, 'ti-eta-bus2', NOW), 0);
+  });
+  it('stops: only through routes and trips, not as staff (stop_access)', () => {
+    assert.equal(a.stopAccess(BUS, 's1', NOW), 3); // through route_access, as for a driver
+    assert.equal(a.stopAccess(BUS, 's-none', NOW), 0);
+    assert.equal(a.stopAccess(DRIVER, 's-none', NOW), 3);
+  });
+});
+
+describe('live access: view keys of shared stream views (server#250)', () => {
+  const FAN = 'fan';
+  const PUB_FAN = 'pub-fan';
+  const MAP_MEMBER_2 = 'map-member-2';
+  const CLUB_PARENT = 'club-parent';
+  const OUTSIDER = 'outsider';
+  const sub = (deviceId: string, stopId: string, over: Partial<LiveSnapshot['subscriptions'][number]> = {}): LiveSnapshot['subscriptions'][number] => ({
+    deviceId, stopId, scope: 'stop', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false, ...over,
+  });
+  const base = snapshot();
+  const a = new AccessIndex(snapshot({
+    subscriptions: [
+      ...base.subscriptions,
+      // Follows s1 (only on an invited route) for the public route: sees its location, unlike other riders.
+      sub(FAN, 's1', { scope: 'routes', routeIds: ['r-pub'] }),
+      // Follows a stop of the public route: sees nothing more than anybody.
+      sub(PUB_FAN, 's4'),
+      sub(CLUB_PARENT, 's1', { scope: 'audience', audienceId: 'a-tour', audienceUsesStop: true }),
+      sub(OUTSIDER, 's1', { scope: 'audience', audienceId: 'a-tour', audienceUsesStop: true }),
+    ],
+    memberships: [
+      ...base.memberships,
+      { deviceId: MAP_MEMBER_2, audienceId: 'a-map', operatorId: OP },
+      { deviceId: CLUB_PARENT, audienceId: 'a-tour', operatorId: OP },
+    ],
+    followedStops: [...base.followedStops, { deviceId: FAN, operatorId: OP, stopId: 's1' }, { deviceId: PUB_FAN, operatorId: OP, stopId: 's4' }],
+  }));
+
+  it('riders without own rows share one key; it lists followed stops whose location only the follow shows', () => {
+    assert.equal(a.viewKey('stranger', NOW), 'plain:[]');
+    assert.equal(a.viewKey(null, NOW), 'plain:[]');
+    assert.equal(a.viewKey(PUB_FAN, NOW), 'plain:[]');
+    assert.equal(a.viewKey(FAN, NOW), 'plain:["s1"]');
+  });
+
+  it('staff and drivers get keys of their own; members of the same audiences share one', () => {
+    for (const uid of [EDITOR, DRIVER]) assert.equal(a.viewKey(uid, NOW), `uid:${uid}`);
+    assert.equal(a.viewKey(MAP_MEMBER, NOW), 'member:["a-map"]:[]:[]');
+    assert.equal(a.viewKey(MAP_MEMBER_2, NOW), a.viewKey(MAP_MEMBER, NOW));
+    assert.equal(a.viewKey(TOURIST, NOW), 'member:["a-tour"]:[]:[]');
+    assert.equal(a.viewKey(CLUB_PARENT, NOW), 'member:["a-tour"]:["s1"]:[]', 'an audience follow that grants stop access');
+    assert.equal(a.viewKey(OUTSIDER, NOW), 'plain:[]', 'an audience follow without the membership grants nothing');
+  });
+
+  it('viewers with the same key get the same access everywhere', () => {
+    const uids = [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, MAP_MEMBER_2, TOURIST, CLUB_PARENT, OUTSIDER];
+    const s = snapshot();
+    const of = (uid: string | null): string => JSON.stringify([
+      s.routes.map((r) => a.routeAccess(uid, r.id)),
+      s.patterns.map((p) => a.patternAccess(uid, p.id)),
+      s.instances.map((i) => a.tripAccess(uid, i.id, NOW)),
+      s.stops.map((st) => [a.stopAccess(uid, st.id, NOW), a.stopLocationVisible(uid, st.id, NOW)]),
+    ]);
+    for (const x of uids) {
+      for (const y of uids) {
+        if (a.viewKey(x, NOW) === a.viewKey(y, NOW)) assert.equal(of(x), of(y), `${String(x)} / ${String(y)}`);
+      }
+    }
+    assert.notEqual(of(FAN), of('stranger'), 'the test covers a follow that changes a view');
+    assert.notEqual(of(CLUB_PARENT), of(TOURIST), 'and an audience follow that does');
   });
 });
