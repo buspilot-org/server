@@ -1,6 +1,6 @@
 /**
  * Load generator (server#210): seeded buses sending positions and seeded
- * riders refreshing their home screen and holding live streams, against the
+ * riders as the rider app behaves (a topic stream, catalog deltas, a poll), against the
  * local stack. See loadtest/README.md for the setup and the scale steps.
  *
  *   node loadtest/run.ts --db postgresql://postgres:postgres@127.0.0.1:55322/postgres \
@@ -209,8 +209,8 @@ async function main(): Promise<void> {
   for (let n = 1; ctx !== null && n <= ridersOpen; n++) {
     const rider = new Rider(n, ctx);
     const delay = Math.random() * rampS;
-    tasks.push(rider.home(delay));
-    // The stream starts after the first refresh, which finds the routes.
+    tasks.push(rider.home(n, delay));
+    // The stream starts after the first catalog load, which finds the routes and operators.
     if (n <= streaming) tasks.push(rider.stream(delay + 2, stats));
   }
   if (installsPerMinute > 0) {

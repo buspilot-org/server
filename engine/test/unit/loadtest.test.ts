@@ -5,7 +5,7 @@ import postgres from 'postgres';
 import { buildPath } from '../../tools/demo-drive.ts';
 import { assertHosts, assertTargets, hostOf, redact, TargetError } from '../../loadtest/guard.ts';
 import { isFailure, Metrics, percentile, table } from '../../loadtest/metrics.ts';
-import { riderId, tokyoDate } from '../../loadtest/riders.ts';
+import { parseSse, riderId, serviceDaysRange, streamTopics, tokyoDate } from '../../loadtest/riders.ts';
 import { checkSize, operatorCount, REMOVE_SQL, seedSql, smallestOperatorRoutes } from '../../loadtest/seed.ts';
 import { RiderTokens } from '../../loadtest/tokens.ts';
 import { sleep, Slots } from '../../loadtest/util.ts';
@@ -178,6 +178,32 @@ describe('load test seed', () => {
   it('gives the riders the IDs the seed writes', () => {
     // md5('lt:rider:1')::uuid in Postgres.
     assert.equal(riderId(1), '3692ee0b-a801-c801-42d1-3da1074d6683');
+  });
+
+  it('builds the stream topics as the app does', () => {
+    const routes = Array.from({ length: 22 }, (_, i) => `R${i}`);
+    const topics = streamTopics(routes, ['B', 'A'], new Set(['route:r1']));
+    assert.equal(topics[0], 'me');
+    assert.equal(topics.filter((t) => t.startsWith('route:')).length, 20);
+    assert.equal(topics[1], 'route:r0');
+    assert.equal(topics[2], 'route:r2');
+    assert.deepEqual(topics.slice(-2), ['operator:a', 'operator:b']);
+  });
+
+  it('parses stream events and keeps the rest', () => {
+    const text = ': ping\n\nretry: 5000\n\nevent: operator\ndata: {"v":1,"topic":"operator:a","versions":{"posts":2}}\n\nevent: me\ndata: {"v":1,';
+    const { events, retryMs, rest } = parseSse(text);
+    assert.equal(retryMs, 5000);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.name, 'operator');
+    assert.deepEqual(events[0].data, { v: 1, topic: 'operator:a', versions: { posts: 2 } });
+    assert.equal(rest, 'event: me\ndata: {"v":1,');
+  });
+
+  it('asks for the service days the database allows (400 days at most)', () => {
+    assert.deepEqual(serviceDaysRange(new Date('2026-12-16T03:00:00Z')), { from: '2026-12-01', to: '2028-01-04' });
+    // 15:30 UTC on 31 Dec is already January in Japan.
+    assert.equal(serviceDaysRange(new Date('2026-12-31T15:30:00Z')).from, '2027-01-01');
   });
 
   it('uses the service day in Japan', () => {
