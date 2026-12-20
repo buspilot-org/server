@@ -15,6 +15,8 @@ import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
+import { CentrifugoPublisher } from './live/centrifugo.ts';
+import { SharedViews } from './live/shared-views.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { LiveHub } from './live/hub.ts';
 import { ScanCounter } from './live/scans.ts';
@@ -177,10 +179,21 @@ async function start(): Promise<void> {
   }
 }
 
+// SPIKE server#299: route views on Centrifugo when CENTRIFUGO_API_URL is set.
+const sharedViews = new SharedViews((l) => liveHub.onChange(l));
+const centrifugo = process.env.CENTRIFUGO_API_URL
+  ? new CentrifugoPublisher(liveHub, sharedViews, {
+    apiUrl: process.env.CENTRIFUGO_API_URL,
+    apiKey: process.env.CENTRIFUGO_API_KEY ?? '',
+    tokenSecret: process.env.CENTRIFUGO_TOKEN_SECRET ?? '',
+  }, log)
+  : null;
+if (centrifugo) setInterval(() => { log.warn('centrifugo metrics', { m: JSON.stringify(centrifugo.metrics) }); }, 60_000).unref();
+
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}),
-  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
+  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

@@ -54,6 +54,7 @@ import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
 import type { SharedKind } from '../live/shared-views.ts';
 import { SharedViews } from '../live/shared-views.ts';
+import type { CentrifugoPublisher } from '../live/centrifugo.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -71,6 +72,8 @@ export interface LiveDeps {
   scans?: ScanCounter;
   /** Route and trip views shared between streams (server#250); absent: one is made here. */
   sharedViews?: SharedViews;
+  /** SPIKE server#299: route views on Centrifugo; absent: not served. */
+  centrifugo?: CentrifugoPublisher;
 }
 
 type Env = { Variables: { claims: Claims } };
@@ -148,6 +151,16 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   });
 
   const viewerOf = (c: Context<Env>): Viewer => ({ uid: c.get('claims').sub });
+
+  // SPIKE server#299: tokens for Centrifugo's route channels.
+  live.get('/v1/live/centrifugo/token', (c) => {
+    c.header('Cache-Control', NO_STORE);
+    const ctx = hub.context();
+    if (!deps.centrifugo) return c.json({ error: 'not configured' }, 404);
+    if (!ctx) return notReady(c);
+    const routes = (c.req.query('routes') ?? '').split(',').filter((s) => s.length > 0).slice(0, 20);
+    return c.json(deps.centrifugo.tokens(ctx, c.get('claims').sub, routes));
+  });
 
   /** JSON from memory: 503 before the first load, 404 when not visible. */
   const answer = (c: Context, cache: string, missCache: string, build: (ctx: ViewContext) => object | null): Response => {

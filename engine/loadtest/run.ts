@@ -127,6 +127,7 @@ async function main(): Promise<void> {
       vehicles: { type: 'string' },
       riders: { type: 'string', default: '400' },
       'stream-share': { type: 'string', default: '0.25' },
+      centrifugo: { type: 'string' },
       'installs-per-minute': { type: 'string', default: '0' },
       'position-every': { type: 'string', default: '10' },
       refresh: { type: 'string', default: '30' },
@@ -157,6 +158,7 @@ async function main(): Promise<void> {
   const busSlots = new Slots(32);
   const vehiclesWanted = values.vehicles === undefined ? Infinity : num(values.vehicles, '--vehicles', 0, 100_000);
   const engineUrl = values.engine.replace(/\/+$/, '');
+  const centrifugoUrl = values.centrifugo?.replace(/\/+$/, '');
   const supabaseUrl = values.supabase.replace(/\/+$/, '');
 
   const sql = postgres(values.db, { max: 2, onnotice: () => undefined, connection: { application_name: 'buspilot-loadtest' } });
@@ -180,7 +182,7 @@ async function main(): Promise<void> {
 
   if (ridersOpen > 0 && values['signing-keys'] === undefined) throw new Error('Riders need --signing-keys (the local stack\'s signing_keys.json).');
   const tokens = ridersOpen > 0 && values['signing-keys'] !== undefined ? RiderTokens.fromFile(values['signing-keys'], supabaseUrl) : null;
-  const stats: StreamStats = { open: 0, events: 0, bytes: 0, ended: 0 };
+  const stats: StreamStats = { open: 0, events: 0, bytes: 0, ended: 0, cfOpen: 0, cfEvents: 0, cfBytes: 0 };
   process.stdout.write(
     `${new Date().toISOString()} ${buses.length} buses every ${everyS} s, ${ridersOpen} riders every ${refreshS} s ` +
     `(${streaming} with a stream), ${installsPerMinute} installs/min, ramp ${rampS} s, ${durationS} s; ` +
@@ -205,13 +207,16 @@ async function main(): Promise<void> {
       }
     }
   })());
-  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, slots, signal: stop.signal, refreshS };
+  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, slots, signal: stop.signal, refreshS, ...(centrifugoUrl ? { centrifugoUrl } : {}) };
   for (let n = 1; ctx !== null && n <= ridersOpen; n++) {
     const rider = new Rider(n, ctx);
     const delay = Math.random() * rampS;
     tasks.push(rider.home(n, delay));
     // The stream starts after the first catalog load, which finds the routes and operators.
-    if (n <= streaming) tasks.push(rider.stream(delay + 2, stats));
+    if (n <= streaming) {
+      tasks.push(rider.stream(delay + 2, stats));
+      if (centrifugoUrl) tasks.push(rider.centrifugo(delay + 1, stats));
+    }
   }
   if (installsPerMinute > 0) {
     tasks.push((async () => {
@@ -233,7 +238,7 @@ async function main(): Promise<void> {
     samples.push(s);
     const rows = metrics.window();
     windows.push({ at: s.at, rows });
-    process.stdout.write(`\n${s.at}  engine ${engine?.status ?? 'unreachable'}, streams ${engine?.streams ?? '?'} (ours ${stats.open}, events ${stats.events}, ended ${stats.ended})` +
+    process.stdout.write(`\n${s.at}  engine ${engine?.status ?? 'unreachable'}, streams ${engine?.streams ?? '?'} (ours ${stats.open}, events ${stats.events}, MB ${(stats.bytes / 1e6).toFixed(1)}, ended ${stats.ended}; centrifugo ${stats.cfOpen}, events ${stats.cfEvents}, MB ${(stats.cfBytes / 1e6).toFixed(1)})` +
       `, positions ${engine?.positionsProcessed ?? '?'}, active trips ${db?.activeTrips ?? '?'}, db connections ${db?.connections ?? '?'} (active ${db?.active ?? '?'})` +
       (container ? `, engine container ${container.mem} ${container.cpu}` : '') +
       `, client queue ${slots.waiting} (longest wait ${Math.round(slots.takeMaxWait())} ms)\n${table(rows)}\n`);

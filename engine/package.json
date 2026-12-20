@@ -25,8 +25,11 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "centrifuge": "^5.8.0",
     "eslint": "^10.16.0",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.74.0",
+    "ws": "^8.23.4"
   }
 }

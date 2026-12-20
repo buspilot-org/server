@@ -29,6 +29,8 @@
  * rider, and screens: the stream's topics are the catalog's routes.
  */
 import { createHash } from 'node:crypto';
+import { Centrifuge } from 'centrifuge';
+import WebSocket from 'ws';
 import type { Metrics } from './metrics.ts';
 import type { RiderTokens } from './tokens.ts';
 import { discard, sleep, type Slots } from './util.ts';
@@ -43,6 +45,8 @@ export interface RiderContext {
   slots: Slots;
   signal: AbortSignal;
   refreshS: number;
+  /** SPIKE server#299: route topics on Centrifugo (ws base URL); absent: all on the Engine's stream. */
+  centrifugoUrl?: string;
 }
 
 /** The auth user ID of seeded rider `n` (seed.ts: md5('lt:rider:' || n)). */
@@ -167,6 +171,12 @@ export class Rider {
   /** True while the stream is connected and has delivered data. */
   #streamLive = false;
   readonly #gone = new Set<string>();
+  /** SPIKE server#299: route topics delivered by Centrifugo, left out of the Engine's stream. */
+  readonly #onCentrifugo = new Set<string>();
+  #centrifugoTried = false;
+  #skip(): Set<string> {
+    return new Set([...this.#gone, ...this.#onCentrifugo]);
+  }
 
   // Catalog work, one at a time (the app's refresh queue): what the stream asked for.
   #worker: Promise<void> | null = null;
@@ -561,12 +571,13 @@ export class Rider {
     };
     const wait = (s: number): Promise<unknown> => sleep(s * 1000, c.signal);
     while (!aborted()) {
-      // The stream opens once the first catalog load has found the topics.
-      if (this.#catalogAt === 0) {
+      // The stream opens once the first catalog load has found the topics
+      // (and, in the Centrifugo spike, the route channels are known).
+      if (this.#catalogAt === 0 || (c.centrifugoUrl !== undefined && !this.#centrifugoTried)) {
         await wait(1);
         continue;
       }
-      const key = streamTopics(this.routes, this.#operators, this.#gone).join(',');
+      const key = streamTopics(this.routes, this.#operators, this.#skip()).join(',');
       const t0 = performance.now();
       const conn = new AbortController();
       let timer = setTimeout(() => {
@@ -637,7 +648,7 @@ export class Rider {
           }
           if (endReason !== null) break;
           // A catalog load or `gone` changed the topics: a new stream with the new list.
-          if (streamTopics(this.routes, this.#operators, this.#gone).join(',') !== key) {
+          if (streamTopics(this.routes, this.#operators, this.#skip()).join(',') !== key) {
             replaced = true;
             break;
           }
@@ -672,9 +683,82 @@ export class Rider {
       }
     }
   }
+
+  /**
+   * SPIKE server#299: the rider's route topics from Centrifugo (WebSocket,
+   * fossil deltas) for the whole run; the client reconnects by itself.
+   */
+  async centrifugo(delayS: number, stats: StreamStats): Promise<void> {
+    const c = this.#c;
+    const base = c.centrifugoUrl;
+    if (base === undefined) return;
+    await sleep(delayS * 1000, c.signal);
+    while (this.#catalogAt === 0 && !c.signal.aborted) await sleep(1000, c.signal);
+    if (c.signal.aborted) return;
+    const routes = this.routes.slice(0, MAX_VIEW_TOPICS);
+    const fetchTokens = async (): Promise<{ connection: string; subscriptions: Record<string, string> } | null> => {
+      const t0 = performance.now();
+      try {
+        const res = await fetch(`${c.engineUrl}/v1/live/centrifugo/token?routes=${routes.join(',')}`, {
+          headers: { Authorization: `Bearer ${this.token()}` }, signal: AbortSignal.any([c.signal, AbortSignal.timeout(ENGINE_TIMEOUT_MS)]),
+        });
+        c.metrics.record('engine centrifugo token', res.status, performance.now() - t0);
+        if (!res.ok) { await discard(res); return null; }
+        return await res.json() as { connection: string; subscriptions: Record<string, string> };
+      } catch {
+        c.metrics.record('engine centrifugo token', 'error', performance.now() - t0);
+        return null;
+      }
+    };
+    const tokens = await fetchTokens();
+    this.#centrifugoTried = true;
+    if (!tokens) return;
+    for (const ch of Object.keys(tokens.subscriptions)) this.#onCentrifugo.add(ch.toLowerCase());
+    class CountingSocket extends WebSocket {
+      constructor(url: string, protocols?: string | string[]) {
+        super(url, protocols);
+        this.on('message', (d: Buffer) => { stats.cfBytes += d.length; });
+      }
+    }
+    const t0 = performance.now();
+    const client = new Centrifuge(`${base}/connection/websocket`, {
+      token: tokens.connection,
+      websocket: CountingSocket,
+      getToken: async () => (await fetchTokens())?.connection ?? '',
+    });
+    let connected = false;
+    client.on('connected', () => {
+      stats.cfOpen++;
+      if (!connected) c.metrics.record('centrifugo connect', 200, performance.now() - t0);
+      connected = true;
+    });
+    client.on('disconnected', () => { if (connected) stats.cfOpen--; connected = false; });
+    for (const [ch, token] of Object.entries(tokens.subscriptions)) {
+      const sub = client.newSubscription(ch, {
+        token,
+        delta: 'fossil',
+        // The last view at once (Centrifugo's cache recovery), then deltas.
+        since: {},
+        getToken: async () => (await fetchTokens())?.subscriptions[ch] ?? '',
+      });
+      sub.on('publication', (ctx) => {
+        stats.cfEvents++;
+        const data = ctx.data as Record<string, unknown>;
+        this.onEvent({ name: 'route', data: { ...data, topic: ch } });
+      });
+      sub.subscribe();
+    }
+    client.connect();
+    await new Promise<void>((r) => { c.signal.addEventListener('abort', () => { r(); }, { once: true }); });
+    client.disconnect();
+  }
 }
 
 export interface StreamStats {
+  /** SPIKE server#299: Centrifugo connections open, publications, bytes received. */
+  cfOpen: number;
+  cfEvents: number;
+  cfBytes: number;
   open: number;
   events: number;
   bytes: number;
