@@ -17,11 +17,21 @@
 --    blank rows when it starts (status planned -> active), because a running
 --    trip's rows are the list of stops it started with: the pattern-stop
 --    guard and sync (20261212100000_save_pattern_stops.sql) rely on them.
---    Existing blank rows of planned trips are deleted.
+--    Existing blank rows of planned scheduled trips are deleted (live trips
+--    without a pattern keep theirs: they come from trip_instance_stop).
 -- 4. pg_cron's run log (cron.job_run_details) is kept 14 days.
 --
 -- The engine side (ETAs written as upserts, recent positions kept at most
 -- every RECENT_POSITION_INTERVAL_SECONDS) is in the same change.
+
+-- Existing blank rows of planned scheduled trips, first (before the locks of
+-- the statements below). One transaction like the whole migration.
+delete from public.stop_event se
+ using public.trip_instance ti
+ where ti.id = se.trip_instance_id
+   and ti.status = 'planned' and ti.kind = 'scheduled'
+   and se.state = 'upcoming' and se.eta is null
+   and se.arrived_at is null and se.departed_at is null and se.passed_at is null;
 
 -- -----------------------------------------------------------------------------
 -- 2. Trip track retention
@@ -37,6 +47,15 @@ comment on column public.operator.trip_track_retention_days is
 -- Owners change it like the shift log retention ("owners update operator"
 -- policy decides who).
 grant update (trip_track_retention_days) on public.operator to authenticated;
+
+-- Not shown to riders: no new catalog version when it changes (as
+-- shift_log_retention_days, 20270121100000_catalog_versions.sql).
+drop trigger catalog_version_upd on public.operator;
+create trigger catalog_version_upd after update on public.operator
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function private.catalog_changed('places', 'updated_at', 'created_at', 'plan', 'boarding_check_enabled',
+    'shift_log_retention_days', 'shift_end_margin_minutes', 'shift_idle_end_minutes', 'alcohol_check_kind',
+    'alcohol_check_hours', 'trip_track_retention_days');
 
 create or replace function private.purge_positions()
 returns void
@@ -84,10 +103,6 @@ comment on function private.purge_positions() is
 -- 1. Stop events of finished trips, 4. pg_cron's run log
 -- -----------------------------------------------------------------------------
 
--- For the purge: finished instances by end.
-create index trip_instance_finished_ended_idx on public.trip_instance (ended_at)
-  where status in ('completed', 'cancelled');
-
 create function private.purge_finished_stop_events(p_now timestamptz default now())
 returns integer
 language plpgsql
@@ -98,7 +113,7 @@ declare
   deleted integer := 0;
   n integer;
 begin
-  -- In batches, so a first large purge never holds long locks.
+  -- In batches of 5000 rows (the run is still one transaction).
   loop
     delete from public.stop_event se
      where (se.trip_instance_id, se.stop_sequence) in (
@@ -106,8 +121,10 @@ begin
          from public.trip_instance ti
          join public.stop_event se2 on se2.trip_instance_id = ti.id
         where ti.status in ('completed', 'cancelled')
-          -- A cancelled trip that never ran has no end: its service date.
-          and coalesce(ti.ended_at, (ti.service_date + 1)::timestamptz) < p_now - interval '30 days'
+          -- A cancelled trip that never ran has no end: its service date
+          -- (two conditions, so the ended_at and service_date indexes serve).
+          and (ti.ended_at < p_now - interval '30 days'
+               or (ti.ended_at is null and ti.service_date < (p_now - interval '30 days')::date))
         limit 5000);
     get diagnostics n = row_count;
     deleted := deleted + n;
@@ -125,8 +142,8 @@ comment on function private.purge_finished_stop_events(timestamptz) is
 
 revoke execute on function private.purge_finished_stop_events(timestamptz) from public, anon, authenticated;
 
--- Daily at 03:37 JST (18:37 UTC), after the other purges.
-select cron.schedule('buspilot-purge-finished-stop-events', '37 18 * * *', 'select private.purge_finished_stop_events()');
+-- Daily at 03:47 JST (18:47 UTC), after the other purges.
+select cron.schedule('buspilot-purge-finished-stop-events', '47 18 * * *', 'select private.purge_finished_stop_events()');
 
 -- -----------------------------------------------------------------------------
 -- 3. No blank stop events for planned trips
@@ -181,7 +198,11 @@ comment on function private.create_trip_instances(date, date, uuid) is
 
 -- A trip that starts gets one stop event per stop of its pattern: the list
 -- of stops it runs with (the guard and sync of pattern stops count on it).
--- Rows the engine writes in the same transaction stay as they are.
+-- Rows the engine writes in the same transaction stay as they are. Only the
+-- planned -> active update: an instance inserted as active, a cancelled trip
+-- made active again or a planned trip completed in one write get no full
+-- list (rows only for the stops the engine reached). Live trips without a
+-- pattern get theirs from trip_instance_stop.
 create function private.trip_instance_started_stop_events()
 returns trigger
 language plpgsql
@@ -236,7 +257,9 @@ begin
      order by ti.id
      -- The engine starts a trip by updating this row: it waits for this
      -- transaction, and a trip that started meanwhile is skipped (the lock
-     -- re-checks the status).
+     -- re-checks the status). Planned trips without rows are not locked: one
+     -- that starts while this save commits gets the stops its start
+     -- transaction sees (best effort, as before for added stops).
      for update of ti
   loop
     delete from public.stop_event se where se.trip_instance_id = v_id;
@@ -254,25 +277,4 @@ begin
      and exists (select 1 from public.stop_event se where se.trip_instance_id = ti.id)
   on conflict do nothing;
 end;
-$$;
-
--- Existing blank rows of planned trips: in batches.
-do $$
-declare
-  n integer;
-begin
-  loop
-    delete from public.stop_event se
-     where (se.trip_instance_id, se.stop_sequence) in (
-       select se2.trip_instance_id, se2.stop_sequence
-         from public.stop_event se2
-         join public.trip_instance ti on ti.id = se2.trip_instance_id
-        where ti.status = 'planned'
-          and se2.state = 'upcoming' and se2.eta is null
-          and se2.arrived_at is null and se2.departed_at is null and se2.passed_at is null
-        limit 10000);
-    get diagnostics n = row_count;
-    exit when n < 10000;
-  end loop;
-end
 $$;

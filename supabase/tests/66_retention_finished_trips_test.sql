@@ -3,7 +3,7 @@
 -- Uses the demo operator from seed.sql (trips 801 and 802 of the morning loop).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(17);
+select plan(25);
 
 delete from public.trip_instance;
 select is(private.create_trip_instances('2027-03-01', '2027-03-01'), 2, 'two planned instances');
@@ -78,6 +78,40 @@ select throws_ok(
 );
 select ok(has_column_privilege('authenticated', 'public.operator', 'trip_track_retention_days', 'update'),
   'owners can change it (row access by the operator policies)');
+
+-- Changing it is not a catalog change for riders.
+create temp table cv as
+select coalesce((select places from public.catalog_version where operator_id = 'd0000000-0000-4000-8000-000000000001'), 0) as places;
+update public.operator set trip_track_retention_days = 365 where id = 'd0000000-0000-4000-8000-000000000001';
+select is(coalesce((select places from public.catalog_version where operator_id = 'd0000000-0000-4000-8000-000000000001'), 0),
+  (select places from cv), 'no new places catalog version for the track retention');
+update public.operator set name = name || '{"en": "Demo X"}' where id = 'd0000000-0000-4000-8000-000000000001';
+select ok(coalesce((select places from public.catalog_version where operator_id = 'd0000000-0000-4000-8000-000000000001'), 0)
+  > (select places from cv), '… a name change still makes one');
+
+-- The daily job, its grants, and pg_cron's run log.
+select is((select schedule from cron.job where jobname = 'buspilot-purge-finished-stop-events'), '47 18 * * *',
+  'scheduled daily at 03:47 JST');
+select ok(not has_function_privilege('authenticated', 'private.purge_finished_stop_events(timestamptz)', 'execute'),
+  'not for signed-in users');
+select ok(not has_function_privilege('anon', 'private.purge_finished_stop_events(timestamptz)', 'execute'),
+  'nor for anon');
+select ok(not has_function_privilege('authenticated', 'private.trip_instance_started_stop_events()', 'execute'),
+  'the start trigger function neither');
+insert into cron.job_run_details (jobid, runid, status, start_time, end_time) values
+  (0, -2461, 'succeeded', '2027-05-01 00:00+00', '2027-05-01 00:00:01+00'),
+  (0, -2462, 'succeeded', '2027-05-20 00:00+00', '2027-05-20 00:00:01+00');
+select private.purge_finished_stop_events('2027-06-01 00:00+00');
+select is((select array_agg(runid) from cron.job_run_details where runid in (-2461, -2462)), array[-2462::bigint],
+  'run details older than 14 days go');
+
+-- A started live trip without a pattern gets no rows from the pattern.
+insert into public.trip_instance (id, operator_id, service_date, kind, route_id, title, status)
+select 'e2460000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', '2027-06-01', 'live',
+       'd0000000-0000-4000-8000-000000000101', '{"en": "Live"}', 'planned';
+update public.trip_instance set status = 'active' where id = 'e2460000-0000-4000-8000-000000000002';
+select is_empty($$ select 1 from public.stop_event where trip_instance_id = 'e2460000-0000-4000-8000-000000000002' $$,
+  'a live trip without a pattern gets no rows from the start trigger');
 
 select * from finish();
 rollback;

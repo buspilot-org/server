@@ -1185,8 +1185,8 @@ export class Engine {
     if (writes.vehicleState) {
       this.#stateWritten.set(vehicle.id, { vehicleId: vehicle.id, at, phase: ph.phase, tripInstanceId: ph.tripInstanceId, atStopSequence: ph.atStopSequence, offRoute });
     }
-    // A refused release writes no position (the store drops it).
-    if (writes.recentPosition && (writes.release === null || releaseApplied)) {
+    // A refused release or a plan limit writes no position (the store drops it).
+    if (writes.recentPosition && (writes.release === null || releaseApplied) && !planLimited) {
       this.#positionKept.set(vehicle.id, { at, phase: ph.phase, tripInstanceId: ph.tripInstanceId });
     }
     if (released !== null) this.#pendingTakeover.delete(released.instance.id);
