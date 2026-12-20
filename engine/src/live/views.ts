@@ -148,14 +148,21 @@ export interface TripView {
   stops: StopVisitView[];
 }
 
+/**
+ * A trip in a route view: its stops are left out for trips outside the
+ * window around now (server#298); their status and times are there, the
+ * stops come from the catalog.
+ */
+export type RouteTripView = Omit<TripView, 'stops'> & { stops?: StopVisitView[] };
+
 export interface RouteView {
   v: number;
   generatedAt: string;
   operator: OperatorRef;
   route: RouteRef;
   access: AccessName;
-  /** Today's trips (operator time zone) and active ones, by start. */
-  trips: TripView[];
+  /** Today's trips (operator time zone) and active ones, by start; stops only around now (server#298). */
+  trips: RouteTripView[];
 }
 
 export interface TripOnlyView {
@@ -420,17 +427,17 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   };
 }
 
-function startKey(t: TripView): string {
+function startKey(t: RouteTripView): string {
   return t.scheduledStart ?? t.startedAt ?? t.serviceDate;
 }
 
 /**
- * Whether a route view lists the trip (server#298). Riders' apps lay the
- * route views over the trips they have from the catalog, so a planned trip
- * far ahead or one that ended long ago adds nothing but size: listed are
- * running trips, planned ones starting within the window or with the bus at
- * the first stop, cancelled ones not yet over, and those that ended within
- * the window. A trip that leaves the window goes out as `removed`.
+ * Whether a route view gives the trip with its stops (server#298). Every
+ * trip of the day is listed (status, times: the website's next bus, the
+ * apps' cancellations), but the stops, most of the size, only for trips
+ * around now: running ones, planned ones starting within the window or with
+ * the bus at the first stop, and those that ended or were cancelled within
+ * it. The apps have the other trips' stops from the catalog.
  */
 function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
   const windowS = ctx.routeWindowS;
@@ -441,7 +448,9 @@ function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus)
   const first = visits[0];
   const last = visits[visits.length - 1];
   const start = st.scheduledStart ?? (first ? st.timeOf(first, 'departure') ?? st.timeOf(first, 'arrival') : null);
-  const end = st.endedAt ?? (last ? st.timeOf(last, 'arrival') : null);
+  const plannedEnd = last ? st.timeOf(last, 'arrival') : null;
+  // The later of the planned end and when it ended (cancelled early: ended_at is the cancellation).
+  const end = st.endedAt !== null && plannedEnd !== null ? (st.endedAt > plannedEnd ? st.endedAt : plannedEnd) : st.endedAt ?? plannedEnd;
   // Without times (a live trip still being set up): listed, as before.
   const from = start ?? end;
   const to = end ?? start;
@@ -452,8 +461,9 @@ function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus)
     if (atStartOf(ctx, i, st) !== null) return true;
     return startMs <= now + windowS * 1000 && endMs >= now - windowS * 1000;
   }
-  // Ended (completed) or cancelled: until the window after its end.
-  return endMs >= now - windowS * 1000;
+  // Ended or cancelled: from the window before its start until the window
+  // after its end (a trip cancelled early keeps its stops while it would run).
+  return startMs <= now + windowS * 1000 && endMs >= now - windowS * 1000;
 }
 
 /** GET /v1/live/routes/:routeId and /v1/public/routes/…: null = 404. */
@@ -465,12 +475,19 @@ export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string): Ro
   const operator = operatorRef(ctx, route.operatorId);
   if (!operator) return null;
   const stopRefs = new Map<string, StopRef | null>();
-  const trips: TripView[] = [];
+  const trips: RouteTripView[] = [];
   for (const i of ctx.dir.instancesOfRoute(routeId)) {
     const status = statusOf(ctx, i);
-    if (!isCurrent(ctx, i, status) || !inRouteWindow(ctx, i, status)) continue;
+    if (!isCurrent(ctx, i, status)) continue;
     const t = tripView(ctx, viewer, i, stopRefs);
-    if (t) trips.push(t);
+    if (!t) continue;
+    if (inRouteWindow(ctx, i, status)) {
+      trips.push(t);
+    } else {
+      const slim: RouteTripView = { ...t };
+      delete slim.stops;
+      trips.push(slim);
+    }
   }
   trips.sort((a, b) => startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id));
   return { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString(), operator, route: routeRef(route), access: accessName(level), trips };

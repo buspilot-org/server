@@ -63,7 +63,7 @@ describe('live views', () => {
   it('scheduled times from the trip start and offsets; delay from the next stop', () => {
     const v = routeView(ctx(snapshot(), undefined), { uid: MEMBER }, 'r');
     const trip = v?.trips[0];
-    assert.ok(trip);
+    assert.ok(trip?.stops);
     assert.equal(trip.scheduledStart, '2026-11-27T00:00:00.000Z');
     assert.equal(trip.scheduledEnd, '2026-11-27T00:20:00.000Z');
     assert.deepEqual(trip.stops.map((x) => x.scheduledArrival), ['2026-11-27T00:00:00.000Z', '2026-11-27T00:10:00.000Z', '2026-11-27T00:20:00.000Z']);
@@ -73,7 +73,7 @@ describe('live views', () => {
 
   it('arrival-time member: only the followed stop has a location', () => {
     const trip = routeView(ctx(snapshot(), undefined), { uid: MEMBER }, 'r')?.trips[0];
-    assert.deepEqual(trip?.stops.map((x) => x.stop?.location !== null), [false, false, true]);
+    assert.deepEqual(trip?.stops?.map((x) => x.stop?.location !== null), [false, false, true]);
   });
 
   it('the position only comes from a fix the engine linked to this trip (and is rounded)', () => {
@@ -156,7 +156,7 @@ describe('live views', () => {
     assert.ok(trip);
     assert.equal(trip.status, 'cancelled');
     assert.equal(trip.vehicle, null);
-    assert.ok(trip.stops.every((x) => x.eta === null));
+    assert.ok(trip.stops?.every((x) => x.eta === null));
   });
 
   it('a trip reassigned to another vehicle by staff shows no position of the old one', () => {
@@ -175,7 +175,7 @@ describe('live views', () => {
   });
 });
 
-describe('live route views: trips around now (server#298)', () => {
+describe('live route views: stops only around now (server#298)', () => {
   // Starts in JST; NOW is 09:00 JST, the window one hour.
   const at = (h: number, m = 0): number => h * 3600 + m * 60;
   const trips = [
@@ -186,6 +186,7 @@ describe('live route views: trips around now (server#298)', () => {
     { id: 'justDone', start: at(8) },
     { id: 'longDone', start: at(6, 30) },
     { id: 'cancelledLater', start: at(15) },
+    { id: 'cancelledSoon', start: at(9, 40) },
   ];
   const s = snapshot({
     trips: trips.map((t) => ({ id: t.id, patternId: 'p', startTimeS: t.start, headsign: null, vehicleId: null })),
@@ -196,26 +197,36 @@ describe('live route views: trips around now (server#298)', () => {
       instance('i-later', { tripId: 'later', status: 'planned', startedAt: null, stopEvents: [] }),
       instance('i-justDone', { tripId: 'justDone', status: 'completed', startedAt: new Date('2026-11-26T23:00:00Z'), endedAt: new Date('2026-11-26T23:20:00Z') }),
       instance('i-longDone', { tripId: 'longDone', status: 'completed', startedAt: new Date('2026-11-26T21:30:00Z'), endedAt: new Date('2026-11-26T21:50:00Z') }),
-      instance('i-cancelledLater', { tripId: 'cancelledLater', status: 'cancelled', startedAt: null, stopEvents: [] }),
+      // Cancelled at 06:00 JST (ended_at is the cancellation).
+      instance('i-cancelledLater', { tripId: 'cancelledLater', status: 'cancelled', startedAt: null, endedAt: new Date('2026-11-26T21:00:00Z'), stopEvents: [] }),
+      instance('i-cancelledSoon', { tripId: 'cancelledSoon', status: 'cancelled', startedAt: null, endedAt: new Date('2026-11-26T21:00:00Z'), stopEvents: [] }),
     ],
   });
-  const ids = (c: ViewContext): string[] => (routeView(c, { uid: MAPPER }, 'r')?.trips.map((t) => t.id) ?? []).sort();
+  const view = (c: ViewContext) => routeView(c, { uid: MAPPER }, 'r')?.trips ?? [];
+  const withStops = (c: ViewContext): string[] => view(c).filter((t) => t.stops !== undefined).map((t) => t.id).sort();
 
-  it('without a window: the whole service day', () => {
-    assert.equal(ids(ctx(s, undefined)).length, 7);
+  it('without a window: every trip with its stops', () => {
+    assert.equal(withStops(ctx(s, undefined)).length, 8);
   });
 
-  it('with a window: running, starting soon, ended within it, cancelled not yet over', () => {
-    assert.deepEqual(ids({ ...ctx(s, undefined), routeWindowS: 3600 }), ['i-cancelledLater', 'i-justDone', 'i-soon', 'i-ta']);
+  it('with a window: every trip listed, stops only for those around now', () => {
+    const c: ViewContext = { ...ctx(s, undefined), routeWindowS: 3600 };
+    assert.equal(view(c).length, 8, 'status and times of every trip of the day');
+    assert.deepEqual(withStops(c), ['i-cancelledSoon', 'i-justDone', 'i-soon', 'i-ta']);
+    const later = view(c).find((t) => t.id === 'i-cancelledLater');
+    assert.ok(later);
+    assert.equal(later.status, 'cancelled', 'a trip cancelled early stays listed as cancelled');
+    assert.equal(later.scheduledStart, '2026-11-27T06:00:00.000Z');
+    assert.equal('stops' in later, false, 'no stops key: the apps keep the catalog stops');
   });
 
-  it('a planned trip with the bus at its first stop is listed however far ahead', () => {
+  it('a planned trip with the bus at its first stop has its stops however far ahead', () => {
     const c: ViewContext = {
       ...ctx(s, undefined),
       routeWindowS: 3600,
       runtime: (id) => (id === 'i-later' ? ({ progress: { status: 'planned', startedAt: null, endedAt: null, offRouteSince: null, vehicleId: 'bus', lastFixAt: null, stops: [] } } as never) : undefined),
       atStartStop: (id) => (id === 'i-later' ? { tripInstanceId: 'i-later', vehicleId: 'bus', sequence: 1, since: NOW, at: NOW } : undefined),
     };
-    assert.ok(ids(c).includes('i-later'));
+    assert.ok(withStops(c).includes('i-later'));
   });
 });

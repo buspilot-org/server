@@ -54,7 +54,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `REPLICATION_PUBLICATION` | `buspilot_engine` | The publication the change log follows |
 | `LIVE_RELOAD_SECONDS` | `60` | Safety-net reload of the live API's access and follows (changes come in sooner through `LISTEN buspilot_live`, per table or trip instance). While the change log is live, these parts are left to it |
 | `LIVE_SLOW_RELOAD_SECONDS` | `900` | Safety-net reload of the live API's schedule, trips and catalog versions while LISTEN works (their rows and trip status changes are notified; tracked trips' progress comes from the engine); they are most of the rows it reads (server#239) |
-| `LIVE_ROUTE_WINDOW_MINUTES` | `60` | Route views (`/v1/live/routes/:id`, `route:` topics, public routes) list only trips around now: running ones, planned ones starting within this time or with the bus at the first stop, cancelled ones not yet over, and those that ended within this time (server#298). The apps have the rest of the day from the catalog. |
+| `LIVE_ROUTE_WINDOW_MINUTES` | `60` | Route views (`/v1/live/routes/:id`, `route:` topics, public routes) list every trip of the day, but give the stops only for trips around now: running ones, planned ones starting within this time or with the bus at the first stop, and those that ended or were cancelled within it (server#298). The other trips come without `stops`; the apps have them from the catalog. Whether a trip is in the window is checked when its route's view is built again (on a change of its route or trips, or the periodic reload), so on a route without a running bus it may change a few minutes late. |
 | `LIVE_MAX_AGE_SECONDS` | `300` | If access data could not be reloaded for this long, member endpoints answer `503` (fail closed: a revoked membership must not keep working); public endpoints stay up |
 | `LIVE_STREAMS_MAX`, `LIVE_STREAMS_PER_USER` | `2000`, `10` | Open Server-Sent Event streams in all and per user; more answer `429`. Backstops well above normal use, every refusal is logged (server#294) |
 | `LIVE_STREAMS_WARN_PER_USER` | `4` | A user who opens a stream while they already have this many is logged, not refused (normal use: one per app or visible page); must be below `LIVE_STREAMS_PER_USER` |
@@ -502,7 +502,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 
 | Endpoint | Who | Returns |
 |---|---|---|
-| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone) and active ones: status, stops with state and ETA, the bus position where allowed |
+| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone) and active ones: status and times of each; stops with state and ETA for trips around now (`LIVE_ROUTE_WINDOW_MINUTES`); the bus position where allowed |
 | `GET /v1/live/routes/:routeId/stream` | Members | The same as Server-Sent Events while the route or map screen is open |
 | `GET /v1/live/trips/:tripInstanceId` | Members | One of today's, an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
 | `GET /v1/live/trips/:tripInstanceId/stream` | Members | The same as Server-Sent Events |
