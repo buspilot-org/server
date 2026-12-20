@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:0cc118dd65d322df14463cbdb7eb681bbde780a03e8bd4df994dc6a39e192dc5
+prose_version: threat-model.md@sha256:34187ae87c48576ec978d1c799f06050a60bf7c74988b1894781ae860f71ea61
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 263
-  maintainer: 54
+  documented: 310
+  maintainer: 59
   inferred: 0
   assumption: 0
 generation:
@@ -42,6 +42,21 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/bus-screen-sign-in/handler.ts header
+- name: edge-sign-up-account
+  scope: in
+  reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
+    with a valid Turnstile token of the sign-up widget (unless SIGNUP_CAPTCHA=off) and under the daily caps
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"; supabase/functions/sign-up-account/handler.ts header
+- name: edge-create-operator
+  scope: in
+  reachability_precondition: reachable with an access token of a confirmed, non-anonymous account; creates an operator only
+    while sign-up is on, with a valid Turnstile token of the create-operator widget, for a person who is staff of no operator
+    and never signed up before
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts header
 - name: engine-positions
   scope: in
   reachability_precondition: reachable from the body or query string of /v1/positions by anyone; changes trip state only for
@@ -110,6 +125,26 @@ host_side_effects:
   - edge-invite-staff
   conditions: Supabase Auth admin API and the database only
   provenance: *id001
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-sign-up-account
+  - edge-create-operator
+  conditions: Cloudflare Turnstile siteverify at challenges.cloudflare.com (the client address only with SIGNUP_CLIENT_IP_HEADER),
+    Supabase Auth (admin API in sign-up-account, token check in create-operator) and the database; no email is sent
+  provenance:
+    kind: documented
+    source: supabase/functions/_shared/turnstile.ts header; supabase/functions/sign-up-account/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-sign-up-account
+  - edge-create-operator
+  conditions: failures only, with the dependency's error message and code; the functions log no email address or operator name
+  provenance:
+    kind: documented
+    source: 'supabase/functions/sign-up-account/handler.ts comment "No email in logs"; supabase/functions/create-operator/index.ts
+      comment "No names or emails in logs"'
 - effect: child-processes
   stance: absent
   components:
@@ -517,6 +552,93 @@ entry_points:
       kind: documented
       source: 'supabase/migrations/20261205100000_system_check.sql header: "Reveals nothing else: no shift, vehicle or operator."'
     obligation_id: ob-none-answers-only-true-or-false-for-an-open-shif
+- id: POST /functions/v1/sign-up-account
+  component: edge-sign-up-account
+  parameters:
+  - name: email
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — P-SIGNUP-NO-ACCOUNT-ORACLE; at most 254 characters, reserved domains refused, the same answer
+      whether or not the address has an account
+    provenance:
+      kind: documented
+      source: README "Self-service sign-up"; supabase/functions/sign-up-account/handler.ts header
+  - name: request rate
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none — P-SIGNUP-GATED; 100 accounts per installation and 5 per client address (when known) per rolling
+      24 hours, then 429 (D-SIGNUP-CAPS-SHARED)
+    provenance:
+      kind: documented
+      source: README "Self-service sign-up"
+- id: POST /functions/v1/sign-up-account, POST /functions/v1/create-operator
+  component: edge-sign-up-account
+  parameters:
+  - name: captcha_token
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-SIGNUP-GATED; at most 2048 characters, siteverify must accept it for the function's own action
+      and, with TURNSTILE_HOSTNAMES, one of those hosts
+    provenance:
+      kind: documented
+      source: 'supabase/functions/_shared/turnstile.ts header: "Each function also checks the widget''s action"'
+  - name: client address header named by SIGNUP_CLIENT_IP_HEADER
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: name only a header the proxy in front of the functions sets or appends itself (R-SIGNUP-CLIENT-IP-HEADER)
+    provenance:
+      kind: documented
+      source: supabase/functions/_shared/turnstile.ts comment on clientIp
+    obligation_id: ob-signup-client-ip-header
+- id: POST /functions/v1/create-operator
+  component: edge-create-operator
+  parameters:
+  - name: access token
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-SIGNUP-GATED; verify_jwt, then a confirmed, non-anonymous user, else 401
+    provenance:
+      kind: documented
+      source: supabase/config.toml [functions.create-operator] verify_jwt; supabase/functions/create-operator/handler.ts header
+  - name: name, languages, timezone, referral_code
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - size
+    caller_must_enforce: none — P-SIGNUP-GATED; name 1-100 characters without control characters, ja and/or en, a known time
+      zone, referral code 1-32 letters, digits or hyphens
+    provenance:
+      kind: documented
+      source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts comment on parseRequest
+- id: signup_open()
+  component: database
+  parameters:
+  - name: none
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — answers only whether sign-up is on
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270203100000_self_service_signup.sql comment on signup_open
+- id: claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(...)
+  component: database
+  parameters:
+  - name: client address, email, user id, operator fields
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: 'supabase/migrations/20270203100000_self_service_signup.sql and 20270205100000_signup_hardening.sql comments: "Service
+        role only"'
+    obligation_id: ob-trusted-service-role-only-signup
 - id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
   component: database
   parameters:
@@ -1005,6 +1127,138 @@ contract_dimensions:
   provenance:
     kind: documented
     source: supabase/functions/bus-screen-sign-in/handler.ts header
+- component: edge-sign-up-account
+  dimension: numeric-domain
+  status: claimed
+  conditions: email trimmed and lower-cased, at most 254 characters, not at a reserved domain; Turnstile token at most 2048 characters; anything else 400
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/functions/sign-up-account/handler.ts header
+- component: edge-sign-up-account
+  dimension: failure-atomicity
+  status: claimed
+  conditions: the request is counted against the caps before the account is made; an existing address gets the same 200 and only an unconfirmed, unused account is confirmed
+  property_id: P-SIGNUP-NO-ACCOUNT-ORACLE
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270203100000_self_service_signup.sql comment on claim_signup_account
+- component: edge-sign-up-account
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/sign-up-account/handler.ts header
+- component: edge-sign-up-account
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/sign-up-account/handler.ts header
+- component: edge-sign-up-account
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and only email and captcha_token are read
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/functions/sign-up-account/handler.ts header
+- component: edge-sign-up-account
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: the request log keeps the time and an HMAC of the client address, deleted after a day at the next request
+  property_id: P-RETENTION
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- component: edge-sign-up-account
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: the caps are counted in the database for every valid request, under a transaction-level lock
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270205100000_signup_hardening.sql comment on claim_signup_account
+- component: edge-sign-up-account
+  dimension: resource-complexity
+  status: claimed
+  conditions: one Turnstile check per request; 100 accounts per installation and 5 per client address (when known) per rolling 24 hours; answers in whole 2-second steps (D-SIGNUP-CAPS-SHARED)
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- component: edge-create-operator
+  dimension: numeric-domain
+  status: claimed
+  conditions: name at most 200 characters in the function and 1-100 without control characters in the database; ja and/or en; a known time zone; referral code 1-32 letters, digits or hyphens
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/functions/create-operator/handler.ts comment on parseRequest
+- component: edge-create-operator
+  dimension: failure-atomicity
+  status: claimed
+  conditions: the operator, the owner role and the sign-up row are written in one function call and transaction; a refusal writes nothing
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- component: edge-create-operator
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/create-operator/handler.ts header
+- component: edge-create-operator
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/create-operator/handler.ts header
+- component: edge-create-operator
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and checked field by field; a database refusal names the field in its hint
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/functions/create-operator/handler.ts comment on parseRequest
+- component: edge-create-operator
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: the sign-up row stays when the operator is deleted or the person leaves it; slugs are op- and random letters, never reused
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- component: edge-create-operator
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: one lock for all sign-ups and the person's staff lock keep the daily cap and one operator per account exact
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270205100000_signup_hardening.sql comment in create_operator_for_signup
+- component: edge-create-operator
+  dimension: resource-complexity
+  status: claimed
+  conditions: one Turnstile check per request; 20 operators per installation per rolling 24 hours; one per account (D-SIGNUP-CAPS-SHARED)
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- component: edge-create-operator
+  dimension: x-tenant-isolation
+  status: claimed
+  conditions: the caller becomes the new operator's only owner; staff of any operator are refused, so sign-up never adds anyone to an existing operator
+  property_id: P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
@@ -1491,6 +1745,40 @@ outputs:
     source: README "Staff sign-in email"
   invariants: []
   downstream_must_not_assume: []
+- component: edge-sign-up-account
+  channel: sign-up-account answers
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-sign-up-account-owner
+    statement: that an account it made belongs to whoever asked (D-SIGNUP-ACCOUNT-NOT-PROOF)
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270203100000_self_service_signup.sql header
+- component: edge-create-operator
+  channel: create-operator answers
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+  invariants: []
+  downstream_must_not_assume: []
+- component: edge-create-operator
+  channel: sign-up records (private.operator_signup)
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-signup-referral-code
+    statement: that a referral code is valid (the referral module checks it); that a flagged sign-up is abuse
+    provenance:
+      kind: documented
+      source: README "Self-service sign-up"
 - component: engine-positions
   channel: writes to the database by the Engine
   taint: constrained
@@ -1631,16 +1919,21 @@ adversaries:
   scope: in
   capabilities:
   - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff
+  - while sign-up is on, call sign-up-account with any email address and solve Turnstile challenges
   excluded_capabilities:
   - a valid account
   - a device ID
+  - a token Turnstile issued for another site or action
+  - reading the mailbox of an address it names
   goals:
   - find private routes, operators or shifts
   - overload the Engine
   - inflate scan counts
+  - learn whether an address has an account
+  - create accounts in bulk or use up the sign-up caps
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -1657,13 +1950,17 @@ adversaries:
   scope: in
   capabilities:
   - the same as an anonymous rider, with an email account
+  - while self-service sign-up is on, create one operator of their own and become its owner (a co-tenant)
   excluded_capabilities:
   - password sign-in (refused by the hook unless a review account)
+  - a role at an existing operator through sign-up
+  - a second operator for the same account
   goals:
   - as an anonymous rider
+  - several free operators
   provenance:
     kind: documented
-    source: README "Hosted project (demo
+    source: README "Hosted project (demo)"; README "Self-service sign-up"
 - name: person-who-reads-the-review-account-s-mailbox
   scope: in
   capabilities:
@@ -1774,6 +2071,17 @@ dependencies:
   provenance:
     kind: documented
     source: deploy/README.md "Tunnel and DNS"
+- name: cloudflare-turnstile
+  relied_on_for: siteverify answers success only for a token it issued for the site key, with the true action and hostname
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: supabase/functions/_shared/turnstile.ts header
 - name: fcm-and-apns
   relied_on_for: delivering pushes to the target
   relied_on_properties: []
@@ -1948,6 +2256,84 @@ build_flags:
   provenance:
     kind: documented
     source: README "Hosted project (demo
+- name: private.signup_setting.enabled
+  default: 'false'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270203100000_self_service_signup.sql header
+- name: private.signup_setting.plan
+  default: demo
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- name: max_accounts_per_day, max_accounts_per_client_per_day, max_operators_per_day
+  default: 100, 5, 20 per rolling 24 hours
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- name: private.signup_setting.hash_key
+  default: 32 random bytes made by the migration
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270205100000_signup_hardening.sql comment on hash_key
+- name: TURNSTILE_SECRET_KEY
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: README hosted setup
+- name: SIGNUP_CAPTCHA=off
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
+- name: TURNSTILE_HOSTNAMES
+  default: unset (any host)
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: README hosted setup
+- name: SIGNUP_CLIENT_IP_HEADER
+  default: unset (address unknown)
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-SIGNUP-GATED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"
 - name: '[remotes.demo] overrides'
   default: site URL https://office.buspilot.org, no redirect URLs, TOTP on, seed off
   security_relevant: false
@@ -2193,6 +2579,35 @@ properties_claimed:
   provenance:
     kind: documented
     source: supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql header
+- id: P-SIGNUP-GATED
+  kind: integrity
+  components:
+  - edge-sign-up-account
+  - edge-create-operator
+  - database
+  tier: security-critical
+  conditions: off by default; Turnstile with the function's own action and, when set, hostnames; caps per installation and
+    per client address (when known); one operator per account, the caller its only owner, repeats of a person flagged; the
+    SQL functions only for the service role; the access token hook not relaxed
+  violation_symptoms:
+  - integrity-bypass
+  - x-resource-exhaustion
+  provenance:
+    kind: documented
+    source: README "Self-service sign-up"; supabase/migrations/20270203100000_self_service_signup.sql header; supabase/migrations/20270205100000_signup_hardening.sql
+      header
+- id: P-SIGNUP-NO-ACCOUNT-ORACLE
+  kind: confidentiality
+  components:
+  - edge-sign-up-account
+  tier: security-critical
+  conditions: the same answer for new and existing addresses, counted alike, in whole 2-second steps; no email sent; no email
+    address logged
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: supabase/functions/sign-up-account/handler.ts header; README "Self-service sign-up"
 - id: P-PUSH-NO-POSITIONS
   kind: confidentiality
   components:
@@ -2224,9 +2639,11 @@ properties_claimed:
   kind: confidentiality
   components:
   - database
+  - edge-sign-up-account
   tier: security-critical
-  conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance,
-    stop_event and scan counts are not purged by time
+  conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; sign-up-account's
+    request log goes after a day at the next request; trip_instance, stop_event, scan counts and sign-up records are not purged
+    by time
   violation_symptoms:
   - x-data-retained
   provenance:
@@ -2540,6 +2957,40 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-SIGNUP-REPEATS-FLAGGED
+  components:
+  - edge-create-operator
+  statement: refusing a second operator to the same person; another account with the same normalised mailbox or company domain
+    gets its operator, flagged for review, and other mailboxes are not linked
+  conditions: 'private.operator_signup; Turnstile and the caps still apply. Basis: a maintainer ruling: flag, not refuse (buspilot-org/server#307)'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-SIGNUP-CAPS-SHARED
+  components:
+  - edge-sign-up-account
+  - edge-create-operator
+  statement: a fair share of the sign-up caps; they count for the whole installation, so one client can use up the day's caps;
+    without SIGNUP_CLIENT_IP_HEADER there is no per-client cap
+  conditions: 'edge-sign-up-account, edge-create-operator. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'README "Self-service sign-up": "for the whole installation"'
+- id: D-SIGNUP-ACCOUNT-NOT-PROOF
+  components:
+  - edge-sign-up-account
+  statement: proof that an account made by sign-up belongs to whoever asked; it is created already confirmed without contacting
+    the address, and only the email code at sign-in proves it
+  conditions: 'such an account has no role and no data. Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20270203100000_self_service_signup.sql header: "A confirmed account proves nothing about the address"'
 - id: D-ALERT-DELIVERY-GUARANTEE
   components:
   - engine-alerts
@@ -2688,6 +3139,25 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: buspilot-org/office i18n/locales/ja.json, busScreen.keepPrivate and busScreen.disconnect
+- id: R-SIGNUP-SETUP
+  component: edge-sign-up-account
+  statement: before switching sign-up on, set TURNSTILE_SECRET_KEY and TURNSTILE_HOSTNAMES (Office's host); use SIGNUP_CAPTCHA=off
+    only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get.
+  enforces:
+  - P-SIGNUP-GATED
+  provenance:
+    kind: documented
+    source: README hosted setup; README "Self-service sign-up"
+- id: R-SIGNUP-CLIENT-IP-HEADER
+  component: edge-sign-up-account
+  statement: set SIGNUP_CLIENT_IP_HEADER only to a header the proxy in front of the Edge Functions sets or appends itself, never
+    one the client controls.
+  enforces:
+  - P-SIGNUP-GATED
+  - ob-signup-client-ip-header
+  provenance:
+    kind: documented
+    source: 'README hosted setup: "so that a client cannot forge it"; README "Self-service sign-up"'
 - id: R-ESCAPE-STAFF-TEXT
   component: engine-live
   statement: clients escape staff-written names, titles and posts before rendering them .
@@ -2786,6 +3256,31 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-signup-captcha-off-public
+  components:
+  - edge-sign-up-account
+  - edge-create-operator
+  pattern: switching sign-up on with SIGNUP_CAPTCHA=off on a deployment open to the internet
+  safer_alternative: set the Turnstile secret and hostnames (R-SIGNUP-SETUP)
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Self-service sign-up"
+- id: mu-signup-client-ip-header-forgeable
+  components:
+  - edge-sign-up-account
+  pattern: naming a header the client sends in SIGNUP_CLIENT_IP_HEADER
+  safer_alternative: name only a header the proxy sets or appends (R-SIGNUP-CLIENT-IP-HEADER)
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Self-service sign-up"
+- id: mu-signup-confirmed-as-proof
+  components:
+  - edge-sign-up-account
+  pattern: reading email_confirmed_at as proof of an address for accounts made by sign-up
+  safer_alternative: rely on the email code at sign-in (D-SIGNUP-ACCOUNT-NOT-PROOF)
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from supabase/migrations/20270203100000_self_service_signup.sql header
 known_non_findings:
 - id: KNF-POSITIONS-200-FOR-UNKNOWN
   components:
