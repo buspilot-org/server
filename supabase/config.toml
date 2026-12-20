@@ -436,6 +436,20 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/bus-screen-sign-in/index.ts"
 
+# Self-service sign-up (server#259): a person without an account gets one
+# (no session yet), then a signed-in person creates an operator. Both check a
+# Turnstile token when TURNSTILE_SECRET_KEY is set; sign-up itself is off
+# until private.signup_setting.enabled is set.
+[functions.sign-up-account]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/sign-up-account/index.ts"
+
+[functions.create-operator]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/create-operator/index.ts"
+
 [analytics]
 enabled = false
 port = 55327
