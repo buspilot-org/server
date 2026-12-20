@@ -57,6 +57,9 @@ select operator_id, 'a9000000-0000-4000-8000-0000000000e1', id, 1, 'approaching'
 
 create temp table ids_1202 as
 select id from public.trip_instance where operator_id = 'd0000000-0000-4000-8000-000000000001' and service_date = '2026-12-02';
+-- Planned trips have no stop events of their own (server#246); one with ETAs has.
+insert into public.stop_event (operator_id, trip_instance_id, stop_sequence, eta)
+select 'd0000000-0000-4000-8000-000000000001', id, 1, now() from ids_1202;
 select ok((select count(*) from public.stop_event where trip_instance_id in (select id from ids_1202)) > 0, 'stop events exist before');
 
 select lives_ok($$select private.purge_unstarted_trip_instances('2026-12-04 03:27+09')$$, 'purge on 12-04');

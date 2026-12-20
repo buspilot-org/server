@@ -440,13 +440,23 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         byTrip.set(e.tripInstanceId, entry);
       }
       for (const [tripInstanceId, { seqs, etas }] of byTrip) {
+        // An upsert: a planned trip has no stop rows until it starts
+        // (server#246), and a missing row reads like a blank one. Only for
+        // stops the trip has now (an edit may have removed or renumbered
+        // some while the engine still runs on the old list).
         queries.push(sql`
-          update public.stop_event se set eta = v.eta
-            from unnest(${seqs}::integer[], ${etas}::timestamptz[]) as v(stop_sequence, eta)
-           where se.trip_instance_id = ${tripInstanceId}
-             and se.stop_sequence = v.stop_sequence
-             and se.state in ('upcoming', 'approaching')
-             and ${runs(tripInstanceId)}`);
+          insert into public.stop_event as se (operator_id, trip_instance_id, stop_sequence, eta)
+          select ti.operator_id, ti.id, v.stop_sequence, v.eta
+            from public.trip_instance ti
+           cross join unnest(${seqs}::integer[], ${etas}::timestamptz[]) as v(stop_sequence, eta)
+           where ti.id = ${tripInstanceId} and ti.vehicle_id = ${v} and ti.status in ('planned', 'active')
+             and (case when ti.pattern_id is not null
+                       then exists (select 1 from public.pattern_stop ps
+                                     where ps.pattern_id = ti.pattern_id and ps.stop_sequence = v.stop_sequence)
+                       else exists (select 1 from public.trip_instance_stop tis
+                                     where tis.trip_instance_id = ti.id and tis.stop_sequence = v.stop_sequence) end)
+          on conflict (trip_instance_id, stop_sequence) do update set eta = excluded.eta
+           where se.state in ('upcoming', 'approaching')`);
       }
       const tr = w.trip;
       let tripIndex = -1;
