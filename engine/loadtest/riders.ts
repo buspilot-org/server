@@ -713,7 +713,8 @@ export class Rider {
     const tokens = await fetchTokens();
     this.#centrifugoTried = true;
     if (!tokens) return;
-    for (const ch of Object.keys(tokens.subscriptions)) this.#onCentrifugo.add(ch.toLowerCase());
+    // Channel `route:<id>_<view key hash>` carries topic `route:<id>`.
+    for (const ch of Object.keys(tokens.subscriptions)) this.#onCentrifugo.add(ch.slice(0, ch.lastIndexOf('_')).toLowerCase());
     class CountingSocket extends WebSocket {
       constructor(url: string, protocols?: string | string[]) {
         super(url, protocols);
@@ -744,7 +745,7 @@ export class Rider {
       sub.on('publication', (ctx) => {
         stats.cfEvents++;
         const data = ctx.data as Record<string, unknown>;
-        this.onEvent({ name: 'route', data: { ...data, topic: ch } });
+        this.onEvent({ name: 'route', data: { ...data, topic: ch.slice(0, ch.lastIndexOf('_')) } });
       });
       sub.subscribe();
     }
