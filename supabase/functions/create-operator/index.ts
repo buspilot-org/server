@@ -4,7 +4,7 @@
 // for the site key Office uses. Without it the function answers 503, unless
 // SIGNUP_CAPTCHA=off skips the check on purpose.
 import { createClient } from "@supabase/supabase-js";
-import { remoteIp, turnstileCheck } from "../_shared/turnstile.ts";
+import { clientIp, parseHostnames, turnstileCheck } from "../_shared/turnstile.ts";
 import { DepError, type Deps, handleCreateOperator } from "./handler.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
@@ -23,7 +23,9 @@ const deps: Deps = {
     return user.id;
   },
 
-  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY"), Deno.env.get("SIGNUP_CAPTCHA") === "off"),
+  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY"), Deno.env.get("SIGNUP_CAPTCHA") === "off", {
+    hostnames: parseHostnames(Deno.env.get("TURNSTILE_HOSTNAMES")),
+  }),
 
   async create(userId, req) {
     const { data, error } = await admin.rpc("create_operator_for_signup", {
@@ -43,4 +45,4 @@ const deps: Deps = {
   },
 };
 
-Deno.serve((req) => handleCreateOperator(req, deps, remoteIp(req)));
+Deno.serve((req) => handleCreateOperator(req, deps, clientIp(req, Deno.env.get("SIGNUP_CLIENT_IP_HEADER"))));

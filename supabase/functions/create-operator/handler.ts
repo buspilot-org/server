@@ -21,6 +21,9 @@
 
 import type { CaptchaCheck } from "../_shared/turnstile.ts";
 
+/** The Turnstile widget's action on Office's operator form. */
+export const CREATE_OPERATOR_ACTION = "create-operator";
+
 export class DepError extends Error {
   constructor(message: string, readonly code?: string, readonly hint?: string) {
     super(message);
@@ -125,7 +128,7 @@ export async function handleCreateOperator(req: Request, deps: Deps, remoteIp: s
     deps.log("create-operator: TURNSTILE_SECRET_KEY is not set (set SIGNUP_CAPTCHA=off to skip the check on purpose)");
     return json(503, { error: "captcha_not_configured" });
   }
-  if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp))) {
+  if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp, CREATE_OPERATOR_ACTION))) {
     return json(400, { error: "captcha_failed" });
   }
 
