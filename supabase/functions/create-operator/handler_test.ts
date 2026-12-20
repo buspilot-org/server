@@ -12,13 +12,15 @@ interface Calls {
   logs: string[];
 }
 
-function fakeDeps(opts: { captcha?: boolean | null; create?: DepError } = {}): { deps: Deps; calls: Calls } {
+function fakeDeps(
+  opts: { captcha?: boolean | null | "missing"; create?: DepError } = {},
+): { deps: Deps; calls: Calls } {
   const calls: Calls = { captcha: [], create: [], logs: [] };
   const deps: Deps = {
     getUserId: (token) => Promise.resolve(token === "good" ? USER : null),
-    captcha: opts.captcha === null ? null : (token) => {
+    captcha: opts.captcha === null || opts.captcha === "missing" ? opts.captcha : (token) => {
       calls.captcha.push(token);
-      return Promise.resolve(opts.captcha ?? true);
+      return Promise.resolve(opts.captcha !== false);
     },
     create: (userId, req) => {
       calls.create.push({ userId, req });
@@ -89,9 +91,17 @@ Deno.test("a failed Turnstile check creates nothing", async () => {
   assertEquals(calls.create, []);
 });
 
-Deno.test("without a Turnstile secret the check is skipped", async () => {
+Deno.test("with SIGNUP_CAPTCHA=off the check is skipped", async () => {
   const { deps } = fakeDeps({ captcha: null });
   assertEquals((await handleCreateOperator(post(GOOD), deps, null)).status, 200);
+});
+
+Deno.test("without a secret and without the opt-out the function refuses", async () => {
+  const { deps, calls } = fakeDeps({ captcha: "missing" });
+  const res = await handleCreateOperator(post(GOOD), deps, null);
+  assertEquals(res.status, 503);
+  assertEquals(await res.json(), { error: "captcha_not_configured" });
+  assertEquals(calls.create, []);
 });
 
 Deno.test("database errors map to answers", async () => {
@@ -99,7 +109,8 @@ Deno.test("database errors map to answers", async () => {
     [new DepError("off", "BP403"), 403, { error: "sign_up_closed" }],
     [new DepError("has one", "BP409"), 409, { error: "already_has_operator" }],
     [new DepError("cap", "BP429"), 429, { error: "rate_limited" }],
-    [new DepError("no", "42501"), 401, { error: "not_signed_in" }],
+    [new DepError("no", "BP401"), 401, { error: "not_signed_in" }],
+    [new DepError("review account", "42501"), 403, { error: "not_allowed" }],
     [new DepError("tz", "22023", "timezone"), 400, { error: "invalid_request", field: "timezone" }],
     [new DepError("odd", "22023", "secret"), 400, { error: "invalid_request", field: "body" }],
   ];

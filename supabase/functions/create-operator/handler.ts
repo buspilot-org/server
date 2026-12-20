@@ -11,10 +11,12 @@
 //   400 { error: "invalid_request", field }
 //   400 { error: "captcha_failed" }
 //   401 { error: "not_signed_in" }
+//   403 { error: "not_allowed" }           an account that may not own an operator (app review, bus screen)
 //   403 { error: "sign_up_closed" }
 //   405 { error: "method_not_allowed" }
 //   409 { error: "already_has_operator" }  staff of an operator, or signed up before
 //   429 { error: "rate_limited" }          over the installation's daily cap
+//   503 { error: "captcha_not_configured" } no Turnstile secret and no SIGNUP_CAPTCHA=off
 //   500 { error: "failed" }
 
 import type { CaptchaCheck } from "../_shared/turnstile.ts";
@@ -119,6 +121,10 @@ export async function handleCreateOperator(req: Request, deps: Deps, remoteIp: s
   const parsed = parseRequest(body);
   if (!parsed.ok) return json(400, { error: "invalid_request", field: parsed.field });
 
+  if (deps.captcha === "missing") {
+    deps.log("create-operator: TURNSTILE_SECRET_KEY is not set (set SIGNUP_CAPTCHA=off to skip the check on purpose)");
+    return json(503, { error: "captcha_not_configured" });
+  }
   if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp))) {
     return json(400, { error: "captcha_failed" });
   }
@@ -130,7 +136,8 @@ export async function handleCreateOperator(req: Request, deps: Deps, remoteIp: s
       if (err.code === "BP403") return json(403, { error: "sign_up_closed" });
       if (err.code === "BP409") return json(409, { error: "already_has_operator" });
       if (err.code === "BP429") return json(429, { error: "rate_limited" });
-      if (err.code === "42501") return json(401, { error: "not_signed_in" });
+      if (err.code === "BP401") return json(401, { error: "not_signed_in" });
+      if (err.code === "42501") return json(403, { error: "not_allowed" });
       if (err.code === "22023") {
         return json(400, { error: "invalid_request", field: FIELDS.has(err.hint ?? "") ? err.hint : "body" });
       }

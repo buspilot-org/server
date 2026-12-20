@@ -22,8 +22,12 @@
 --   create) an account, for its rate limit.
 --
 -- The access token hook is not relaxed (server#195): sign-up-account creates
--- the account already confirmed, as invite-staff does, so the person's first
--- email code goes through the normal sign-in path. A confirmed account proves
+-- the account already confirmed (invite-staff confirms right after inviting,
+-- bus-screen-sign-in creates confirmed accounts), so the person's first email
+-- code goes through the normal sign-in path. An address that already has an
+-- unconfirmed account without a password, a role or anything else (made by an
+-- earlier code request) is confirmed for the same reason
+-- (signup_unconfirmed_account). A confirmed account proves
 -- nothing about the address; the email code at sign-in does, and password
 -- sign-ins stay refused, so every non-anonymous session that reaches
 -- create-operator came from an email code (or is an app review account, which
@@ -143,30 +147,58 @@ $$;
 comment on function public.claim_signup_account() is
   'Service role only (sign-up-account Edge Function, server#259): BP403 when sign-up is off, BP429 over the daily cap, else counts one request.';
 
+-- The id of the account with this address when it is unconfirmed and has
+-- nothing yet (no password, no staff role, not anonymous, not an app review
+-- or bus screen account), so sign-up-account can confirm it; else null.
+-- Such an account comes from an earlier code request for an unknown address
+-- (Auth's sign-up path, server#194); unconfirmed, it could not get a code.
+create function public.signup_unconfirmed_account(p_email text)
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select u.id
+    from auth.users u
+   where lower(u.email) = lower(btrim(p_email))
+     and u.email_confirmed_at is null
+     and not u.is_anonymous
+     and u.deleted_at is null
+     and coalesce(u.encrypted_password, '') = ''
+     and not exists (select 1 from public.staff_role sr where sr.user_id = u.id)
+     and not exists (select 1 from private.review_account ra where ra.user_id = u.id)
+     and not exists (select 1 from private.bus_account b where b.user_id = u.id)
+   order by u.created_at
+   limit 1
+$$;
+
+comment on function public.signup_unconfirmed_account(text) is
+  'Service role only (sign-up-account, server#259): the unconfirmed, otherwise unused account with this address, to confirm it; else null.';
+
 -- -----------------------------------------------------------------------------
 -- Step 2: create the operator
 -- -----------------------------------------------------------------------------
 
--- An ASCII slug from the name, or op- and random letters when the name has
--- none or it is taken (also by a deleted operator, whose printed codes may
--- still point to it). The team can change it later.
-create function private.signup_slug(p_name text)
+-- op- and random letters, never from the name: a sign-up should not take a
+-- company's name as its address (a slug stays reserved after the operator
+-- is deleted, since printed codes may point to it). The team sets a name
+-- slug after review if the operator wants one.
+create function private.signup_slug()
 returns text
 language plpgsql
 volatile
 set search_path = ''
 as $$
 declare
-  v_slug text := left(btrim(regexp_replace(lower(p_name), '[^a-z0-9]+', '-', 'g'), '-'), 40);
+  v_slug text;
 begin
-  v_slug := btrim(v_slug, '-');
   loop
-    if v_slug <> ''
-      and not exists (select 1 from public.operator o where o.slug = v_slug)
+    v_slug := 'op-' || left(replace(gen_random_uuid()::text, '-', ''), 10);
+    if not exists (select 1 from public.operator o where o.slug = v_slug)
       and not exists (select 1 from public.operator_slug_history h where h.slug = v_slug) then
       return v_slug;
     end if;
-    v_slug := 'op-' || left(replace(gen_random_uuid()::text, '-', ''), 10);
   end loop;
 end;
 $$;
@@ -224,7 +256,7 @@ begin
      and u.deleted_at is null
      and u.email_confirmed_at is not null;
   if v_email is null then
-    raise exception 'not a signed-in account with a confirmed email' using errcode = 'insufficient_privilege';
+    raise exception 'not a signed-in account with a confirmed email' using errcode = 'BP401';
   end if;
 
   -- Input, before any lock.
@@ -266,7 +298,7 @@ begin
     v_reason := 'same_email_domain';
   end if;
 
-  v_slug := private.signup_slug(v_name);
+  v_slug := private.signup_slug();
   insert into public.operator (slug, name, timezone, languages, plan)
   values (
     v_slug,
@@ -288,7 +320,7 @@ end;
 $$;
 
 comment on function public.create_operator_for_signup(uuid, text, text[], text, text) is
-  'Service role only (create-operator Edge Function, server#259): creates an operator with p_user_id as its owner. BP403 sign-up off, BP409 the person is staff somewhere or signed up before, BP429 over the daily cap, 22023 invalid input (hint names the field), 42501 not a confirmed, non-anonymous account.';
+  'Service role only (create-operator Edge Function, server#259): creates an operator with p_user_id as its owner. BP403 sign-up off, BP409 the person is staff somewhere or signed up before, BP429 over the daily cap, 22023 invalid input (hint names the field), BP401 not a confirmed, non-anonymous account; 42501 an account that may not own an operator (app review, bus screen).';
 
 -- -----------------------------------------------------------------------------
 -- Privileges
@@ -300,9 +332,12 @@ grant execute on function public.signup_open() to anon, authenticated, service_r
 revoke execute on function public.claim_signup_account() from public, anon, authenticated;
 grant execute on function public.claim_signup_account() to service_role;
 
+revoke execute on function public.signup_unconfirmed_account(text) from public, anon, authenticated;
+grant execute on function public.signup_unconfirmed_account(text) to service_role;
+
 revoke execute on function public.create_operator_for_signup(uuid, text, text[], text, text)
   from public, anon, authenticated;
 grant execute on function public.create_operator_for_signup(uuid, text, text[], text, text) to service_role;
 
-revoke execute on function private.signup_slug(text) from public;
+revoke execute on function private.signup_slug() from public;
 revoke execute on function private.shared_email_domain(text) from public;

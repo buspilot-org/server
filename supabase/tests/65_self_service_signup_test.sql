@@ -6,7 +6,7 @@
 --   ST: owner of operator O already
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(46);
 
 insert into auth.users (id, email, is_anonymous, email_confirmed_at, raw_user_meta_data) values
   ('b6500000-0000-4000-8000-000000000001', 'n1@kitano-bus.example', false, now(), '{}'),
@@ -51,11 +51,11 @@ update private.signup_setting set enabled = true;
 select is(public.signup_open(), true, 'sign-up can be switched on');
 
 -- Who may sign up
-select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000004') $$, '42501', null,
+select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000004') $$, 'BP401', null,
   'an unconfirmed account cannot');
-select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000005') $$, '42501', null,
+select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000005') $$, 'BP401', null,
   'an anonymous rider device cannot');
-select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-0000000000ff') $$, '42501', null,
+select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-0000000000ff') $$, 'BP401', null,
   'an unknown user cannot');
 select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000006') $$, 'BP409', 'already has an operator',
   'staff of an operator cannot');
@@ -82,7 +82,7 @@ create temp table made (who text, res jsonb);
 insert into made select 'n1', pg_temp.create_for('b6500000-0000-4000-8000-000000000001', '  Kitano   Bus ', '{en,ja}',
   'Asia/Tokyo', ' REF-1 ');
 
-select is((select res ->> 'slug' from made where who = 'n1'), 'kitano-bus', 'slug from the name');
+select matches((select res ->> 'slug' from made where who = 'n1'), '^op-[0-9a-f]{10}$', 'a random slug, never the name');
 select is((select o.name from public.operator o join made m on o.id = (m.res ->> 'operator_id')::uuid where m.who = 'n1'),
   '{"en": "Kitano Bus", "ja": "Kitano Bus"}'::jsonb, 'the name in every language, spaces tidied');
 select is((select o.languages from public.operator o join made m on o.id = (m.res ->> 'operator_id')::uuid where m.who = 'n1'),
@@ -111,20 +111,33 @@ select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000
 insert into made select 'n2', pg_temp.create_for('b6500000-0000-4000-8000-000000000002', 'Kitano Bus', '{ja}');
 select is((select review_reason from private.operator_signup where user_id = 'b6500000-0000-4000-8000-000000000002'),
   'same_email_domain', 'a second sign-up from the same company is flagged');
-select matches((select res ->> 'slug' from made where who = 'n2'), '^op-[0-9a-f]{10}$',
-  'a taken slug (here: of the deleted operator) gets a random one');
+select isnt((select res ->> 'slug' from made where who = 'n2'), (select res ->> 'slug' from made where who = 'n1'),
+  'slugs differ, also from a deleted operator''s');
 
 insert into made select 'ng', pg_temp.create_for('b6500000-0000-4000-8000-000000000003', '北野バス', '{ja}');
 insert into made select 'n3', pg_temp.create_for('b6500000-0000-4000-8000-000000000007', 'Rokko Shuttle', '{ja}', 'Asia/Tokyo');
 select is((select review_reason from private.operator_signup where user_id = 'b6500000-0000-4000-8000-000000000007'), null,
   'shared mail domains are not flagged');
-select matches((select res ->> 'slug' from made where who = 'ng'), '^op-[0-9a-f]{10}$', 'a name without ASCII gets a random slug');
+select matches((select res ->> 'slug' from made where who = 'ng'), '^op-[0-9a-f]{10}$', 'also for a Japanese name');
 select is((select name from public.operator where id = (select (res ->> 'operator_id')::uuid from made where who = 'ng')),
   '{"ja": "北野バス"}'::jsonb, 'Japanese name kept');
 
+-- Unconfirmed, unused accounts (an earlier code request for an unknown address)
+insert into auth.users (id, email, is_anonymous, email_confirmed_at, encrypted_password, raw_user_meta_data) values
+  ('b6500000-0000-4000-8000-000000000008', 'fresh@kitano-bus.example', false, null, '', '{}'),
+  ('b6500000-0000-4000-8000-000000000009', 'pw@kitano-bus.example', false, null, 'x', '{}');
+select is(public.signup_unconfirmed_account(' Fresh@Kitano-Bus.example '), 'b6500000-0000-4000-8000-000000000008'::uuid,
+  'an unconfirmed account without anything is found');
+select is(public.signup_unconfirmed_account('pw@kitano-bus.example'), null, 'not one with a password');
+select is(public.signup_unconfirmed_account('n2@kitano-bus.example'), null, 'not a confirmed one');
+update auth.users set email_confirmed_at = null where id = 'b6500000-0000-4000-8000-000000000006';
+select is(public.signup_unconfirmed_account('st@example.test'), null, 'not staff');
+select ok(not has_function_privilege('authenticated', 'public.signup_unconfirmed_account(text)', 'execute'),
+  'apps cannot look up accounts');
+
 -- Daily caps
 update private.signup_setting set max_operators_per_day = 4;
-select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000004') $$, '42501', null,
+select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000004') $$, 'BP401', null,
   'checks the account before the cap');
 update auth.users set email_confirmed_at = now() where id = 'b6500000-0000-4000-8000-000000000004';
 select throws_ok($$ select pg_temp.create_for('b6500000-0000-4000-8000-000000000004') $$, 'BP429', 'too many sign-ups today',

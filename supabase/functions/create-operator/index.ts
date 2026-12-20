@@ -1,7 +1,8 @@
 // Entry point of the create-operator Edge Function (server#259): wires
 // handler.ts to Supabase. SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set
 // by the Edge runtime. TURNSTILE_SECRET_KEY (optional): the Turnstile secret
-// for the site key Office uses; without it the Turnstile check is skipped.
+// for the site key Office uses. Without it the function answers 503, unless
+// SIGNUP_CAPTCHA=off skips the check on purpose.
 import { createClient } from "@supabase/supabase-js";
 import { remoteIp, turnstileCheck } from "../_shared/turnstile.ts";
 import { DepError, type Deps, handleCreateOperator } from "./handler.ts";
@@ -22,7 +23,7 @@ const deps: Deps = {
     return user.id;
   },
 
-  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY")),
+  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY"), Deno.env.get("SIGNUP_CAPTCHA") === "off"),
 
   async create(userId, req) {
     const { data, error } = await admin.rpc("create_operator_for_signup", {

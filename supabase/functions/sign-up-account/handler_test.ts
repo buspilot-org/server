@@ -9,21 +9,22 @@ interface Calls {
   captcha: Array<{ token: string; ip: string | null }>;
   claims: number;
   created: string[];
+  confirmed: string[];
   logs: string[];
   slept: number[];
 }
 
 function fakeDeps(opts: {
-  captcha?: boolean | null;
+  captcha?: boolean | null | "missing";
   claim?: DepError;
   create?: DepError;
 } = {}): { deps: Deps; calls: Calls } {
-  const calls: Calls = { captcha: [], claims: 0, created: [], logs: [], slept: [] };
+  const calls: Calls = { captcha: [], claims: 0, created: [], confirmed: [], logs: [], slept: [] };
   let clock = 0;
   const deps: Deps = {
-    captcha: opts.captcha === null ? null : (token, ip) => {
+    captcha: opts.captcha === null || opts.captcha === "missing" ? opts.captcha : (token, ip) => {
       calls.captcha.push({ token, ip });
-      return Promise.resolve(opts.captcha ?? true);
+      return Promise.resolve(opts.captcha !== false);
     },
     claim: () => {
       calls.claims++;
@@ -33,6 +34,10 @@ function fakeDeps(opts: {
       calls.created.push(email);
       clock += 300;
       return opts.create ? Promise.reject(opts.create) : Promise.resolve();
+    },
+    confirmUnused: (email) => {
+      calls.confirmed.push(email);
+      return Promise.resolve();
     },
     log: (m) => {
       calls.logs.push(m);
@@ -79,7 +84,31 @@ Deno.test("an existing address gets the same answer", async () => {
   const res = await handleSignUpAccount(post(GOOD), deps, null);
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { status: "ok" });
+  assertEquals(calls.confirmed, ["new.person@example.jp"]);
   assertEquals(calls.logs, []);
+});
+
+Deno.test("a new address is not looked up for confirming", async () => {
+  const { deps, calls } = fakeDeps();
+  await handleSignUpAccount(post(GOOD), deps, null);
+  assertEquals(calls.confirmed, []);
+});
+
+Deno.test("reserved domains are refused", () => {
+  for (
+    const email of ["a@bus-screen.buspilot.invalid", "a@x.test", "a@example.com", "a@mail.example.org", "a@b.localhost"]
+  ) {
+    assertEquals(parseRequest({ email }), { ok: false, field: "email" }, email);
+  }
+  assertEquals(parseRequest({ email: "a@notexample.com" }).ok, true);
+});
+
+Deno.test("without a secret and without the opt-out the function refuses", async () => {
+  const { deps, calls } = fakeDeps({ captcha: "missing" });
+  const res = await handleSignUpAccount(post(GOOD), deps, null);
+  assertEquals(res.status, 503);
+  assertEquals(await res.json(), { error: "captcha_not_configured" });
+  assertEquals(calls.claims, 0);
 });
 
 Deno.test("answers take whole steps", async () => {
@@ -97,7 +126,7 @@ Deno.test("a failed Turnstile check stops before anything is counted or created"
   assertEquals(calls.created, []);
 });
 
-Deno.test("without a Turnstile secret the check is skipped", async () => {
+Deno.test("with SIGNUP_CAPTCHA=off the check is skipped", async () => {
   const { deps, calls } = fakeDeps({ captcha: null });
   const res = await handleSignUpAccount(post(GOOD), deps, null);
   assertEquals(res.status, 200);
@@ -128,20 +157,22 @@ Deno.test("bad body and method", async () => {
   assertEquals((await handleSignUpAccount(post(null, "OPTIONS"), deps, null)).status, 200);
 });
 
-Deno.test("turnstileCheck: no secret means no check", () => {
-  assertEquals(turnstileCheck(undefined), null);
-  assertEquals(turnstileCheck(""), null);
+Deno.test("turnstileCheck without a secret: missing, or skipped with the opt-out", () => {
+  assertEquals(turnstileCheck(undefined), "missing");
+  assertEquals(turnstileCheck(""), "missing");
+  assertEquals(turnstileCheck(undefined, true), null);
 });
 
 Deno.test("turnstileCheck posts secret, token and address and reads success", async () => {
   const seen: Array<{ url: string; form: Record<string, string> }> = [];
   let answer: unknown = { success: true };
-  const check = turnstileCheck("s3cret", (url, init) => {
+  const check = turnstileCheck("s3cret", false, (url, init) => {
     const form: Record<string, string> = {};
     (init?.body as FormData).forEach((v, k) => form[k] = String(v));
     seen.push({ url, form });
     return Promise.resolve(new Response(JSON.stringify(answer)));
-  })!;
+  });
+  if (typeof check !== "function") throw new Error("expected a check");
   assertEquals(await check("tok", "192.0.2.1"), true);
   assertEquals(seen, [{ url: SITEVERIFY_URL, form: { secret: "s3cret", response: "tok", remoteip: "192.0.2.1" } }]);
   answer = { success: false };
@@ -151,8 +182,10 @@ Deno.test("turnstileCheck posts secret, token and address and reads success", as
 });
 
 Deno.test("turnstileCheck fails closed on network errors", async () => {
-  const check = turnstileCheck("s", () => Promise.reject(new Error("offline")))!;
+  const check = turnstileCheck("s", false, () => Promise.reject(new Error("offline")));
+  if (typeof check !== "function") throw new Error("expected a check");
   assertEquals(await check("tok", null), false);
-  const bad = turnstileCheck("s", () => Promise.resolve(new Response("x", { status: 500 })))!;
+  const bad = turnstileCheck("s", false, () => Promise.resolve(new Response("x", { status: 500 })));
+  if (typeof bad !== "function") throw new Error("expected a check");
   assertEquals(await bad("tok", null), false);
 });

@@ -5,13 +5,17 @@
 // Turnstile token is valid, the address gets an account, already confirmed
 // (nothing is sent), unless it has one. Office then asks Supabase Auth for the
 // usual sign-in code (shouldCreateUser: false), and the email code proves the
-// address. Creating the account here, not in Auth's sign-up path, keeps the
+// address. An unconfirmed, otherwise unused account at the address (from an
+// earlier code request for an unknown address, server#194) is confirmed, or
+// it could never get a code. Reserved domains (.invalid, .test, .example,
+// .localhost, example.com/net/org) are refused. Creating the account here, not in Auth's sign-up path, keeps the
 // access token hook closed to sign-up tokens (server#195).
 //
 // Responses (JSON):
 //   200 { status: "ok" }               same whether or not the address had an account
 //   400 { error: "invalid_request", field }
 //   400 { error: "captcha_failed" }
+//   503 { error: "captcha_not_configured" }  no Turnstile secret and no SIGNUP_CAPTCHA=off
 //   403 { error: "sign_up_closed" }
 //   405 { error: "method_not_allowed" }
 //   429 { error: "rate_limited" }      over the installation's daily cap
@@ -36,6 +40,8 @@ export interface Deps {
   claim(): Promise<void>;
   /** Creates a confirmed account; DepError code email_exists if there is one. */
   createAccount(email: string): Promise<void>;
+  /** Confirms the address's account if it is unconfirmed and unused (signup_unconfirmed_account). */
+  confirmUnused(email: string): Promise<void>;
   log(message: string, details?: Record<string, unknown>): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -44,6 +50,8 @@ export interface Deps {
 export const MIN_ANSWER_MS = 2000;
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/** Domains that never receive mail (RFC 2606, RFC 6761). */
+const RESERVED = /(\.(invalid|test|example|localhost)|@(.+\.)?example\.(com|net|org))$/;
 
 export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -67,7 +75,7 @@ export function parseRequest(body: unknown): Parsed {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { ok: false, field: "body" };
   const b = body as Record<string, unknown>;
   const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
-  if (!EMAIL.test(email) || email.length > 254) return { ok: false, field: "email" };
+  if (!EMAIL.test(email) || email.length > 254 || RESERVED.test(email)) return { ok: false, field: "email" };
   const captchaToken = typeof b.captcha_token === "string" ? b.captcha_token : "";
   return { ok: true, email, captchaToken };
 }
@@ -96,6 +104,10 @@ async function signUp(req: Request, deps: Deps, remoteIp: string | null): Promis
   const parsed = parseRequest(body);
   if (!parsed.ok) return json(400, { error: "invalid_request", field: parsed.field });
 
+  if (deps.captcha === "missing") {
+    deps.log("sign-up-account: TURNSTILE_SECRET_KEY is not set (set SIGNUP_CAPTCHA=off to skip the check on purpose)");
+    return json(503, { error: "captcha_not_configured" });
+  }
   if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp))) {
     return json(400, { error: "captcha_failed" });
   }
@@ -105,9 +117,10 @@ async function signUp(req: Request, deps: Deps, remoteIp: string | null): Promis
     try {
       await deps.createAccount(parsed.email);
     } catch (err) {
-      // The address has an account (staff, a rider who upgraded, an earlier
-      // sign-up): nothing to do, and the answer is the same.
+      // The address has an account (staff, an earlier sign-up): the answer
+      // is the same. Only an unconfirmed, unused one is confirmed.
       if (!(err instanceof DepError && err.code === "email_exists")) throw err;
+      await deps.confirmUnused(parsed.email);
     }
     return json(200, { status: "ok" });
   } catch (err) {
