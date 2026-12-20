@@ -48,6 +48,12 @@ export interface ViewContext {
   linesLoaded?(): boolean;
   now: Date;
   staleAfterS: number;
+  /**
+   * Route views list only trips around now (server#298): planned trips
+   * starting within this time, trips ended this long ago. Undefined: the
+   * whole service day.
+   */
+  routeWindowS?: number;
 }
 
 export type AccessName = 'eta' | 'map';
@@ -418,6 +424,38 @@ function startKey(t: TripView): string {
   return t.scheduledStart ?? t.startedAt ?? t.serviceDate;
 }
 
+/**
+ * Whether a route view lists the trip (server#298). Riders' apps lay the
+ * route views over the trips they have from the catalog, so a planned trip
+ * far ahead or one that ended long ago adds nothing but size: listed are
+ * running trips, planned ones starting within the window or with the bus at
+ * the first stop, cancelled ones not yet over, and those that ended within
+ * the window. A trip that leaves the window goes out as `removed`.
+ */
+function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
+  const windowS = ctx.routeWindowS;
+  if (windowS === undefined || status === 'active') return true;
+  const now = ctx.now.getTime();
+  const st = tripState(ctx, i);
+  const visits = ctx.dir.visits(i);
+  const first = visits[0];
+  const last = visits[visits.length - 1];
+  const start = st.scheduledStart ?? (first ? st.timeOf(first, 'departure') ?? st.timeOf(first, 'arrival') : null);
+  const end = st.endedAt ?? (last ? st.timeOf(last, 'arrival') : null);
+  // Without times (a live trip still being set up): listed, as before.
+  const from = start ?? end;
+  const to = end ?? start;
+  if (from === null || to === null) return true;
+  const startMs = from.getTime();
+  const endMs = to.getTime();
+  if (status === 'planned') {
+    if (atStartOf(ctx, i, st) !== null) return true;
+    return startMs <= now + windowS * 1000 && endMs >= now - windowS * 1000;
+  }
+  // Ended (completed) or cancelled: until the window after its end.
+  return endMs >= now - windowS * 1000;
+}
+
 /** GET /v1/live/routes/:routeId and /v1/public/routes/…: null = 404. */
 export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string): RouteView | null {
   const route = ctx.dir.routes.get(routeId);
@@ -429,7 +467,8 @@ export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string): Ro
   const stopRefs = new Map<string, StopRef | null>();
   const trips: TripView[] = [];
   for (const i of ctx.dir.instancesOfRoute(routeId)) {
-    if (!isCurrent(ctx, i, statusOf(ctx, i))) continue;
+    const status = statusOf(ctx, i);
+    if (!isCurrent(ctx, i, status) || !inRouteWindow(ctx, i, status)) continue;
     const t = tripView(ctx, viewer, i, stopRefs);
     if (t) trips.push(t);
   }

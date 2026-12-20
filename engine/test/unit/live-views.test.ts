@@ -174,3 +174,48 @@ describe('live views', () => {
     assert.equal(routeView(c, { uid: MEMBER }, 'nope'), null);
   });
 });
+
+describe('live route views: trips around now (server#298)', () => {
+  // Starts in JST; NOW is 09:00 JST, the window one hour.
+  const at = (h: number, m = 0): number => h * 3600 + m * 60;
+  const trips = [
+    { id: 'ta', start: at(9) },
+    { id: 'early', start: at(6) },
+    { id: 'soon', start: at(9, 30) },
+    { id: 'later', start: at(11) },
+    { id: 'justDone', start: at(8) },
+    { id: 'longDone', start: at(6, 30) },
+    { id: 'cancelledLater', start: at(15) },
+  ];
+  const s = snapshot({
+    trips: trips.map((t) => ({ id: t.id, patternId: 'p', startTimeS: t.start, headsign: null, vehicleId: null })),
+    instances: [
+      instance('i-ta', { tripId: 'ta' }),
+      instance('i-early', { tripId: 'early', status: 'planned', startedAt: null, stopEvents: [] }),
+      instance('i-soon', { tripId: 'soon', status: 'planned', startedAt: null, stopEvents: [] }),
+      instance('i-later', { tripId: 'later', status: 'planned', startedAt: null, stopEvents: [] }),
+      instance('i-justDone', { tripId: 'justDone', status: 'completed', startedAt: new Date('2026-11-26T23:00:00Z'), endedAt: new Date('2026-11-26T23:20:00Z') }),
+      instance('i-longDone', { tripId: 'longDone', status: 'completed', startedAt: new Date('2026-11-26T21:30:00Z'), endedAt: new Date('2026-11-26T21:50:00Z') }),
+      instance('i-cancelledLater', { tripId: 'cancelledLater', status: 'cancelled', startedAt: null, stopEvents: [] }),
+    ],
+  });
+  const ids = (c: ViewContext): string[] => (routeView(c, { uid: MAPPER }, 'r')?.trips.map((t) => t.id) ?? []).sort();
+
+  it('without a window: the whole service day', () => {
+    assert.equal(ids(ctx(s, undefined)).length, 7);
+  });
+
+  it('with a window: running, starting soon, ended within it, cancelled not yet over', () => {
+    assert.deepEqual(ids({ ...ctx(s, undefined), routeWindowS: 3600 }), ['i-cancelledLater', 'i-justDone', 'i-soon', 'i-ta']);
+  });
+
+  it('a planned trip with the bus at its first stop is listed however far ahead', () => {
+    const c: ViewContext = {
+      ...ctx(s, undefined),
+      routeWindowS: 3600,
+      runtime: (id) => (id === 'i-later' ? ({ progress: { status: 'planned', startedAt: null, endedAt: null, offRouteSince: null, vehicleId: 'bus', lastFixAt: null, stops: [] } } as never) : undefined),
+      atStartStop: (id) => (id === 'i-later' ? { tripInstanceId: 'i-later', vehicleId: 'bus', sequence: 1, since: NOW, at: NOW } : undefined),
+    };
+    assert.ok(ids(c).includes('i-later'));
+  });
+});
