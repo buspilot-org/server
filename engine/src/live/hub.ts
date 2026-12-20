@@ -75,6 +75,8 @@ export interface HubOptions {
   /** The open shifts (Engine.openShifts), for `shift:` topics (server#286). */
   shifts?: () => readonly OpenShift[];
   staleAfterS: number;
+  /** Route views list only trips around now (server#298); undefined: the whole day. */
+  routeWindowS?: number;
   /** Wait this long after a change notification before reloading (coalesces bursts) (ms). */
   debounceMs?: number;
   /** At least this long between reloads caused by notifications (ms). */
@@ -141,6 +143,7 @@ export class LiveHub implements TripObserver {
   readonly #patternLine: (patternId: string) => readonly (readonly [number, number])[] | undefined;
   readonly #linesLoaded: () => boolean;
   readonly #staleAfterS: number;
+  readonly #routeWindowS: number | undefined;
   readonly #debounceMs: number;
   readonly #minReloadIntervalMs: number;
   readonly #maxAgeS: number;
@@ -194,6 +197,7 @@ export class LiveHub implements TripObserver {
     this.#patternLine = o.patternLine ?? (() => undefined);
     this.#linesLoaded = o.linesLoaded ?? (() => true);
     this.#staleAfterS = o.staleAfterS;
+    this.#routeWindowS = o.routeWindowS;
     this.#debounceMs = o.debounceMs ?? 500;
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
     this.#maxAgeS = o.maxAgeS ?? 300;
@@ -348,6 +352,7 @@ export class LiveHub implements TripObserver {
       linesLoaded: () => this.#linesLoaded(),
       now: this.#clock.now(),
       staleAfterS: this.#staleAfterS,
+      ...(this.#routeWindowS === undefined ? {} : { routeWindowS: this.#routeWindowS }),
     };
   }
 

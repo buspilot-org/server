@@ -252,6 +252,8 @@ export interface AppConfig {
     reloadS: number;
     /** Safety-net reload of the live directory's schedule and trips (s), which are notified on change (server#239). */
     slowReloadS: number;
+    /** Route views list trips starting or ended within this time of now (server#298). */
+    routeWindowMinutes: number;
     /** Members get 503 when access data could not be reloaded for this long (s). */
     maxAgeS: number;
     /** Header with the client IP set by a trusted proxy (e.g. CF-Connecting-IP); null: no per-IP stream limit. */
@@ -438,6 +440,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       jwtIssuer: env.SUPABASE_JWT_ISSUER || null,
       reloadS: int(env, 'LIVE_RELOAD_SECONDS', 60),
       slowReloadS: int(env, 'LIVE_SLOW_RELOAD_SECONDS', 900),
+      routeWindowMinutes: int(env, 'LIVE_ROUTE_WINDOW_MINUTES', 60),
       maxAgeS: int(env, 'LIVE_MAX_AGE_SECONDS', 300),
       clientIpHeader: clientIpHeader(env),
       streams: {
