@@ -222,4 +222,8 @@ Deno.test("clientIp: only from the configured header, its last entry, only addre
   assertEquals(clientIp(req({ "cf-connecting-ip": "not an address" }), "cf-connecting-ip"), null);
   assertEquals(clientIp(req({ "cf-connecting-ip": "999.1.1.1" }), "cf-connecting-ip"), null);
   assertEquals(clientIp(req({}), "cf-connecting-ip"), null);
+  for (const bad of ["203.0.113.9:51234", "1.2.3.4:", ":::::", "2001:db8::1::2", "[2001:db8::1]:443", "::g"]) {
+    assertEquals(clientIp(req({ "x-real-ip": bad }), "x-real-ip"), null, bad);
+  }
+  assertEquals(clientIp(req({ "x-real-ip": "2001:0db8:0000::0001" }), "x-real-ip"), "2001:db8::1", "canonical form");
 });

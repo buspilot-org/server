@@ -4,7 +4,8 @@
 --    whole installation. The Edge Function passes the address only when
 --    SIGNUP_CLIENT_IP_HEADER names a header a trusted proxy sets; the
 --    database keeps an HMAC of it (key in private.signup_setting), never the
---    address, and only for a day.
+--    address: of an IPv6 address its /64, since one connection usually has
+--    a whole /64. An hourly job deletes the rows after a day.
 -- 2. One operator per person, not per address spelling: a normalised
 --    address (lower case, no +tag; Gmail without dots, googlemail.com as
 --    gmail.com) is kept as an HMAC in private.operator_signup. A repeat is
@@ -53,7 +54,6 @@ create function private.signup_hash(p_value text)
 returns bytea
 language sql
 stable
-security definer
 set search_path = ''
 as $$
   select extensions.hmac(convert_to(p_value, 'UTF8'), s.hash_key, 'sha256')
@@ -75,6 +75,39 @@ update private.operator_signup s
   from auth.users u
  where u.id = s.user_id and u.email is not null;
 
+-- The HMAC of a client address in canonical form; an IPv6 address counts
+-- as its /64 (IPv4-mapped IPv6 as the IPv4 address). Null when p_client is
+-- null or not an address.
+create function private.signup_client_hash(p_client text)
+returns bytea
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v inet;
+begin
+  if p_client is null then
+    return null;
+  end if;
+  begin
+    v := btrim(p_client)::inet;
+  exception when others then
+    return null;
+  end;
+  if masklen(v) <> (32 + 96 * (family(v) - 4) / 2) then
+    return null; -- a network, not an address
+  end if;
+  if family(v) = 6 and v << '::ffff:0:0/96'::inet then
+    v := (split_part(host(v), ':', 4))::inet;
+  end if;
+  if family(v) = 6 then
+    return private.signup_hash(host(network(set_masklen(v, 64))) || '/64');
+  end if;
+  return private.signup_hash(host(v));
+end;
+$$;
+
 -- claim_signup_account() takes the client address (null: not known).
 drop function public.claim_signup_account();
 
@@ -93,8 +126,7 @@ begin
   if not coalesce(v_setting.enabled, false) then
     raise exception 'sign-up is off' using errcode = 'BP403';
   end if;
-  v_client := case when nullif(btrim(coalesce(p_client, '')), '') is not null
-                   then private.signup_hash(lower(btrim(p_client))) end;
+  v_client := private.signup_client_hash(p_client);
 
   perform pg_advisory_xact_lock(hashtextextended('signup-account', 0));
   delete from private.signup_account_log where created_at < now() - interval '1 day';
@@ -109,6 +141,17 @@ begin
   insert into private.signup_account_log (client_hash) values (v_client);
 end;
 $$;
+
+create function private.purge_signup_account_log()
+returns void
+language sql
+volatile
+set search_path = ''
+as $$
+  delete from private.signup_account_log where created_at < now() - interval '1 day';
+$$;
+
+select cron.schedule('buspilot-purge-signup-account-log', '41 * * * *', 'select private.purge_signup_account_log()');
 
 comment on function public.claim_signup_account(text) is
   'Service role only (sign-up-account Edge Function, server#259, server#307): BP403 when sign-up is off, BP429 over the daily cap of the installation or of the client address (p_client, when known; only its HMAC is kept), else counts one request.';
@@ -223,3 +266,8 @@ grant execute on function public.claim_signup_account(text) to service_role;
 revoke execute on function private.signup_hash(text) from public, anon, authenticated;
 revoke execute on function private.signup_person_hash(text) from public, anon, authenticated;
 revoke execute on function private.signup_normalized_email(text) from public, anon, authenticated;
+revoke execute on function private.signup_client_hash(text) from public, anon, authenticated;
+revoke execute on function private.purge_signup_account_log() from public, anon, authenticated;
+
+comment on function public.create_operator_for_signup(uuid, text, text[], text, text) is
+  'Service role only (create-operator Edge Function, server#259, server#307): creates an operator with p_user_id as its owner. BP403 sign-up off, BP409 the person is staff somewhere or signed up before, BP429 over the daily cap, 22023 invalid input (hint names the field), BP401 not a confirmed, non-anonymous account; 42501 an app review account without its staff role (bus screen and app review accounts normally hold a role and get BP409). A repeat by the same person (normalised address) or the same email domain is flagged for review, not refused.';
