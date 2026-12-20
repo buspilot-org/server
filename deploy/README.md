@@ -335,6 +335,6 @@ Docker keeps at most 50 MB of logs per container and deletes them with the conta
 
 ## Positions in the database
 
-The engine keeps every position it may store (on a trip and after it, [privacy windows](../engine/README.md#privacy-windows)) in `public.recent_position` for 48 hours, and one simplified line per trip that ran in `public.trip_track` (as long as the operator's shift log). Both are cleaned up by the database itself (pg_cron job `buspilot-purge-positions`, hourly); nothing on the host stores positions.
+The engine keeps every position it may store (on a trip and after it, [privacy windows](../engine/README.md#privacy-windows)) in `public.recent_position` for 48 hours, (at most one every 10 s per vehicle), and one simplified line per trip that ran in `public.trip_track` (`operator.trip_track_retention_days`, default 180 days). Both are cleaned up by the database itself (pg_cron job `buspilot-purge-positions`, hourly); nothing on the host stores positions.
 
 Restart: `docker compose restart engine`. Stop everything: `docker compose down`.

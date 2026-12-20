@@ -109,6 +109,12 @@ export interface Thresholds {
    */
   vehicleStateIntervalS: number;
   /**
+   * recent_position (48 hours: restarts, trip tracks) keeps a fix at most
+   * this often per vehicle (s); at once when the phase or the trip changes or
+   * the fix reached a stop. 0: every fix (server#246).
+   */
+  recentPositionIntervalS: number;
+  /**
    * Off duty (no trip window open), vehicle_state only records when the
    * vehicle was last seen (no coordinates): at most this often (s).
    */
@@ -167,6 +173,7 @@ export const defaultThresholds: Thresholds = {
   itinerarySpeedKmh: 30,
   staleAfterS: 120,
   vehicleStateIntervalS: 30,
+  recentPositionIntervalS: 10,
   offDutyStateIntervalS: 300,
   atStartStopM: 75,
   etaMaxSpeedKmh: 60,
@@ -399,6 +406,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const thresholds: Thresholds = {
     ...defaultThresholds,
     vehicleStateIntervalS: int(env, 'VEHICLE_STATE_INTERVAL_SECONDS', defaultThresholds.vehicleStateIntervalS),
+    recentPositionIntervalS: nonNegativeInt(env, 'RECENT_POSITION_INTERVAL_SECONDS', defaultThresholds.recentPositionIntervalS),
     // Trip windows are also the privacy windows (engine/README.md).
     tripWindowBeforeS: nonNegativeInt(env, 'TRIP_WINDOW_BEFORE_MINUTES', defaultThresholds.tripWindowBeforeS / 60) * 60,
     tripWindowAfterS: nonNegativeInt(env, 'TRIP_WINDOW_AFTER_MINUTES', defaultThresholds.tripWindowAfterS / 60) * 60,
