@@ -110,6 +110,7 @@ const liveHub = new LiveHub({
   linesLoaded: () => engineRef?.loaded ?? false,
   shifts: () => engineRef?.openShifts ?? [],
   staleAfterS: config.thresholds.staleAfterS,
+  routeWindowS: config.live.routeWindowMinutes * 60,
   maxAgeS: config.live.maxAgeS,
   slowReloadS: config.live.slowReloadS,
   // A pattern's stops or shape, a trip or a route changed (Office): reload the

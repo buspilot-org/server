@@ -79,7 +79,8 @@ const json = async <T>(res: Response): Promise<T> => (await res.json()) as T;
 function firstTrip(body: RouteView): TripView {
   const t = body.trips[0];
   assert.ok(t, 'a trip');
-  return t;
+  assert.ok(t.stops, 'with its stops (a running trip)');
+  return { ...t, stops: t.stops };
 }
 
 describe('live API: members polling a route', () => {
@@ -95,8 +96,7 @@ describe('live API: members polling a route', () => {
     assert.equal(body.access, 'eta');
     assert.equal(body.operator.slug, OPERATOR_SLUG);
     assert.equal(body.trips.length, 1);
-    const trip = body.trips[0];
-    assert.ok(trip);
+    const trip = firstTrip(body);
     assert.equal(trip.status, 'active');
     assert.equal(trip.tracked, true);
     assert.equal(trip.vehicle, null, 'no position at arrival-time level');
@@ -134,7 +134,7 @@ describe('live API: members polling a route', () => {
     const ll = t.s.plane.toLonLat(last.xy);
     assert.ok(Math.abs(vehicle.lon - ll.lon) < 1e-5 && Math.abs(vehicle.lat - ll.lat) < 1e-5);
     assert.equal(vehicle.recordedAt, last.t.toISOString());
-    assert.ok(body.trips[0]?.stops.every((x) => x.stop?.location !== null), 'stop locations at map level');
+    assert.ok(body.trips[0]?.stops?.every((x) => x.stop?.location !== null), 'stop locations at map level');
 
     // Three minutes without a position: stale, no position, only the time.
     t.s.clock.set(new Date(last.t.getTime() + 180_000));
@@ -784,7 +784,7 @@ describe('live API: Server-Sent Events', () => {
     assert.equal((r.events('route')[0] as RouteView).trips[0]?.status, 'planned');
     await t.s.feed(firstHalf(t.s).fixes);
     await r.until((x) => (r.events('route').at(-1) as RouteView | undefined)?.trips[0]?.status === 'active' && x.length > 0);
-    const states = (r.events('route').at(-1) as RouteView).trips[0]?.stops.map((x) => x.state);
+    const states = (r.events('route').at(-1) as RouteView).trips[0]?.stops?.map((x) => x.state);
     assert.deepEqual(states, ['departed', 'departed', 'upcoming', 'upcoming', 'upcoming']);
     const later = r.events('route').slice(1) as (RouteView & { partial?: boolean })[];
     assert.ok(later.length > 0 && later.every((e) => e.partial === true), 'after the first message, only changed trips (server#224)');
