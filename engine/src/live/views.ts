@@ -364,8 +364,10 @@ function headsignOf(ctx: ViewContext, i: LiveInstanceRow): I18nText | null {
   return i.tripId === null ? null : ctx.dir.trip(i.tripId)?.headsign ?? null;
 }
 
-/** A trip as the viewer may see it; null if not at all. */
-export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, stopRefs = new Map<string, StopRef | null>()): TripView | null {
+/** A trip as the viewer may see it; null if not at all. `withStops` false: `stops` stays empty (route views, server#298). */
+export function tripView(
+  ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, stopRefs = new Map<string, StopRef | null>(), withStops = true,
+): TripView | null {
   const level = ctx.dir.access.tripAccess(viewer.uid, i.id, ctx.now);
   if (level === 0) return null;
   const st = tripState(ctx, i);
@@ -382,7 +384,7 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   const patternHidden = i.patternId !== null && ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0;
   const atStart = atStartOf(ctx, i, st);
   const stops: StopVisitView[] = [];
-  for (const x of visits) {
+  for (const x of withStops ? visits : []) {
     const stop = ctx.dir.stop(x.v.stopId);
     if (!stop) continue;
     stops.push({
@@ -479,12 +481,13 @@ export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string): Ro
   for (const i of ctx.dir.instancesOfRoute(routeId)) {
     const status = statusOf(ctx, i);
     if (!isCurrent(ctx, i, status)) continue;
-    const t = tripView(ctx, viewer, i, stopRefs);
+    const withStops = inRouteWindow(ctx, i, status);
+    const t = tripView(ctx, viewer, i, stopRefs, withStops);
     if (!t) continue;
-    if (inRouteWindow(ctx, i, status)) {
+    if (withStops) {
       trips.push(t);
     } else {
-      const slim: RouteTripView = { ...t };
+      const slim: RouteTripView = t;
       delete slim.stops;
       trips.push(slim);
     }
