@@ -2,9 +2,10 @@
 // handler.ts to Supabase. SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set
 // by the Edge runtime. TURNSTILE_SECRET_KEY (optional): the Turnstile secret
 // for the site key Office uses. Without it the function answers 503, unless
-// SIGNUP_CAPTCHA=off skips the check on purpose.
+// SIGNUP_CAPTCHA=off skips the check on purpose. TURNSTILE_HOSTNAMES and
+// SIGNUP_CLIENT_IP_HEADER (optional): see ../_shared/turnstile.ts.
 import { createClient } from "@supabase/supabase-js";
-import { remoteIp, turnstileCheck } from "../_shared/turnstile.ts";
+import { clientIp, parseHostnames, turnstileCheck } from "../_shared/turnstile.ts";
 import { DepError, type Deps, handleSignUpAccount } from "./handler.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
@@ -16,10 +17,12 @@ const admin = createClient(url, serviceKey, {
 });
 
 const deps: Deps = {
-  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY"), Deno.env.get("SIGNUP_CAPTCHA") === "off"),
+  captcha: turnstileCheck(Deno.env.get("TURNSTILE_SECRET_KEY"), Deno.env.get("SIGNUP_CAPTCHA") === "off", {
+    hostnames: parseHostnames(Deno.env.get("TURNSTILE_HOSTNAMES")),
+  }),
 
-  async claim() {
-    const { error } = await admin.rpc("claim_signup_account");
+  async claim(client) {
+    const { error } = await admin.rpc("claim_signup_account", { p_client: client });
     if (error) throw new DepError(error.message, error.code);
   },
 
@@ -41,4 +44,4 @@ const deps: Deps = {
   },
 };
 
-Deno.serve((req) => handleSignUpAccount(req, deps, remoteIp(req)));
+Deno.serve((req) => handleSignUpAccount(req, deps, clientIp(req, Deno.env.get("SIGNUP_CLIENT_IP_HEADER"))));

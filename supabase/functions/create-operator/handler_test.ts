@@ -18,8 +18,8 @@ function fakeDeps(
   const calls: Calls = { captcha: [], create: [], logs: [] };
   const deps: Deps = {
     getUserId: (token) => Promise.resolve(token === "good" ? USER : null),
-    captcha: opts.captcha === null || opts.captcha === "missing" ? opts.captcha : (token) => {
-      calls.captcha.push(token);
+    captcha: opts.captcha === null || opts.captcha === "missing" ? opts.captcha : (token, _ip, action) => {
+      calls.captcha.push(`${token}:${action}`);
       return Promise.resolve(opts.captcha !== false);
     },
     create: (userId, req) => {
@@ -72,7 +72,7 @@ Deno.test("creates the operator for the signed-in user", async () => {
   const res = await handleCreateOperator(post(GOOD), deps, null);
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { operator_id: OP, slug: "kitano-bus" });
-  assertEquals(calls.captcha, ["tok"]);
+  assertEquals(calls.captcha, ["tok:create-operator"]);
   assertEquals(calls.create.map((c) => c.userId), [USER]);
 });
 

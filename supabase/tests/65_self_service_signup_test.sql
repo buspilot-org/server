@@ -33,7 +33,7 @@ select ok(not has_function_privilege('authenticated', 'public.create_operator_fo
   'apps cannot create operators directly');
 select ok(not has_function_privilege('anon', 'public.create_operator_for_signup(uuid, text, text[], text, text)', 'execute'),
   'nor can anon');
-select ok(not has_function_privilege('authenticated', 'public.claim_signup_account()', 'execute'),
+select ok(not has_function_privilege('authenticated', 'public.claim_signup_account(text)', 'execute'),
   'apps cannot claim account slots');
 select ok(has_function_privilege('service_role', 'public.create_operator_for_signup(uuid, text, text[], text, text)', 'execute'),
   'the service role can create operators');

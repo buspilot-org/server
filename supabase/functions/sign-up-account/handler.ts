@@ -18,7 +18,7 @@
 //   503 { error: "captcha_not_configured" }  no Turnstile secret and no SIGNUP_CAPTCHA=off
 //   403 { error: "sign_up_closed" }
 //   405 { error: "method_not_allowed" }
-//   429 { error: "rate_limited" }      over the installation's daily cap
+//   429 { error: "rate_limited" }      over the installation's or the client address's daily cap
 //   500 { error: "failed" }
 //
 // Answers take a whole number of MIN_ANSWER_MS steps, so the response time
@@ -36,8 +36,8 @@ export class DepError extends Error {
 export interface Deps {
   /** Checks the Turnstile token; null when no secret is set (check skipped). */
   captcha: CaptchaCheck;
-  /** public.claim_signup_account(): BP403 off, BP429 over the cap. */
-  claim(): Promise<void>;
+  /** public.claim_signup_account(client): BP403 off, BP429 over a cap (the installation's or the client's). */
+  claim(client: string | null): Promise<void>;
   /** Creates a confirmed account; DepError code email_exists if there is one. */
   createAccount(email: string): Promise<void>;
   /** Confirms the address's account if it is unconfirmed and unused (signup_unconfirmed_account). */
@@ -48,6 +48,8 @@ export interface Deps {
 }
 
 export const MIN_ANSWER_MS = 2000;
+/** The Turnstile widget's action on Office's sign-up form. */
+export const SIGN_UP_ACTION = "sign-up";
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 /** Domains that never receive mail (RFC 2606, RFC 6761). */
@@ -108,12 +110,12 @@ async function signUp(req: Request, deps: Deps, remoteIp: string | null): Promis
     deps.log("sign-up-account: TURNSTILE_SECRET_KEY is not set (set SIGNUP_CAPTCHA=off to skip the check on purpose)");
     return json(503, { error: "captcha_not_configured" });
   }
-  if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp))) {
+  if (deps.captcha && !(await deps.captcha(parsed.captchaToken, remoteIp, SIGN_UP_ACTION))) {
     return json(400, { error: "captcha_failed" });
   }
 
   try {
-    await deps.claim();
+    await deps.claim(remoteIp);
     try {
       await deps.createAccount(parsed.email);
     } catch (err) {
