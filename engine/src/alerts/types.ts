@@ -108,6 +108,12 @@ export interface FollowSet {
   subscriptions: Subscription[];
   /** Routes of the trips that may alert (names for the text). */
   routes: RouteInfo[];
+  /**
+   * Every device with a follow, also those not in `subscriptions` (no push
+   * target yet): a change of one of these devices may add its follows
+   * (server#243). Omitted: only the loaded ones count.
+   */
+  followingDevices?: string[];
 }
 
 /** A follow ended or lost routes (`follow_notice`), not pushed yet. */
@@ -162,6 +168,8 @@ export interface TripObserver {
   vehicleCleared?(vehicleId: string): void;
   /** A vehicle started or stopped waiting at the first stop of this planned trip (Engine.atStartStop). Optional. */
   atStartStopChanged?(instance: TripInstance): void;
+  /** The open shifts of these operators changed (started, ended, moved, crew or planned end; server#286). Optional. */
+  shiftsChanged?(operatorIds: readonly string[]): void;
 }
 
 /**

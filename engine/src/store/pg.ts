@@ -102,17 +102,19 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
   async loadShifts(): Promise<ShiftRow[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; vehicle_id: string; tracking_device_id: string | null; started_at: Date; planned_end_at: Date | null;
-      vehicle_active: boolean;
+      vehicle_active: boolean; crew_key: string | null;
     }[]>`
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, ps.ends_at as planned_end_at,
-             v.active as vehicle_active
+             v.active as vehicle_active,
+             (select string_agg(c.user_id::text || ':' || c.role::text || ':' || c.tracking::text, ',' order by c.user_id)
+                from public.shift_crew c where c.shift_id = s.id and c.left_at is null) as crew_key
         from public.shift s
         join public.vehicle v on v.id = s.vehicle_id
         left join public.planned_shift ps on ps.id = s.planned_shift_id
        where s.ended_at is null`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
-      plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active,
+      plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
     }));
   }
 
@@ -514,7 +516,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       feed_key: string | null; stop_ref: string | null;
     };
     const sql = this.sql;
-    const [ofStops, ofTrips, ofAudiences, ofRefs, routes] = await Promise.all([
+    const [ofStops, ofTrips, ofAudiences, ofRefs, routes, following] = await Promise.all([
       sql<Row[]>`
         with visible as (
           select f.device_id, r.id as route_id
@@ -647,6 +649,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
+      sql<{ device_id: string }[]>`select distinct device_id from public.subscription`,
     ]);
     const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
     const isRef = new Set(byRef);
@@ -664,6 +667,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
       })),
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
+      followingDevices: following.map((r) => r.device_id),
     };
   }
 
@@ -916,7 +920,7 @@ async function loadCoreTimetables(sql: postgres.TransactionSql): Promise<Map<str
       select o.id, o.timezone, o.shift_end_margin_minutes, o.shift_idle_end_minutes from public.operator o where ${office(sql, 'o.id')}`,
     sql<{ id: string; operator_id: string; coordinates: [number, number][]; length_m: number }[]>`
       select sh.id, sh.operator_id,
-             (extensions.st_asgeojson(sh.geom::extensions.geometry)::json -> 'coordinates') as coordinates,
+             (extensions.st_asgeojson(sh.geom::extensions.geometry, 6)::json -> 'coordinates') as coordinates,
              extensions.st_length(sh.geom) as length_m
         from public.shape sh
        where ${office(sql, 'sh.operator_id')}`,

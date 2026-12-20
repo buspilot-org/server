@@ -40,6 +40,104 @@ describe('live streams', () => {
     for (let i = 0; i < defaultStreamLimits.maxPerIp; i++) assert.ok(registry.reserve(`u${String(i)}`, '203.0.113.7'));
   });
 
+  it('at the per-user limit, pings the user\'s streams and takes the slot of one the client closed (server#292)', async () => {
+    const registry = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 200 });
+    /** A connected stream; `dead`: the client has gone, noticed at the next write (as behind a proxy). */
+    const open = (dead: boolean) => {
+      const slot = registry.reserve('user');
+      assert.ok(slot);
+      let onAbort = (): void => undefined;
+      let writes = 0;
+      const stream = {
+        get aborted() { return false; },
+        write: () => {
+          writes++;
+          // retry: and the first message went out while the client was there.
+          if (dead && writes > 2) onAbort();
+          return Promise.resolve();
+        },
+        onAbort: (f: () => void) => { onAbort = f; },
+      } as unknown as SSEStreamingApi;
+      void runStream(stream, {
+        event: 'route', build: () => ({ view: {} }), relevant: () => false, expiresAt: Date.now() + 3600_000, drop: () => undefined,
+      }, { view: { a: 1 } }, hub, slot, registry.limits, silentLogger);
+    };
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) open(i === 1);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(registry.reserve('user'), null, 'the plain reserve still refuses');
+    const t0 = Date.now();
+    const slot = await registry.reserveProbing('user');
+    assert.ok(slot, 'the dead stream was noticed and its slot taken');
+    assert.ok(Date.now() - t0 < 150, 'without waiting the whole probe time');
+    // The new stream runs in that slot.
+    slot.release();
+    open(false);
+    await new Promise((r) => setTimeout(r, 10));
+    // All four live now: once that probe is over, the next one waits a whole probe time and is refused.
+    await new Promise((r) => setTimeout(r, 250));
+    const t1 = Date.now();
+    assert.equal(await registry.reserveProbing('user'), null);
+    assert.ok(Date.now() - t1 >= 190);
+    // Another user is not held up.
+    assert.ok(await registry.reserveProbing('other'));
+    await registry.closeAll(100);
+  });
+
+  it('concurrent requests at the limit share one probe; only setup slots: refused at once', async () => {
+    const registry = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 200 });
+    let pings = 0;
+    const ends: (() => void)[] = [];
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) {
+      const slot = registry.reserve('user');
+      assert.ok(slot);
+      let resolve!: () => void;
+      const done = new Promise<void>((r) => { resolve = r; });
+      slot.register({ end: () => undefined, ping: () => { pings++; }, done });
+      ends.push(() => { slot.release(); resolve(); });
+    }
+    const t0 = Date.now();
+    const waiting = [registry.reserveProbing('user'), registry.reserveProbing('user'), registry.reserveProbing('user')];
+    assert.equal(pings, defaultStreamLimits.maxPerUser, 'pinged once, not once per request');
+    // Two streams turn out dead, one after the other.
+    ends[0]?.();
+    await new Promise((r) => setTimeout(r, 20));
+    ends[1]?.();
+    const got = await Promise.all(waiting);
+    assert.equal(got.filter(Boolean).length, 2, 'both freed slots are taken');
+    assert.ok(Date.now() - t0 >= 190, 'the third waited the probe time');
+    assert.deepEqual(registry.metrics.refused, { user: 1, ip: 0, total: 0 }, 'one answer counted as refused');
+
+    // Slots still being set up are no dead streams: no wait.
+    const fresh = new StreamRegistry({ ...defaultStreamLimits, probeWaitMs: 5000 });
+    for (let i = 0; i < defaultStreamLimits.maxPerUser; i++) assert.ok(fresh.reserve('u2'));
+    const t1 = Date.now();
+    assert.equal(await fresh.reserveProbing('u2'), null);
+    assert.ok(Date.now() - t1 < 100);
+  });
+
+  it('soft limits: above the warn level only logged; refusals counted by limit and logged once per report (server#294)', () => {
+    const lines: { msg: string; fields: Record<string, unknown> }[] = [];
+    const log = { ...silentLogger, warn: (msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields: fields ?? {} }); } };
+    const registry = new StreamRegistry({ ...defaultStreamLimits, warnPerUser: 2, maxPerUser: 3, maxPerIp: 4, maxTotal: 5 }, log, 3600_000);
+    registry.report();
+    assert.equal(lines.length, 0, 'nothing to report');
+    for (let i = 0; i < 3; i++) assert.ok(registry.reserve('a', '203.0.113.7'), 'up to the hard limit');
+    assert.equal(registry.reserve('a', '203.0.113.7'), null, 'refused per user');
+    assert.ok(registry.reserve('b', '203.0.113.7'));
+    assert.equal(registry.reserve('c', '203.0.113.7'), null, 'refused per IP');
+    assert.ok(registry.reserve('d', '198.51.100.1'));
+    assert.equal(registry.reserve('e', '198.51.100.2'), null, 'refused in all');
+    assert.deepEqual(registry.metrics.refused, { user: 1, ip: 1, total: 1 });
+    assert.equal(registry.metrics.opened, 5);
+    registry.report();
+    assert.equal(lines.length, 1);
+    assert.deepEqual(lines[0]?.fields, { refusedPerUser: 1, refusedPerIp: 1, refusedTotal: 1, usersOverWarn: 1, peak: 5, maxTotal: 5 });
+    assert.ok(!JSON.stringify(lines).includes('203.0.113.7'), 'no IPs or user ids in the log');
+    // Still near the total: reported again, counts start over.
+    registry.report();
+    assert.deepEqual(lines[1]?.fields, { refusedPerUser: 0, refusedPerIp: 0, refusedTotal: 0, usersOverWarn: 0, peak: 5, maxTotal: 5 });
+  });
+
   it('at shutdown, a client that does not take the end message is dropped', async () => {
     const registry = new StreamRegistry(defaultStreamLimits);
     const slot = registry.reserve('user');

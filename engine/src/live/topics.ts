@@ -11,7 +11,15 @@
  *   (private.can_see_operator), others answer exactly like unknown ones;
  * - `me`: hashes of the viewer's own access, audience trips and follows
  *   (AccessIndex.viewerKeys), sent when they change, so the app reloads
- *   them.
+ *   them;
+ * - `staff:<operator id>` (server#286): counters of changes to the
+ *   operator's trips, its vehicles' positions and its open shifts, for its
+ *   owners and editors (who may read all of these), so Office re-reads only
+ *   what changed instead of polling. Counters, never data;
+ * - `shift:<shift id>` (server#286): a short hash of an open shift's state
+ *   (bus, phone, crew, planned end) for its crew, its bus's screen and the
+ *   operator's owners and editors, so Crew re-reads its shift when it
+ *   changes; `gone` when the shift is no longer open (ended).
  *
  * Access is checked for every topic on every rebuild: a topic the viewer may
  * no longer see gets one `event: gone` (`not_found`, or `trip_ended` for a
@@ -24,6 +32,7 @@
  * as it does for the single streams, and computes `me` only for viewers
  * with an open stream.
  */
+import { crewUserIds, shiftKey } from '../core/shifts.ts';
 import type { LiveHub } from './hub.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
@@ -49,7 +58,9 @@ export type Topic =
   | { kind: 'me'; name: 'me' }
   | { kind: 'operator'; name: string; id: string }
   | { kind: 'route'; name: string; raw: string }
-  | { kind: 'trip'; name: string; id: string };
+  | { kind: 'trip'; name: string; id: string }
+  | { kind: 'staff'; name: string; id: string }
+  | { kind: 'shift'; name: string; id: string };
 
 const ZERO: CatalogVersions = Object.freeze({ timetable: 0, places: 0, posts: 0 });
 
@@ -86,8 +97,14 @@ export function parseTopics(raw: string | undefined): Topic[] | string {
       case 'trip':
         if (id !== null && isUuid(id.toLowerCase())) topic = { kind: 'trip', name: `trip:${id.toLowerCase()}`, id: id.toLowerCase() };
         break;
+      case 'staff':
+        if (id !== null && OPERATOR_ID.test(id.toLowerCase())) topic = { kind: 'staff', name: `staff:${id.toLowerCase()}`, id: id.toLowerCase() };
+        break;
+      case 'shift':
+        if (id !== null && isUuid(id.toLowerCase())) topic = { kind: 'shift', name: `shift:${id.toLowerCase()}`, id: id.toLowerCase() };
+        break;
       default:
-        return `topics: unknown kind ${JSON.stringify(kind.slice(0, 20))} (me, operator:<id>, route:<id or ref>, trip:<id>)`;
+        return `topics: unknown kind ${JSON.stringify(kind.slice(0, 20))} (me, operator:<id>, staff:<id>, shift:<id>, route:<id or ref>, trip:<id>)`;
     }
     if (topic === null) return `topics: malformed ${JSON.stringify(part.slice(0, 80))}`;
     topics.set(topic.name, topic);
@@ -102,7 +119,11 @@ interface TopicState {
   /** route: the route id (a ref is resolved once, at the start); undefined: unknown ref. */
   routeId?: string | undefined;
   differ: ContentDiffer;
-  /** operator: the counters last sent; me: the hashes last sent. */
+  /** shift: the shift's operator, once seen open. */
+  operatorId?: string;
+  /** shift: seen open on this stream (before that, nothing is sent). */
+  seen?: boolean;
+  /** operator and staff: the counters last sent; me and shift: the hashes last sent. */
   last: string | null;
   dirty: boolean;
 }
@@ -198,7 +219,21 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       for (const s of this.#states.values()) if (s.topic.kind === 'operator') marked = s.dirty = true;
       if (marked) wake();
     });
-    return () => { offChange(); offVersions(); };
+    // Only streams with staff or shift topics listen: the counters move with every position.
+    const staffy = [...this.#states.values()].some((s) => s.topic.kind === 'staff' || s.topic.kind === 'shift');
+    const offStaff = staffy ? this.#hub.onStaffChange((ops, part) => {
+      let marked = false;
+      for (const s of this.#states.values()) {
+        if (s.topic.kind === 'staff') {
+          if (ops === null || ops.has(s.topic.id)) marked = s.dirty = true;
+        } else if (s.topic.kind === 'shift' && (ops === null || part === 'shifts')) {
+          // Not seen open yet: its operator is not known.
+          if (ops === null || s.operatorId === undefined || ops.has(s.operatorId)) marked = s.dirty = true;
+        }
+      }
+      if (marked) wake();
+    }) : () => undefined;
+    return () => { offChange(); offVersions(); offStaff(); };
   }
 
   #drop(state: TopicState): void {
@@ -241,6 +276,33 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
         if (key === state.last) return null;
         state.last = key;
         return { event: 'operator', data: { topic: topic.name, v: FORMAT_VERSION, versions: counters } };
+      }
+      case 'staff': {
+        // Not an owner or editor, or not an Office operator: exactly like an unknown operator.
+        if (!ctx.dir.isOfficeOperator(topic.id) || !ctx.dir.access.canEdit(uid, topic.id)) return 'not_found';
+        const counters = this.#hub.staffCounters(topic.id);
+        const key = JSON.stringify(counters);
+        if (key === state.last) return null;
+        state.last = key;
+        return { event: 'staff', data: { topic: topic.name, v: FORMAT_VERSION, ...counters } };
+      }
+      case 'shift': {
+        // Unknown, not open (yet: the engine reads a new shift within
+        // seconds, and after a restart), or not the viewer's: nothing, alike.
+        // Once seen open, `gone` when it no longer is or the viewer left it.
+        const shift = this.#hub.openShift(topic.id);
+        const access = ctx.dir.access;
+        const mine = shift !== undefined && (
+          (crewUserIds(shift).includes(uid) && access.isStaff(uid, shift.operatorId))
+          || access.isBusOf(uid, shift.operatorId, shift.vehicleId)
+          || access.canEdit(uid, shift.operatorId));
+        if (!mine) return state.seen === true ? 'not_found' : null;
+        state.seen = true;
+        state.operatorId = shift.operatorId;
+        const key = shortHash(uid, `${this.#hub.shiftSalt}\n${shiftKey(shift)}`);
+        if (key === state.last) return null;
+        state.last = key;
+        return { event: 'shift', data: { topic: topic.name, v: FORMAT_VERSION, state: key } };
       }
       case 'me': {
         const keys = ctx.dir.access.viewerKeys(uid);

@@ -230,15 +230,16 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
    * One slot of the stream limits (per user, per IP, in all; a topic stream
    * counts once like any other), or the 429 answer when a limit is reached.
    */
-  const reserveSlot = (c: Context<Env>): StreamSlot | Response => {
+  const reserveSlot = async (c: Context<Env>): Promise<StreamSlot | Response> => {
     // Only from a trusted proxy's header. In a list (X-Forwarded-For) the
     // client controls the left entries; the proxy appended the last one. A
     // missing header counts under one shared key, so it cannot skip the limit.
     const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
-    const slot = streams.reserve(c.get('claims').sub, ip);
+    const slot = await streams.reserveProbing(c.get('claims').sub, ip);
     if (slot) return slot;
     c.header('Cache-Control', NO_STORE);
-    c.header('Retry-After', '30');
+    // A dead stream frees its slot at its next heartbeat at the latest.
+    c.header('Retry-After', String(streams.limits.heartbeatS));
     return c.json({ error: 'too many streams' }, 429);
   };
 
@@ -266,18 +267,33 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
    * (server#250); `relevant` must wake on the same changes that drop a
    * shared view (everything, the route or the trip).
    */
-  const stream = (
+  const stream = async (
     c: Context<Env>, kind: SharedKind, id: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
     goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
-  ): Response => {
+  ): Promise<Response> => {
+    if (!hub.context()) return notReady(c);
+    // The slot first (a client at its limit costs no build), then the view
+    // as it is after a possible wait (reserveSlot, server#292).
+    const slot = await reserveSlot(c);
+    if (slot instanceof Response) return slot;
     const ctx = hub.context();
-    if (!ctx) return notReady(c);
+    if (!ctx) {
+      slot.release();
+      return notReady(c);
+    }
     const viewer = viewerOf(c);
     const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer));
-    const first = view(ctx);
-    if (first === null) return notFound(c, NO_STORE);
-    const slot = reserveSlot(c);
-    if (slot instanceof Response) return slot;
+    let first: ReturnType<typeof view>;
+    try {
+      first = view(ctx);
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (first === null) {
+      slot.release();
+      return notFound(c, NO_STORE);
+    }
     return openSse(c, slot, (s, sl, sse) => runStream(s, {
       event: kind,
       build: () => {
@@ -302,17 +318,22 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // messages; if none is visible, 404 like the single streams. The slot is
   // reserved before any view is built, so a client at its limit gets 429
   // without costing the builds.
-  live.get('/v1/live/stream', (c) => {
+  live.get('/v1/live/stream', async (c) => {
     const raw = c.req.queries('topics');
     const topics = raw?.length === 1 ? parseTopics(raw[0]) : 'topics: one list, e.g. topics=me,route:<id>';
     if (typeof topics === 'string') {
       c.header('Cache-Control', NO_STORE);
       return c.json({ error: topics }, 400);
     }
-    const ctx = hub.context();
-    if (!ctx) return notReady(c);
-    const slot = reserveSlot(c);
+    if (!hub.context()) return notReady(c);
+    const slot = await reserveSlot(c);
     if (slot instanceof Response) return slot;
+    // Taken after the wait: the directory may have moved on.
+    const ctx = hub.context();
+    if (!ctx) {
+      slot.release();
+      return notReady(c);
+    }
     const viewer = { uid: c.get('claims').sub };
     let first: ReturnType<TopicSource['pull']>;
     let source: TopicSource;

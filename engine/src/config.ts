@@ -233,6 +233,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
+  /** While the change log is live: subscriptions are read whole only this often (server#243). */
+  subscriptionFallbackReloadS: number;
   /**
    * The change log (server#283): the engine follows the publication by
    * logical replication on its own connection. null: off (ENGINE_REPLICATION=0,
@@ -408,7 +410,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const delayRaw = env.ALERT_DELAY_MINUTES;
   const delayMinutes = delayRaw === undefined || delayRaw === '' ? defaultAlertConfig.delayThresholdS / 60 : Number(delayRaw);
   if ((delayRaw !== undefined && delayRaw !== '' && !/^\d+$/.test(delayRaw)) || !Number.isInteger(delayMinutes) || delayMinutes < 0) throw new Error('ALERT_DELAY_MINUTES must be a whole number ≥ 0 (0 = no delay alerts)');
-  return {
+  const config: AppConfig = {
     databaseUrl,
     timetables: timetablesConfig(env),
     positions,
@@ -429,6 +431,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
+    subscriptionFallbackReloadS: int(env, 'SUBSCRIPTION_FALLBACK_RELOAD_SECONDS', 1800),
     ...replicationConfig(env),
     live: {
       supabaseUrl,
@@ -441,9 +444,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         ...defaultStreamLimits,
         maxTotal: int(env, 'LIVE_STREAMS_MAX', defaultStreamLimits.maxTotal),
         maxPerUser: int(env, 'LIVE_STREAMS_PER_USER', defaultStreamLimits.maxPerUser),
+        warnPerUser: int(env, 'LIVE_STREAMS_WARN_PER_USER', defaultStreamLimits.warnPerUser),
         maxPerIp: int(env, 'LIVE_STREAMS_PER_IP', defaultStreamLimits.maxPerIp),
         heartbeatS: int(env, 'LIVE_HEARTBEAT_SECONDS', defaultStreamLimits.heartbeatS),
       },
     },
   };
+  const s = config.live.streams;
+  if (s.warnPerUser >= s.maxPerUser) {
+    throw new Error('LIVE_STREAMS_WARN_PER_USER must be below LIVE_STREAMS_PER_USER: it is the level that is only logged');
+  }
+  return config;
 }
