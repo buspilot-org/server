@@ -181,7 +181,8 @@ export class AlertDispatcher implements TripObserver {
   readonly #limiter: Limiter;
   readonly #activity: { record(deviceId: string): void } | null;
   #index: FollowIndex = indexFollows([]);
-  #byId = new Map<string, Subscription>();
+  /** The loaded follows; by id through the index (`#current`): a map by id cost much memory with many follows (server#322). */
+  #subs: readonly Subscription[] = [];
   #routes = new Map<string, RouteInfo>();
   /** Devices with any follow, loaded or not (server#243: which device changes matter). */
   #followingDevices: ReadonlySet<string> = new Set();
@@ -288,7 +289,7 @@ export class AlertDispatcher implements TripObserver {
   async #reloadSubscriptionsOnce(): Promise<void> {
     const { subscriptions: subs, routes, followingDevices } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
     this.#index = indexFollows(subs);
-    this.#byId = new Map(subs.map((s) => [s.id, s]));
+    this.#subs = subs;
     this.#followingDevices = new Set([...(followingDevices ?? []), ...subs.map((s) => s.deviceId)]);
     this.#followedLiveTrips = new Set(subs.flatMap((s) => (s.scope === 'live_trip' && s.tripInstanceId !== null ? [s.tripInstanceId] : [])));
     this.#routes = new Map(routes.map((r) => [r.id, r]));
@@ -469,7 +470,7 @@ export class AlertDispatcher implements TripObserver {
   refreshTimetables(force = false): void {
     const source = this.#timetableSource;
     if (!source) return;
-    const stops = [...new Set([...this.#byId.values()]
+    const stops = [...new Set(this.#subs
       .filter((s) => s.scope !== 'live_trip' && s.scope !== 'audience')
       .map((s) => s.stopId))].sort();
     const key = stops.join(',');
@@ -505,7 +506,7 @@ export class AlertDispatcher implements TripObserver {
       const now = this.#clock.now();
       for (const [key, until] of this.#timetableClaimed) if (until < now) this.#timetableClaimed.delete(key);
       if (this.#timetables.size === 0) return;
-      for (const sub of this.#byId.values()) {
+      for (const sub of this.#subs) {
         if (sub.scope === 'live_trip' || !this.#timetables.has(sub.operatorId)) continue;
         const idx = this.#timetableIndex(sub.operatorId);
         if (idx === undefined) continue;
@@ -663,6 +664,17 @@ export class AlertDispatcher implements TripObserver {
   }
 
   /**
+   * The follow as loaded now, or undefined if it is gone: looked up among the
+   * follows of its stop (or live trip), which a follow never changes.
+   */
+  #current(sub: Subscription): Subscription | undefined {
+    const list = sub.scope === 'live_trip'
+      ? (sub.tripInstanceId === null ? undefined : this.#index.byTripInstance.get(sub.tripInstanceId))
+      : this.#index.byStop.get(sub.stopId);
+    return list?.find((s) => s.id === sub.id);
+  }
+
+  /**
    * Checked right before each attempt (also after waiting for a send slot or
    * a retry): the alert is still useful. Not expired; the follow still
    * exists, still applies to the trip (scope, routes, schedule), may still
@@ -674,7 +686,7 @@ export class AlertDispatcher implements TripObserver {
    */
   #check(p: Pending, now: Date): Pending | null {
     if (now > p.expiresAt) return null;
-    const sub = this.#byId.get(p.sub.id);
+    const sub = this.#current(p.sub);
     if (sub === undefined) return null;
     if (p.pass !== null) {
       // Timetable alerts: the pass is still in the timetable and still ahead (timetable.ts).

@@ -95,7 +95,7 @@ describe('due logic: states of the subscribed stop', () => {
   });
 
   it('passed: not after passedMaxAgeS, not for a subscription made after the bus passed', () => {
-    const sub = subscription('A', 40, { notifyPassed: true, createdAt: new Date(NOW.getTime() - 60_000) });
+    const sub = subscription('A', 40, { notifyPassed: true, createdAtMs: NOW.getTime() - 60_000 });
     assert.equal(variant({ sub, stops: stops({ 40: 'passed' }, { passedAt: new Date(NOW.getTime() - 601_000) }) }), null);
     assert.equal(variant({ sub, stops: stops({ 40: 'passed' }, { passedAt: new Date(NOW.getTime() - 61_000) }) }), null);
     assert.equal(variant({ sub, stops: stops({ 40: 'passed' }, { passedAt: new Date(NOW.getTime() - 59_000) }) }), 'passed');
@@ -107,7 +107,7 @@ describe('due logic: states of the subscribed stop', () => {
   });
 
   it('departed with notify_passed: "the bus has left" (server#26), with the same age and subscription rules as passed', () => {
-    const sub = subscription('A', 40, { notifyPassed: true, createdAt: new Date(NOW.getTime() - 60_000) });
+    const sub = subscription('A', 40, { notifyPassed: true, createdAtMs: NOW.getTime() - 60_000 });
     const departedAt = new Date(NOW.getTime() - 5000);
     const due = dueAlert(input({ sub, stops: stops({ 40: 'departed' }, { arrivedAt: new Date(NOW.getTime() - 25_000), departedAt }) }), cfg);
     assert.equal(due?.variant, 'passed');

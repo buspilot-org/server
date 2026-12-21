@@ -550,7 +550,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       audienceId: i(r.audience_id), liveTripIds: setOf(r.live_trip_ids),
       schedule: i(r.schedule), weekdays: r.weekdays, onDate: i(r.on_date),
       trigger: i(r.trigger), triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
-      mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
+      mutedUntil: r.muted_until, createdAtMs: r.created_at.getTime(), pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
       stopName: name(r.stop_name),
       ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
       ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
