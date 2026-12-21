@@ -14,6 +14,9 @@ const DEMO_BUS = 'd0000000-0000-4000-8000-000000000701';
 const VEHICLE = 'd0000000-0000-4000-8000-0000000007f1';
 const PLAN = 'd0000000-0000-4000-8000-0000000007f2';
 const USER = 'd0000000-0000-4000-8000-0000000007f3';
+/** More crew for the crew key (#330): ids after USER, so the key's order shows. */
+const ASSISTANT = 'd0000000-0000-4000-8000-0000000007f4';
+const LEFT = 'd0000000-0000-4000-8000-0000000007f5';
 const PHONE = 'PHONE-DB-TEST-0000000';
 
 const store = new PgStore(DATABASE_URL, { max: 3 });
@@ -22,13 +25,15 @@ const sql = store.sql;
 async function cleanup(): Promise<void> {
   await sql`delete from public.vehicle where id = ${VEHICLE}`;
   await sql`delete from public.planned_shift where id = ${PLAN}`;
-  await sql`delete from auth.users where id = ${USER}`;
+  await sql`delete from auth.users where id in ${sql([USER, ASSISTANT, LEFT])}`;
 }
 
 describe('PgStore: shifts', () => {
   before(async () => {
     await cleanup();
     await sql`insert into auth.users (id, email, is_anonymous) values (${USER}, 'shift-db-test@example.test', false)`;
+    await sql`insert into auth.users (id, email, is_anonymous) values (${ASSISTANT}, 'shift-db-test-2@example.test', false)`;
+    await sql`insert into auth.users (id, email, is_anonymous) values (${LEFT}, 'shift-db-test-3@example.test', false)`;
     await sql`insert into public.vehicle (id, operator_id, name) values (${VEHICLE}, ${OPERATOR}, 'Shift test bus')`;
     await sql`
       insert into public.planned_shift (id, operator_id, service_date, vehicle_id, starts_at, ends_at)
@@ -95,6 +100,27 @@ describe('PgStore: shifts', () => {
       assert.ok(notified >= 2, `notified ${notified} times`);
     } finally {
       await unlisten();
+    }
+  });
+
+  it('builds the crew key from members who have not left, as user:role:tracking, ordered by user id (#330)', async () => {
+    const [shift] = await sql<{ id: string }[]>`
+      insert into public.shift (operator_id, vehicle_id, vehicle_name, planned_shift_id, tracking_device_id, started_at, started_by)
+      values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${PLAN}, ${PHONE}, '2027-02-28T22:05:00Z', ${USER})
+      returning id`;
+    assert.ok(shift);
+    try {
+      // Inserted last user first: the key's order comes from the query, not the rows.
+      await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at, left_at)
+                values (${OPERATOR}, ${shift.id}, ${LEFT}, 'assistant', false, '2027-02-28T22:05:00Z', '2027-02-28T23:00:00Z')`;
+      await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at)
+                values (${OPERATOR}, ${shift.id}, ${ASSISTANT}, 'assistant', false, '2027-02-28T22:10:00Z')`;
+      await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at)
+                values (${OPERATOR}, ${shift.id}, ${USER}, 'driver', true, '2027-02-28T22:05:00Z')`;
+      const open = (await store.loadShifts()).find((s) => s.id === shift.id);
+      assert.equal(open?.crewKey, `${USER}:driver:true,${ASSISTANT}:assistant:false`);
+    } finally {
+      await store.endShift(shift.id, new Date('2027-03-01T03:00:00Z'));
     }
   });
 });
