@@ -36,6 +36,32 @@ describe('shared stream views (server#250)', () => {
     assert.deepEqual(s.shared.metrics, { builds: 4, hits: 1 });
   });
 
+  it('route views by the route key, trip views by the trip key; parts apart, dropped together (server#311)', () => {
+    const on: { change?: (c: Change) => void } = {};
+    const shared = new SharedViews((l) => { on.change = l; return () => { delete on.change; }; });
+    // A follower and a non-follower with the same audiences: one route key, two trip keys.
+    const viewKey = (uid: string | null, _now: Date, kind: 'route' | 'trip'): string =>
+      (kind === 'route' ? 'member:["a"]' : uid === 'follower' ? 'member:["a"]:[]:["s1"]' : 'member:["a"]:[]:[]');
+    const ctx = { dir: { access: { viewKey } }, now: new Date(1_000_000) } as unknown as ViewContext;
+    const count = { builds: 0 };
+    const get = (kind: 'route' | 'trip', uid: string, variant = '') =>
+      shared.get(kind, 'x', ctx, { uid }, () => ({ n: ++count.builds }), variant);
+    const builds = (): number => count.builds;
+    assert.equal(get('route', 'follower'), get('route', 'member'));
+    assert.equal(builds(), 1, 'one route build for both');
+    assert.notEqual(get('trip', 'follower'), get('trip', 'member'));
+    assert.equal(builds(), 3, 'trip views apart');
+    const all = get('route', 'member', 'all');
+    const live = get('route', 'member', 'live');
+    assert.notEqual(all, live, 'parts never share an entry');
+    assert.equal(get('route', 'follower', 'live'), live);
+    on.change?.({ all: false, routeIds: ['x'], tripIds: [] });
+    const n = builds();
+    get('route', 'member', 'all');
+    get('route', 'member', 'live');
+    assert.equal(builds(), n + 2, 'a change of the route drops every part');
+  });
+
   it('builds again after a change of the route, the trip or everything, not after others', () => {
     const s = setup();
     s.get('route', 'r1', 'x');
