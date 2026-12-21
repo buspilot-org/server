@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b54bc43f751d700676d561ca2331fd5f1754f267fc5cb3d6994c5acb29897834
+prose_version: threat-model.md@sha256:885795abd707d0d1826d35e31eac3ff2fb2cbe8204e501ac6eb7a60d01cdb549
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2852,10 +2852,10 @@ properties_disclaimed:
 - id: D-ENGINE-DOWN-NOTICE
   components:
   - outside-checks
-  statement: 'a guaranteed or immediate alert when the engine is down: the check asks /healthz every five minutes through
-    Cloudflare and the tunnel, emails after two failures in a row, sends no reminder while it stays down, may fail to send
-    (then it tries again at the next check), cannot tell the engine from the tunnel or Cloudflare, and is off until switched
-    on'
+  statement: 'a guaranteed or immediate alert when the engine is down: the outside check asks /healthz every five minutes
+    through Cloudflare and the tunnel, emails after two failures in a row (an outage shorter than one interval sends nothing,
+    one of up to about ten minutes may not), sends no reminder while it stays down, may fail to send (then it tries again
+    at the next check), cannot tell the engine from the tunnel or Cloudflare, and is off until switched on'
   conditions: 'outside-checks. Basis: stated'
   tier: correctness-only
   false_friend: false

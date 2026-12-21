@@ -8,15 +8,20 @@
 // Worker's entry and its state object are in worker.js; this file has no
 // Cloudflare imports, so the tests run in Node.
 
-/** The cron of the engine check; any other cron runs the daily checks. */
+/** The crons, as in wrangler.jsonc; any other cron runs nothing and is logged. */
+export const DAILY_CRON = '0 2 * * *';
 export const ENGINE_CRON = '*/5 * * * *';
 
 /**
  * Runs the checks of this cron that are switched on. Returns the outcome per
  * check, for tests and the log.
  */
-export async function run(env, { fetchFn = fetch, now = Date.now(), cron, state = null } = {}) {
+export async function run(env, { fetchFn = fetch, now = Date.now(), cron = DAILY_CRON, state = null } = {}) {
   const outcomes = {};
+  if (cron !== DAILY_CRON && cron !== ENGINE_CRON) {
+    console.error(`checks: unknown cron ${JSON.stringify(String(cron).slice(0, 40))}; nothing run`);
+    return outcomes;
+  }
   if (cron === ENGINE_CRON) {
     if (env.CHECK_ENGINE === 'on') {
       outcomes.engine = state
@@ -40,7 +45,12 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   const base = env.ENGINE_URL ?? 'https://engine.buspilot.org';
   const threshold = Math.max(1, Number(env.ENGINE_FAILURES_BEFORE_ALERT ?? 2) || 2);
   const problem = await engineProblem(base, fetchFn);
-  const prev = (await state.get()) ?? { failures: 0, alerted: false, since: null };
+  const stored = (await state.get()) ?? {};
+  const prev = {
+    failures: Math.max(0, Number(stored.failures) || 0),
+    alerted: stored.alerted === true,
+    since: Number.isFinite(stored.since) ? stored.since : null,
+  };
 
   if (!problem) {
     if (prev.alerted) {
@@ -58,19 +68,22 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   if (prev.alerted) return 'still_down';
   const failures = Math.min(prev.failures + 1, threshold);
   const since = prev.since ?? now;
+  const save = async (next) => {
+    if (next.failures !== prev.failures || next.alerted !== prev.alerted || next.since !== prev.since) await state.put(next);
+  };
   if (failures < threshold) {
-    await state.put({ failures, alerted: false, since });
+    await save({ failures, alerted: false, since });
     return 'failing';
   }
   const sent = await alert(env, 'engine not answering', [
     `${base}/healthz: ${problem}`,
-    `It failed ${failures} checks in a row, five minutes apart, since ${new Date(since).toISOString()}.`,
+    `It failed the check ${failures === 1 ? 'once' : `${failures} times in a row, about five minutes apart`}, since ${new Date(since).toISOString()}.`,
     '',
-    'Riders and crews see no live positions while the engine is down. Docker does not restart',
-    'an unhealthy engine: look at the host (deploy/README.md), its logs and the database.',
+    'Riders and crews may see no or old live positions until it answers again. Docker does not',
+    'restart an unhealthy engine: look at the host (deploy/README.md), its logs and the database.',
     'One more email follows when it answers again.',
   ].join('\n'));
-  await state.put({ failures, alerted: sent, since });
+  await save({ failures, alerted: sent, since });
   return sent ? 'alerted' : 'alert_failed';
 }
 
@@ -86,9 +99,17 @@ async function engineProblem(base, fetchFn) {
     const name = error instanceof Error ? error.name : 'error';
     return name === 'TimeoutError' ? 'no answer within 10 seconds.' : `the request failed (${name}).`;
   }
-  const body = await res.json().catch(() => null);
+  let body = null;
+  let bodyProblem = null;
+  try {
+    body = await res.json();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'error';
+    bodyProblem = name === 'TimeoutError' ? 'the body did not arrive within 10 seconds' : 'no readable JSON body';
+  }
   if (res.status === 200 && body?.status === 'ok') return null;
   const parts = [`HTTP ${res.status}`];
+  if (bodyProblem) parts.push(bodyProblem);
   if (typeof body?.status === 'string') parts.push(`status "${body.status.slice(0, 20)}"`);
   if (body?.database === 'unreachable') parts.push('database unreachable');
   if (body?.cacheLoaded === false) parts.push('caches not loaded');
