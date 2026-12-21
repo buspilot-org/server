@@ -166,6 +166,8 @@ export class Engine {
   readonly #endedSeen = new Map<string, TripStatus>();
   /** The last vehicle_state written per vehicle (throttling, and clearing it once its windows close). */
   readonly #stateWritten = new Map<string, StateWritten>();
+  /** The last fix kept in recent_position per vehicle (server#246). */
+  readonly #positionKept = new Map<string, { at: Date; phase: string; tripInstanceId: string | null }>();
   /** Vehicles at the first stop of a trip before departure, by vehicle. */
   readonly #atStart = new Map<string, AtStartStop>();
   /** Open shifts (shifts.ts), from the snapshot or the more frequent shift reload. */
@@ -1134,9 +1136,18 @@ export class Engine {
       };
       writes.vehicleState = state;
     }
-    // Every position whose coordinates may be kept goes to recent_position
-    // (48 hours): engine restarts and the trip track archive. Not throttled.
-    if (ph.phase === 'on_trip' || ph.phase === 'after_trip') {
+    // Positions whose coordinates may be kept go to recent_position (48
+    // hours): engine restarts and the trip track archive. At most every
+    // recentPositionIntervalS per vehicle (server#246), at once when the
+    // phase or the trip changes or the fix reached a stop. Late fixes (a
+    // phone's offline queue) count by their distance in time either way.
+    const kept = this.#positionKept.get(vehicle.id);
+    const positionDue = !kept
+      || Math.abs(secondsBetween(kept.at, at)) >= t.recentPositionIntervalS
+      || kept.phase !== ph.phase
+      || kept.tripInstanceId !== ph.tripInstanceId
+      || writes.stopEvents.length > 0;
+    if (positionDue && (ph.phase === 'on_trip' || ph.phase === 'after_trip')) {
       writes.recentPosition = {
         operatorId: vehicle.operatorId, vehicleId: vehicle.id, fixTime: at, shiftId, deviceId: p.deviceId,
         phase: ph.phase, tripInstanceId: ph.tripInstanceId,
@@ -1173,6 +1184,10 @@ export class Engine {
     // database linked), so a refused trip write does not force a write per fix.
     if (writes.vehicleState) {
       this.#stateWritten.set(vehicle.id, { vehicleId: vehicle.id, at, phase: ph.phase, tripInstanceId: ph.tripInstanceId, atStopSequence: ph.atStopSequence, offRoute });
+    }
+    // A refused release or a plan limit writes no position (the store drops it).
+    if (writes.recentPosition && (writes.release === null || releaseApplied) && !planLimited) {
+      this.#positionKept.set(vehicle.id, { at, phase: ph.phase, tripInstanceId: ph.tripInstanceId });
     }
     if (released !== null) this.#pendingTakeover.delete(released.instance.id);
     const releaseRefused = released !== null && !releaseApplied;

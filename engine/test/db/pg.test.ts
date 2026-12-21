@@ -95,12 +95,12 @@ describe('PgStore and engine against the seeded database', () => {
     await store.close();
   });
 
-  it('creates trip instances and stop events from the calendar (Tokyo dates)', async () => {
+  it('creates trip instances from the calendar (Tokyo dates), without stop events', async () => {
     const created = await store.createTripInstances(new Date('2027-02-28T16:00:00Z')); // 01:00 JST on 03-01
     assert.equal(created, 4, 'two trips on Monday and Tuesday');
     assert.equal(await store.createTripInstances(new Date('2027-02-28T16:00:00Z')), 0, 'idempotent');
     const events = await stopEvents();
-    assert.deepEqual(events.map((e) => e.state), Array(6).fill('upcoming'));
+    assert.equal(events.length, 0, 'stop events come when the trip starts (server#246)');
     assert.equal((await instance()).vehicle_id, null, 'no vehicle until one runs it (the trip default applies)');
   });
 
@@ -124,7 +124,9 @@ describe('PgStore and engine against the seeded database', () => {
 
   it('runs the loop: Kitano-zaka twice, in order; a restart mid-trip continues from the database', async () => {
     const clock = new FakeClock(fixes[0]?.t ?? START);
-    const mk = (): Engine => new Engine({ store, thresholds: defaultThresholds, clock, log: silentLogger });
+    // Every fix kept (the 10 s default is tested in the replay tests), so the
+    // counts below compare with the fixes sent.
+    const mk = (): Engine => new Engine({ store, thresholds: { ...defaultThresholds, recentPositionIntervalS: 0 }, clock, log: silentLogger });
     let engine = mk();
     await engine.reload();
 

@@ -274,11 +274,12 @@ reset role;
 -- Retention
 -- -----------------------------------------------------------------------------
 
--- Recent positions: 48 hours. Trip tracks: the operator's shift log retention.
+-- Recent positions: 48 hours. Trip tracks: the operator's trip track retention
+-- (server#246), not the shift log's.
 insert into public.recent_position (operator_id, vehicle_id, fix_time, device_id, phase, location) values
   ('a1700000-0000-4000-8000-000000000001', 'a1710000-0000-4000-8000-000000000001', now() - interval '49 hours', 'x', 'on_trip', 'SRID=4326;POINT(135 34)'),
   ('a1700000-0000-4000-8000-000000000001', 'a1710000-0000-4000-8000-000000000001', now() - interval '47 hours', 'x', 'on_trip', 'SRID=4326;POINT(135 34)');
-update public.operator set shift_log_retention_days = 30 where id = 'a1700000-0000-4000-8000-000000000001';
+update public.operator set trip_track_retention_days = 30, shift_log_retention_days = 1830 where id = 'a1700000-0000-4000-8000-000000000001';
 update public.trip_track set ended_at = now() - interval '31 days', started_at = now() - interval '31 days 1 hour'
  where trip_instance_id = 'a1740000-0000-4000-8000-000000000002';
 select private.purge_positions();
@@ -293,7 +294,7 @@ select is(
 select is(
   (select array_agg(trip_instance_id) from public.trip_track where operator_id = 'a1700000-0000-4000-8000-000000000001'),
   array['a1740000-0000-4000-8000-000000000001'::uuid],
-  'trip tracks go after the operator''s shift log retention, counted from the trip''s end'
+  'trip tracks go after the operator''s trip track retention, counted from the trip''s end'
 );
 select is(
   (select schedule || ' ' || command from cron.job where jobname = 'buspilot-purge-positions'),

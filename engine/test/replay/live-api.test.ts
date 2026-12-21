@@ -9,7 +9,7 @@ import { LiveHub, MAX_INSTANCE_IDS, parseLivePayload, type Change } from '../../
 import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
-import type { RouteView, StopView, TripOnlyView, TripShapeView, TripView } from '../../src/live/views.ts';
+import type { DayRouteView, RouteView, StopView, TripOnlyView, TripShapeView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario, Track, VEHICLE } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, OPERATOR_SLUG, ROUTE_SLUG, SseReader, stopId, TokenSigner, type LiveExtras } from './live.ts';
@@ -79,7 +79,8 @@ const json = async <T>(res: Response): Promise<T> => (await res.json()) as T;
 function firstTrip(body: RouteView): TripView {
   const t = body.trips[0];
   assert.ok(t, 'a trip');
-  return t;
+  assert.ok(t.stops, 'with its stops (a running trip)');
+  return { ...t, stops: t.stops };
 }
 
 describe('live API: members polling a route', () => {
@@ -95,8 +96,7 @@ describe('live API: members polling a route', () => {
     assert.equal(body.access, 'eta');
     assert.equal(body.operator.slug, OPERATOR_SLUG);
     assert.equal(body.trips.length, 1);
-    const trip = body.trips[0];
-    assert.ok(trip);
+    const trip = firstTrip(body);
     assert.equal(trip.status, 'active');
     assert.equal(trip.tracked, true);
     assert.equal(trip.vehicle, null, 'no position at arrival-time level');
@@ -107,6 +107,27 @@ describe('live API: members polling a route', () => {
     assert.equal(typeof trip.delayS, 'number');
     // No coordinates anywhere in the response.
     assert.doesNotMatch(JSON.stringify(body), /"lon"|"lat"/);
+  });
+
+  it('?part=day: every trip without stops, kept 30 s; ?part=live: the trips around now; else 400 (server#311)', async () => {
+    const t = await setup();
+    await t.s.feed(firstHalf(t.s).fixes);
+    const day = await t.get(`/v1/live/routes/${ROUTE}?part=day`);
+    assert.equal(day.status, 200);
+    assert.equal(day.headers.get('cache-control'), 'private, max-age=30');
+    const dayBody = await json<DayRouteView>(day);
+    assert.equal(dayBody.part, 'day');
+    assert.deepEqual(dayBody.trips.map((x) => x.id), [TRIP]);
+    assert.equal('stops' in (dayBody.trips[0] ?? {}), false);
+    assert.equal('delayS' in (dayBody.trips[0] ?? {}), false);
+    const live = await json<RouteView>(await t.get(`/v1/live/routes/${ROUTE}?part=live`));
+    assert.equal(live.part, 'live');
+    assert.ok(live.trips[0]?.stops, 'the running trip with its stops');
+    for (const q of ['part=x', 'part=', 'part=day&part=live']) {
+      const res = await t.get(`/v1/live/routes/${ROUTE}?${q}`);
+      assert.equal(res.status, 400, q);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
   });
 
   it('answers 304 to a matching If-None-Match (cheap polling), also a second later', async () => {
@@ -134,7 +155,7 @@ describe('live API: members polling a route', () => {
     const ll = t.s.plane.toLonLat(last.xy);
     assert.ok(Math.abs(vehicle.lon - ll.lon) < 1e-5 && Math.abs(vehicle.lat - ll.lat) < 1e-5);
     assert.equal(vehicle.recordedAt, last.t.toISOString());
-    assert.ok(body.trips[0]?.stops.every((x) => x.stop?.location !== null), 'stop locations at map level');
+    assert.ok(body.trips[0]?.stops?.every((x) => x.stop?.location !== null), 'stop locations at map level');
 
     // Three minutes without a position: stale, no position, only the time.
     t.s.clock.set(new Date(last.t.getTime() + 180_000));
@@ -784,7 +805,7 @@ describe('live API: Server-Sent Events', () => {
     assert.equal((r.events('route')[0] as RouteView).trips[0]?.status, 'planned');
     await t.s.feed(firstHalf(t.s).fixes);
     await r.until((x) => (r.events('route').at(-1) as RouteView | undefined)?.trips[0]?.status === 'active' && x.length > 0);
-    const states = (r.events('route').at(-1) as RouteView).trips[0]?.stops.map((x) => x.state);
+    const states = (r.events('route').at(-1) as RouteView).trips[0]?.stops?.map((x) => x.state);
     assert.deepEqual(states, ['departed', 'departed', 'upcoming', 'upcoming', 'upcoming']);
     const later = r.events('route').slice(1) as (RouteView & { partial?: boolean })[];
     assert.ok(later.length > 0 && later.every((e) => e.partial === true), 'after the first message, only changed trips (server#224)');

@@ -47,7 +47,7 @@ insert into public.membership (operator_id, device_id, audience_id) values
 update public.trip_instance set status = 'completed', ended_at = now()
  where pattern_id = 'd0000000-0000-4000-8000-000000000301' and kind = 'live';
 -- Trip instances: Monday 2027-03-01 (801, 802) and Tuesday (801, 802).
-select is(private.create_trip_instances('2027-03-01', '2027-03-02'), 4, 'four trip instances, with stop events');
+select is(private.create_trip_instances('2027-03-01', '2027-03-02'), 4, 'four trip instances (stop events come when a trip starts, server#246)');
 create temp table ti as
 select (select id from public.trip_instance where trip_id = 'd0000000-0000-4000-8000-000000000801' and service_date = '2027-03-01') as running,
        (select id from public.trip_instance where trip_id = 'd0000000-0000-4000-8000-000000000802' and service_date = '2027-03-01') as planned,
@@ -57,6 +57,7 @@ grant select on ti to authenticated;
 -- 801 on Monday runs (arrived at stop 1); 802 on Tuesday already ran.
 update public.trip_instance set status = 'active', last_confirmed_stop_sequence = 1 where id = (select running from ti);
 update public.stop_event set state = 'arrived', arrived_at = now() where trip_instance_id = (select running from ti) and stop_sequence = 1;
+update public.trip_instance set status = 'active' where id = (select done from ti);
 update public.trip_instance set status = 'completed' where id = (select done from ti);
 
 -- The rider follows: trip 801 at Motomachi (204), and any route at Sannomiya (203).
@@ -201,8 +202,8 @@ select is((select departure_offset from public.pattern_stop where pattern_id = '
   1560, 'and the new time is saved');
 select is(pg_temp.events((select running from ti)), '1:arrived,2:upcoming,3:upcoming,4:upcoming,5:upcoming,6:upcoming,7:upcoming',
   'the running trip keeps its stop events and gets one for the added stop');
-select is(pg_temp.events((select planned from ti)), '1:upcoming,2:upcoming,3:upcoming,4:upcoming,5:upcoming,6:upcoming,7:upcoming',
-  'a planned trip gets the added stop');
+select is(pg_temp.events((select planned from ti)), null,
+  'a planned trip gets no stop events (server#246)');
 select is(pg_temp.events((select done from ti)), '1:upcoming,2:upcoming,3:upcoming,4:upcoming,5:upcoming,6:upcoming',
   'a completed trip keeps its history');
 select ok((select dist_along_shape is not null from public.pattern_stop
@@ -212,7 +213,8 @@ select ok((select dist_along_shape is not null from public.pattern_stop
 -- Trip 801 ends. A planned trip with leftovers of a released live run (an
 -- approaching stop, a last confirmed stop) is rebuilt by the next edit.
 update public.trip_instance set status = 'completed' where id = (select running from ti);
-update public.stop_event set state = 'approaching' where trip_instance_id = (select tomorrow from ti) and stop_sequence = 2;
+insert into public.stop_event (operator_id, trip_instance_id, stop_sequence, state)
+values ('d0000000-0000-4000-8000-000000000001', (select tomorrow from ti), 2, 'approaching');
 update public.trip_instance set last_confirmed_stop_sequence = 1 where id = (select tomorrow from ti);
 insert into public.alert_delivery (operator_id, subscription_id, trip_instance_id, stop_sequence, kind)
 select 'd0000000-0000-4000-8000-000000000001', (select stop203 from follow), (select tomorrow from ti), 3, 'approaching';
@@ -249,10 +251,10 @@ select ok(
 select is((select (arrival_offset, departure_offset)::text from public.pattern_stop
             where pattern_id = 'd0000000-0000-4000-8000-000000000301' and stop_sequence = 4),
   '(1000,1000)', 'a moved row takes its new times');
-select is(pg_temp.events((select planned from ti)), '1:upcoming,2:upcoming,3:upcoming,4:upcoming,5:upcoming,6:upcoming',
-  'a planned trip follows the edit');
-select is(pg_temp.events((select tomorrow from ti)), '1:upcoming,2:upcoming,3:upcoming,4:upcoming,5:upcoming,6:upcoming',
-  'a planned trip with a stale run is rebuilt: all upcoming');
+select is(pg_temp.events((select planned from ti)), null,
+  'a planned trip still has no stop events');
+select is(pg_temp.events((select tomorrow from ti)), null,
+  'a planned trip with a stale run is reset: no stop events');
 select is((select last_confirmed_stop_sequence from public.trip_instance where id = (select tomorrow from ti)), null,
   'and has no last confirmed stop');
 select is_empty($$ select 1 from public.alert_delivery where trip_instance_id = (select tomorrow from ti) $$,

@@ -5,13 +5,15 @@
  *
  * - `route:<id or ref>`, `trip:<trip instance id>`: the same events and
  *   payloads as `/v1/live/routes/:id/stream` and `/v1/live/trips/:id/stream`
- *   (same views, same ContentDiffer), with the topic added;
+ *   (same views, same ContentDiffer), with the topic added; with
+ *   `?part=live` route topics carry only the trips around now (server#311);
  * - `operator:<id>`: the operator's catalog versions (server#253, step 1),
  *   sent when they change; only for Office operators the viewer may see
  *   (private.can_see_operator), others answer exactly like unknown ones;
  * - `me`: hashes of the viewer's own access, audience trips and follows
  *   (AccessIndex.viewerKeys), sent when they change, so the app reloads
- *   them;
+ *   them, and the locations of the stops the viewer follows
+ *   (`followedStops`, server#311: route views no longer carry them);
  * - `staff:<operator id>` (server#286): counters of changes to the
  *   operator's trips, its vehicles' positions and its open shifts, for its
  *   owners and editors (who may read all of these), so Office re-reads only
@@ -43,7 +45,7 @@ import type { SharedView, SharedViews } from './shared-views.ts';
 import type { CatalogVersions } from './types.ts';
 import { OPERATOR_ID } from './versions.ts';
 import type { ViewContext, Viewer } from './views.ts';
-import { FORMAT_VERSION, routeView, tripOnlyView } from './views.ts';
+import { FORMAT_VERSION, round, routeView, tripOnlyView } from './views.ts';
 
 /** At most this many topics per stream. */
 export const MAX_TOPICS = 100;
@@ -152,14 +154,20 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
   readonly #byRoute = new Map<string, TopicState[]>();
   readonly #byTrip = new Map<string, TopicState[]>();
   readonly #shared: SharedViews | null;
+  readonly #routePart: 'all' | 'live';
 
   /**
    * `ctx` resolves route refs once, as the single route stream does.
    * `shared`: route and trip views shared with other streams (server#250).
+   * `routePart`: the part of route views the route topics carry (server#311).
    */
-  constructor(hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger, shared: SharedViews | null = null) {
+  constructor(
+    hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger, shared: SharedViews | null = null,
+    routePart: 'all' | 'live' = 'all',
+  ) {
     this.#hub = hub;
     this.#shared = shared;
+    this.#routePart = routePart;
     this.#log = log;
     this.#viewer = viewer;
     for (const topic of topics) {
@@ -243,8 +251,10 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
   }
 
   /** A route or trip view: shared with other streams when a SharedViews was given. */
-  #view(ctx: ViewContext, kind: 'route' | 'trip', id: string, build: () => object | null): Pick<SharedView, 'view'> & Partial<Pick<SharedView, 'digest'>> | null {
-    return this.#shared ? this.#shared.get(kind, id, ctx, this.#viewer, build) : ownView(build());
+  #view(
+    ctx: ViewContext, kind: 'route' | 'trip', id: string, build: () => object | null, variant = '',
+  ): Pick<SharedView, 'view'> & Partial<Pick<SharedView, 'digest'>> | null {
+    return this.#shared ? this.#shared.get(kind, id, ctx, this.#viewer, build, variant) : ownView(build());
   }
 
   /** The message for a topic, null if nothing to send, or why the topic is gone. */
@@ -254,7 +264,8 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
     switch (topic.kind) {
       case 'route': {
         const routeId = state.routeId;
-        const view = routeId === undefined ? null : this.#view(ctx, 'route', routeId, () => routeView(ctx, this.#viewer, routeId));
+        const part = this.#routePart;
+        const view = routeId === undefined ? null : this.#view(ctx, 'route', routeId, () => routeView(ctx, this.#viewer, routeId, part), part);
         if (view === null) return 'not_found';
         return withTopic('route', topic.name, state.differ.next(view.view, view.digest?.()));
       }
@@ -307,14 +318,42 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       case 'me': {
         const keys = ctx.dir.access.viewerKeys(uid);
         const now: MeHashes = { access: shortHash(uid, keys.access), trips: shortHash(uid, keys.trips), follows: shortHash(uid, keys.follows) };
-        const before = state.last === null ? null : JSON.parse(state.last) as MeHashes;
+        const followedStops = followedStopsOf(ctx, uid);
+        const last = { ...now, stops: JSON.stringify(followedStops) };
+        const before = state.last === null ? null : JSON.parse(state.last) as typeof last;
         const changed = before === null ? [] : ME_PARTS.filter((p) => before[p] !== now[p]);
-        if (before !== null && changed.length === 0) return null;
-        state.last = JSON.stringify(now);
-        return { event: 'me', data: { topic: 'me', v: FORMAT_VERSION, ...now, ...(before === null ? {} : { changed }) } };
+        if (before !== null && changed.length === 0 && before.stops === last.stops) return null;
+        state.last = JSON.stringify(last);
+        return { event: 'me', data: { topic: 'me', v: FORMAT_VERSION, ...now, followedStops, ...(before === null ? {} : { changed }) } };
       }
     }
   }
+}
+
+/** A followed stop's location in the `me` topic (server#311). */
+export interface FollowedStop {
+  id: string;
+  /** Imported stops only: `<feed key>:<GTFS id>` (server#171). */
+  ref?: string;
+  /** [lon, lat] */
+  location: [number, number];
+}
+
+/**
+ * The stops whose location the viewer sees because they follow them
+ * (private.follows_stop), with that location: what route views used to
+ * show for them (server#311). Sorted by id.
+ */
+export function followedStopsOf(ctx: ViewContext, uid: string): FollowedStop[] {
+  const out: FollowedStop[] = [];
+  for (const id of ctx.dir.access.followedStopIds(uid, ctx.now)) {
+    const stop = ctx.dir.stop(id);
+    if (!stop) continue;
+    const f: FollowedStop = { id, location: [round(stop.lon, 6), round(stop.lat, 6)] };
+    if (stop.ref !== undefined) f.ref = stop.ref;
+    out.push(f);
+  }
+  return out;
 }
 
 function ownView(view: object | null): Pick<SharedView, 'view'> & Partial<Pick<SharedView, 'digest'>> | null {

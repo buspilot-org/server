@@ -84,7 +84,8 @@ async function tripOf(t: Setup, uid: string): Promise<TripView> {
   const body = await t.get<RouteView>(`/v1/live/routes/${ROUTE}`, uid);
   const trip = body.trips.find((x) => x.id === TRIP);
   assert.ok(trip, 'the trip is listed');
-  return trip;
+  assert.ok(trip.stops, 'with its stops');
+  return { ...trip, stops: trip.stops };
 }
 
 /** The run from the first stop to the last, then away from the last stop. */

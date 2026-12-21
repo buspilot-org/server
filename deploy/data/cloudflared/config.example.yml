@@ -8,6 +8,13 @@ originRequest:
   connectTimeout: 10s
 
 ingress:
+  # Route channels (server#313): only Centrifugo's WebSocket endpoint. Its
+  # server API is on another port and never behind the tunnel. Uncomment
+  # only with the centrifugo service on (README.md, "centrifugo service").
+  # - hostname: engine.buspilot.org
+  #   path: ^/connection/websocket$
+  #   service: http://centrifugo:8000
+
   - hostname: engine.buspilot.org
     service: http://engine:8080
 

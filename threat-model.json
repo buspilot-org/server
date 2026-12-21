@@ -1,12 +1,12 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "2294c13d344ed6cf0f50cf21799430d547ee8212",
-  "date": "2026-12-02",
+  "commit": "926bf44cd3894ef491f63bdef5a17dd23fba6a84",
+  "date": "2026-12-21",
   "scope_subpath": null,
-  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the invite-staff Edge Function) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
+  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account and create-operator) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 285,
+    "documented": 378,
     "inferred": 0
   },
   "components": [
@@ -23,8 +23,15 @@
         "my_routes(), delete_my_device()",
         "service_days(from, to, operator_id)",
         "tracking_shift_open(device_id)",
+        "signup_open()",
+        "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(...)",
         "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
         "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
+        "issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)",
+        "claim_bus_screen_code(code), attach_bus_screen(user, vehicle, created_by)",
+        "bus_screen_status(), bus_checklists(), bus_shift(shift)",
+        "bus_start_shift(user, planned, takeover), bus_submit_checklist(user, ...), bus_trips_today(user)",
+        "bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)",
         "issue_vehicle_phone_id(vehicle, replace)",
         "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
@@ -47,6 +54,37 @@
       "in_scope": true,
       "provenance": "documented",
       "source": "README \"Staff\""
+    },
+    {
+      "name": "edge-bus-screen-sign-in",
+      "entry_points": [
+        "POST /functions/v1/bus-screen-sign-in"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "supabase/functions/bus-screen-sign-in/handler.ts header"
+    },
+    {
+      "name": "edge-sign-up-account",
+      "entry_points": [
+        "POST /functions/v1/sign-up-account",
+        "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/sign-up-account/handler.ts header"
+    },
+    {
+      "name": "edge-create-operator",
+      "entry_points": [
+        "POST /functions/v1/create-operator"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/create-operator/handler.ts header"
     },
     {
       "name": "engine-positions",
@@ -76,7 +114,8 @@
         "GET /v1/staff/…",
         "POST /functions/v1/invite-staff",
         "Data API (/rest/v1/<table>)",
-        "JWKS document"
+        "JWKS document",
+        "GET /v1/live/centrifugo/token"
       ],
       "touches": [
         "global_state"
@@ -144,6 +183,24 @@
       "boundary": "Client to the invite-staff Edge Function: any access token; the function acts with the service role only for an owner of the named operator.",
       "provenance": "documented",
       "reachability_precondition": "reachable with any access token; acts only for an owner of the named operator"
+    },
+    {
+      "component": "edge-bus-screen-sign-in",
+      "boundary": "Anyone without a session to the bus-screen-sign-in Edge Function: a one-time code; the function acts with the service role only for an unused code an owner or editor issued less than 30 minutes before.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by anyone without a session; does anything beyond a 400 only for an unused code issued less than 30 minutes before"
+    },
+    {
+      "component": "edge-sign-up-account",
+      "boundary": "Anyone without a session to the sign-up-account Edge Function: an email address and a Turnstile token; the function acts with the service role only while sign-up is on, for a token Turnstile accepts for the sign-up action, under the daily caps, and creates or confirms an account without sending anything.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by anyone without a session; writes only while private.signup_setting.enabled is true, with a valid Turnstile token of the sign-up widget (unless SIGNUP_CAPTCHA=off) and under the daily caps"
+    },
+    {
+      "component": "edge-create-operator",
+      "boundary": "Client to the create-operator Edge Function: an access token of a confirmed, non-anonymous account and a Turnstile token; the function acts with the service role only while sign-up is on, for a person who is staff of no operator and never signed up before, who becomes the new operator's only owner.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable with an access token of a confirmed, non-anonymous account; creates an operator only while sign-up is on, with a valid Turnstile token of the create-operator widget, for a person who is staff of no operator and never signed up before"
     },
     {
       "component": "engine-positions",
@@ -457,6 +514,78 @@
       "source": "supabase/migrations/20261205100000_system_check.sql header: \"Reveals nothing else: no shift, vehicle or operator.\""
     },
     {
+      "entry_point": "POST /functions/v1/sign-up-account",
+      "parameter": "email",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-NO-ACCOUNT-ORACLE; at most 254 characters, reserved domains refused, the same answer whether or not the address has an account",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/sign-up-account/handler.ts header"
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account",
+      "parameter": "request rate",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-GATED; 100 accounts per installation and 5 per client address (when known) per rolling 24 hours, then 429 (D-SIGNUP-CAPS-SHARED)",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
+      "parameter": "captcha_token",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-GATED; at most 2048 characters, siteverify must accept it for the function's own action and, with TURNSTILE_HOSTNAMES, one of those hosts",
+      "provenance": "documented",
+      "source": "supabase/functions/_shared/turnstile.ts header: \"Each function also checks the widget's action\""
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
+      "parameter": "client address header named by SIGNUP_CLIENT_IP_HEADER",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "name only a header the proxy in front of the functions sets or appends itself (R-SIGNUP-CLIENT-IP-HEADER)",
+      "provenance": "documented",
+      "source": "supabase/functions/_shared/turnstile.ts comment on clientIp"
+    },
+    {
+      "entry_point": "POST /functions/v1/create-operator",
+      "parameter": "access token",
+      "attacker_controllable": "yes",
+      "component": "edge-create-operator",
+      "caller_must_enforce": "none — P-SIGNUP-GATED; verify_jwt, then a confirmed, non-anonymous user, else 401",
+      "provenance": "documented",
+      "source": "supabase/config.toml [functions.create-operator] verify_jwt; supabase/functions/create-operator/handler.ts header"
+    },
+    {
+      "entry_point": "POST /functions/v1/create-operator",
+      "parameter": "name, languages, timezone, referral_code",
+      "attacker_controllable": "yes",
+      "component": "edge-create-operator",
+      "caller_must_enforce": "none — P-SIGNUP-GATED; name 1-100 characters without control characters, ja and/or en, a known time zone, referral code 1-32 letters, digits or hyphens",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/create-operator/handler.ts comment on parseRequest"
+    },
+    {
+      "entry_point": "signup_open()",
+      "parameter": "none",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — answers only whether sign-up is on",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270203100000_self_service_signup.sql comment on signup_open"
+    },
+    {
+      "entry_point": "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(...)",
+      "parameter": "client address, email, user id, operator fields",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270203100000_self_service_signup.sql and 20270205100000_signup_hardening.sql comments: \"Service role only\""
+    },
+    {
       "entry_point": "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
       "parameter": "vehicle, phone ID, shift, takeover",
       "attacker_controllable": "yes",
@@ -473,6 +602,60 @@
       "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check",
       "provenance": "documented",
       "source": "supabase/migrations/20261130100000_shifts.sql header"
+    },
+    {
+      "entry_point": "issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)",
+      "parameter": "vehicle id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — issuing owners and editors (not support) for an active vehicle; revoking owners, editors and support",
+      "provenance": "documented",
+      "source": "README \"Bus screens\""
+    },
+    {
+      "entry_point": "POST /functions/v1/bus-screen-sign-in",
+      "parameter": "code",
+      "attacker_controllable": "yes",
+      "component": "edge-bus-screen-sign-in",
+      "caller_must_enforce": "none — P-BUS-SCREEN-CODE",
+      "provenance": "documented",
+      "source": "supabase/functions/bus-screen-sign-in/handler.ts header"
+    },
+    {
+      "entry_point": "claim_bus_screen_code(code), attach_bus_screen(user, vehicle, created_by)",
+      "parameter": "code, new user, vehicle",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270126100000_bus_screen.sql grants"
+    },
+    {
+      "entry_point": "bus_screen_status(), bus_checklists(), bus_shift(shift)",
+      "parameter": "shift id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-BUS-SCREEN-OWN-BUS",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270126100000_bus_screen.sql header"
+    },
+    {
+      "entry_point": "bus_start_shift(user, planned, takeover), bus_submit_checklist(user, ...), bus_trips_today(user)",
+      "parameter": "person, planned shift, answers",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-BUS-SCREEN-OWN-BUS",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270127100000_bus_screen_trips.sql header"
+    },
+    {
+      "entry_point": "bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)",
+      "parameter": "shift, trip instance, reason",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-BUS-SCREEN-OWN-BUS",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270127100000_bus_screen_trips.sql header"
     },
     {
       "entry_point": "issue_vehicle_phone_id(vehicle, replace)",
@@ -608,18 +791,27 @@
       "caller_must_enforce": "trusted",
       "provenance": "documented",
       "source": "deploy/README.md \"Automatic updates\""
+    },
+    {
+      "entry_point": "GET /v1/live/centrifugo/token",
+      "parameter": "?routes=",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-LIVE-CHANNEL-REVOKE: tokens only for routes the viewer may see now; others left out; 400 for a bad list; 404 when Centrifugo is off",
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\""
     }
   ],
   "environment": {
     "assumes": [
       "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:169`).",
-      "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live` and `buspilot_shift`; timers reload everything as a safety net.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — two `fetch` calls (`auth.ts`, `fcm.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — three `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key.",
+      "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Environment**: read only in `engine/src/config.ts`.",
       "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), automatic shift ends, `print_sheet_scan`.",
-      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-keep-alive` (every 6 hours).",
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours).",
       "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
     ],
     "does_not": [
@@ -627,7 +819,9 @@
       "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
+      "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`; timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
+      "**Logs, sign-up functions**: failures only, with the dependency's error message and code; the functions themselves log neither the email address nor the operator name.",
       "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
       "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes no file.",
       "**Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never coordinates, request paths, tokens, push targets or client IPs; device IDs of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices \", \"Logs\"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a failed request."
@@ -740,6 +934,70 @@
       "source": "README \"Hosted project (demo"
     },
     {
+      "name": "private.signup_setting.enabled",
+      "default": "false",
+      "effect": "preserves P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "supabase/migrations/20270203100000_self_service_signup.sql header"
+    },
+    {
+      "name": "private.signup_setting.plan",
+      "default": "demo",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
+      "name": "max_accounts_per_day, max_accounts_per_client_per_day, max_operators_per_day",
+      "default": "100, 5, 20 per rolling 24 hours",
+      "effect": "preserves P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
+      "name": "private.signup_setting.hash_key",
+      "default": "32 random bytes made by the migration",
+      "effect": "narrows P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "supabase/migrations/20270205100000_signup_hardening.sql comment on hash_key"
+    },
+    {
+      "name": "TURNSTILE_SECRET_KEY",
+      "default": "unset",
+      "effect": "preserves P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README hosted setup"
+    },
+    {
+      "name": "SIGNUP_CAPTCHA=off",
+      "default": "unset",
+      "effect": "narrows P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
+      "name": "TURNSTILE_HOSTNAMES",
+      "default": "unset (any host)",
+      "effect": "narrows P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README hosted setup"
+    },
+    {
+      "name": "SIGNUP_CLIENT_IP_HEADER",
+      "default": "unset (address unknown)",
+      "effect": "narrows P-SIGNUP-GATED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
       "name": "[remotes.demo] overrides",
       "default": "site URL https://office.buspilot.org, no redirect URLs, TOTP on, seed off",
       "effect": "no effect on claimed properties",
@@ -778,6 +1036,14 @@
       "discouraged": true,
       "provenance": "documented",
       "source": "deploy/compose.yaml engine comment: \"No published port\""
+    },
+    {
+      "name": "CENTRIFUGO_*",
+      "default": "unset (off)",
+      "effect": "narrows P-LIVE-CHANNEL-REVOKE",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", \"Route channels on Centrifugo\""
     }
   ],
   "adversaries": {
@@ -787,6 +1053,8 @@
       "staff-of-another-operator",
       "staff-within-their-own-operator",
       "holder-of-a-device-id",
+      "holder-of-a-bus-screen-or-its-session",
+      "person-who-sees-a-bus-screen-code",
       "unauthenticated-internet-client",
       "public-visitor-with-a-printed-code",
       "email-account-holder-without-a-role",
@@ -906,6 +1174,46 @@
       "source": "README \"Staff\""
     },
     {
+      "property": "P-BUS-SCREEN-OWN-BUS",
+      "violation_symptom": "integrity-bypass, info-leak",
+      "severity_tier": "security",
+      "conditions": "a bus account is never staff otherwise, drives only its own bus, reads its bus's trips at map level; bus_* functions act as a person only on today's crew of the bus or its open shift",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270126100000_bus_screen.sql header; supabase/migrations/20270127100000_bus_screen_trips.sql header"
+    },
+    {
+      "property": "P-BUS-SCREEN-CODE",
+      "violation_symptom": "x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "60 random bits, stored hashed, once, 30 minutes, owners and editors only; one answer for every bad code, at least 1 s per POST",
+      "provenance": "documented",
+      "source": "README \"Bus screens\"; supabase/functions/bus-screen-sign-in/handler.ts header"
+    },
+    {
+      "property": "P-BUS-SCREEN-REVOKE-STOPS-TRACKING",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "a screen that is revoked or replaced (or its staff role deleted) takes its device ID off the bus's open shift in the same transaction and the Engine's shift reload is notified; the ID cannot go on an open shift again (checked under a lock on the screen row)",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql header"
+    },
+    {
+      "property": "P-SIGNUP-GATED",
+      "violation_symptom": "integrity-bypass, x-resource-exhaustion",
+      "severity_tier": "security",
+      "conditions": "off by default; Turnstile with the function's own action and, when set, hostnames; caps per installation and per client address (when known); one operator per account, the caller its only owner, repeats of a person flagged; the SQL functions only for the service role; the access token hook not relaxed",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/migrations/20270203100000_self_service_signup.sql header; supabase/migrations/20270205100000_signup_hardening.sql header"
+    },
+    {
+      "property": "P-SIGNUP-NO-ACCOUNT-ORACLE",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "the same answer for new and existing addresses, counted alike, in whole 2-second steps; no email sent; no email address logged",
+      "provenance": "documented",
+      "source": "supabase/functions/sign-up-account/handler.ts header; README \"Self-service sign-up\""
+    },
+    {
       "property": "P-PUSH-NO-POSITIONS",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
@@ -925,7 +1233,7 @@
       "property": "P-RETENTION",
       "violation_symptom": "x-data-retained",
       "severity_tier": "security",
-      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; trip_instance, stop_event and scan counts are not purged by time",
+      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; sign-up-account's request log goes after a day at the next request; trip_instance, stop_event, scan counts and sign-up records are not purged by time",
       "provenance": "documented",
       "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header table"
     },
@@ -960,6 +1268,14 @@
       "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
       "provenance": "documented",
       "source": ".github/workflows/engine-image.yml header: \"so the engine never starts before its schema\"; deploy/README.md \"Migrations first\", \"On the host\", step 5"
+    },
+    {
+      "property": "P-LIVE-CHANNEL-REVOKE",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "tokens only for visible routes and the viewer's own channel, names salted per Engine process; every holder checked again on each change of the channel, after each reload and every 30 s, and unsubscribed first when it lost access, publications held back on a channel whose unsubscribe failed; nothing while access data is stale",
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\""
     }
   ],
   "properties_not_provided": [
@@ -1021,7 +1337,7 @@
     },
     {
       "property": "D-INPUT-SIZE",
-      "reason": "database: limits on rows the service role, the engine and GTFS imports write, on columns only the service role writes, and on the total of data that piles up over months (posts, live trips: limited per day only); a count limit is exact under concurrent writes from the apps, not under the service role's; the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped fields moved to P-INPUT-SIZE (buspilot-org/server#98), the rows per operator too (buspilot-org/server#135)",
+      "reason": "database; the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays VALID under P-TENANT-RLS. Basis: a maintainer ruling; the capped fields moved to P-INPUT-SIZE (buspilot-org/server#98), the rows per operator too (buspilot-org/server#135)",
       "false_friend": false,
       "provenance": "documented",
       "source": "supabase/migrations/20261223100000_input_limits.sql and 20261227100000_operator_row_limits.sql headers; maintainer, 2026-12"
@@ -1097,11 +1413,53 @@
       "source": "maintainer ruling, 2026-12"
     },
     {
+      "property": "D-BUS-SCREEN-PICK-NOT-AUTHENTICATED",
+      "reason": "bus_* functions, own bus and today's crew only. Basis: a maintainer ruling (buspilot-org/server#269)",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-BUS-SCREEN-REVOKE-KEEPS-SHIFT",
+      "reason": "revoke_bus_screen, engine-positions; P-BUS-SCREEN-REVOKE-STOPS-TRACKING. Basis: a maintainer ruling (buspilot-org/server#274)",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-SIGNUP-REPEATS-FLAGGED",
+      "reason": "private.operator_signup; Turnstile and the caps still apply. Basis: a maintainer ruling: flag, not refuse (buspilot-org/server#307)",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-SIGNUP-CAPS-SHARED",
+      "reason": "edge-sign-up-account, edge-create-operator. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\": \"for the whole installation\""
+    },
+    {
+      "property": "D-SIGNUP-ACCOUNT-NOT-PROOF",
+      "reason": "such an account has no role and no data. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "supabase/migrations/20270203100000_self_service_signup.sql header: \"A confirmed account proves nothing about the address\""
+    },
+    {
       "property": "D-ALERT-DELIVERY-GUARANTEE",
       "reason": "engine-alerts. Basis: stated",
       "false_friend": false,
       "provenance": "documented",
       "source": "engine/README.md \"Sending\", \"Known limits\""
+    },
+    {
+      "property": "D-CHANNEL-TOKEN-TTL",
+      "reason": "engine-live, Centrifugo on. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\": \"the token's expiry ends it\""
     }
   ],
   "attack_classes": [
@@ -1115,11 +1473,17 @@
     "learn where riders live from follows",
     "read positions outside trips",
     "fake a bus's position, trigger false alerts, hide the real bus",
+    "act or record in another person's name",
+    "end a shift or trip early",
+    "take over the bus screen",
     "find private routes, operators or shifts",
     "overload the Engine",
     "inflate scan counts",
+    "learn whether an address has an account",
+    "create accounts in bulk or use up the sign-up caps",
     "learn more than the public route shows",
     "as an anonymous rider",
+    "several free operators",
     "sign in as the review driver"
   ],
   "downstream_responsibilities": [
@@ -1139,8 +1503,12 @@
     "keep the review account's password only in the password manager and Play Console; rotate it by deleting the user .",
     "clients send the access token in the Authorization header, never in the URL, and refresh it .",
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
+    "show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the bus.",
+    "before switching sign-up on, set TURNSTILE_SECRET_KEY and TURNSTILE_HOSTNAMES (Office's host); use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get.",
+    "set SIGNUP_CLIENT_IP_HEADER only to a header the proxy in front of the Edge Functions sets or appends itself, never one the client controls.",
     "clients escape staff-written names, titles and posts before rendering them .",
-    "raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it ."
+    "raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it .",
+    "with Centrifugo on, keep its server API reachable only from the Engine and its API key and token key in the host's .env, shared only with Centrifugo ."
   ],
   "known_misuse": [
     {
@@ -1154,6 +1522,16 @@
       "instead": "replace the ID in Office if it leaked"
     },
     {
+      "pattern": "treating a record from a bus screen as signed by the person it names",
+      "why_unsafe": "**Treating a record from a bus screen as signed by the person it names**: anyone at the screen can tap any name on today's crew list; read `shift.bus_screen` before relying on who answered (`D-BUS-SCREEN-PICK-NOT-AUTHENTICATED`).",
+      "instead": "read shift.bus_screen before relying on who answered"
+    },
+    {
+      "pattern": "sending a bus screen code as a photo or in a chat",
+      "why_unsafe": "**Sending a bus screen code as a photo or in a chat**: whoever uses it first gets the bus's screen and signs out the one in the bus (`R-BUS-SCREEN-CODE`).",
+      "instead": "show the code only on the screen it is for; revoke the screen if it leaked"
+    },
+    {
       "pattern": "running the Engine with LOG_LEVEL=debug in normal production",
       "why_unsafe": "**Running the Engine with `LOG_LEVEL=debug`** in normal production: logs then hold device IDs (`P-LOGS-NO-POSITIONS`).",
       "instead": "keep LOG_LEVEL=info"
@@ -1162,6 +1540,11 @@
       "pattern": "publishing the Engine port or trusting the IP header without Cloudflare",
       "why_unsafe": "**Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while the Engine is reachable without Cloudflare: clients then forge their IP (`R-CLIENT-IP-HEADER`).",
       "instead": "reach the Engine only through the tunnel"
+    },
+    {
+      "pattern": "publishing Centrifugo's internal port 9000, or a tunnel rule to it",
+      "why_unsafe": "**Publishing Centrifugo's internal port 9000, or a tunnel rule to it**: the API key is then the only guard against anyone publishing to or unsubscribing from any channel, and health and metrics become public. A wider rule to port 8000 answers `404` today, but would expose any transport enabled there later (`R-CENTRIFUGO-PRIVATE`).",
+      "instead": "no published port; only the documented tunnel path to port 8000"
     },
     {
       "pattern": "running config push, db push or seed.sql against the hosted project",
@@ -1182,6 +1565,21 @@
       "pattern": "using the anon key or an anonymous account as a person's identity",
       "why_unsafe": "**Using the anon key or an anonymous account as an identity of a person**: it identifies an install, nothing more.",
       "instead": "treat it as an install, nothing more"
+    },
+    {
+      "pattern": "switching sign-up on with SIGNUP_CAPTCHA=off on a deployment open to the internet",
+      "why_unsafe": "**Switching sign-up on with `SIGNUP_CAPTCHA=off` on a deployment open to the internet**: only the daily caps then stop bulk sign-ups; set the Turnstile secret instead (`R-SIGNUP-SETUP`, `D-SIGNUP-CAPS-SHARED`).",
+      "instead": "set the Turnstile secret and hostnames (R-SIGNUP-SETUP)"
+    },
+    {
+      "pattern": "naming a header the client sends in SIGNUP_CLIENT_IP_HEADER",
+      "why_unsafe": "**Naming a header the client sends in `SIGNUP_CLIENT_IP_HEADER`** (for example `x-forwarded-for` where the proxy does not append to it): every request can claim a new address and the per-client cap is gone (`R-SIGNUP-CLIENT-IP-HEADER`).",
+      "instead": "name only a header the proxy sets or appends (R-SIGNUP-CLIENT-IP-HEADER)"
+    },
+    {
+      "pattern": "reading email_confirmed_at as proof of an address for accounts made by sign-up",
+      "why_unsafe": "**Reading `email_confirmed_at` as proof of an address** for accounts made by sign-up (`D-SIGNUP-ACCOUNT-NOT-PROOF`).",
+      "instead": "rely on the email code at sign-in (D-SIGNUP-ACCOUNT-NOT-PROOF)"
     }
   ],
   "known_non_findings": [
