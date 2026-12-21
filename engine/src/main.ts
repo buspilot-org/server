@@ -163,6 +163,31 @@ function every(name: string, seconds: number, job: () => Promise<void>): NodeJS.
   }, seconds * 1000);
 }
 
+/** Runs `job` until it succeeds, every 10 s; /healthz reports "degraded" meanwhile. */
+async function untilDone(job: () => Promise<unknown>): Promise<void> {
+  for (;;) {
+    try {
+      await job();
+      return;
+    } catch (err) {
+      log.error('startup failed, retrying in 10 s', { error: errorMessage(err) });
+      await new Promise((r) => setTimeout(r, 10_000));
+    }
+  }
+}
+
+/** How long the start waits for the change log's first sync before loading directly. */
+const FIRST_SYNC_WAIT_MS = 120_000;
+
+/**
+ * Each large part is loaded once at startup (server#324). The listeners that
+ * reload on connect (trip ends, live changes) connect first, so their first
+ * connect needs no load: the loads that follow read every change before it.
+ * With the change log, its first sync loads the follows, the trip cache and
+ * the live API's replicated parts; the live API then loads only the rest
+ * (schedule, versions). Without it, or if its first sync fails, everything
+ * is loaded directly, as before.
+ */
 async function start(): Promise<void> {
   // The last good timetable file at once, then the bucket in the background (a restart doesn't wait for it).
   if (timetableFile) {
@@ -170,19 +195,23 @@ async function start(): Promise<void> {
     alerts?.refreshTimetables(true);
     void timetableFile.sync();
   }
-  // Retry until the database is reachable; /healthz reports "degraded" meanwhile.
-  for (;;) {
-    try {
-      await createInstances();
-      // Subscriptions first, so the first reload can already send cancellations.
-      await alerts?.reloadSubscriptions();
-      await engine.reload();
-      break;
-    } catch (err) {
-      log.error('startup failed, retrying in 10 s', { error: errorMessage(err) });
-      await new Promise((r) => setTimeout(r, 10_000));
-    }
+  await untilDone(createInstances);
+  await listenTripEnds({ beforeFirstLoad: true }).catch((err: unknown) => {
+    log.error('LISTEN for trip ends failed; relying on the periodic cache reload', { error: errorMessage(err) });
+  });
+  await liveHub.listen({ beforeFirstLoad: true }).catch((err: unknown) => {
+    log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
+  });
+  const synced = config.replication ? await startChangeLog(config.replication, 0, FIRST_SYNC_WAIT_MS) : false;
+  if (synced) {
+    log.info('startup loads from the change log');
+    return;
   }
+  // Subscriptions first, so the first reload can already send cancellations.
+  await untilDone(async () => {
+    await alerts?.reloadSubscriptions();
+    await engine.reload();
+  });
 }
 
 // Route views are shared between SSE streams and Centrifugo's channels (server#250, server#312).
@@ -218,9 +247,15 @@ if (config.replicationOff !== null) log.warn('change log off: the live API follo
 let stopping = false;
 const CHANGE_LOG_RETRY_S = [60, 120, 300, 600];
 let changeLogTimersStarted = false;
-/** Starts the change log; on failure, logs, keeps the fallbacks and tries again later. Never throws. */
-async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void> {
-  if (stopping) return;
+/** Follows not loaded yet: the change log's first sync loads them before the trip cache (server#324). */
+let subscriptionsLoaded = false;
+/**
+ * Starts the change log; on failure, logs, keeps the fallbacks and tries
+ * again later. Never throws. With `waitForSyncMs`, waits that long at most
+ * for its first sync and tells whether it applied (false: load directly).
+ */
+async function startChangeLog(rc: ReplicationConfig, attempt = 0, waitForSyncMs = 0): Promise<boolean> {
+  if (stopping) return false;
   let f: ReplicationFollower | null = null;
   let r: LiveReplica | null = null;
   try {
@@ -231,9 +266,15 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
       publication: rc.publication,
       log,
       onSync: async (current) => {
+        // At startup the follows first, so the trip cache's load can already send cancellations.
+        const followsNow = alerts !== null && !subscriptionsLoaded;
+        if (followsNow) {
+          await alerts.reloadSubscriptions();
+          subscriptionsLoaded = true;
+        }
         await Promise.all([rr.sync(current), cacheReplica.sync(current)]);
         // Changes while the stream was down were not delivered.
-        subscriptionChanges?.request();
+        if (!followsNow) subscriptionChanges?.request();
       },
       onChanges: (changes) => {
         rr.apply(changes);
@@ -258,10 +299,20 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
     replica = null;
     follower = null;
     setTimeout(() => { void startChangeLog(rc, attempt + 1); }, retryInS * 1000).unref();
-    return;
+    return false;
   }
-  if (changeLogTimersStarted) return;
-  changeLogTimersStarted = true;
+  const synced = waitForSyncMs > 0
+    ? await Promise.race([f.firstSync, new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, waitForSyncMs).unref(); })])
+    : false;
+  if (waitForSyncMs > 0 && !synced) log.warn('change log not synced yet: loading directly');
+  if (!changeLogTimersStarted) {
+    changeLogTimersStarted = true;
+    startChangeLogTimers();
+  }
+  return synced;
+}
+
+function startChangeLogTimers(): void {
   // The heartbeat row comes back through the stream and shows it is alive.
   timers.push(every('change log heartbeat', 30, async () => {
     if (follower) await store.sql`update private.replication_heartbeat set at = clock_timestamp() where id = 1`;
@@ -346,15 +397,22 @@ async function refreshShifts(): Promise<void> {
 // now, so the bus is free and riders are told within seconds, not at the next
 // periodic reload.
 let unlistenTripEnds: (() => Promise<void>) | null = null;
-async function listenTripEnds(): Promise<void> {
+async function listenTripEnds(opts: { beforeFirstLoad?: boolean } = {}): Promise<void> {
   if (unlistenTripEnds || stopping) return;
   const reload = (): void => {
     // The change log already brought the trip's row (server#283).
     if (changeLogLive()) return;
     engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); });
   };
-  // (Re)connected: ends may have been missed meanwhile, also between start()'s load and the first connect.
-  unlistenTripEnds = await store.listenTripEnds(reload, reload);
+  // (Re)connected: ends may have been missed meanwhile. Not on a first
+  // connect before the startup load, which reads them (server#324);
+  // postgres.js calls it before `listen` resolves.
+  let skip = opts.beforeFirstLoad === true;
+  unlistenTripEnds = await store.listenTripEnds(reload, () => {
+    if (skip) { skip = false; return; }
+    reload();
+  });
+  skip = false;
 }
 
 const started = start();
@@ -369,22 +427,17 @@ const startedOrLate = Promise.race([
   started.catch(() => undefined),
   new Promise<void>((resolve) => { setTimeout(resolve, LIVE_WAIT_FOR_START_MS).unref(); }),
 ]);
-void startedOrLate.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(async () => {
+// With the change log, its first sync brought access, trips and follows:
+// only the parts not loaded yet are read (server#324).
+void startedOrLate.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(() => {
   if (stopping) return;
   log.info('live API loaded');
-  if (config.replication) await startChangeLog(config.replication);
-  await liveHub.listen().catch((err: unknown) => {
-    log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
-  });
 }).catch((err: unknown) => { log.error('live API start failed', { error: errorMessage(err) }); });
 
 void started.then(async () => {
   await listenShifts().catch((err: unknown) => {
     log.error('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err) });
     retryShiftsSoon();
-  });
-  await listenTripEnds().catch((err: unknown) => {
-    log.error('LISTEN for trip ends failed; relying on the periodic cache reload', { error: errorMessage(err) });
   });
   timers.push(
     every('cache reload', config.cacheReloadS, async () => {

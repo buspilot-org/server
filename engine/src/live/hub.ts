@@ -216,20 +216,24 @@ export class LiveHub implements TripObserver {
    * server#283), without a database read. `loadedParts`: parts that count as
    * freshly loaded (a sync). `changed` (with `delta` for trip instances): the
    * directory reuses everything else of the one before; without it, the
-   * directory is built again.
+   * directory is built again. Before the first load of the other parts (the
+   * change log's first sync at startup, server#324), the parts are kept and
+   * the directory is built when the hub loads the rest.
    */
   applyChangeLog(
     loaded: Partial<LiveSnapshot>, opts: { loadedParts?: readonly LivePart[]; changed?: ReadonlySet<AccessGroup>; delta?: InstanceDelta }, change: Change,
   ): void {
     const now = this.#clock.now();
     const merged = { ...(this.#snapshot ?? { loadedAt: now }), ...loaded } as LiveSnapshot;
-    const base = this.#dir;
-    this.#dir = base && opts.changed ? new Directory(merged, this.#imported, base, opts.changed, opts.delta) : new Directory(merged, this.#imported);
-    this.#snapshot = merged;
     for (const p of opts.loadedParts ?? []) {
       this.#partLoadedAt.set(p, now);
       this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
     }
+    const base = this.#dir;
+    if (base || this.#coreLoaded) {
+      this.#dir = base && opts.changed ? new Directory(merged, this.#imported, base, opts.changed, opts.delta) : new Directory(merged, this.#imported);
+    }
+    this.#snapshot = merged;
     const parts = new Set<LivePart>(opts.loadedParts ?? []);
     for (const k of Object.keys(loaded)) {
       const part = CHANGE_LOG_KEY_PART[k];
@@ -272,6 +276,11 @@ export class LiveHub implements TripObserver {
   }
 
   get loaded(): boolean {
+    return this.#dir !== null;
+  }
+
+  /** `loaded` as a call, read again after awaits. */
+  #isLoaded(): boolean {
     return this.#dir !== null;
   }
 
@@ -367,7 +376,7 @@ export class LiveHub implements TripObserver {
    * have changed.
    */
   importedChanged(): void {
-    if (!this.#snapshot) return;
+    if (!this.#snapshot || !this.#dir) return;
     // Imported operators and routes come from the file: build the directory again.
     this.#dir = new Directory(this.#snapshot, this.#imported);
     this.#emit({ all: true });
@@ -490,11 +499,13 @@ export class LiveHub implements TripObserver {
    */
   async reload(parts: readonly LivePart[] = LIVE_PARTS): Promise<void> {
     for (const p of parts) this.#queued.add(p);
+    // Parts never loaded yet are loaded too: at startup everything, or what
+    // the change log's first sync did not bring (server#324).
+    for (const p of LIVE_PARTS) if (!this.#partLoadedAt.has(p)) this.#queued.add(p);
     if (this.#reloading) return this.#reloading;
     this.#reloading = (async () => {
       while (this.#queued.size > 0 || this.#queuedInstances.size > 0) {
-        // Without a full snapshot yet, everything is loaded.
-        const all = this.#snapshot === null ? [...LIVE_PARTS, ...this.#queued] : [...this.#queued];
+        const all = [...LIVE_PARTS.filter((p) => !this.#partLoadedAt.has(p)), ...this.#queued];
         // Versions are loaded on their own: their failure must not fail the other parts (server#253).
         const take = [...new Set(all.filter((p) => p !== 'versions'))];
         const versions = all.includes('versions');
@@ -571,12 +582,14 @@ export class LiveHub implements TripObserver {
       loaded = await this.#gate.run(() => this.#store.loadLiveSnapshot(take));
     }
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
-    this.#dir = new Directory(merged, this.#imported);
-    this.#snapshot = merged;
     for (const p of take) {
       this.#partLoadedAt.set(p, startedAt);
       this.#partLoads.set(p, (this.#partLoads.get(p) ?? 0) + 1);
     }
+    this.#snapshot = merged;
+    // A part that failed to load with the others leaves no directory yet.
+    if (!this.#coreLoaded) return;
+    this.#dir = new Directory(merged, this.#imported);
     this.metrics.reloads++;
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#emit({ all: true });
@@ -608,7 +621,8 @@ export class LiveHub implements TripObserver {
     const gen = this.#changeLogGen.get('trips') ?? 0;
     const loaded = await this.#store.loadLiveInstances(ids);
     const snapshot = this.#snapshot;
-    if (snapshot === null) return;
+    // Not loaded yet: the first load reads them.
+    if (snapshot === null || this.#dir === null) return;
     if (gen !== (this.#changeLogGen.get('trips') ?? 0)) {
       // The change log applied trips meanwhile: its rows may be newer than this read.
       if (!this.#replicationLive) {
@@ -648,7 +662,10 @@ export class LiveHub implements TripObserver {
   async loadInBackground(retryMs: number, isStopped: () => boolean = () => false): Promise<void> {
     while (!this.loaded && !isStopped()) {
       try {
-        await this.reload();
+        // The parts not loaded yet (all, or what the change log did not bring).
+        await this.reload([]);
+        // A part failed along with others: wait as after a failure.
+        if (!this.#isLoaded()) throw new Error('not loaded');
       } catch {
         await new Promise((r) => setTimeout(r, retryMs).unref());
       }
@@ -712,12 +729,22 @@ export class LiveHub implements TripObserver {
     return this.#unlisten !== null;
   }
 
-  /** Listens for change notifications (LISTEN buspilot_live); reloads everything on every (re)connect too. */
-  async listen(): Promise<void> {
+  /**
+   * Listens for change notifications (LISTEN buspilot_live); reloads
+   * everything on every (re)connect too. `beforeFirstLoad`: called at
+   * startup before anything is loaded (server#324), so the first connect
+   * reloads nothing: the loads that follow it read every change before it.
+   */
+  async listen(opts: { beforeFirstLoad?: boolean } = {}): Promise<void> {
+    let skip = opts.beforeFirstLoad === true;
     this.#unlisten = await this.#store.listenLiveChanges(
       (payload) => { this.#scheduleReload(payload); },
-      () => { this.#scheduleReload(null); },
+      () => {
+        if (skip) { skip = false; return; }
+        this.#scheduleReload(null);
+      },
     );
+    skip = false;
   }
 
   async close(): Promise<void> {

@@ -70,6 +70,13 @@ export class ReplicationFollower {
    */
   #syncOnHeartbeat = false;
   #live = false;
+  #firstSyncDone!: (ok: boolean) => void;
+  /**
+   * The first sync's outcome: true once it applied, false at its first
+   * failed attempt or a close before it (it is still retried). At startup
+   * the engine loads directly instead when this is false (server#324).
+   */
+  readonly firstSync = new Promise<boolean>((resolve) => { this.#firstSyncDone = resolve; });
   readonly metrics = { changes: 0, batches: 0, syncs: 0, syncFailures: 0, applyFailures: 0, streamErrors: 0, lastChangeAt: null as string | null };
 
   constructor(o: FollowerOptions) {
@@ -181,6 +188,7 @@ export class ReplicationFollower {
         break;
       } catch (err) {
         this.metrics.syncFailures++;
+        this.#firstSyncDone(false);
         this.#o.log.error('change log snapshot read failed; retrying', { error: errorMessage(err), retryInS: SYNC_RETRY_MS / 1000 });
         await new Promise((r) => setTimeout(r, SYNC_RETRY_MS).unref());
         if (!current()) return;
@@ -188,6 +196,7 @@ export class ReplicationFollower {
     }
     if (!current()) return;
     this.metrics.syncs++;
+    this.#firstSyncDone(true);
     const buffered = this.#buffer;
     this.#buffer = [];
     this.#state = 'streaming';
@@ -206,6 +215,7 @@ export class ReplicationFollower {
 
   async close(): Promise<void> {
     this.#state = 'closed';
+    this.#firstSyncDone(false);
     if (this.#flush) clearImmediate(this.#flush);
     await this.#sql.end({ timeout: 2 }).catch(() => undefined);
   }
