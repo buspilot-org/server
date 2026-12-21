@@ -533,7 +533,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
         -- minutes with many follows (server#319).
         with visible as materialized (
           select f.device_id, array_agg(r.id) as route_ids
-            from (select distinct device_id, operator_id from public.subscription where scope in ('stop', 'routes', 'trip')) f
+            -- Only devices whose follows are loaded (a push target, or any in a dry run).
+            from (select distinct s.device_id, s.operator_id
+                    from public.subscription s
+                    join public.device d on d.id = s.device_id
+                   where s.scope in ('stop', 'routes', 'trip')
+                     and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))) f
             join public.route r on r.operator_id = f.operator_id
             join public.operator o on o.id = r.operator_id
            where r.active
