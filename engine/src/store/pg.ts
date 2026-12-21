@@ -528,9 +528,17 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     const sql = this.sql;
     const [ofStops, ofTrips, ofAudiences, ofRefs, routes, following] = await Promise.all([
       sql<Row[]>`
-        with visible as (
-          select f.device_id, r.id as route_id
-            from (select distinct device_id, operator_id from public.subscription where scope in ('stop', 'routes', 'trip')) f
+        -- A device's visible routes, worked out once per device (materialized,
+        -- grouped), not once per follow: inlined, it ran per subscription,
+        -- minutes with many follows (server#319).
+        with visible as materialized (
+          select f.device_id, array_agg(r.id) as route_ids
+            -- Only devices whose follows are loaded (a push target, or any in a dry run).
+            from (select distinct s.device_id, s.operator_id
+                    from public.subscription s
+                    join public.device d on d.id = s.device_id
+                   where s.scope in ('stop', 'routes', 'trip')
+                     and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))) f
             join public.route r on r.operator_id = f.operator_id
             join public.operator o on o.id = r.operator_id
            where r.active
@@ -541,24 +549,23 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                               where ar.route_id = r.id
                                 and m.device_id = f.device_id
                                 and m.revoked_at is null))
+           group by f.device_id
         )
         select * from (
           select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_id, s.trip_id,
                  null::uuid as trip_instance_id, null::integer as stop_sequence,
                  null::uuid as audience_id, '{}'::uuid[] as live_trip_ids,
                  case s.scope
-                   when 'stop' then (select array_agg(v.route_id) from visible v where v.device_id = s.device_id)
+                   when 'stop' then v.route_ids
                    when 'routes' then (
                      select array_agg(sr.route_id)
                        from public.subscription_route sr
-                       join visible v on v.device_id = s.device_id and v.route_id = sr.route_id
-                      where sr.subscription_id = s.id)
+                      where sr.subscription_id = s.id and sr.route_id = any(v.route_ids))
                    when 'trip' then (
                      select array_agg(p.route_id)
                        from public.trip t
                        join public.trip_pattern p on p.id = t.pattern_id
-                       join visible v on v.device_id = s.device_id and v.route_id = p.route_id
-                      where t.id = s.trip_id)
+                      where t.id = s.trip_id and p.route_id = any(v.route_ids))
                  end as route_ids,
                  s.schedule::text as schedule, s.weekdays, s.on_date::text as on_date,
                  s.trigger::text as trigger, s.trigger_value, s.notify_passed, s.muted_until, s.created_at,
@@ -568,6 +575,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
             join public.device d on d.id = s.device_id
             join public.operator o on o.id = s.operator_id
             join public.stop st on st.id = s.stop_id
+            left join visible v on v.device_id = s.device_id
            where s.scope in ('stop', 'routes', 'trip')
              and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))
         ) x
