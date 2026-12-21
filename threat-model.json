@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account and create-operator) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 369,
+    "documented": 377,
     "inferred": 0
   },
   "components": [
@@ -114,7 +114,8 @@
         "GET /v1/staff/…",
         "POST /functions/v1/invite-staff",
         "Data API (/rest/v1/<table>)",
-        "JWKS document"
+        "JWKS document",
+        "GET /v1/live/centrifugo/token"
       ],
       "touches": [
         "global_state"
@@ -790,15 +791,24 @@
       "caller_must_enforce": "trusted",
       "provenance": "documented",
       "source": "deploy/README.md \"Automatic updates\""
+    },
+    {
+      "entry_point": "GET /v1/live/centrifugo/token",
+      "parameter": "?routes=",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-LIVE-CHANNEL-REVOKE: tokens only for routes the viewer may see now; others left out; 400 for a bad list; 404 when Centrifugo is off",
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\""
     }
   ],
   "environment": {
     "assumes": [
       "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:169`).",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — two `fetch` calls (`auth.ts`, `fcm.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — three `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key.",
-      "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:48`.",
+      "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Environment**: read only in `engine/src/config.ts`.",
       "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), automatic shift ends, `print_sheet_scan`.",
       "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours).",
@@ -1026,6 +1036,14 @@
       "discouraged": true,
       "provenance": "documented",
       "source": "deploy/compose.yaml engine comment: \"No published port\""
+    },
+    {
+      "name": "CENTRIFUGO_*",
+      "default": "unset (off)",
+      "effect": "narrows P-LIVE-CHANNEL-REVOKE",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", \"Route channels on Centrifugo\""
     }
   ],
   "adversaries": {
@@ -1250,6 +1268,14 @@
       "conditions": "with automatic updates the host runs a published image only after its migrations are live; unhealthy images are rolled back",
       "provenance": "documented",
       "source": ".github/workflows/engine-image.yml header: \"so the engine never starts before its schema\"; deploy/README.md \"Migrations first\", \"On the host\", step 5"
+    },
+    {
+      "property": "P-LIVE-CHANNEL-REVOKE",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "tokens only for visible routes and the viewer's own channel, names salted per Engine process; every holder checked again on each change of the channel, after each reload and every 30 s, and unsubscribed first when it lost access, publications held back on a channel whose unsubscribe failed; nothing while access data is stale",
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\""
     }
   ],
   "properties_not_provided": [
@@ -1427,6 +1453,13 @@
       "false_friend": false,
       "provenance": "documented",
       "source": "engine/README.md \"Sending\", \"Known limits\""
+    },
+    {
+      "property": "D-CHANNEL-TOKEN-TTL",
+      "reason": "engine-live, Centrifugo on. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Route channels on Centrifugo\": \"the token's expiry ends it\""
     }
   ],
   "attack_classes": [
@@ -1474,7 +1507,8 @@
     "before switching sign-up on, set TURNSTILE_SECRET_KEY and TURNSTILE_HOSTNAMES (Office's host); use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get.",
     "set SIGNUP_CLIENT_IP_HEADER only to a header the proxy in front of the Edge Functions sets or appends itself, never one the client controls.",
     "clients escape staff-written names, titles and posts before rendering them .",
-    "raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it ."
+    "raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it .",
+    "with Centrifugo on, keep its server API reachable only from the Engine and its API key and token key in the host's .env, shared only with Centrifugo ."
   ],
   "known_misuse": [
     {
