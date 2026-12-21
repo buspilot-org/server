@@ -23,7 +23,7 @@ import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
 import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.ts';
-import { interner } from './intern.ts';
+import { interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
@@ -673,15 +673,27 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     ]);
     const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
     const isRef = new Set(byRef);
+    // Repeated values once (server#318): a device's follows of scope stop
+    // have the same route list, many devices too; most live trip lists are
+    // empty. The sets are only read (ReadonlySet).
+    const i = interner();
+    const name = jsonInterner();
+    const sets = new Map<string, ReadonlySet<string>>();
+    const setOf = (ids: readonly string[] | null): ReadonlySet<string> => {
+      const key = ids === null || ids.length === 0 ? '' : [...ids].sort().join(',');
+      let set = sets.get(key);
+      if (!set) sets.set(key, set = new Set(ids ?? []));
+      return set;
+    };
     return {
       subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef].map((r) => ({
-        id: r.id, operatorId: r.operator_id, deviceId: r.device_id, scope: r.scope, stopId: r.stop_id, tripId: r.trip_id,
-        tripInstanceId: r.trip_instance_id, stopSequence: r.stop_sequence, routeIds: new Set(r.route_ids ?? []),
-        audienceId: r.audience_id, liveTripIds: new Set(r.live_trip_ids),
-        schedule: r.schedule, weekdays: r.weekdays, onDate: r.on_date,
-        trigger: r.trigger, triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
-        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: r.push_token, language: r.language, timezone: r.timezone,
-        stopName: r.stop_name,
+        id: r.id, operatorId: i(r.operator_id), deviceId: i(r.device_id), scope: i(r.scope), stopId: i(r.stop_id), tripId: i(r.trip_id),
+        tripInstanceId: i(r.trip_instance_id), stopSequence: r.stop_sequence, routeIds: setOf(r.route_ids),
+        audienceId: i(r.audience_id), liveTripIds: setOf(r.live_trip_ids),
+        schedule: i(r.schedule), weekdays: r.weekdays, onDate: i(r.on_date),
+        trigger: i(r.trigger), triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
+        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
+        stopName: name(r.stop_name),
         ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
         ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
         ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
