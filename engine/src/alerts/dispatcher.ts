@@ -54,6 +54,7 @@
  * push targets or positions.
  */
 import { stopSequences } from '../core/cache.ts';
+import { NO_GATE, type LoadGate } from '../core/load-gate.ts';
 import type { Clock } from '../core/engine.ts';
 import { addSeconds } from '../core/time.ts';
 import type { StopProgress, TripInstance, TripProgress, TripRuntime } from '../core/types.ts';
@@ -186,8 +187,9 @@ export class AlertDispatcher implements TripObserver {
   #followingDevices: ReadonlySet<string> = new Set();
   /** Live trips a `live_trip` follow points at. */
   #followedLiveTrips: ReadonlySet<string> = new Set();
-  #loadGen = 0;
-  #appliedGen = 0;
+  readonly #gate: Pick<LoadGate, 'run'>;
+  #subRequests = 0;
+  #subReloading: Promise<void> | null = null;
   /** Notices being pushed by this process. */
   readonly #noticesInflight = new Set<string>();
   /** Keys claimed (or being claimed) by this process, per trip instance: `run:subscription:stop_sequence:kind`. */
@@ -242,8 +244,11 @@ export class AlertDispatcher implements TripObserver {
     activity?: { record(deviceId: string): void };
     /** The bus waiting at the first stop of a planned trip (Engine.atStartStop); without it, planned trips only get "planned to leave". */
     atStartStop?: (tripInstanceId: string) => { sequence: number } | undefined;
+    /** One large load at a time with the engine's cache and the live API (server#324). */
+    loadGate?: Pick<LoadGate, 'run'>;
   }) {
     this.#store = opts.store;
+    this.#gate = opts.loadGate ?? NO_GATE;
     this.#sender = opts.sender;
     this.#clock = opts.clock;
     this.#log = opts.log;
@@ -260,11 +265,28 @@ export class AlertDispatcher implements TripObserver {
   }
 
   async reloadSubscriptions(): Promise<void> {
-    // Several callers (start, the timer, changes): a read that started earlier but ends later is dropped.
-    const gen = ++this.#loadGen;
+    // Several callers (start, the timer, changes): one load at a time, and a
+    // call during a load gets one more after it (it may have read the
+    // database before the change), as the engine's reload does.
+    this.#subRequests++;
+    if (this.#subReloading) return this.#subReloading;
+    const run: Promise<void> = (async () => {
+      for (;;) {
+        const seen = this.#subRequests;
+        await this.#gate.run(() => this.#reloadSubscriptionsOnce());
+        // Done in the same step as the check: a call after it starts a new run.
+        if (this.#subRequests === seen) {
+          this.#subReloading = null;
+          break;
+        }
+      }
+    })().finally(() => { if (this.#subReloading === run) this.#subReloading = null; });
+    this.#subReloading = run;
+    return run;
+  }
+
+  async #reloadSubscriptionsOnce(): Promise<void> {
     const { subscriptions: subs, routes, followingDevices } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
-    if (gen < this.#appliedGen) return;
-    this.#appliedGen = gen;
     this.#index = indexFollows(subs);
     this.#byId = new Map(subs.map((s) => [s.id, s]));
     this.#followingDevices = new Set([...(followingDevices ?? []), ...subs.map((s) => s.deviceId)]);

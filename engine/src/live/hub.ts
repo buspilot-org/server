@@ -35,6 +35,7 @@
  * (`onVersionsChange`).
  */
 import { randomBytes } from 'node:crypto';
+import { NO_GATE, type LoadGate } from '../core/load-gate.ts';
 import type { OpenShift } from '../core/shifts.ts';
 import type { ImportedLookup } from '../timetables/directory.ts';
 import type { TripObserver, TripUpdate } from '../alerts/types.ts';
@@ -62,6 +63,8 @@ export type StaffListener = (operatorIds: ReadonlySet<string> | null, part: Staf
 
 export interface HubOptions {
   store: LiveStore;
+  /** One large load at a time with the engine's cache and the alert follows (server#324). */
+  loadGate?: Pick<LoadGate, 'run'>;
   clock: Clock;
   log: Logger;
   /** The engine's trips (Engine.trips). */
@@ -133,6 +136,7 @@ const CHANGE_LOG_KEY_PART: Partial<Record<string, LivePart>> = {
 };
 
 export class LiveHub implements TripObserver {
+  readonly #gate: Pick<LoadGate, 'run'>;
   readonly #store: LiveStore;
   readonly #clock: Clock;
   readonly #log: Logger;
@@ -188,6 +192,7 @@ export class LiveHub implements TripObserver {
 
   constructor(o: HubOptions) {
     this.#store = o.store;
+    this.#gate = o.loadGate ?? NO_GATE;
     this.#clock = o.clock;
     this.#log = o.log;
     this.#trips = o.trips;
@@ -548,7 +553,7 @@ export class LiveHub implements TripObserver {
     const startedAt = this.#clock.now();
     const gens = new Map(parts.map((p) => [p, this.#changeLogGen.get(p) ?? 0]));
     let take = parts;
-    let loaded = await this.#store.loadLiveSnapshot(take);
+    let loaded = await this.#gate.run(() => this.#store.loadLiveSnapshot(take));
     const overlapped = take.filter((p) => (this.#changeLogGen.get(p) ?? 0) !== gens.get(p));
     if (overlapped.length > 0) {
       // The change log applied rows of these parts meanwhile: this read of
@@ -563,7 +568,7 @@ export class LiveHub implements TripObserver {
         this.#arm();
       }
       if (take.length === 0) return;
-      loaded = await this.#store.loadLiveSnapshot(take);
+      loaded = await this.#gate.run(() => this.#store.loadLiveSnapshot(take));
     }
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
     this.#dir = new Directory(merged, this.#imported);

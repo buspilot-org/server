@@ -34,6 +34,9 @@ type Sql = postgres.Sql;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Follows read per batch (server#324). */
+const FOLLOW_BATCH = 5000;
+
 export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
@@ -528,8 +531,50 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       feed_key: string | null; stop_ref: string | null;
     };
     const sql = this.sql;
-    const [ofStops, ofTrips, ofAudiences, ofRefs, routes, following] = await Promise.all([
-      sql<Row[]>`
+    // Repeated values once (server#318): a device's follows of scope stop
+    // have the same route list, many devices too; most live trip lists are
+    // empty. The sets are only read (ReadonlySet).
+    const i = interner();
+    const name = jsonInterner();
+    const sets = new Map<string, ReadonlySet<string>>();
+    const setOf = (ids: readonly string[] | null): ReadonlySet<string> => {
+      const key = ids === null || ids.length === 0 ? '' : [...ids].sort().join(',');
+      let set = sets.get(key);
+      if (!set) sets.set(key, set = new Set(ids ?? []));
+      return set;
+    };
+    type Follow = FollowSet['subscriptions'][number];
+    const follow = (r: Row, byRef: boolean): Follow => ({
+      id: r.id, operatorId: i(r.operator_id), deviceId: i(r.device_id), scope: i(r.scope), stopId: i(r.stop_id), tripId: i(r.trip_id),
+      tripInstanceId: i(r.trip_instance_id), stopSequence: r.stop_sequence, routeIds: setOf(r.route_ids),
+      audienceId: i(r.audience_id), liveTripIds: setOf(r.live_trip_ids),
+      schedule: i(r.schedule), weekdays: r.weekdays, onDate: i(r.on_date),
+      trigger: i(r.trigger), triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
+      mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
+      stopName: name(r.stop_name),
+      ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
+      ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
+      ...(byRef ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
+    });
+    // In batches (server#324): all rows at once were held next to the
+    // follows built from them and the follows still in use, the largest
+    // part of the Engine's memory peak when follows are reloaded.
+    // One cursor after the other: a cursor keeps its connection until read
+    // to the end, and the pool is small.
+    let previous: Promise<unknown> = Promise.resolve();
+    const inBatches = (q: postgres.PendingQuery<Row[]>, keep: (r: Row) => boolean = () => true, byRef = false): Promise<Follow[]> => {
+      const run = previous.then(async () => {
+        const out: Follow[] = [];
+        for await (const rows of q.cursor(FOLLOW_BATCH)) {
+          for (const r of rows) if (keep(r)) out.push(follow(r, byRef));
+        }
+        return out;
+      });
+      previous = run.catch(() => undefined);
+      return run;
+    };
+    const [ofStops, ofTrips, ofAudiences, byRef, routes, following] = await Promise.all([
+      inBatches(sql<Row[]>`
         -- A device's visible routes, worked out once per device (materialized,
         -- grouped), not once per follow: inlined, it ran per subscription,
         -- minutes with many follows (server#319).
@@ -581,8 +626,8 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
            where s.scope in ('stop', 'routes', 'trip')
              and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))
         ) x
-        where x.route_ids is not null`,
-      sql<Row[]>`
+        where x.route_ids is not null`),
+      inBatches(sql<Row[]>`
         select s.id, s.operator_id, s.device_id, s.scope::text as scope, st.id as stop_id, null::uuid as trip_id,
                s.trip_instance_id, s.stop_sequence, '{}'::uuid[] as route_ids,
                null::uuid as audience_id, '{}'::uuid[] as live_trip_ids,
@@ -613,12 +658,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                              join public.membership m on m.audience_id = tia.audience_id
                             where tia.trip_instance_id = ti.id
                               and m.device_id = s.device_id
-                              and m.revoked_at is null))`,
+                              and m.revoked_at is null))`),
       // Scope audience (server#122): while the device is an active member,
       // the audience's own live trips running or from yesterday (operator's
       // day) on, until visible_until. The trip's stops are matched in
       // follows.ts.
-      sql<Row[]>`
+      inBatches(sql<Row[]>`
         select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_id, null::uuid as trip_id,
                null::uuid as trip_instance_id, null::integer as stop_sequence, '{}'::uuid[] as route_ids,
                s.audience_id,
@@ -643,12 +688,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
                          from public.membership m
                         where m.audience_id = s.audience_id
                           and m.device_id = s.device_id
-                          and m.revoked_at is null)`,
+                          and m.revoked_at is null)`),
       // Follows by ref (server#174): an imported feed without rows, matched to
       // the timetable file by ref. Imported timetables are public: scopes stop
       // and trip may alert for every route, routes for the chosen ones, while
       // the operator stays public. The stop's name comes from the file.
-      sql<Row[]>`
+      inBatches(sql<Row[]>`
         select s.id, s.operator_id, s.device_id, s.scope::text as scope, s.stop_ref as stop_id, s.trip_ref as trip_id,
                null::uuid as trip_instance_id, null::integer as stop_sequence,
                coalesce((select array_agg(sr.route_ref order by sr.route_ref) from public.subscription_route sr
@@ -665,39 +710,15 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
            and s.feed_key is not null and s.stop_ref is not null
            and o.default_visibility = 'public'
            and (${anyTarget} or (d.push_token is not null and d.push_token <> ''))`,
+      (r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0, true),
       sql<{ id: string; name: I18nText; short_name: string | null }[]>`
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
       sql<{ device_id: string }[]>`select distinct device_id from public.subscription`,
     ]);
-    const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
-    const isRef = new Set(byRef);
-    // Repeated values once (server#318): a device's follows of scope stop
-    // have the same route list, many devices too; most live trip lists are
-    // empty. The sets are only read (ReadonlySet).
-    const i = interner();
-    const name = jsonInterner();
-    const sets = new Map<string, ReadonlySet<string>>();
-    const setOf = (ids: readonly string[] | null): ReadonlySet<string> => {
-      const key = ids === null || ids.length === 0 ? '' : [...ids].sort().join(',');
-      let set = sets.get(key);
-      if (!set) sets.set(key, set = new Set(ids ?? []));
-      return set;
-    };
     return {
-      subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef].map((r) => ({
-        id: r.id, operatorId: i(r.operator_id), deviceId: i(r.device_id), scope: i(r.scope), stopId: i(r.stop_id), tripId: i(r.trip_id),
-        tripInstanceId: i(r.trip_instance_id), stopSequence: r.stop_sequence, routeIds: setOf(r.route_ids),
-        audienceId: i(r.audience_id), liveTripIds: setOf(r.live_trip_ids),
-        schedule: i(r.schedule), weekdays: r.weekdays, onDate: i(r.on_date),
-        trigger: i(r.trigger), triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
-        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
-        stopName: name(r.stop_name),
-        ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
-        ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
-        ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),
-      })),
+      subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef],
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
       followingDevices: following.map((r) => r.device_id),
     };

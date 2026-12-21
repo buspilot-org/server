@@ -12,6 +12,7 @@
  * one it was computed from.
  */
 import type { TripObserver } from '../alerts/types.ts';
+import { NO_GATE, type LoadGate } from './load-gate.ts';
 import type { Thresholds } from '../config.ts';
 import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
@@ -125,6 +126,7 @@ interface PendingUpdate {
 }
 
 export class Engine {
+  readonly #gate: Pick<LoadGate, 'run'>;
   readonly #store: Store;
   readonly #t: Thresholds;
   readonly #clock: Clock;
@@ -201,8 +203,9 @@ export class Engine {
     lastShiftReloadAt: null,
   };
 
-  constructor(opts: { store: Store; thresholds: Thresholds; clock?: Clock; log: Logger; observer?: TripObserver; observers?: TripObserver[] }) {
+  constructor(opts: { store: Store; thresholds: Thresholds; clock?: Clock; log: Logger; observer?: TripObserver; observers?: TripObserver[]; loadGate?: Pick<LoadGate, 'run'> }) {
     this.#store = opts.store;
+    this.#gate = opts.loadGate ?? NO_GATE;
     this.#observers = [...(opts.observer ? [opts.observer] : []), ...(opts.observers ?? [])];
     this.#t = opts.thresholds;
     this.#clock = opts.clock ?? systemClock;
@@ -241,7 +244,7 @@ export class Engine {
     this.#reloading = (async () => {
       for (;;) {
         const seen = this.#reloadRequests;
-        await this.#reloadOnce();
+        await this.#gate.run(() => this.#reloadOnce());
         // A pass merged its snapshot: changes during it are read again, even if a later pass fails.
         ok = true;
         if (this.#reloadRequests === seen) break;
