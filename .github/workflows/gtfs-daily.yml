@@ -1,0 +1,72 @@
+# The gtfs service's daily run (server#333): one `check` of every configured
+# feed (gtfs-data.jp, then ODPT), then the timetable files, then exit. It
+# replaces the service's `run` mode on the host, so the host doesn't keep
+# 2 GB free all day for a job of a few minutes.
+#
+# Off until the repository variable GTFS_DAILY_RUN is `on`. Before switching
+# it on, stop the host's gtfs profile: a host run and this job must never
+# overlap (gtfs/README.md, "Timetable files"). Secrets live in the protected
+# environment `gtfs-import` (gtfs/README.md, "Running on GitHub Actions").
+#
+# The logs are public. The service logs feed ids, counts and states; the job
+# masks the database host and user, the bucket and its endpoint as well, in
+# case an error message names them.
+
+name: gtfs daily run
+
+on:
+  schedule:
+    # 04:00 JST (19:00 UTC), as GTFS_DAILY_HOUR_JST did on the host. GitHub
+    # may start a scheduled run late or skip it under load.
+    - cron: "0 19 * * *"
+  # A rerun by hand, for example after a skipped day.
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time; a run in progress is never cancelled (each step is
+# idempotent, but a cut run leaves today's work for tomorrow).
+concurrency:
+  group: gtfs-daily-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: Check feeds, build timetable files
+    if: vars.GTFS_DAILY_RUN == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: gtfs-import
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hide the deployment in the logs
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GTFS_S3_ENDPOINT: ${{ secrets.GTFS_S3_ENDPOINT }}
+          GTFS_S3_BUCKET: ${{ secrets.GTFS_S3_BUCKET }}
+        run: node .github/scripts/mask-deployment.mjs DATABASE_URL GTFS_S3_ENDPOINT =GTFS_S3_BUCKET
+      - name: Build the image
+        run: docker build --pull --quiet --tag buspilot-gtfs:run gtfs > /dev/null
+      - name: Run once
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GTFS_S3_ENDPOINT: ${{ secrets.GTFS_S3_ENDPOINT }}
+          GTFS_S3_BUCKET: ${{ secrets.GTFS_S3_BUCKET }}
+          GTFS_S3_ACCESS_KEY_ID: ${{ secrets.GTFS_S3_ACCESS_KEY_ID }}
+          GTFS_S3_SECRET_ACCESS_KEY: ${{ secrets.GTFS_S3_SECRET_ACCESS_KEY }}
+        # As in deploy/compose.yaml: read-only, no capabilities, /tmp as a
+        # tmpfs; the work folder is a fresh volume (timetable files are
+        # rebuilt from the bucket's copies every run).
+        run: |
+          docker volume create gtfs-work > /dev/null
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /tmp:size=512m --volume gtfs-work:/var/lib/buspilot-gtfs/work \
+            --memory 4g \
+            --env DATABASE_URL --env GTFS_S3_ENDPOINT --env GTFS_S3_BUCKET \
+            --env GTFS_S3_ACCESS_KEY_ID --env GTFS_S3_SECRET_ACCESS_KEY \
+            --env LOG_LEVEL=info \
+            buspilot-gtfs:run node src/main.ts check
