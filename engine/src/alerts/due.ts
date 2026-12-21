@@ -104,7 +104,7 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
     const stopped = stop.state === 'departed';
     if (stopped && isLastStop(input.sequences, input.sequence)) return null;
     const at = stopped ? stop.departedAt : stop.passedAt;
-    if (!sub.notifyPassed || at === null || at < sub.createdAt) return null;
+    if (!sub.notifyPassed || at === null || at.getTime() < sub.createdAtMs) return null;
     if ((now.getTime() - at.getTime()) / 1000 > cfg.passedMaxAgeS) return null;
     return { variant: 'passed', eta: null, delayS: null, leftAt: at, stopped };
   }

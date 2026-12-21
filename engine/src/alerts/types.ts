@@ -88,7 +88,8 @@ export interface Subscription {
   triggerValue: number;
   notifyPassed: boolean;
   mutedUntil: Date | null;
-  createdAt: Date;
+  /** When the follow was made, in epoch milliseconds: a number, as a Date per follow cost much memory (server#322). */
+  createdAtMs: number;
   /** Firebase Installation ID (or registration token) registered by the rider app. Never logged. */
   pushToken: string;
   /** BCP 47 tag from `device.language`, or null. */

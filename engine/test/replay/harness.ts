@@ -405,7 +405,7 @@ export function subscription(id: string, stopNumber: number, opts: Partial<Subsc
   return {
     id, operatorId: OPERATOR, deviceId: `device-of-${id}`, scope: 'stop', stopId: `stop-${stopNumber}`, tripId: null,
     tripInstanceId: null, stopSequence: null, audienceId: null, liveTripIds: new Set(), routeIds: new Set([ROUTE]), schedule: 'service_days', weekdays: null, onDate: null,
-    trigger: 'minutes', triggerValue: 5, notifyPassed: false, mutedUntil: null, createdAt: new Date(0),
+    trigger: 'minutes', triggerValue: 5, notifyPassed: false, mutedUntil: null, createdAtMs: 0,
     pushToken: `fid-${id}`, language: 'en', timezone: TZ, stopName: { ja: `停留所${stopNumber}`, en: `Stop ${stopNumber}` },
     ...opts,
   };
