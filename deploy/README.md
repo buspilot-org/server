@@ -275,6 +275,58 @@ It runs the engine's image. With automatic updates, `engine-update.sh` restarts 
 
 It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's other keys. That is the engine's database login: the script only runs `select`s, but the login itself could write. For a tighter setup, point it at a role that may only read the tables it needs, in `compose.override.yaml`. It sends positions to the engine on the Compose network, like a phone would. It drives only buses of operators on the demo plan (`operator.plan = 'demo'`) that send with a fixed device ID and need no sign-in; a bus that needs sign-in (シャトル3, for the crew-app demo, server#226) is left to the crew app. Cancel a trip in Office and its bus stays at the depot (after the next reload: the trip rows are read every 30 minutes, each shape only once, server#247). `DEMO_OPERATORS`, `DEMO_INTERVAL_SECONDS` and `DEMO_RELOAD_SECONDS` (see the script) can be set in `.env`.
 
+## centrifugo service
+
+[Centrifugo](https://centrifugal.dev) (Apache-2.0, one Go binary) carries route views to the rider app over WebSocket (server#312, server#313; how it works: [engine/README.md](../engine/README.md#route-channels-on-centrifugo)). The engine publishes to it and signs the tokens clients subscribe with; Centrifugo never calls the engine. It is in `compose.yaml` under the Compose profile `centrifugo`, so it stays off until you switch it on. Without it the engine sends route views on its own streams only, as before.
+
+**Switch it on:**
+
+1. Two keys, each used by the engine and by Centrifugo:
+
+   ```bash
+   openssl rand -hex 24    # CENTRIFUGO_API_KEY
+   openssl rand -hex 32    # CENTRIFUGO_TOKEN_SECRET
+   ```
+
+2. In `.env` (see `.env.example`):
+
+   ```bash
+   COMPOSE_PROFILES=centrifugo
+   CENTRIFUGO_API_URL=http://centrifugo:9000
+   CENTRIFUGO_API_KEY=<the first key>
+   CENTRIFUGO_TOKEN_SECRET=<the second key>
+   CENTRIFUGO_CLIENT_URL=wss://engine.buspilot.org/connection/websocket
+   ```
+
+   `COMPOSE_PROFILES` makes every `docker compose up` include the service. Compose passes Centrifugo only its two keys (and `CENTRIFUGO_ALLOWED_ORIGINS`, empty by default), not the rest of `.env`.
+3. The tunnel: add the `path: ^/connection/websocket$` rule from `data/cloudflared/config.example.yml` to `data/cloudflared/config.yml`, **above** the engine's rule (the first match wins).
+4. Start it, then restart the engine with the new settings and the tunnel with the new rule:
+
+   ```bash
+   docker compose up -d centrifugo
+   docker compose ps centrifugo                  # healthy
+   docker compose up -d --force-recreate engine cloudflared
+   curl -sS https://engine.buspilot.org/healthz | jq .live.centrifugo   # reachable: true (within 5 s)
+   ```
+
+**What it can reach and who can reach it:** it publishes no port. Port 8000 serves only client connections (`/connection/websocket`), and the tunnel sends only that path there. Port 9000 serves the server API, `/health` and the Prometheus metrics, and is reached only on the Compose network, by the engine. Clients connect only with a token the engine signed, may subscribe only with a subscription token for that channel, and cannot publish. A user may have at most 10 connections. Browser origins: none allowed by default (apps send none); set `CENTRIFUGO_ALLOWED_ORIGINS` (space-separated) once a web page connects. It runs as its own user on a read-only file system with no capabilities and a 256 MB memory limit (about 75 MB measured with 1,800 subscriptions, server#299).
+
+**Settings** (`centrifugo/config.json`, no secrets): the `route` namespace keeps the last publication of each channel for 15 minutes (`history_size: 1`, `history_ttl: 900s`; the engine publishes an unchanged view again every 5 minutes), gives it to new subscribers (`force_recovery`, mode `cache`), and sends changes as fossil deltas. Channels live in memory only: after a restart of Centrifugo the engine publishes every channel again within seconds, and clients reconnect by themselves.
+
+**Metrics** (Prometheus format) and health, from the host:
+
+```bash
+docker compose exec centrifugo wget -qO- http://127.0.0.1:9000/metrics | grep -E '^centrifugo_(node_num_|transport_messages_sent)'   # connections, channels; messages once there is traffic
+docker compose exec centrifugo wget -qO- http://127.0.0.1:9000/health
+docker stats --no-stream buspilot-engine-centrifugo-1
+```
+
+The engine's own view is in `/healthz` under `live.centrifugo` (channels, token holders, whether Centrifugo answers, counters).
+
+**Update:** the image is pinned (`centrifugo/centrifugo:v6.10.6`). To update, change the tag in `compose.yaml` to a newer 6.x release from the [changelog](https://github.com/centrifugal/centrifugo/releases), then `docker compose up -d centrifugo`. Automatic updates (`engine-update.sh`) only update the engine.
+
+**Switch it off:** remove the `CENTRIFUGO_*` lines and `COMPOSE_PROFILES` from `.env`, the tunnel rule from `config.yml`, then `docker compose up -d --force-recreate engine cloudflared` and `docker compose --profile centrifugo rm -sf centrifugo`. The token endpoint then answers `404`, and apps use the engine's streams.
+
 ## Change log
 
 The engine follows the database's changes through a change log (logical replication, server#283), instead of reading tables again on timers. Changes reach the engine within milliseconds, and it reads far less from the database (most of the project's egress was those reads). Without `REPLICATION_DATABASE_URL`, or while the change log is down, the engine works as before (notifications and reloads) and logs `change log off` or `change log down`.

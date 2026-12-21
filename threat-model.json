@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account and create-operator) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 377,
+    "documented": 378,
     "inferred": 0
   },
   "components": [
@@ -1540,6 +1540,11 @@
       "pattern": "publishing the Engine port or trusting the IP header without Cloudflare",
       "why_unsafe": "**Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while the Engine is reachable without Cloudflare: clients then forge their IP (`R-CLIENT-IP-HEADER`).",
       "instead": "reach the Engine only through the tunnel"
+    },
+    {
+      "pattern": "publishing Centrifugo's internal port, or a tunnel rule for it wider than /connection/websocket",
+      "why_unsafe": "**Publishing Centrifugo's internal port, or a wider tunnel rule for it** (a path other than `^/connection/websocket$`, or no path): the API key is then the only guard against anyone publishing to or unsubscribing from any channel, and health and metrics become public (`R-CENTRIFUGO-PRIVATE`).",
+      "instead": "no published port; only the documented tunnel path"
     },
     {
       "pattern": "running config push, db push or seed.sql against the hosted project",
