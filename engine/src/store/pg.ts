@@ -559,12 +559,19 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     // In batches (server#324): all rows at once were held next to the
     // follows built from them and the follows still in use, the largest
     // part of the Engine's memory peak when follows are reloaded.
-    const inBatches = async (q: postgres.PendingQuery<Row[]>, keep: (r: Row) => boolean = () => true, byRef = false): Promise<Follow[]> => {
-      const out: Follow[] = [];
-      for await (const rows of q.cursor(FOLLOW_BATCH)) {
-        for (const r of rows) if (keep(r)) out.push(follow(r, byRef));
-      }
-      return out;
+    // One cursor after the other: a cursor keeps its connection until read
+    // to the end, and the pool is small.
+    let previous: Promise<unknown> = Promise.resolve();
+    const inBatches = (q: postgres.PendingQuery<Row[]>, keep: (r: Row) => boolean = () => true, byRef = false): Promise<Follow[]> => {
+      const run = previous.then(async () => {
+        const out: Follow[] = [];
+        for await (const rows of q.cursor(FOLLOW_BATCH)) {
+          for (const r of rows) if (keep(r)) out.push(follow(r, byRef));
+        }
+        return out;
+      });
+      previous = run.catch(() => undefined);
+      return run;
     };
     const [ofStops, ofTrips, ofAudiences, byRef, routes, following] = await Promise.all([
       inBatches(sql<Row[]>`

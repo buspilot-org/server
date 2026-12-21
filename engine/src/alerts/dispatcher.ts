@@ -270,14 +270,19 @@ export class AlertDispatcher implements TripObserver {
     // database before the change), as the engine's reload does.
     this.#subRequests++;
     if (this.#subReloading) return this.#subReloading;
-    this.#subReloading = (async () => {
+    const run: Promise<void> = (async () => {
       for (;;) {
         const seen = this.#subRequests;
         await this.#gate.run(() => this.#reloadSubscriptionsOnce());
-        if (this.#subRequests === seen) break;
+        // Done in the same step as the check: a call after it starts a new run.
+        if (this.#subRequests === seen) {
+          this.#subReloading = null;
+          break;
+        }
       }
-    })().finally(() => { this.#subReloading = null; });
-    return this.#subReloading;
+    })().finally(() => { if (this.#subReloading === run) this.#subReloading = null; });
+    this.#subReloading = run;
+    return run;
   }
 
   async #reloadSubscriptionsOnce(): Promise<void> {

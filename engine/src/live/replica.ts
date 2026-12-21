@@ -454,7 +454,7 @@ export class LiveReplica {
       this.metrics.followsReloads++;
       const readMeanwhile = new Set<string>();
       this.#followsReadDevices = readMeanwhile;
-      loadLiveSnapshot(this.#sql, ['follows'])
+      this.#gate.run(() => loadLiveSnapshot(this.#sql, ['follows']))
         .then((loaded) => {
           this.#followsRetryMs = FOLLOWS_DEBOUNCE_MS;
           if (epoch !== this.#epoch) return;

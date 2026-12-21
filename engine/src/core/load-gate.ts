@@ -8,6 +8,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * times the memory at rest. Loads wait for each other in order; a load that
  * runs inside another one's turn (nested) runs at once, so it never waits for
  * itself.
+ *
+ * Inside a load, never await another load's promise that was started
+ * outside it (e.g. a reload already queued): that one waits for this turn to
+ * end, and this turn waits for it.
  */
 export class LoadGate {
   #tail: Promise<void> = Promise.resolve();

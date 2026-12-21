@@ -568,7 +568,7 @@ export class LiveHub implements TripObserver {
         this.#arm();
       }
       if (take.length === 0) return;
-      loaded = await this.#store.loadLiveSnapshot(take);
+      loaded = await this.#gate.run(() => this.#store.loadLiveSnapshot(take));
     }
     const merged = { ...(this.#snapshot ?? {}), ...loaded } as LiveSnapshot;
     this.#dir = new Directory(merged, this.#imported);
