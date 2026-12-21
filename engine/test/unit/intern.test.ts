@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { progressFromRow } from '../../src/core/cache.ts';
 import type { TripInstance } from '../../src/core/types.ts';
 import type { InstanceRow } from '../../src/store/store.ts';
-import { NO_IDS, interner, jsonInterner } from '../../src/store/intern.ts';
+import { NO_IDS, dateInterner, interner, jsonInterner } from '../../src/store/intern.ts';
 
 describe('interner', () => {
   it('gives one copy per value, keeps null, and a new pool per call', () => {
@@ -21,6 +21,17 @@ describe('interner', () => {
     assert.ok(Object.isFrozen(x));
     assert.equal(j(null), null);
     assert.ok(Object.isFrozen(NO_IDS));
+  });
+});
+
+describe('date interner (server#323)', () => {
+  it('gives one Date per time, keeps null, and a new pool per call', () => {
+    const d = dateInterner();
+    const a = d(new Date('2027-03-01T00:05:00Z'));
+    assert.equal(d(new Date('2027-03-01T00:05:00Z')), a);
+    assert.notEqual(d(new Date('2027-03-01T00:06:00Z')), a);
+    assert.equal(d(null), null);
+    assert.notEqual(dateInterner()(new Date('2027-03-01T00:05:00Z')), a);
   });
 });
 
