@@ -23,7 +23,7 @@ import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
 import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.ts';
-import { interner, jsonInterner } from './intern.ts';
+import { dateInterner, interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
@@ -287,10 +287,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
          where tis.trip_instance_id = any(${ids}::uuid[])`,
     ]);
     const i = interner();
+    const dt = dateInterner();
     const eventsByInstance = new Map<string, InstanceRow['stopEvents']>();
     for (const e of events) {
       const list = eventsByInstance.get(e.trip_instance_id) ?? [];
-      list.push({ sequence: e.stop_sequence, state: i(e.state), eta: e.eta, arrivedAt: e.arrived_at, departedAt: e.departed_at, passedAt: e.passed_at });
+      list.push({ sequence: e.stop_sequence, state: i(e.state), eta: dt(e.eta), arrivedAt: dt(e.arrived_at), departedAt: dt(e.departed_at), passedAt: dt(e.passed_at) });
       eventsByInstance.set(e.trip_instance_id, list);
     }
     const plannedByInstance = new Map<string, PlannedStopRow[]>();
@@ -304,18 +305,18 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       ...instances.map((r): InstanceRow => ({
         id: r.id, operatorId: i(r.operator_id), serviceDate: i(r.service_date), kind: 'scheduled', tripId: i(r.trip_id), patternId: i(r.pattern_id),
         routeId: i(r.route_id), startTimeS: r.start_time, vehicleId: i(r.vehicle_id), defaultVehicleId: i(r.default_vehicle_id), status: i(r.status),
-        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: r.progress_at, lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
-        offRouteSince: r.off_route_since, startedAt: r.started_at, endedAt: r.ended_at, run: r.run,
+        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: dt(r.progress_at), lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
+        offRouteSince: dt(r.off_route_since), startedAt: dt(r.started_at), endedAt: dt(r.ended_at), run: r.run,
         stopEvents: eventsByInstance.get(r.id) ?? [],
-        title: null, visibleUntil: null, createdAt: r.created_at, notBefore: null, plannedStops: [],
+        title: null, visibleUntil: null, createdAt: dt(r.created_at), notBefore: null, plannedStops: [],
       })),
       ...live.map((r): InstanceRow => ({
         id: r.id, operatorId: i(r.operator_id), serviceDate: i(r.service_date), kind: 'live', tripId: null, patternId: i(r.pattern_id),
         routeId: i(r.route_id), startTimeS: null, vehicleId: i(r.vehicle_id), defaultVehicleId: null, status: i(r.status),
-        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: r.progress_at, lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
-        offRouteSince: r.off_route_since, startedAt: r.started_at, endedAt: r.ended_at, run: r.run,
+        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: dt(r.progress_at), lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
+        offRouteSince: dt(r.off_route_since), startedAt: dt(r.started_at), endedAt: dt(r.ended_at), run: r.run,
         stopEvents: eventsByInstance.get(r.id) ?? [],
-        title: r.title, visibleUntil: r.visible_until, createdAt: r.created_at, notBefore: r.not_before,
+        title: r.title, visibleUntil: dt(r.visible_until), createdAt: dt(r.created_at), notBefore: dt(r.not_before),
         plannedStops: (plannedByInstance.get(r.id) ?? []).sort((a, b) => a.sequence - b.sequence),
       })),
     ];

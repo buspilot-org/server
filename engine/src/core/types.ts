@@ -181,7 +181,7 @@ export interface TripProgress {
    * Recent positions of the trip (at most 15 s back, newest last), for the
    * direction of movement when fixes come close together. In memory only.
    */
-  recentFixes: RecentFix[];
+  recentFixes: readonly RecentFix[];
   lastConfirmedStopSequence: number | null;
   /** Since when the bus has been more than offRouteM from the route (not yet off route). */
   awaySince: Date | null;
