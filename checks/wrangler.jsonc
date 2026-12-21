@@ -1,0 +1,21 @@
+// Buspilot outside checks (server#335, checks/README.md). No route and no
+// workers.dev URL: it only runs on its schedule. Deployed by hand.
+{
+  "name": "buspilot-checks",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // 09:00 JST, after the gtfs daily run (04:00 JST, at most 4 hours).
+  "triggers": { "crons": ["0 0 * * *"] },
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    // "on" once the gtfs daily run is switched on (GTFS_DAILY_RUN).
+    "CHECK_GTFS_DAILY": "off",
+    "GTFS_DAILY_MAX_AGE_HOURS": "26",
+    "GITHUB_REPOSITORY": "buspilot-org/server"
+  }
+  // Secrets (README), kept across deploys: ALERT_FROM (an address on a
+  // domain onboarded for Email Sending), ALERT_TO, and optionally
+  // GITHUB_TOKEN (read-only access to public repositories).
+}

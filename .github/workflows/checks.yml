@@ -1,0 +1,40 @@
+# Tests of the outside-checks Worker (checks/, server#335) on every pull
+# request and push to main that changes it. Deployed by hand (checks/README.md).
+
+name: Outside checks
+
+on:
+  pull_request:
+    paths:
+      - "checks/**"
+      - ".github/workflows/checks.yml"
+  push:
+    branches: [main]
+    paths:
+      - "checks/**"
+      - ".github/workflows/checks.yml"
+
+permissions: {}
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Outside checks tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.14.0
+      - run: npm test

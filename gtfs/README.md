@@ -143,13 +143,13 @@ To switch it on:
 
 1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
 2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
-3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
+3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables), and switch on the missed-run check (`CHECK_GTFS_DAILY`, [checks/README.md](../checks/README.md)). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
 
 To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again.
 
 **The logs are public.** The service logs only feed ids, counts and states, and hides the password and bucket keys. The workflow also masks the database host and user, the bucket name and the bucket's endpoint, in case an error message names them. An error with a bare IP address is not masked: read the first runs' logs.
 
-**Late or skipped runs.** GitHub may start a scheduled run late or skip it, and turns schedules off after 60 days without activity in the repository. A skipped day means next timetables switch a day late. Rerun by hand; a check that alerts when the timetable build is older than about 26 hours is still to do (server#333).
+**Late or skipped runs.** GitHub may start a scheduled run late or skip it, and turns schedules off after 60 days without activity in the repository. A skipped day means next timetables switch a day late. Rerun by hand. The outside checks ([checks/README.md](../checks/README.md), server#335) email the team when no run has succeeded for 26 hours; switch that check on together with `GTFS_DAILY_RUN`.
 
 ## The bucket (Cloudflare R2)
 

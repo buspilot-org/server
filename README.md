@@ -238,6 +238,10 @@ DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55322/postgres npm run tes
 
 Details and configuration: [gtfs/README.md](gtfs/README.md).
 
+## Outside checks
+
+`checks/` is a small Cloudflare Worker that runs once a day and emails the team when a check fails (server#335). Today it watches the gtfs daily run on GitHub Actions; it is off until switched on. Setup: [checks/README.md](checks/README.md).
+
 ## Contributing
 
 Every pull request gets at least one thorough self-review before merge; see the [Buspilot agent policy](https://github.com/buspilot-org/.github/blob/main/docs/agent-policy.md).

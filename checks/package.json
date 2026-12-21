@@ -1,0 +1,9 @@
+{
+  "name": "buspilot-checks",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "node --test index.test.mjs"
+  }
+}
