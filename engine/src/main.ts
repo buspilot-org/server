@@ -354,9 +354,9 @@ async function listenTripEnds(): Promise<void> {
 const started = start();
 // The live API loads on its own, retried in the background: a broken live
 // snapshot must never keep trips and alerts from starting. It starts after
-// the trip engine's load, not beside it: both at once more than doubled the
-// Engine's memory peak at startup (server#318). Until it has
-// loaded, /v1/live and /v1/public answer 503.
+// the trip engine's load, not beside it, so the two large loads don't add up
+// to one memory peak (server#318). Until it has loaded, /v1/live and
+// /v1/public answer 503.
 void started.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(async () => {
   if (stopping) return;
   log.info('live API loaded');
