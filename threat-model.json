@@ -1,8 +1,8 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "926bf44cd3894ef491f63bdef5a17dd23fba6a84",
-  "date": "2026-12-21",
+  "commit": "3086661f506755b3fc6193fcbe1dfb28e067b4da",
+  "date": "2026-12-22",
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account and create-operator) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
@@ -155,9 +155,36 @@
       "in_scope": true,
       "provenance": "documented",
       "source": "README \"Hosted project (demo)\", \"Deploys\""
+    },
+    {
+      "name": "gtfs-daily-job",
+      "entry_points": [
+        ".github/workflows/gtfs-daily.yml",
+        ".github/scripts/mask-deployment.mjs"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "gtfs/README.md \"Running on GitHub Actions\""
+    },
+    {
+      "name": "outside-checks",
+      "entry_points": [
+        "checks/index.js"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "checks/README.md"
     }
   ],
   "out_of_scope": [
+    {
+      "item": "gtfs-service",
+      "reason": "built but not modelled yet (buspilot-org/server#337), per §1.3",
+      "provenance": "documented",
+      "source": "gtfs/README.md"
+    },
     {
       "item": "seed-and-scripts",
       "reason": "local demo data and operator tools run by hand, per §1.3",
@@ -231,6 +258,18 @@
       "boundary": "GitHub main to the hosted project: a merge applies migrations, Edge Functions and Auth settings through the Supabase GitHub integration.",
       "provenance": "documented",
       "reachability_precondition": "reachable only by whoever can merge to main, run the image workflow on main, write the GHCR package, or update the host"
+    },
+    {
+      "component": "gtfs-daily-job",
+      "boundary": "GitHub environment gtfs-import to the database and bucket: the daily job on main holds the database URL with the role that bypasses RLS and a read-write bucket key, and writes a public log.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable only by whoever can merge to main, run workflows on main or change the environment gtfs-import; its log by anyone"
+    },
+    {
+      "component": "outside-checks",
+      "boundary": "Outside checks to GitHub and email: the Worker reads public run data and sends one plain-text email to the team; it receives nothing from outside.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by no one from outside (no route)"
     }
   ],
   "entry_points": [
@@ -784,6 +823,24 @@
       "source": "deploy/README.md \"Migrations first\""
     },
     {
+      "entry_point": ".github/workflows/gtfs-daily.yml",
+      "parameter": "the trigger: the daily schedule or a manual run; runs only on main with GTFS_DAILY_RUN on",
+      "attacker_controllable": "no",
+      "component": "gtfs-daily-job",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "gtfs/README.md \"Running on GitHub Actions\""
+    },
+    {
+      "entry_point": "checks/index.js",
+      "parameter": "GitHub's answer about the gtfs daily runs (run list, job conclusions)",
+      "attacker_controllable": "no",
+      "component": "outside-checks",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "checks/README.md"
+    },
+    {
       "entry_point": "deploy/engine-update.sh",
       "parameter": "the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)",
       "attacker_controllable": "no",
@@ -1048,6 +1105,7 @@
   ],
   "adversaries": {
     "in_scope": [
+      "reader-of-the-public-workflow-logs",
       "anonymous-rider-account",
       "member-of-an-audience",
       "staff-of-another-operator",
@@ -1280,6 +1338,20 @@
   ],
   "properties_not_provided": [
     {
+      "property": "D-JOB-LOG-MASKING",
+      "reason": "gtfs-daily-job; GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, the service hides the password and keys. a database user named postgres or shorter than 4 characters is not masked either. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "gtfs/README.md \"Running on GitHub Actions\""
+    },
+    {
+      "property": "D-MISSED-RUN-NOTICE",
+      "reason": "outside-checks. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "checks/README.md"
+    },
+    {
       "property": "D-POSITION-ID-IS-CREDENTIAL",
       "reason": "engine-positions; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated (\"a per-device token is possible later; not done yet\")",
       "false_friend": true,
@@ -1488,6 +1560,7 @@
   ],
   "downstream_responsibilities": [
     "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Who may merge to main and run workflows, and the branch rules, are operator configuration .",
+    "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers, with a bucket key for that bucket only; switch the daily job on only while the host's gtfs profile is off.",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, anonymous sign-ins, pg_cron running .",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI .",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",

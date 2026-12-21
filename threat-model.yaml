@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:69038f30cf0da68d0c3b94e24a9c8a05e0448fa1b40ead47137c5d4d33f6f44e
+prose_version: threat-model.md@sha256:2073fe762d014cb1865bf29ad68385d820c1f520f526028ffc474d3985f0df47
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -90,6 +90,25 @@ components:
   provenance:
     kind: documented
     source: README "Hosted project (demo)", "Deploys"
+- name: gtfs-daily-job
+  scope: in
+  reachability_precondition: reachable only by whoever can merge to main, run workflows on main or change the environment
+    gtfs-import; its log by anyone
+  provenance:
+    kind: documented
+    source: gtfs/README.md "Running on GitHub Actions"
+- name: outside-checks
+  scope: in
+  reachability_precondition: reachable by no one from outside (no route); acts only on its schedule, on what GitHub answers
+  provenance:
+    kind: documented
+    source: checks/README.md
+- name: gtfs-service
+  scope: out
+  reason: built but not modelled yet (buspilot-org/server#337), per §1.3
+  provenance:
+    kind: documented
+    source: gtfs/README.md
 - name: seed-and-scripts
   scope: out
   reason: local demo data and operator tools run by hand, per §1.3
@@ -906,6 +925,30 @@ entry_points:
     provenance:
       kind: documented
       source: deploy/README.md "Migrations first"
+    obligation_id: ob-trusted
+- id: .github/workflows/gtfs-daily.yml
+  component: gtfs-daily-job
+  parameters:
+  - name: 'the trigger: the daily schedule or a manual run; runs only on main with GTFS_DAILY_RUN on'
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: gtfs/README.md "Running on GitHub Actions"
+    obligation_id: ob-trusted
+- id: checks/index.js
+  component: outside-checks
+  parameters:
+  - name: GitHub's answer about the gtfs daily runs (run list, job conclusions)
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: checks/README.md
     obligation_id: ob-trusted
 - id: deploy/engine-update.sh
   component: release-path
@@ -1828,6 +1871,18 @@ outputs:
       kind: documented
       source: deploy/README.md "What reaches the logs", "Logs and status"
 adversaries:
+- name: reader-of-the-public-workflow-logs
+  scope: in
+  capabilities:
+  - read every log of the gtfs daily job (feed ids, counts, states, errors)
+  excluded_capabilities:
+  - the secrets (masked by GitHub)
+  - the database host and user, the bucket and its endpoint (masked by the job)
+  goals:
+  - learn a bare IP address an error names (D-JOB-LOG-MASKING)
+  provenance:
+    kind: documented
+    source: gtfs/README.md "Running on GitHub Actions"
 - name: anonymous-rider-account
   scope: in
   capabilities:
@@ -2001,8 +2056,8 @@ adversaries:
   - open a pull request
   excluded_capabilities:
   - merging
-  - running workflows
-  - any secret
+  - running workflows on main
+  - any secret (the environment gtfs-import serves main only)
   goals: []
   provenance:
     kind: maintainer
@@ -2030,6 +2085,17 @@ dependency_policy:
     kind: documented
     source: engine/package.json dependencies; engine/README.md, first section
 dependencies:
+- name: github-api-and-cloudflare-email
+  relied_on_for: run lists for the outside check; running the Worker on its cron; delivering its email
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: checks/README.md
 - name: supabase-auth
   relied_on_for: access tokens, anonymous flags, email codes, the hook, per-IP limits
   relied_on_properties: []
@@ -2750,6 +2816,29 @@ properties_claimed:
     kind: documented
     source: engine/README.md "Route channels on Centrifugo"
 properties_disclaimed:
+- id: D-JOB-LOG-MASKING
+  components:
+  - gtfs-daily-job
+  statement: 'complete hiding of the deployment in the gtfs daily job''s public log: an error that names a bare IP address,
+    a database user named postgres or shorter than 4 characters, or a value the masks don''t know, is shown'
+  conditions: 'gtfs-daily-job; GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint,
+    the service hides the password and keys. Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: gtfs/README.md "Running on GitHub Actions"
+- id: D-MISSED-RUN-NOTICE
+  components:
+  - outside-checks
+  statement: 'a guaranteed alert for a missed gtfs daily run: the check runs once a day, may fail to ask GitHub (then it emails
+    that) or to send its email (then it only logs), and is off until switched on'
+  conditions: 'outside-checks. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: checks/README.md
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
   - engine-positions
@@ -3071,6 +3160,14 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: README "Hosted project (demo
+- id: R-GTFS-IMPORT-ENVIRONMENT
+  component: gtfs-daily-job
+  statement: 'keep the GitHub environment gtfs-import limited to the main branch, without required reviewers, with a bucket
+    key for that bucket only; switch the daily job on only while the host''s gtfs profile is off.'
+  enforces: []
+  provenance:
+    kind: documented
+    source: gtfs/README.md "Running on GitHub Actions"
 - id: R-PLATFORM-SETTINGS
   component: database
   statement: 'keep the settings that live outside the repository: "enable RLS on new tables automatically", the email rate
