@@ -1,0 +1,30 @@
+{
+  "http_server": {
+    "port": 8000,
+    "internal_port": 9000
+  },
+  "client": {
+    "user_connection_limit": 10
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "route",
+        "history_size": 1,
+        "history_ttl": "900s",
+        "force_recovery": true,
+        "force_recovery_mode": "cache",
+        "allowed_delta_types": ["fossil"]
+      }
+    ]
+  },
+  "health": {
+    "enabled": true
+  },
+  "prometheus": {
+    "enabled": true
+  },
+  "log": {
+    "level": "info"
+  }
+}

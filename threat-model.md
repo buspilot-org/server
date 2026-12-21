@@ -66,7 +66,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 318 documented / 59 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 319 documented / 59 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -203,7 +203,7 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 | `engine-positions` | `GET`/`POST /v1/positions` (OsmAnd), the trip assigner, matcher, privacy windows, the tick and scheduler | Postgres | yes |
 | `engine-live` | `GET /v1/live/…` (with `GET /v1/live/centrifugo/token`), `GET /v1/public/…`, `POST /v1/public/scans`, `GET /v1/staff/…`, `GET /healthz` | Postgres; JWKS at `SUPABASE_URL`; Centrifugo's server API when `CENTRIFUGO_*` are set (server#312) | yes |
 | `engine-alerts` | the follows loader, due logic and FCM dispatcher | Google OAuth token endpoint, FCM HTTP v1, Postgres | yes |
-| `deploy-host` | `deploy/compose.yaml`, the cloudflared ingress, the host files `.env`, `fcm.json`, tunnel credentials | the host, Cloudflare | yes |
+| `deploy-host` | `deploy/compose.yaml` (with the optional `centrifugo` service and `deploy/centrifugo/config.json`, server#313), the cloudflared ingress, the host files `.env`, `fcm.json`, tunnel credentials | the host, Cloudflare | yes |
 | `release-path` | merging to `main` (Supabase GitHub integration → hosted project); the workflow `.github/workflows/engine-image.yml` (check, build, push to GHCR, move the `main` tag after the migrations are live); `deploy/engine-update.sh` with its systemd timer on the host, or `git pull` and `docker compose up --build` | GitHub, GitHub Actions, GHCR, Supabase, the host | yes |
 | `seed-and-scripts` | `supabase/seed.sql`, `supabase/scripts/*` | local database; the demo project when an operator runs a script by hand | no (§1.3) |
 | tests and tooling | `supabase/tests/`, `engine/test/`, `.serena/`, lint config | none | no (§1.3) |
@@ -814,7 +814,7 @@ Routing rule: a dependency that fails its own documented contract, while
 this project uses it as documented, is `OUT-OF-MODEL: dependency-contract`
 and goes upstream. This project misusing a dependency (a policy that grants
 too much, a query that interpolates text) is in model. Base images are
-pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.11.2`), not
+pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.12.0`, `centrifugo/centrifugo:v6.10.6`), not
 by digest *(documented, deploy/README.md "Updating", "Base images")*. The
 workflow's actions are pinned to commits and kept current by Dependabot
 (`.github/dependabot.yml`, weekly, 7 days' cooldown) *(documented,
@@ -957,7 +957,13 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   (`CENTRIFUGO_API_URL`) reachable only from the Engine, and keep
   `CENTRIFUGO_API_KEY` and `CENTRIFUGO_TOKEN_SECRET` in the host's `.env`,
   shared only with Centrifugo's own settings *(documented, engine/README.md
-  "Running", "Route channels on Centrifugo")*.
+  "Running", "Route channels on Centrifugo")*. The deploy setup does this
+  when followed as written: the `centrifugo` service publishes no port,
+  serves the server API (with the key), health and metrics only on its
+  internal port 9000, reachable only on the Compose network,
+  gets only its two keys from `.env`, and the tunnel sends only
+  `/connection/websocket` to its client port *(documented, deploy/README.md
+  "centrifugo service"; `deploy/compose.yaml`)*.
 - **`R-CLIENT-IP-HEADER`** — set `LIVE_CLIENT_IP_HEADER=CF-Connecting-IP`
   only when every request comes through Cloudflare *(documented,
   engine/README.md "Running")*.
@@ -1057,6 +1063,11 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while
   the Engine is reachable without Cloudflare: clients then forge their IP
   (`R-CLIENT-IP-HEADER`).
+- **Publishing Centrifugo's internal port 9000, or a tunnel rule to it**:
+  the API key is then the only guard against anyone publishing to or
+  unsubscribing from any channel, and health and metrics become public. A
+  wider rule to port 8000 answers `404` today, but would expose any
+  transport enabled there later (`R-CENTRIFUGO-PRIVATE`).
 - **Running `supabase config push`, `db push` or `seed.sql` against the
   hosted project**: the demo invite code and a short device ID would
   appear there (`P-MIGRATIONS-FROM-MAIN`).

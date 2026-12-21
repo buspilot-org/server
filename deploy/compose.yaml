@@ -119,6 +119,47 @@ services:
     mem_limit: 128m
     logging: *logging
 
+  centrifugo:
+    # Route channels for riders (server#312, server#313): the engine publishes
+    # route views here and signs the tokens clients subscribe with. Off until
+    # the host opts in (COMPOSE_PROFILES=centrifugo in .env, or
+    # `docker compose --profile centrifugo up -d`): see README.md,
+    # "centrifugo service". Pinned; Apache-2.0.
+    profiles: ["centrifugo"]
+    image: centrifugo/centrifugo:v6.10.6
+    command: ["centrifugo", "--config", "/centrifugo/config.json"]
+    # Only its two keys, from the engine's CENTRIFUGO_* in .env: not the
+    # whole env file. Empty keys: Centrifugo refuses every token and API call.
+    # Browser origins: Centrifugo's default (apps, which send no Origin, and
+    # the same origin); others in compose.override.yaml, see README.md.
+    environment:
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-}
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-}
+      # Go's garbage collector works harder before mem_limit is reached.
+      GOMEMLIMIT: 200MiB
+    volumes:
+      - ./centrifugo/config.json:/centrifugo/config.json:ro
+    # No published port. Port 8000: WebSocket connections only (the tunnel
+    # sends /connection/websocket there); port 9000: server API (needs the
+    # key), health and metrics, reachable only on the Compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # About 75 MB measured with 1,800 subscriptions (server#299).
+    mem_limit: 256m
+    logging: *logging
+
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).

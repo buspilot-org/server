@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:e5ecad30b0643e733c5e80c3ede5e21151ecf633a3b4b37599e3a189fe111c27
+prose_version: threat-model.md@sha256:69038f30cf0da68d0c3b94e24a9c8a05e0448fa1b40ead47137c5d4d33f6f44e
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 318
+  documented: 319
   maintainer: 59
   inferred: 0
   assumption: 0
@@ -3292,6 +3292,14 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Route visibility", engine/README.md "Security", deploy/README.md
+- id: mu-centrifugo-port
+  components:
+  - deploy-host
+  pattern: publishing Centrifugo's internal port 9000, or a tunnel rule to it
+  safer_alternative: no published port; only the documented tunnel path to port 8000
+  provenance:
+    kind: documented
+    source: deploy/README.md "centrifugo service"
 - id: mu-manual-push
   components:
   - release-path
