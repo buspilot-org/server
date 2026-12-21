@@ -24,7 +24,8 @@
   The gtfs daily job on GitHub Actions (buspilot-org/server#333, merged as
   #334) and the outside checks (#335, merged as #336) were added afterwards,
   bound to `3086661` (2026-12-22): only where they change the release path
-  and what leaves the project. The gtfs service itself is not modelled yet
+  and what leaves the project. The engine check in the outside checks
+  (buspilot-org/server#24) was added the same way. The gtfs service itself is not modelled yet
   (buspilot-org/server#337, §1.3).
   The repository has no release tags, so the model is bound to the commit. A
   report against a later commit is triaged against the model as it stood at
@@ -212,7 +213,7 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 | `deploy-host` | `deploy/compose.yaml` (with the optional `centrifugo` service and `deploy/centrifugo/config.json`, server#313), the cloudflared ingress, the host files `.env`, `fcm.json`, tunnel credentials | the host, Cloudflare | yes |
 | `release-path` | merging to `main` (Supabase GitHub integration → hosted project); the workflow `.github/workflows/engine-image.yml` (check, build, push to GHCR, move the `main` tag after the migrations are live); `deploy/engine-update.sh` with its systemd timer on the host, or `git pull` and `docker compose up --build` | GitHub, GitHub Actions, GHCR, Supabase, the host | yes |
 | `gtfs-daily-job` | `.github/workflows/gtfs-daily.yml` (scheduled and by hand, on `main` only, off until the repository variable `GTFS_DAILY_RUN` is `on`) with `.github/scripts/mask-deployment.mjs` | GitHub Actions (the environment `gtfs-import` holds the database URL with the role that bypasses RLS and a read-write bucket key), the database, the bucket, the feed repositories; public workflow logs | yes (the job; the service it runs: no, §1.3) |
-| `outside-checks` | `checks/` (a Cloudflare Worker on a daily cron, no route; `CHECK_GTFS_DAILY` off by default) | GitHub's REST API (read), Cloudflare Email Service (one email to the team's address) | yes |
+| `outside-checks` | `checks/` (a Cloudflare Worker on a daily and a five-minute cron, no route; `CHECK_GTFS_DAILY` and `CHECK_ENGINE` off by default) | GitHub's REST API (read), the engine's public `GET /healthz`, a Durable Object holding the engine check's state, Cloudflare Email Service (one email to the team's address) | yes |
 | `gtfs-service` | `gtfs/` (feed checks, validators, timetable files) | feed repositories, the database, the bucket | no (§1.3, buspilot-org/server#337) |
 | `seed-and-scripts` | `supabase/seed.sql`, `supabase/scripts/*` | local database; the demo project when an operator runs a script by hand | no (§1.3) |
 | tests and tooling | `supabase/tests/`, `engine/test/`, `.serena/`, lint config | none | no (§1.3) |
@@ -353,9 +354,10 @@ Boundaries, each a trust transition *(documented, README "Database"; engine/READ
    read it. Whoever can change a workflow on `main` can read those secrets,
    as with merging (boundary 6) *(documented, gtfs/README.md "Running on
    GitHub Actions")*.
-9. **Outside checks → GitHub and email** (server#335). The Worker reads
-   public run data from GitHub's API and sends one plain-text email to the
-   team's address; it receives nothing from outside *(documented,
+9. **Outside checks → GitHub, the engine and email** (server#335,
+   server#24). The Worker reads public run data from GitHub's API and the
+   engine's public `/healthz`, and sends one plain-text email to the team's
+   address; it receives nothing from outside *(documented,
    checks/README.md)*.
 
 Reachability preconditions:
@@ -391,7 +393,7 @@ Reachability preconditions:
   workflows on `main` or change the environment `gtfs-import`; its log by
   anyone.
 - `outside-checks`: reachable by no one from outside (no route); it acts
-  only on its schedule, on what GitHub answers.
+  only on its schedule, on what GitHub and the engine's `/healthz` answer.
 - `deploy-host`, `release-path`: reachable only by the operator, by whoever
   can merge to `main` or run the image workflow on `main`, and by whoever
   can write the GHCR package `buspilot-engine`.
@@ -639,6 +641,7 @@ are trigger functions or are granted to `service_role` only.
 | `.github/workflows/engine-image.yml` | the Supabase check run on the head of `main` | no: the Supabase GitHub app, a trusted collaborator | collaborator-implementation | trusted | *(documented, deploy/README.md "Migrations first")* |
 | `.github/workflows/gtfs-daily.yml` | the trigger: the daily schedule or a manual run; runs only on `main` with `GTFS_DAILY_RUN` on | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | `checks/index.js` | GitHub's answer about the gtfs daily runs (run list, job conclusions) | no: GitHub, a trusted platform; a wrong answer gives a wrong or missing email only (`D-MISSED-RUN-NOTICE`) | data | trusted | *(documented, checks/README.md)* |
+| `checks/index.js` | the engine's `/healthz` answer (status code, `status`, `database`, `cacheLoaded`) | no: the project's own engine through Cloudflare and the tunnel; a wrong answer gives a wrong or missing email only (`D-ENGINE-DOWN-NOTICE`); the email quotes at most 20 characters of `status`, never the counters | data | trusted | *(documented, checks/README.md "Engine")* |
 | `deploy/engine-update.sh` | the image behind `ghcr.io/buspilot-org/buspilot-engine:main` (or a pinned tag) | no: whoever can write the package, trusted (`D-IMAGE-NOT-VERIFIED`) | serialized-state | trusted | *(documented, deploy/README.md "Automatic updates")* |
 
 ### Size, shape and rate
@@ -840,7 +843,7 @@ needed")*. The Edge Functions use `@supabase/supabase-js` pinned in each functio
 | `hono` (routing, `bodyLimit`, CORS) | its documented routing and body limits | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
 | `postgres` (postgres.js) | parameterised tagged-template queries | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
 | GitHub Actions, GHCR | running the pinned workflow with the permissions it declares; serving the image that was pushed | `OUT-OF-MODEL: dependency-contract` | *(documented, deploy/README.md "Automatic updates", "The image")* |
-| GitHub REST API, Cloudflare Workers cron and Email Service (server#335) | answering run lists truthfully; running the Worker on its schedule; delivering its email to the configured address | `OUT-OF-MODEL: dependency-contract`; a missed alert is `D-MISSED-RUN-NOTICE` | *(documented, checks/README.md)* |
+| GitHub REST API, Cloudflare Workers cron, Durable Objects and Email Service (server#335, server#24) | answering run lists truthfully; running the Worker on its schedules; keeping the engine check's state; delivering its email to the configured address | `OUT-OF-MODEL: dependency-contract`; a missed alert is `D-MISSED-RUN-NOTICE` or `D-ENGINE-DOWN-NOTICE` | *(documented, checks/README.md)* |
 | Node.js crypto | signature checks (ES256, RS256, EdDSA) and RS256 signing | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md "Members")* |
 | Centrifugo (optional, server#312) | accepting only connection and subscription tokens signed with `CENTRIFUGO_TOKEN_SECRET` and not expired, for the channel the token names; delivering a channel's publications only to its subscribers; carrying out the server API's `unsubscribe` at once | `OUT-OF-MODEL: dependency-contract`; the Engine's tokens, channel names and revocation are in model (`P-LIVE-CHANNEL-REVOKE`) | *(documented, engine/README.md "Route channels on Centrifugo")* |
 
@@ -936,6 +939,7 @@ statement. A disclaimer on absence never closes a security-critical report.
 | --- | --- | --- | --- | --- | --- |
 | `D-JOB-LOG-MASKING` | complete hiding of the deployment in the gtfs daily job's public log: GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, and the service hides the password and keys; an error that names a bare IP address, a database user named `postgres` or shorter than 4 characters, or a value the masks don't know, is shown | `gtfs-daily-job`. Basis: stated | security-critical | no | *(documented, gtfs/README.md "Running on GitHub Actions": "An error with a bare IP address is not masked")* |
 | `D-MISSED-RUN-NOTICE` | a guaranteed alert for a missed gtfs daily run: the outside check runs once a day on Cloudflare's cron, may fail to ask GitHub (then it emails that instead) or to send its email (then it only logs), and is off until switched on | `outside-checks`. Basis: stated | correctness-only | no | *(documented, checks/README.md)* |
+| `D-ENGINE-DOWN-NOTICE` | a guaranteed or immediate alert when the engine is down: the outside check asks `/healthz` every five minutes through Cloudflare and the tunnel, emails after two failures in a row (an outage under five minutes sends nothing), sends no reminder while it stays down, may fail to send (then it tries again at the next check), cannot tell the engine from the tunnel or Cloudflare, and is off until switched on | `outside-checks`. Basis: stated | correctness-only | no | *(documented, checks/README.md "Engine")* |
 | `D-POSITION-ID-IS-CREDENTIAL` | authentication of position senders beyond the device ID: whoever holds a valid ID can send positions for that vehicle while it may send, and fake its trip progress, ETAs and alerts | `engine-positions`; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated ("a per-device token is possible later; not done yet") | security-critical | yes: the ID looks like a name and is a credential | *(documented, engine/README.md "Positions (OsmAnd)", "Security")* |
 | `D-ENGINE-FULL-DB` | any protection of operator data against the Engine or its host: the Engine reads and writes every operator's rows with a role that bypasses RLS, so a compromise of the Engine, its `.env` or the host exposes all of it | `engine-*`, `deploy-host`; the live API's own checks (`P-LIVE-MIRRORS-RLS`) are what stand between the database and viewers. Basis: stated | security-critical | no | *(documented, engine/README.md "Running", `DATABASE_URL`: "A role that bypasses RLS (as the service role does)")* |
 | `D-SCHOOL-PUBLIC-BY-CHOICE` | a rule that keeps school (or any) routes private: the server knows no kind of route; a route is public when staff set `public` on it or as the operator's default | `database`, `engine-live`; the default is `invited_eta`. Basis: stated | security-critical | yes: "school routes are never public" is a product promise kept by staff choices, not by the server | *(documented, README "Route visibility")* |

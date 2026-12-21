@@ -2,19 +2,28 @@
 // workers.dev URL: it only runs on its schedule. Deployed by hand.
 {
   "name": "buspilot-checks",
-  "main": "index.js",
+  "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  // 11:00 JST: seven hours after the gtfs daily run is due (04:00 JST).
-  "triggers": { "crons": ["0 2 * * *"] },
+  // 11:00 JST, seven hours after the gtfs daily run is due (04:00 JST): the
+  // daily checks. Every five minutes: the engine check (index.js ENGINE_CRON).
+  "triggers": { "crons": ["0 2 * * *", "*/5 * * * *"] },
   // Keeps the log lines (outcomes, a failed alert) for later reading.
   "observability": { "enabled": true },
   "send_email": [{ "name": "EMAIL" }],
+  // The engine check's state (failing since, emailed): one SQLite-backed
+  // Durable Object, available on the Workers Free plan.
+  "durable_objects": { "bindings": [{ "name": "STATE", "class_name": "CheckState" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CheckState"] }],
   "vars": {
     // "on" once the gtfs daily run is switched on (GTFS_DAILY_RUN).
     "CHECK_GTFS_DAILY": "off",
     "GTFS_DAILY_MAX_AGE_HOURS": "24",
+    // "on" to check the engine's /healthz every five minutes (server#24).
+    "CHECK_ENGINE": "off",
+    "ENGINE_URL": "https://engine.buspilot.org",
+    "ENGINE_FAILURES_BEFORE_ALERT": "2",
     "GITHUB_REPOSITORY": "buspilot-org/server"
   }
   // Secrets (README), kept across deploys: ALERT_FROM (an address on a

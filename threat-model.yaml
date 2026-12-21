@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:2073fe762d014cb1865bf29ad68385d820c1f520f526028ffc474d3985f0df47
+prose_version: threat-model.md@sha256:b54bc43f751d700676d561ca2331fd5f1754f267fc5cb3d6994c5acb29897834
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -99,7 +99,8 @@ components:
     source: gtfs/README.md "Running on GitHub Actions"
 - name: outside-checks
   scope: in
-  reachability_precondition: reachable by no one from outside (no route); acts only on its schedule, on what GitHub answers
+  reachability_precondition: reachable by no one from outside (no route); acts only on its schedule, on what GitHub and the
+    engine's /healthz answer
   provenance:
     kind: documented
     source: checks/README.md
@@ -949,6 +950,15 @@ entry_points:
     provenance:
       kind: documented
       source: checks/README.md
+    obligation_id: ob-trusted
+  - name: the engine's /healthz answer (status code, status, database, cacheLoaded)
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: checks/README.md "Engine"
     obligation_id: ob-trusted
 - id: deploy/engine-update.sh
   component: release-path
@@ -2839,6 +2849,19 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: checks/README.md
+- id: D-ENGINE-DOWN-NOTICE
+  components:
+  - outside-checks
+  statement: 'a guaranteed or immediate alert when the engine is down: the check asks /healthz every five minutes through
+    Cloudflare and the tunnel, emails after two failures in a row, sends no reminder while it stays down, may fail to send
+    (then it tries again at the next check), cannot tell the engine from the tunnel or Cloudflare, and is off until switched
+    on'
+  conditions: 'outside-checks. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: checks/README.md "Engine"
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
   - engine-positions

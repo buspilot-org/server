@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkGtfsDaily, run } from './index.js';
+import { ENGINE_CRON, checkEngine, checkGtfsDaily, run } from './index.js';
 
 const NOW = Date.parse('2026-12-23T02:00:00Z'); // 11:00 JST
 const hoursAgo = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -91,4 +91,103 @@ test('a long run yesterday does not hide a missed day', async () => {
   // Yesterday's run started at 04:00 JST and took four hours; none today.
   const e = env();
   assert.equal(await checkGtfsDaily(e, { fetchFn: github([ok(31)]), now: NOW }), 'alerted');
+});
+
+// Engine check (server#24): a stand-in for /healthz and for the state object.
+const healthz = (...answers) => {
+  const calls = [];
+  const fn = async (url) => {
+    calls.push(String(url));
+    const a = answers[Math.min(calls.length - 1, answers.length - 1)];
+    if (a instanceof Error) throw a;
+    return Response.json(a.body, { status: a.status });
+  };
+  fn.calls = calls;
+  return fn;
+};
+const up = { status: 200, body: { status: 'ok', database: 'ok', cacheLoaded: true } };
+const degraded = { status: 503, body: { status: 'degraded', database: 'unreachable', cacheLoaded: true } };
+const memory = () => {
+  const s = { value: null, writes: 0 };
+  s.get = async () => s.value;
+  s.put = async (v) => { s.value = v; s.writes += 1; };
+  return s;
+};
+const engineEnv = (o = {}) => env({ CHECK_ENGINE: 'on', CHECK_GTFS_DAILY: 'off', ...o });
+const at = (min) => NOW + min * 60_000;
+
+test('engine healthy: no email, no state write', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const f = healthz(up);
+  assert.equal(await checkEngine(e, { fetchFn: f, now: NOW, state: s }), 'ok');
+  assert.equal(f.calls[0], 'https://engine.buspilot.org/healthz');
+  assert.equal(e.sent.length, 0);
+  assert.equal(s.writes, 0);
+});
+
+test('engine down: one email after two failures, none while down, one when back', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  assert.equal(await check(degraded, 0), 'failing');
+  assert.equal(e.sent.length, 0);
+  assert.equal(await check(degraded, 5), 'alerted');
+  assert.equal(e.sent.length, 1);
+  assert.equal(e.sent[0].subject, '[Buspilot check] engine not answering');
+  assert.match(e.sent[0].text, /HTTP 503, status "degraded", database unreachable\./);
+  assert.match(e.sent[0].text, /failed 2 checks in a row, five minutes apart, since 2026-12-23T02:00:00\.000Z/);
+  const writes = s.writes;
+  for (let m = 10; m <= 60; m += 5) assert.equal(await check(degraded, m), 'still_down');
+  assert.equal(e.sent.length, 1);
+  assert.equal(s.writes, writes, 'no writes while down');
+  assert.equal(await check(up, 65), 'recovered');
+  assert.equal(e.sent.length, 2);
+  assert.equal(e.sent[1].subject, '[Buspilot check] engine answers again');
+  assert.match(e.sent[1].text, /for about 65 minutes/);
+  assert.deepEqual(s.value, { failures: 0, alerted: false, since: null });
+});
+
+test('engine: one failed check alone sends nothing', async () => {
+  const e = engineEnv();
+  const s = memory();
+  assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: NOW, state: s }), 'failing');
+  assert.equal(await checkEngine(e, { fetchFn: healthz(up), now: at(5), state: s }), 'ok');
+  assert.equal(e.sent.length, 0);
+  assert.deepEqual(s.value, { failures: 0, alerted: false, since: null });
+});
+
+test('engine: no answer, a network error and a 200 without "ok" all count as failures', async () => {
+  const timeout = Object.assign(new Error('t'), { name: 'TimeoutError' });
+  const cases = [
+    [timeout, /no answer within 10 seconds/],
+    [new TypeError('x'), /the request failed \(TypeError\)/],
+    [{ status: 200, body: { status: 'degraded', cacheLoaded: false } }, /HTTP 200, status "degraded", caches not loaded/],
+    [{ status: 502, body: null }, /HTTP 502\./],
+  ];
+  for (const [answer, text] of cases) {
+    const e = engineEnv({ ENGINE_FAILURES_BEFORE_ALERT: '1' });
+    assert.equal(await checkEngine(e, { fetchFn: healthz(answer), now: NOW, state: memory() }), 'alerted');
+    assert.match(e.sent[0].text, text);
+  }
+});
+
+test('engine: a failed email is tried again at the next check', async () => {
+  let fail = true;
+  const e = engineEnv({ ENGINE_FAILURES_BEFORE_ALERT: '1', EMAIL: { send: async () => { if (fail) throw new Error('x'); } } });
+  const s = memory();
+  assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: NOW, state: s }), 'alert_failed');
+  fail = false;
+  assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: at(5), state: s }), 'alerted');
+  assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: at(10), state: s }), 'still_down');
+});
+
+test('crons: the five-minute one runs only the engine check, the daily one only the daily checks', async () => {
+  const both = engineEnv({ CHECK_GTFS_DAILY: 'on' });
+  const f = healthz(up);
+  assert.deepEqual(await run(both, { fetchFn: f, now: NOW, cron: ENGINE_CRON, state: memory() }), { engine: 'ok' });
+  assert.deepEqual(await run(both, { fetchFn: github([ok(7)]), now: NOW, cron: '0 2 * * *', state: memory() }), { gtfs_daily: 'ok' });
+  assert.deepEqual(await run(engineEnv({ CHECK_ENGINE: 'off' }), { fetchFn: f, now: NOW, cron: ENGINE_CRON, state: memory() }), {});
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(await run(engineEnv(), { fetchFn: f, now: NOW, cron: ENGINE_CRON }), { engine: 'no_state' });
 });

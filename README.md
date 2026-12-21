@@ -240,7 +240,7 @@ Details and configuration: [gtfs/README.md](gtfs/README.md).
 
 ## Outside checks
 
-`checks/` is a small Cloudflare Worker that runs once a day and emails the team when a check fails (server#335). Today it watches the gtfs daily run on GitHub Actions; it is off until switched on. Setup: [checks/README.md](checks/README.md).
+`checks/` is a small Cloudflare Worker on a cron that emails the team when a check fails (server#335). It watches the gtfs daily run on GitHub Actions once a day and the engine's `/healthz` every five minutes (server#24); each check is off until switched on. Setup: [checks/README.md](checks/README.md).
 
 ## Contributing
 
