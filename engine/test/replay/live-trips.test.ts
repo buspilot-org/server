@@ -679,8 +679,8 @@ describe('live trip with planned stops (itinerary)', () => {
     assert.equal(s.state('L2', 2), 'arrived');
     const row = s.store.instance('L2');
     const ll = s.plane.toLonLat({ x: 0, y: 3500 });
-    row.plannedStops.push({ sequence: 4, lon: ll.lon, lat: ll.lat, plannedArrival: local('09:45'), plannedDeparture: null });
-    row.stopEvents.push({ sequence: 4, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null });
+    row.plannedStops = [...row.plannedStops, { sequence: 4, lon: ll.lon, lat: ll.lat, plannedArrival: local('09:45'), plannedDeparture: null }];
+    row.stopEvents = [...row.stopEvents, { sequence: 4, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null }];
     await s.reload();
     await s.feed(run.fixes.slice(half));
     await s.feed(new Track(s.shape, run.time, { startXY: MUSEUM, intervalS: 10 }).goTo({ x: 0, y: 3500 }, 30).dwell(60).fixes);

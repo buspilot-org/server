@@ -81,6 +81,11 @@ export class MemoryStore implements Store, AlertStore {
 
   loadSnapshot(): Promise<SnapshotRows> {
     const copy = structuredClone(this.rows);
+    // As PgStore: blank stop events are not loaded (server#239), so a trip
+    // that has not started gets the shared progress (server#323).
+    for (const i of copy.instances) {
+      i.stopEvents = i.stopEvents.filter((e) => !(e.state === 'upcoming' && e.eta === null && e.arrivedAt === null && e.departedAt === null && e.passedAt === null));
+    }
     for (const v of copy.vehicles) {
       const vs = this.vehicleState.get(v.id);
       v.lastFixAt = vs?.recordedAt ?? null;
@@ -173,8 +178,8 @@ export class MemoryStore implements Store, AlertStore {
       if (!ev) {
         // PgStore inserts a missing stop event (a live trip on a pattern gets them when it starts).
         ev = { sequence: e.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null };
-        row.stopEvents.push(ev);
-        row.stopEvents.sort((a, b) => a.sequence - b.sequence);
+        // Rows are replaced, never changed in place (their lists may be shared, server#323).
+        row.stopEvents = [...row.stopEvents, ev].sort((a, b) => a.sequence - b.sequence);
         if (e.state === 'upcoming') continue;
       }
       if (stopStateRank[ev.state] >= stopStateRank[e.state] || ev.state === 'departed' || ev.state === 'passed') continue;

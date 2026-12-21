@@ -41,6 +41,7 @@ export interface Cache {
   /** Open shifts as loaded with the snapshot (the engine reloads them more often). */
   shifts: OpenShift[];
   patterns: Map<string, Pattern>;
+  /** As built; the engine keeps the rows on their own and clears this after a load (server#323). */
   instances: Map<string, { instance: TripInstance; row: InstanceRow }>;
   /** Patterns that could not be built (no shape, too few stops); their trips (scheduled or live) are ignored. */
   skippedPatterns: string[];
@@ -248,8 +249,42 @@ function blankStop(sequence: number): StopProgress {
   return stop;
 }
 
+/**
+ * Shared by every trip on a pattern that has not started (server#323): its
+ * blank stops, and the whole progress of a scheduled trip whose row is still
+ * as created. Most trips in the cache are such trips. Progress is replaced,
+ * never changed in place (frozen: a change in place would throw).
+ */
+const blankByPattern = new WeakMap<Pattern, { stops: readonly StopProgress[]; progress: TripProgress | null }>();
+function patternBlanks(pattern: Pattern): { stops: readonly StopProgress[]; progress: TripProgress | null } {
+  let b = blankByPattern.get(pattern);
+  if (!b) {
+    b = { stops: Object.freeze(pattern.stops.map((s) => blankStop(s.sequence))), progress: null };
+    blankByPattern.set(pattern, b);
+  }
+  return b;
+}
+
+/** A row still as created: planned, started by the schedule, no vehicle, no run, no progress, no stop events. */
+function untouched(row: InstanceRow): boolean {
+  return row.status === 'planned' && row.vehicleId === null && row.startedBy === 'schedule' && row.startedAt === null && row.endedAt === null
+    && row.progressM === 0 && row.progressAt === null && row.lastConfirmedStopSequence === null && row.offRouteSince === null
+    && row.run === 0 && row.stopEvents.length === 0;
+}
+
 /** Trip progress as stored in the database (after a restart or for a new instance). */
 export function progressFromRow(row: InstanceRow, instance: TripInstance): TripProgress {
+  const pattern = instance.pattern;
+  if (pattern !== null && instance.itinerary === null && untouched(row)) {
+    const b = patternBlanks(pattern);
+    b.progress ??= Object.freeze(buildProgress(row, instance, b.stops));
+    return b.progress;
+  }
+  const stops = pattern !== null && row.stopEvents.length === 0 ? patternBlanks(pattern).stops : null;
+  return buildProgress(row, instance, stops);
+}
+
+function buildProgress(row: InstanceRow, instance: TripInstance, blank: readonly StopProgress[] | null): TripProgress {
   const bySeq = new Map(row.stopEvents.map((e) => [e.sequence, e]));
   const sequences = stopSequences(instance);
   const lastSeq = sequences[sequences.length - 1];
@@ -277,7 +312,7 @@ export function progressFromRow(row: InstanceRow, instance: TripInstance): TripP
     // Stop events are created with the trip instance (scheduled trips,
     // planned stops); fall back to `upcoming` for any that are missing (a
     // live trip on a pattern: the engine creates them when it starts).
-    stops: sequences.map((sequence) => {
+    stops: blank ?? sequences.map((sequence) => {
       const e = bySeq.get(sequence);
       if (!e) return blankStop(sequence);
       return {

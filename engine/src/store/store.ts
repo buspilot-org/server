@@ -115,13 +115,13 @@ export interface InstanceRow {
   endedAt: Date | null;
   /** `trip_instance.run`: runs of the instance (server#9). */
   run: number;
-  stopEvents: StopEventRow[];
+  stopEvents: readonly StopEventRow[];
   /** Live trips: title, visible_until, created_at, not_before and planned stops (sorted by sequence; empty for scheduled trips). */
   title: I18nText | null;
   visibleUntil: Date | null;
   createdAt: Date;
   notBefore: Date | null;
-  plannedStops: PlannedStopRow[];
+  plannedStops: readonly PlannedStopRow[];
 }
 
 /** An active vehicle's own device (`vehicle.traccar_device_id`, `sign_in_required`), checked on every shift reload. */
