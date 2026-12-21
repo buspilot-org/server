@@ -9,6 +9,7 @@ import { applyModel } from './apply.ts';
 import { openFeed } from './feed.ts';
 import { agencyIdsOf, agencyIdsOfZip, deriveFeedKey } from './feedkey.ts';
 import type { Logger } from './log.ts';
+import { errorMessage } from './log.ts';
 import { buildModel } from './model.ts';
 import { decide } from './policy.ts';
 import type { Storage } from './storage.ts';
@@ -91,7 +92,7 @@ export class PgImporter implements Importer {
           else await this.pinFeedKey(this.sql, sourceId, name, source, key);
         }
       } catch (err) {
-        this.log.warn('feed key not set', { feed: name, error: err instanceof Error ? err.message : String(err) });
+        this.log.warn('feed key not set', { feed: name, error: errorMessage(err) });
       }
     }
   }

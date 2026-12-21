@@ -137,11 +137,11 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 
 ### Running on GitHub Actions (server#333)
 
-The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead of the host's `run` mode, so the host doesn't keep 2 GB of memory free all day. Every day at 04:00 JST (and when started by hand), it builds this image and runs `check` once, then exits. It uses the same image, so it reads and checks feeds and builds timetable files the same way. The work folder starts empty each time; the timetable files are rebuilt from the bucket's copies. One feed takes under a minute; all of Japan has not been timed on a runner yet.
+The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead of the host's `run` mode, so the host doesn't keep 2 GB of memory free all day. Every day at 04:00 JST (and when started by hand), it builds this image and runs `check` once, then exits. It uses the same image, so it reads and checks feeds and builds timetable files the same way. The work folder starts empty each time; the timetable files are rebuilt from the bucket's copies. One feed takes under a minute; all of Japan has not been timed on a runner yet (the job stops after 4 hours).
 
 To switch it on:
 
-1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
+1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
 2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
 3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
 

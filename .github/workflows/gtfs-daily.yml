@@ -35,7 +35,8 @@ jobs:
     name: Check feeds, build timetable files
     if: vars.GTFS_DAILY_RUN == 'on' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # All of Japan has not been timed on a runner yet; time the first run.
+    timeout-minutes: 240
     environment: gtfs-import
     permissions:
       contents: read
@@ -60,7 +61,8 @@ jobs:
           GTFS_S3_SECRET_ACCESS_KEY: ${{ secrets.GTFS_S3_SECRET_ACCESS_KEY }}
         # As in deploy/compose.yaml: read-only, no capabilities, /tmp as a
         # tmpfs; the work folder is a fresh volume (timetable files are
-        # rebuilt from the bucket's copies every run).
+        # rebuilt from the bucket's copies every run). The memory limit is
+        # 4 GB instead of the host's 2 GB on purpose: a runner has 16 GB.
         run: |
           docker volume create gtfs-work > /dev/null
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
