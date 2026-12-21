@@ -288,4 +288,89 @@ describe('live hub: change log and reloads', () => {
     assert.ok((hub.snapshot?.memberships.length ?? 0) > 0, 'the access read was applied');
     assert.ok(reads > 0);
   });
+
+  it('the change log\'s first sync before the first load: the hub reads only the rest (server#324)', async () => {
+    const asked: string[][] = [];
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: (parts) => { asked.push([...(parts ?? [])]); return Promise.resolve(snapshot()); },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: () => Promise.resolve(() => Promise.resolve()),
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, replicated: ['access', 'trips', 'follows'],
+    });
+    const s = snapshot();
+    hub.applyChangeLog({
+      staffRoles: s.staffRoles, driverVehicles: s.driverVehicles, memberships: s.memberships, audienceRoutes: s.audienceRoutes,
+      tripAudiences: s.tripAudiences, instances: s.instances, subscriptions: s.subscriptions, followedStops: s.followedStops,
+    }, { loadedParts: ['access', 'trips', 'follows'] }, { all: true });
+    assert.equal(hub.loaded, false, 'no directory without the schedule');
+    await hub.loadInBackground(10);
+    assert.equal(hub.loaded, true);
+    assert.deepEqual(asked, [['schedule'], ['versions']], 'only the parts the change log did not bring');
+    assert.deepEqual(hub.partLoads('access'), 1);
+    assert.deepEqual(hub.partLoads('schedule'), 1);
+  });
+
+  it('without the change log the first load reads every part once', async () => {
+    const asked: string[][] = [];
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: (parts) => { asked.push([...(parts ?? [])]); return Promise.resolve(snapshot()); },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: () => Promise.resolve(() => Promise.resolve()),
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60,
+    });
+    await hub.loadInBackground(10);
+    assert.deepEqual(asked, [['schedule', 'access', 'trips', 'follows'], ['versions']]);
+  });
+
+  it('LISTEN before the first load: its first connect reloads nothing, a reconnect does (server#324)', async () => {
+    const n = { reads: 0, timetableChanges: 0 };
+    let connect = (): void => {};
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: () => { n.reads++; return Promise.resolve(snapshot()); },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: (_onChange, onConnect) => { connect = onConnect; onConnect(); return Promise.resolve(() => Promise.resolve()); },
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, debounceMs: 0, minReloadIntervalMs: 0,
+      onTimetableChange: () => { n.timetableChanges++; },
+    });
+    await hub.listen({ beforeFirstLoad: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual({ ...n }, { reads: 0, timetableChanges: 0 });
+    await hub.loadInBackground(10);
+    const afterLoad = n.reads;
+    connect();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(n.reads > afterLoad, 'a reconnect reloads');
+    assert.equal(n.timetableChanges, 1);
+    await hub.close();
+  });
+
+  it('notifications before the first load reload nothing: the first load reads them (server#324)', async () => {
+    const n = { reads: 0, timetableChanges: 0 };
+    let notify: (payload: string) => void = () => undefined;
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: () => { n.reads++; return Promise.resolve(snapshot()); },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: (onChange) => { notify = onChange; return Promise.resolve(() => Promise.resolve()); },
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, debounceMs: 0, minReloadIntervalMs: 0,
+      onTimetableChange: () => { n.timetableChanges++; },
+    });
+    await hub.listen({ beforeFirstLoad: true });
+    notify('trip_pattern');
+    notify('trip_instance:00000000-0000-4000-8000-000000000001');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual({ ...n }, { reads: 0, timetableChanges: 0 });
+    await hub.loadInBackground(10);
+    notify('trip_pattern');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(n.timetableChanges, 1, 'after the first load they reload as before');
+    await hub.close();
+  });
 });
