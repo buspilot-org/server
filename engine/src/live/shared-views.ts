@@ -3,8 +3,8 @@
  *
  * Every open route or trip stream used to build its view and hash it on
  * each relevant change (at most once a second per stream). Streams on the
- * same route with the same view key (AccessIndex.viewKey: `plain:[]` for
- * almost every rider) get the same JSON, so it is built once here and its
+ * same route with the same view key (AccessIndex.viewKey: `plain` for
+ * almost every rider on a route, server#311) get the same JSON, so it is built once here and its
  * hashes are computed once (`digest()`), and each stream's ContentDiffer
  * only compares them.
  *
@@ -91,13 +91,15 @@ export class SharedViews {
   /**
    * The view of `kind` `id` for this viewer: shared with other viewers of
    * the same view key while fresh, else built with `build`. Null when the
-   * view is null (not visible, gone).
+   * view is null (not visible, gone). `variant`: what else `build` depends
+   * on (a route view's part, server#311); views of different variants are
+   * kept apart and dropped together.
    */
-  get(kind: SharedKind, id: string, ctx: ViewContext, viewer: Viewer, build: () => object | null): SharedView | null {
+  get(kind: SharedKind, id: string, ctx: ViewContext, viewer: Viewer, build: () => object | null, variant = ''): SharedView | null {
     const now = ctx.now.getTime();
     this.#sweep(now);
     const target = `${kind}\n${id}`;
-    const key = `${target}\n${ctx.dir.access.viewKey(viewer.uid, ctx.now)}`;
+    const key = `${target}\n${variant}\n${ctx.dir.access.viewKey(viewer.uid, ctx.now, kind)}`;
     const e = this.#entries.get(key);
     if (e && e.dir === ctx.dir && now - e.at < this.#maxAgeMs && now >= e.at) {
       this.metrics.hits++;

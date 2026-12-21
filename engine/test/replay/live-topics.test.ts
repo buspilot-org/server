@@ -77,7 +77,10 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
 
 type Topical<T> = T & { topic: string };
 interface OperatorEvent { topic: string; v: number; versions: { timetable: number; places: number; posts: number } }
-interface MeEvent { topic: 'me'; v: number; access: string; trips: string; follows: string; changed?: string[] }
+interface MeEvent {
+  topic: 'me'; v: number; access: string; trips: string; follows: string; changed?: string[];
+  followedStops: { id: string; location: [number, number] }[];
+}
 interface GoneEvent { topic: string; reason: string }
 
 const pause = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -105,6 +108,7 @@ describe('live API: topic stream (server#253)', () => {
     assert.match(me.trips, /^[A-Za-z0-9_-]{16}$/);
     assert.match(me.follows, /^[A-Za-z0-9_-]{16}$/);
     assert.equal(me.changed, undefined, 'the first one has no "changed"');
+    assert.deepEqual(me.followedStops, [], 'no followed stops');
     assert.equal(t.streams.size, 1, 'one connection, one slot');
     await r.cancel();
     await pause();
@@ -173,6 +177,9 @@ describe('live API: topic stream (server#253)', () => {
     const last = (r.events('me') as MeEvent[])[3];
     assert.deepEqual(last?.changed, ['follows']);
     assert.equal(last.access, (r.events('me') as MeEvent[])[2]?.access);
+    // The followed stop's location comes with it (server#311: route views no longer carry it).
+    assert.deepEqual(last.followedStops.map((f) => f.id), [stopId(2)]);
+    assert.ok(last.followedStops[0]?.location.every((x) => typeof x === 'number'));
     await r.cancel();
   });
 
@@ -250,6 +257,28 @@ describe('live API: topic stream (server#253)', () => {
     await r.until((x) => x.includes('event: operator\n'));
     assert.deepEqual((r.events('operator') as OperatorEvent[])[0]?.versions, { timetable: 1, places: 0, posts: 0 });
     await r.cancel();
+  });
+
+  it('part=live: route topics carry only the trips around now, as GET …?part=live (server#311)', async () => {
+    const t = await setup();
+    const r = await t.open(`route:${ROUTE}`);
+    await r.until((x) => x.includes('event: route\n'));
+    await r.cancel();
+    const res = await t.get(`/v1/live/stream?topics=${encodeURIComponent(`route:${ROUTE}`)}&part=live`);
+    assert.equal(res.status, 200);
+    const live = new SseReader(res);
+    await live.until((x) => x.includes('event: route\n'));
+    const [route] = live.events('route') as Topical<RouteView>[];
+    assert.equal(route?.part, 'live');
+    const single = await (await t.get(`/v1/live/routes/${ROUTE}?part=live`)).json() as RouteView;
+    const strip = (o: object): unknown => ({ ...o, topic: undefined, generatedAt: undefined });
+    assert.deepEqual(strip(route), strip(single));
+    await live.cancel();
+    await pause();
+    for (const q of ['part=day', 'part=x', 'part=live&part=live']) {
+      assert.equal((await t.get(`/v1/live/stream?topics=me&${q}`)).status, 400, q);
+      assert.equal((await t.get(`/v1/live/routes/${ROUTE}/stream?${q}`)).status, 400, q);
+    }
   });
 
   it('counts once in the per-user limit; 400 for a malformed list, 401 without a token', async () => {
