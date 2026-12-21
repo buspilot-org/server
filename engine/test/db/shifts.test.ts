@@ -103,7 +103,7 @@ describe('PgStore: shifts', () => {
     }
   });
 
-  it('keys the crew by member who has not left, as user:role:tracking, ordered by user (#330)', async () => {
+  it('builds the crew key from members who have not left, as user:role:tracking, ordered by user id (#330)', async () => {
     const [shift] = await sql<{ id: string }[]>`
       insert into public.shift (operator_id, vehicle_id, vehicle_name, planned_shift_id, tracking_device_id, started_at, started_by)
       values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${PLAN}, ${PHONE}, '2027-02-28T22:05:00Z', ${USER})
