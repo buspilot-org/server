@@ -5,6 +5,7 @@
  * warnings, news pushes).
  */
 import { serve } from '@hono/node-server';
+import { LoadGate } from './core/load-gate.ts';
 import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { FcmSender } from './alerts/fcm.ts';
@@ -49,8 +50,12 @@ let engineRef: Engine | null = null;
 // Dry run (ALERTS_DRY_RUN, server#15): alerts are claimed and logged, never sent; no other pushes either.
 const push = pushMode(sender, config.alertsDryRun);
 const pushSender = push.other;
+// One large load at a time: the trip engine's cache, the alert follows, the
+// live API's parts and the change log's snapshot (server#324).
+const loadGate = new LoadGate();
 const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
   store,
+  loadGate,
   sender: push.alerts === 'dry_run' ? null : push.alerts,
   clock: systemClock,
   log,
@@ -104,6 +109,7 @@ const subscriptionChanges = alerts === null ? null : new SubscriptionChanges({
 // LIVE_SLOW_RELOAD_SECONDS while LISTEN works, server#239).
 const liveHub = new LiveHub({
   store,
+  loadGate,
   clock: systemClock,
   log,
   trips: () => engineRef?.trips ?? new Map(),
@@ -136,7 +142,7 @@ if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for membe
 const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
-const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
+const engine = new Engine({ store, loadGate, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
 engineRef = engine;
 
 async function createInstances(): Promise<number> {
@@ -218,7 +224,7 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
   let f: ReplicationFollower | null = null;
   let r: LiveReplica | null = null;
   try {
-    const rr = new LiveReplica({ sql: store.sql, hub: liveHub, log, resync: () => { f?.resync(); } });
+    const rr = new LiveReplica({ sql: store.sql, hub: liveHub, log, loadGate, resync: () => { f?.resync(); } });
     r = rr;
     f = new ReplicationFollower({
       databaseUrl: rc.databaseUrl,

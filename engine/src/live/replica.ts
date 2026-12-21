@@ -19,6 +19,7 @@
  * Logs hold table names and counts, never row contents.
  */
 import type postgres from 'postgres';
+import { NO_GATE, type LoadGate } from '../core/load-gate.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import { localDate } from '../core/time.ts';
@@ -55,9 +56,12 @@ export interface ReplicaOptions {
   /** Asks the change log for a fresh snapshot (something could not be applied). */
   resync: () => void;
   now?: () => Date;
+  /** One large load at a time (server#324). */
+  loadGate?: Pick<LoadGate, 'run'>;
 }
 
 export class LiveReplica {
+  readonly #gate: Pick<LoadGate, 'run'>;
   readonly #sql: postgres.Sql;
   readonly #hub: LiveHub;
   readonly #log: Logger;
@@ -97,6 +101,7 @@ export class LiveReplica {
     this.#log = o.log;
     this.#resync = o.resync;
     this.#now = o.now ?? (() => new Date());
+    this.#gate = o.loadGate ?? NO_GATE;
   }
 
   /** Starts the prune and slow follows timers. */
@@ -110,6 +115,10 @@ export class LiveReplica {
 
   /** After each (re)connect: access with keys, trips and follows; applies nothing once `current()` is false. */
   async sync(current: () => boolean = () => true): Promise<void> {
+    return this.#gate.run(() => this.#sync(current));
+  }
+
+  async #sync(current: () => boolean): Promise<void> {
     const epoch = ++this.#epoch;
     const access = await this.#sql.begin('isolation level repeatable read read only', async (tx) => {
       await tx`set local statement_timeout = '30s'`;

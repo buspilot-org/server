@@ -159,8 +159,8 @@ describe('alert dispatcher: what the change log watches (server#243)', () => {
   });
 });
 
-describe('alert dispatcher: overlapping subscription reads (server#243)', () => {
-  it('a read that started earlier but ends later is dropped', async () => {
+describe('alert dispatcher: overlapping subscription reads (server#243, server#324)', () => {
+  it('reads one at a time; a call during a read gets one more read after it', async () => {
     const { s, d } = await setup();
     const sub = s.store.subscriptions[0];
     assert.ok(sub);
@@ -168,19 +168,25 @@ describe('alert dispatcher: overlapping subscription reads (server#243)', () => 
     let release!: () => void;
     const slow = new Promise<void>((r) => { release = r; });
     let n = 0;
+    let running = 0;
+    let most = 0;
     s.store.loadSubscriptions = async (opts) => {
       n++;
+      running++;
+      most = Math.max(most, running);
       const snapshot = await real(opts);
       if (n === 1) await slow;
+      running--;
       return snapshot;
     };
     const older = d.reloadSubscriptions();
-    // The follow is ended meanwhile; the newer read sees that.
+    // The follow is ended meanwhile: the first read may have missed that.
     s.store.subscriptions = [];
-    await d.reloadSubscriptions();
-    assert.equal(d.metrics.subscriptions, 0);
+    const newer = d.reloadSubscriptions();
     release();
-    await older;
-    assert.equal(d.metrics.subscriptions, 0, 'the older read did not bring the follow back');
+    await Promise.all([older, newer]);
+    assert.equal(n, 2, 'one more read after the running one');
+    assert.equal(most, 1, 'never two reads at once');
+    assert.equal(d.metrics.subscriptions, 0, 'the read after the change counts');
   });
 });
