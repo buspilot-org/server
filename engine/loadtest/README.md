@@ -36,7 +36,7 @@ Seeds and a load generator for server#210: how many vehicles, riders and follows
 
    `SUPABASE_JWT_ISSUER` is the address the generator signs tokens for (`--supabase`); the container reaches the same stack through `host.docker.internal` (on Linux add `--add-host=host.docker.internal:host-gateway`). The timetable folder holds `timetables/manifest.json` and the files the gtfs service builds (see the engine README, "Timetable file"); without one, use `TIMETABLES_SOURCE=off` (no area files, no imported timetables).
 
-   **With route channels** (`--channels`, server#312): run Centrifugo next to it with the deploy settings, on a network the engine shares, and give the engine the four `CENTRIFUGO_*` settings (any keys; the same two for both):
+   **With route channels** (`--channels`, server#312): run Centrifugo next to it with the deploy settings, on a network the engine shares, and give the engine the four `CENTRIFUGO_*` settings (random keys, the same two for both: a token secret of at least 32 characters, `openssl rand -hex 32`, and an API key of at least 16, `openssl rand -hex 24`):
 
    ```bash
    docker network create lt

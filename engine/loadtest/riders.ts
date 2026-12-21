@@ -513,7 +513,7 @@ export class Rider {
     if (this.#channels !== null && this.#catalogAt > 0) void this.#channels.setRoutes(viewRoutes(this.routes, this.#gone));
     // Streamed routes get no request; without the stream, every route does. A route on a channel counts once it delivered.
     const ch = this.#channels;
-    const onStream = this.#streamLive && ch?.active !== true ? new Set(this.routes.slice(0, MAX_VIEW_TOPICS)) : new Set<string>();
+    const onStream = this.#streamLive && ch?.active !== true ? new Set(viewRoutes(this.routes, this.#gone)) : new Set<string>();
     const polled = this.routes.filter((r) => !onStream.has(r) && ch?.delivered(r) !== true);
     const statuses = await Promise.all(polled.map((r) => this.#engine('GET /v1/live/routes/:id', `/v1/live/routes/${r}`)));
     const failed = polled.filter((_, i) => {

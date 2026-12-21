@@ -98,6 +98,8 @@ const MAX_BACKOFF_MS = 180_000;
 const ASK_TIMEOUT_MS = 8_000;
 /** Answers this young are shared by the connection's and the channels' `getToken`. */
 const ANSWER_REUSE_MS = 5_000;
+/** "Route channels off" is printed once per run, not once per rider. */
+let refusedLogged = false;
 
 /** One rider's channels: one connection, a subscription per route. */
 export class RouteChannels {
@@ -115,6 +117,9 @@ export class RouteChannels {
   readonly #revokedAt = new Map<string, number>();
   #answer: { at: number; routes: string; tokens: ChannelTokens } | null = null;
   #inflight: Promise<ChannelTokens | null> | null = null;
+  #inflightKey = '';
+  /** The route list each answer was asked for. */
+  readonly #keyOf = new WeakMap<ChannelTokens, string>();
   #stopped = false;
 
   constructor(c: ChannelContext, bearer: (force?: boolean) => string) {
@@ -167,8 +172,7 @@ export class RouteChannels {
 
   #close(): void {
     for (const [route, s] of this.#subs) this.#drop(route, s);
-    if (this.#graceTimer !== null) clearTimeout(this.#graceTimer);
-    this.#graceTimer = null;
+    this.#clearGrace();
     if (this.#client !== null) {
       const client = this.#client;
       this.#client = null;
@@ -177,6 +181,11 @@ export class RouteChannels {
       if (this.#connected) this.#c.stats.connected--;
     }
     this.#connected = false;
+  }
+
+  #clearGrace(): void {
+    if (this.#graceTimer !== null) clearTimeout(this.#graceTimer);
+    this.#graceTimer = null;
   }
 
   #drop(route: string, s: Held): void {
@@ -191,8 +200,15 @@ export class RouteChannels {
   /** Asks the engine for tokens; one request at a time, young answers shared. null: none (the error is recorded). */
   async #ask(routes: readonly string[], force = false): Promise<ChannelTokens | null> {
     const key = routes.join(',');
-    if (this.#answer !== null && this.#answer.routes === key && Date.now() - this.#answer.at < ANSWER_REUSE_MS) return this.#answer.tokens;
-    if (this.#inflight !== null) return this.#inflight;
+    if (!force && this.#answer !== null && this.#answer.routes === key && Date.now() - this.#answer.at < ANSWER_REUSE_MS) return this.#answer.tokens;
+    if (this.#inflight !== null) {
+      // Share only a request for the same routes; otherwise ask again once it is done.
+      if (!force && this.#inflightKey === key) return this.#inflight;
+      await this.#inflight;
+      if (this.stopped) return null;
+      return this.#ask(routes, force);
+    }
+    this.#inflightKey = key;
     const c = this.#c;
     this.#inflight = c.slots.run(async (): Promise<ChannelTokens | null> => {
       const conn = new AbortController();
@@ -227,13 +243,17 @@ export class RouteChannels {
             c.checkUrl(tokens.url);
           } catch (e) {
             // A target the run may not reach: no channels for this rider.
-            process.stdout.write(`Route channels off: ${(e as Error).message}\n`);
+            if (!refusedLogged) process.stdout.write(`Route channels off: ${(e as Error).message}\n`);
+            refusedLogged = true;
             this.#offUntil = Infinity;
             tokens = null;
           }
         }
         if (tokens === null) this.#failSoon();
-        else this.#answer = { at: Date.now(), routes: key, tokens };
+        else {
+          this.#answer = { at: Date.now(), routes: key, tokens };
+          this.#keyOf.set(tokens, key);
+        }
         return tokens;
       } catch {
         this.#failSoon();
@@ -256,6 +276,8 @@ export class RouteChannels {
   }
 
   #apply(tokens: ChannelTokens): void {
+    // An answer for routes the rider no longer holds: the newer setRoutes asks for its own.
+    if (this.#keyOf.get(tokens) !== this.#routes.join(',')) return;
     if (this.#client === null) this.#open(tokens);
     for (const route of this.#routes) {
       const t = tokens.routes[route];
@@ -268,6 +290,7 @@ export class RouteChannels {
 
   #open(tokens: ChannelTokens): void {
     const c = this.#c;
+    this.#clearGrace();
     const client = new Centrifuge(tokens.url, {
       token: tokens.connection,
       getToken: async () => {
@@ -302,6 +325,7 @@ export class RouteChannels {
     client.on('disconnected', () => {
       // Final (a token refused, or closed for good): the stream takes the routes, a retry waits.
       if (this.#client !== client) return;
+      this.#clearGrace();
       if (this.#connected) {
         c.stats.connected--;
         c.stats.disconnects++;
@@ -338,6 +362,12 @@ export class RouteChannels {
     sub.on('subscribed', () => {
       if (!held.on) c.stats.subscribed++;
       held.on = true;
+    });
+    sub.on('subscribing', () => {
+      // Resubscribing (after a reconnect): not delivering until subscribed again, so the rider polls it.
+      if (held.on) c.stats.subscribed--;
+      held.on = false;
+      held.delivered = false;
     });
     sub.on('publication', (ctx) => {
       c.stats.publications++;
