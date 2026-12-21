@@ -25,9 +25,13 @@ export async function run(env, { fetchFn = fetch, now = Date.now() } = {}) {
   return outcomes;
 }
 
-/** The latest successful daily run on main, and an email if it is too old. */
+/**
+ * Did a daily run on main that started within the last GTFS_DAILY_MAX_AGE_HOURS
+ * (24) hours succeed? If not, an email. Counting from the start, not the end,
+ * keeps the answer the same however long a run took.
+ */
 export async function checkGtfsDaily(env, { fetchFn, now }) {
-  const maxAgeH = Number(env.GTFS_DAILY_MAX_AGE_HOURS ?? 26);
+  const maxAgeH = Number(env.GTFS_DAILY_MAX_AGE_HOURS ?? 24);
   const repo = env.GITHUB_REPOSITORY ?? 'buspilot-org/server';
   let problem;
   try {
@@ -37,7 +41,7 @@ export async function checkGtfsDaily(env, { fetchFn, now }) {
     } else {
       const ageH = (now - last.getTime()) / 3600_000;
       if (ageH <= maxAgeH) return 'ok';
-      problem = `The last successful gtfs daily run ended ${Math.floor(ageH)} hours ago (${last.toISOString()}), more than ${maxAgeH} hours.`;
+      problem = `The last successful gtfs daily run started ${Math.floor(ageH)} hours ago (${last.toISOString()}), more than ${maxAgeH} hours.`;
     }
   } catch (error) {
     problem = `The check could not ask GitHub: ${error instanceof Error ? error.message : 'error'}.`;
@@ -53,23 +57,33 @@ export async function checkGtfsDaily(env, { fetchFn, now }) {
   ].join('\n'))) ? 'alerted' : 'alert_failed';
 }
 
-/** End time of the newest successful run of gtfs-daily.yml on main, or null. */
+/**
+ * Start time of the newest run of gtfs-daily.yml on main whose import job
+ * succeeded, or null. A run whose job was skipped (the workflow switched off)
+ * can also be listed as a success, so the job's own conclusion decides.
+ */
 export async function lastSuccessfulRun(repo, token, fetchFn) {
-  const url = `https://api.github.com/repos/${repo}/actions/workflows/gtfs-daily.yml/runs?branch=main&status=success&per_page=1`;
+  const api = `https://api.github.com/repos/${repo}/actions`;
   const headers = {
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
     'user-agent': 'buspilot-checks',
   };
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetchFn(url, { headers, signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const body = await res.json();
-  const run = body?.workflow_runs?.[0];
-  if (!run) return null;
-  const at = new Date(run.updated_at ?? run.run_started_at);
-  if (Number.isNaN(at.getTime())) throw new Error('unreadable run time');
-  return at;
+  const get = async (url) => {
+    const res = await fetchFn(url, { headers, signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+  const runs = await get(`${api}/workflows/gtfs-daily.yml/runs?branch=main&status=success&per_page=5`);
+  for (const run of runs?.workflow_runs ?? []) {
+    const jobs = await get(`${api}/runs/${Number(run.id)}/jobs`);
+    if (!(jobs?.jobs ?? []).some((j) => j.conclusion === 'success')) continue;
+    const at = new Date(run.run_started_at ?? run.created_at);
+    if (Number.isNaN(at.getTime())) throw new Error('unreadable run time');
+    return at;
+  }
+  return null;
 }
 
 /** One email to the team; false (and a log line) if it could not be sent. */

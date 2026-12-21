@@ -149,7 +149,7 @@ To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again
 
 **The logs are public.** The service logs only feed ids, counts and states, and hides the password and bucket keys. The workflow also masks the database host and user, the bucket name and the bucket's endpoint, in case an error message names them. An error with a bare IP address is not masked: read the first runs' logs.
 
-**Late or skipped runs.** GitHub may start a scheduled run late or skip it, and turns schedules off after 60 days without activity in the repository. A skipped day means next timetables switch a day late. Rerun by hand. The outside checks ([checks/README.md](../checks/README.md), server#335) email the team when no run has succeeded for 26 hours; switch that check on together with `GTFS_DAILY_RUN`.
+**Late or skipped runs.** GitHub may start a scheduled run late or skip it, and turns schedules off after 60 days without activity in the repository. A skipped day means next timetables switch a day late. Rerun by hand. The outside checks ([checks/README.md](../checks/README.md), server#335) email the team when no run that started in the last 24 hours succeeded; switch that check on together with `GTFS_DAILY_RUN`.
 
 ## The bucket (Cloudflare R2)
 

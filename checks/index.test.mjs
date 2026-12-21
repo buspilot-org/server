@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkGtfsDaily, run } from './index.js';
 
-const NOW = Date.parse('2026-12-23T00:00:00Z'); // 09:00 JST
+const NOW = Date.parse('2026-12-23T02:00:00Z'); // 11:00 JST
 const hoursAgo = (h) => new Date(NOW - h * 3600_000).toISOString();
 
 function env(overrides = {}) {
@@ -16,31 +16,40 @@ function env(overrides = {}) {
     ...overrides,
   };
 }
+// A stand-in for GitHub: runs (newest first), each with its job conclusion.
 const github = (runs, status = 200) => {
   const calls = [];
-  const fn = async (url, init) => { calls.push({ url, init }); return new Response(JSON.stringify({ workflow_runs: runs }), { status }); };
+  const fn = async (url, init) => {
+    calls.push({ url, init });
+    if (status !== 200) return new Response('{}', { status });
+    const jobs = /\/runs\/(\d+)\/jobs$/.exec(url);
+    if (jobs) return Response.json({ jobs: [{ conclusion: runs[Number(jobs[1])].job }] });
+    return Response.json({ workflow_runs: runs.map((r, id) => ({ id, run_started_at: r.started })) });
+  };
   fn.calls = calls;
   return fn;
 };
+const ok = (h) => ({ started: hoursAgo(h), job: 'success' });
 
 test('a recent successful run: no email', async () => {
   const e = env();
-  const f = github([{ updated_at: hoursAgo(4.5) }]);
+  const f = github([ok(7)]);
   assert.equal(await checkGtfsDaily(e, { fetchFn: f, now: NOW }), 'ok');
   assert.equal(e.sent.length, 0);
-  assert.match(f.calls[0].url, /\/repos\/buspilot-org\/server\/actions\/workflows\/gtfs-daily\.yml\/runs\?branch=main&status=success&per_page=1$/);
+  assert.match(f.calls[0].url, /\/repos\/buspilot-org\/server\/actions\/workflows\/gtfs-daily\.yml\/runs\?branch=main&status=success&per_page=5$/);
+  assert.match(f.calls[1].url, /\/repos\/buspilot-org\/server\/actions\/runs\/0\/jobs$/);
   assert.equal(f.calls[0].init.headers.authorization, undefined, 'no token unless set');
 });
 
 test('a missed day: one email that says how old the last run is', async () => {
   const e = env({ GITHUB_TOKEN: 't0ken' });
-  const f = github([{ updated_at: hoursAgo(28.5) }]);
+  const f = github([ok(31)]);
   assert.equal(await checkGtfsDaily(e, { fetchFn: f, now: NOW }), 'alerted');
   assert.equal(f.calls[0].init.headers.authorization, 'Bearer t0ken');
   assert.equal(e.sent.length, 1);
   assert.equal(e.sent[0].subject, '[Buspilot check] gtfs daily run missed');
   assert.equal(e.sent[0].to, 'team@example.org');
-  assert.match(e.sent[0].text, /ended 28 hours ago .*more than 26 hours/);
+  assert.match(e.sent[0].text, /started 31 hours ago .*more than 24 hours/);
 });
 
 test('no successful run at all, or GitHub fails: an email too', async () => {
@@ -68,5 +77,18 @@ test('off by default: no request, no email', async () => {
 
 test('the age limit can be changed', async () => {
   const e = env({ GTFS_DAILY_MAX_AGE_HOURS: '48' });
-  assert.equal(await checkGtfsDaily(e, { fetchFn: github([{ updated_at: hoursAgo(30) }]), now: NOW }), 'ok');
+  assert.equal(await checkGtfsDaily(e, { fetchFn: github([ok(30)]), now: NOW }), 'ok');
+});
+
+test('a run whose job was skipped (workflow off) does not count', async () => {
+  const e = env();
+  const f = github([{ started: hoursAgo(7), job: 'skipped' }, ok(31)]);
+  assert.equal(await checkGtfsDaily(e, { fetchFn: f, now: NOW }), 'alerted');
+  assert.match(e.sent[0].text, /started 31 hours ago/);
+});
+
+test('a long run yesterday does not hide a missed day', async () => {
+  // Yesterday's run started at 04:00 JST and took four hours; none today.
+  const e = env();
+  assert.equal(await checkGtfsDaily(e, { fetchFn: github([ok(31)]), now: NOW }), 'alerted');
 });
