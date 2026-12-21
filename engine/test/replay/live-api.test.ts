@@ -9,7 +9,7 @@ import { LiveHub, MAX_INSTANCE_IDS, parseLivePayload, type Change } from '../../
 import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
-import type { RouteView, StopView, TripOnlyView, TripShapeView, TripView } from '../../src/live/views.ts';
+import type { DayRouteView, RouteView, StopView, TripOnlyView, TripShapeView, TripView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario, Track, VEHICLE } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, OPERATOR_SLUG, ROUTE_SLUG, SseReader, stopId, TokenSigner, type LiveExtras } from './live.ts';
@@ -107,6 +107,27 @@ describe('live API: members polling a route', () => {
     assert.equal(typeof trip.delayS, 'number');
     // No coordinates anywhere in the response.
     assert.doesNotMatch(JSON.stringify(body), /"lon"|"lat"/);
+  });
+
+  it('?part=day: every trip without stops, kept 30 s; ?part=live: the trips around now; else 400 (server#311)', async () => {
+    const t = await setup();
+    await t.s.feed(firstHalf(t.s).fixes);
+    const day = await t.get(`/v1/live/routes/${ROUTE}?part=day`);
+    assert.equal(day.status, 200);
+    assert.equal(day.headers.get('cache-control'), 'private, max-age=30');
+    const dayBody = await json<DayRouteView>(day);
+    assert.equal(dayBody.part, 'day');
+    assert.deepEqual(dayBody.trips.map((x) => x.id), [TRIP]);
+    assert.equal('stops' in (dayBody.trips[0] ?? {}), false);
+    assert.equal('delayS' in (dayBody.trips[0] ?? {}), false);
+    const live = await json<RouteView>(await t.get(`/v1/live/routes/${ROUTE}?part=live`));
+    assert.equal(live.part, 'live');
+    assert.ok(live.trips[0]?.stops, 'the running trip with its stops');
+    for (const q of ['part=x', 'part=', 'part=day&part=live']) {
+      const res = await t.get(`/v1/live/routes/${ROUTE}?${q}`);
+      assert.equal(res.status, 400, q);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
   });
 
   it('answers 304 to a matching If-None-Match (cheap polling), also a second later', async () => {

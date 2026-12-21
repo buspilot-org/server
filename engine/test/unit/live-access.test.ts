@@ -342,4 +342,46 @@ describe('live access: view keys of shared stream views (server#250)', () => {
     assert.notEqual(of(FAN), of('stranger'), 'the test covers a follow that changes a view');
     assert.notEqual(of(CLUB_PARENT), of(TOURIST), 'and an audience follow that does');
   });
+
+  it('route keys depend on audiences only, never on follows (server#311)', () => {
+    assert.equal(a.viewKey(FAN, NOW, 'route'), 'plain');
+    assert.equal(a.viewKey(null, NOW, 'route'), 'plain');
+    assert.equal(a.viewKey(CLUB_PARENT, NOW, 'route'), a.viewKey(TOURIST, NOW, 'route'));
+    assert.equal(a.viewKey(TOURIST, NOW, 'route'), 'member:["a-tour"]');
+    assert.equal(a.viewKey(EDITOR, NOW, 'route'), `uid:${EDITOR}`);
+  });
+
+  it('viewers with the same route key get the same access without follows', () => {
+    const uids = [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, MAP_MEMBER_2, TOURIST, CLUB_PARENT, OUTSIDER];
+    const s = snapshot();
+    const of = (uid: string | null): string => JSON.stringify([
+      s.routes.map((r) => a.routeAccess(uid, r.id)),
+      s.patterns.map((p) => a.patternAccess(uid, p.id)),
+      s.instances.map((i) => a.tripAccess(uid, i.id, NOW)),
+      s.stops.map((st) => [a.stopAccess(uid, st.id, NOW, false), a.stopLocationVisible(uid, st.id, NOW, false)]),
+    ]);
+    for (const x of uids) {
+      for (const y of uids) {
+        if (a.viewKey(x, NOW, 'route') === a.viewKey(y, NOW, 'route')) assert.equal(of(x), of(y), `${String(x)} / ${String(y)}`);
+      }
+    }
+  });
+
+  it('without follows, stop access and locations are never more than with them', () => {
+    const s = snapshot();
+    for (const uid of [null, 'stranger', PUB_FAN, FAN, EDITOR, DRIVER, MEMBER, MAP_MEMBER, TOURIST, CLUB_PARENT, OUTSIDER]) {
+      for (const st of s.stops) {
+        assert.ok(a.stopAccess(uid, st.id, NOW, false) <= a.stopAccess(uid, st.id, NOW));
+        if (a.stopLocationVisible(uid, st.id, NOW, false)) assert.ok(a.stopLocationVisible(uid, st.id, NOW));
+      }
+    }
+  });
+
+  it('followedStopIds: the stops whose location the follow shows', () => {
+    assert.deepEqual(a.followedStopIds(FAN, NOW), ['s1']);
+    assert.deepEqual(a.followedStopIds('stranger', NOW), []);
+    for (const uid of [FAN, PUB_FAN, MEMBER]) {
+      for (const id of a.followedStopIds(uid, NOW)) assert.equal(a.followsStop(uid, id, NOW), true);
+    }
+  });
 });
