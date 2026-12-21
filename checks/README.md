@@ -1,0 +1,40 @@
+# Outside checks
+
+A Cloudflare Worker (server#335) that runs once a day at 11:00 JST on a cron, with no route and no workers.dev URL. It runs each check that is switched on and emails the team when one fails. It logs only which checks ran and their outcome, never addresses.
+
+| Check | Switch | Emails when |
+|---|---|---|
+| gtfs daily run (server#333) | `CHECK_GTFS_DAILY` = `on` | no run of `gtfs-daily.yml` on `main` that started in the last `GTFS_DAILY_MAX_AGE_HOURS` (24) hours succeeded, or GitHub can't be asked |
+
+The daily run is due at 04:00 JST, so at 11:00 today's run started about 7 hours ago (more if GitHub started it late), and after a missed day the newest one started about 31 hours ago. Counting from the start keeps this the same however long a run takes; a run still going at 11:00 (late start plus up to 4 hours) is not a success yet and gives an email. Only runs whose import job succeeded count: GitHub may list a run whose job was skipped (workflow switched off) as a success. The timetable manifest can't show a missed run: when no feed changed, the run writes no new build.
+
+The email repeats every day until a run succeeds. Switch the check on together with the workflow (`GTFS_DAILY_RUN`), and off with it.
+
+## Setup
+
+Email goes through Cloudflare Email Service (the `send_email` binding):
+
+1. Onboard the sending domain for Email Sending in the Cloudflare account, with its SPF and DKIM records.
+2. On the Workers Free plan the binding sends only to **verified** destination addresses: verify the team's address under Email Routing → Destination addresses. The paid plan lifts this.
+3. Deploy and set the secrets, from this folder:
+
+   ```bash
+   npx wrangler deploy
+   npx wrangler secret put ALERT_FROM     # e.g. Buspilot checks <checks@your-domain>
+   npx wrangler secret put ALERT_TO       # the team's verified address
+   npx wrangler secret put GITHUB_TOKEN   # optional, see below
+   ```
+
+4. To switch a check on, set its variable in `wrangler.jsonc` to `on` and deploy again.
+
+**GitHub's API** allows 60 requests an hour per address without a token, and Workers share addresses with other customers, so a request can fail with 403 (the check then emails "could not ask GitHub"). A fine-grained token with no permissions beyond public read access avoids that. Such tokens expire: then the check gets 401 and emails "could not ask GitHub" every day until it is replaced.
+
+The Worker's logs (outcomes, a failed alert) are kept in the dashboard (Workers → buspilot-checks → Logs).
+
+## Tests
+
+```bash
+npm test   # in checks/; no network, a stand-in for GitHub and the email binding
+```
+
+`npx wrangler dev --test-scheduled` runs it locally; there the binding only simulates sending (logged, not delivered).
