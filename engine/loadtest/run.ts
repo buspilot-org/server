@@ -17,6 +17,7 @@ import { parseArgs, promisify } from 'node:util';
 import postgres from 'postgres';
 import { assertHosts, assertTargets, hostOf, redact } from './guard.ts';
 import { Metrics, table, type Summary } from './metrics.ts';
+import { newChannelStats, type ChannelStats } from './channels.ts';
 import { Rider, type StreamStats } from './riders.ts';
 import { RiderTokens } from './tokens.ts';
 import { discard, sleep, Slots } from './util.ts';
@@ -27,10 +28,15 @@ const LOCAL_PUBLISHABLE_KEY = 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH';
 
 interface Sample {
   at: string;
-  engine: { streams: number | null; positionsProcessed: number | null; positionsFailed: number | null; status: string } | null;
+  engine: { streams: number | null; positionsProcessed: number | null; positionsFailed: number | null; status: string; centrifugo: Record<string, unknown> | null } | null;
   db: { connections: number; active: number; byApp: Record<string, number>; activeTrips: number } | null;
   container: { mem: string; cpu: string } | null;
+  /** The Centrifugo container, with `--centrifugo-container`. */
+  centrifugoContainer: { mem: string; cpu: string } | null;
+  /** The engine's `live.centrifugo` from `/healthz`. */
+  centrifugo: Record<string, unknown> | null;
   streams: StreamStats;
+  channels: ChannelStats | null;
 }
 
 function num(v: string | undefined, name: string, min: number, max: number): number {
@@ -42,9 +48,10 @@ function num(v: string | undefined, name: string, min: number, max: number): num
 async function sampleEngine(engineUrl: string): Promise<Sample['engine']> {
   try {
     const res = await fetch(`${engineUrl}/healthz`, { signal: AbortSignal.timeout(5000) });
-    const h = await res.json() as { status?: string; metrics?: { positionsProcessed?: number; positionsFailed?: number }; live?: { streams?: number } | null };
+    const h = await res.json() as { status?: string; metrics?: { positionsProcessed?: number; positionsFailed?: number }; live?: { streams?: number; centrifugo?: Record<string, unknown> | null } | null };
     return {
       status: h.status ?? String(res.status),
+      centrifugo: h.live?.centrifugo ?? null,
       streams: h.live?.streams ?? null,
       positionsProcessed: h.metrics?.positionsProcessed ?? null,
       positionsFailed: h.metrics?.positionsFailed ?? null,
@@ -135,6 +142,8 @@ async function main(): Promise<void> {
       'report-every': { type: 'string', default: '30' },
       'max-requests': { type: 'string', default: '256' },
       'engine-container': { type: 'string' },
+      channels: { type: 'boolean', default: false },
+      'centrifugo-container': { type: 'string' },
       out: { type: 'string' },
       'allow-host': { type: 'string', multiple: true, default: [] },
     },
@@ -181,9 +190,11 @@ async function main(): Promise<void> {
   if (ridersOpen > 0 && values['signing-keys'] === undefined) throw new Error('Riders need --signing-keys (the local stack\'s signing_keys.json).');
   const tokens = ridersOpen > 0 && values['signing-keys'] !== undefined ? RiderTokens.fromFile(values['signing-keys'], supabaseUrl) : null;
   const stats: StreamStats = { open: 0, events: 0, bytes: 0, ended: 0 };
+  // Riders with a stream also hold route channels (rider app 1.0.3), when the engine offers them.
+  const channelStats = values.channels ? newChannelStats() : null;
   process.stdout.write(
     `${new Date().toISOString()} ${buses.length} buses every ${everyS} s, ${ridersOpen} riders every ${refreshS} s ` +
-    `(${streaming} with a stream), ${installsPerMinute} installs/min, ramp ${rampS} s, ${durationS} s; ` +
+    `(${streaming} with a stream${channelStats ? ' and route channels' : ''}), ${installsPerMinute} installs/min, ramp ${rampS} s, ${durationS} s; ` +
     `engine ${redact(engineUrl)}, Supabase ${redact(supabaseUrl)}.\n`,
   );
 
@@ -205,7 +216,7 @@ async function main(): Promise<void> {
       }
     }
   })());
-  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, slots, signal: stop.signal, refreshS };
+  const ctx = tokens === null ? null : { supabaseUrl, engineUrl, publishableKey: values['publishable-key'], tokens, metrics, slots, signal: stop.signal, refreshS, channelStats, allowHosts: values['allow-host'] };
   for (let n = 1; ctx !== null && n <= ridersOpen; n++) {
     const rider = new Rider(n, ctx);
     const delay = Math.random() * rampS;
@@ -228,14 +239,21 @@ async function main(): Promise<void> {
   const samples: Sample[] = [];
   const windows: { at: string; rows: Summary[] }[] = [];
   const report = async (): Promise<void> => {
-    const [engine, db, container] = await Promise.all([sampleEngine(engineUrl), sampleDb(sql), sampleContainer(values['engine-container'])]);
-    const s: Sample = { at: new Date().toISOString(), engine, db, container, streams: { ...stats } };
+    const [engine, db, container, centrifugoContainer] = await Promise.all([
+      sampleEngine(engineUrl), sampleDb(sql), sampleContainer(values['engine-container']), sampleContainer(values['centrifugo-container']),
+    ]);
+    const { centrifugo = null } = engine ?? {};
+    const s: Sample = { at: new Date().toISOString(), engine, db, container, centrifugoContainer, centrifugo, streams: { ...stats }, channels: channelStats ? { ...channelStats } : null };
     samples.push(s);
     const rows = metrics.window();
     windows.push({ at: s.at, rows });
     process.stdout.write(`\n${s.at}  engine ${engine?.status ?? 'unreachable'}, streams ${engine?.streams ?? '?'} (ours ${stats.open}, events ${stats.events}, ended ${stats.ended})` +
       `, positions ${engine?.positionsProcessed ?? '?'}, active trips ${db?.activeTrips ?? '?'}, db connections ${db?.connections ?? '?'} (active ${db?.active ?? '?'})` +
       (container ? `, engine container ${container.mem} ${container.cpu}` : '') +
+      (channelStats ? `, channels: connected ${channelStats.connected}, subscribed ${channelStats.subscribed}, publications ${channelStats.publications}` +
+        ` (unsubscribed ${channelStats.unsubscribed}, disconnects ${channelStats.disconnects})` +
+        (centrifugo ? `, engine published ${String(centrifugo.publishes)} (${String(centrifugo.publishedBytes)} B) on ${String(centrifugo.channels)} channels to ${String(centrifugo.holders)} holders` : '') : '') +
+      (centrifugoContainer ? `, centrifugo container ${centrifugoContainer.mem} ${centrifugoContainer.cpu}` : '') +
       `, client queue ${slots.waiting} (longest wait ${Math.round(slots.takeMaxWait())} ms)\n${table(rows)}\n`);
   };
   const reporter = (async () => {
@@ -255,7 +273,7 @@ async function main(): Promise<void> {
   process.stdout.write(`\nWhole run:\n${table(total)}\n`);
   if (values.out) {
     writeFileSync(values.out, JSON.stringify({
-      settings: { buses: buses.length, riders: ridersOpen, streaming, installsPerMinute, everyS, refreshS, rampS, durationS, maxRequests },
+      settings: { buses: buses.length, riders: ridersOpen, streaming, channels: channelStats !== null, installsPerMinute, everyS, refreshS, rampS, durationS, maxRequests },
       total, windows, samples,
     }, null, 1));
     process.stdout.write(`Report written to ${values.out}.\n`);
