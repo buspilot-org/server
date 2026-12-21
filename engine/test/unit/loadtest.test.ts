@@ -5,7 +5,8 @@ import postgres from 'postgres';
 import { buildPath } from '../../tools/demo-drive.ts';
 import { assertHosts, assertTargets, hostOf, redact, TargetError } from '../../loadtest/guard.ts';
 import { isFailure, Metrics, percentile, table } from '../../loadtest/metrics.ts';
-import { parseSse, riderId, serviceDaysRange, streamTopics, tokyoDate } from '../../loadtest/riders.ts';
+import { isResubscribe, parseChannelTokens } from '../../loadtest/channels.ts';
+import { parseSse, riderId, serviceDaysRange, streamTopics, tokyoDate, viewRoutes } from '../../loadtest/riders.ts';
 import { checkSize, operatorCount, REMOVE_SQL, seedSql, smallestOperatorRoutes } from '../../loadtest/seed.ts';
 import { RiderTokens } from '../../loadtest/tokens.ts';
 import { sleep, Slots } from '../../loadtest/util.ts';
@@ -269,5 +270,33 @@ describe('loadtest Slots', () => {
     const signal = new AbortController().signal;
     await assert.rejects(slots.run(() => Promise.reject(new Error('boom')), signal));
     assert.equal(await slots.run(() => Promise.resolve(1), signal), 1);
+  });
+});
+
+describe('load test route channels', () => {
+  it('reads the token answer and refuses other shapes and non-WebSocket URLs', () => {
+    const ok = {
+      url: 'ws://127.0.0.1:18000/connection/websocket', connection: 'c', expiresAt: '2026-12-21T10:00:00Z',
+      routes: { r1: { channel: 'route:r1_x', token: 't1' }, r2: { channel: 7 } },
+    };
+    assert.deepEqual(parseChannelTokens(ok)?.routes, { r1: { channel: 'route:r1_x', token: 't1' } });
+    assert.equal(parseChannelTokens({ ...ok, url: 'http://127.0.0.1/x' }), null);
+    assert.equal(parseChannelTokens({ ...ok, connection: 1 }), null);
+    assert.equal(parseChannelTokens(null), null);
+  });
+
+  it('recognises the resubscribe publication as JSON bytes', () => {
+    assert.equal(isResubscribe(new TextEncoder().encode('{"v":1,"resubscribe":true}')), true);
+    assert.equal(isResubscribe(new TextEncoder().encode('{"v":1,"trips":[]}')), false);
+    assert.equal(isResubscribe(new TextEncoder().encode('not json')), false);
+    assert.equal(isResubscribe({ resubscribe: true }), true);
+  });
+
+  it('drops route topics from the stream while channels carry them', () => {
+    const routes = Array.from({ length: 25 }, (_, i) => `R${String(i)}`);
+    assert.deepEqual(viewRoutes(routes, new Set(['route:r0'])).slice(0, 2), ['R1', 'R2']);
+    assert.equal(viewRoutes(routes).length, 20);
+    assert.deepEqual(streamTopics(routes, ['B', 'A'], new Set(), false), ['me', 'operator:a', 'operator:b']);
+    assert.equal(streamTopics(routes, ['A']).filter((t) => t.startsWith('route:')).length, 20);
   });
 });

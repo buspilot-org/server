@@ -29,6 +29,8 @@
  * rider, and screens: the stream's topics are the catalog's routes.
  */
 import { createHash } from 'node:crypto';
+import { RouteChannels, type ChannelStats } from './channels.ts';
+import { assertTargets } from './guard.ts';
 import type { Metrics } from './metrics.ts';
 import type { RiderTokens } from './tokens.ts';
 import { discard, sleep, type Slots } from './util.ts';
@@ -43,6 +45,10 @@ export interface RiderContext {
   slots: Slots;
   signal: AbortSignal;
   refreshS: number;
+  /** Riders with a stream also hold route channels (rider app 1.0.3); null: streams only (1.0.1). */
+  channelStats?: ChannelStats | null;
+  /** Hosts besides this computer the channels' WebSocket may connect to (`--allow-host`). */
+  allowHosts?: readonly string[];
 }
 
 /** The auth user ID of seeded rider `n` (seed.ts: md5('lt:rider:' || n)). */
@@ -63,9 +69,17 @@ export function serviceDaysRange(now: Date): { from: string; to: string } {
   return { from, to };
 }
 
-/** The topics of one stream, as the app builds them (topics.dart): `me`, up to 20 routes, the operators. */
-export function streamTopics(routes: readonly string[], operators: readonly string[], gone: ReadonlySet<string> = new Set()): string[] {
-  const routeTopics = routes.map((r) => `route:${r.toLowerCase()}`).filter((t) => !gone.has(t)).slice(0, MAX_VIEW_TOPICS);
+/** The routes of the stream's route topics (topics.dart): the first 20 not gone. */
+export function viewRoutes(routes: readonly string[], gone: ReadonlySet<string> = new Set()): string[] {
+  return routes.filter((r) => !gone.has(`route:${r.toLowerCase()}`)).slice(0, MAX_VIEW_TOPICS);
+}
+
+/**
+ * The topics of one stream, as the app builds them (topics.dart): `me`, up to 20 routes, the operators.
+ * While route channels carry the routes (`withRoutes` false), the stream has no `route:` topics (live_streams.dart).
+ */
+export function streamTopics(routes: readonly string[], operators: readonly string[], gone: ReadonlySet<string> = new Set(), withRoutes = true): string[] {
+  const routeTopics = withRoutes ? viewRoutes(routes, gone).map((r) => `route:${r.toLowerCase()}`) : [];
   const operatorTopics = [...operators].map((o) => `operator:${o.toLowerCase()}`).filter((t) => !gone.has(t)).sort();
   return ['me', ...routeTopics, ...operatorTopics].slice(0, 100);
 }
@@ -167,6 +181,8 @@ export class Rider {
   /** True while the stream is connected and has delivered data. */
   #streamLive = false;
   readonly #gone = new Set<string>();
+  /** Route channels, for riders with a stream when the run uses them. */
+  #channels: RouteChannels | null = null;
 
   // Catalog work, one at a time (the app's refresh queue): what the stream asked for.
   #worker: Promise<void> | null = null;
@@ -493,8 +509,12 @@ export class Rider {
       this.#kick();
       return;
     }
-    // Streamed routes get no request; without the stream, every route does.
-    const polled = this.#streamLive ? this.routes.slice(MAX_VIEW_TOPICS) : this.routes;
+    // The app's timer also retries channels that failed.
+    if (this.#channels !== null && this.#catalogAt > 0) void this.#channels.setRoutes(viewRoutes(this.routes, this.#gone));
+    // Streamed routes get no request; without the stream, every route does. A route on a channel counts once it delivered.
+    const ch = this.#channels;
+    const onStream = this.#streamLive && ch?.active !== true ? new Set(this.routes.slice(0, MAX_VIEW_TOPICS)) : new Set<string>();
+    const polled = this.routes.filter((r) => !onStream.has(r) && ch?.delivered(r) !== true);
     const statuses = await Promise.all(polled.map((r) => this.#engine('GET /v1/live/routes/:id', `/v1/live/routes/${r}`)));
     const failed = polled.filter((_, i) => {
       const s = statuses[i];
@@ -531,6 +551,11 @@ export class Rider {
     }
   }
 
+  /** The stream's topics now: without routes while the channels carry them. */
+  #topicKey(): string {
+    return streamTopics(this.routes, this.#operators, this.#gone, this.#channels?.active !== true).join(',');
+  }
+
   /**
    * The topic stream until the run ends, with the app's reconnects
    * (topic_feed.dart). Back-off: 5 s doubling to 3 min, reset by data.
@@ -549,6 +574,13 @@ export class Rider {
    */
   async stream(delayS: number, stats: StreamStats): Promise<void> {
     const c = this.#c;
+    if (c.channelStats) {
+      const allow = c.allowHosts ?? [];
+      this.#channels = new RouteChannels(
+        { engineUrl: c.engineUrl, metrics: c.metrics, slots: c.slots, signal: c.signal, stats: c.channelStats, checkUrl: (u) => { assertTargets({ 'channel URL': u.replace(/^ws/, 'http') }, allow); } },
+        (force) => this.token(force),
+      );
+    }
     await sleep(delayS * 1000, c.signal);
     const aborted = (): boolean => c.signal.aborted;
     let backoffS = MIN_BACKOFF_S;
@@ -566,7 +598,8 @@ export class Rider {
         await wait(1);
         continue;
       }
-      const key = streamTopics(this.routes, this.#operators, this.#gone).join(',');
+      if (this.#channels !== null) await this.#channels.setRoutes(viewRoutes(this.routes, this.#gone));
+      const key = this.#topicKey();
       const t0 = performance.now();
       const conn = new AbortController();
       let timer = setTimeout(() => {
@@ -636,8 +669,8 @@ export class Rider {
             this.onEvent(e);
           }
           if (endReason !== null) break;
-          // A catalog load or `gone` changed the topics: a new stream with the new list.
-          if (streamTopics(this.routes, this.#operators, this.#gone).join(',') !== key) {
+          // A catalog load, `gone` or the channels changed the topics: a new stream with the new list.
+          if (this.#topicKey() !== key) {
             replaced = true;
             break;
           }
