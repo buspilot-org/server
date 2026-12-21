@@ -9,7 +9,7 @@ import { LocalPlane, Polyline, distance } from '../geo/plane.ts';
 import type { InstanceRow, ShiftRow, SnapshotRows } from '../store/store.ts';
 import type { OpenShift } from './shifts.ts';
 import { serviceDayStart, serviceTime } from './time.ts';
-import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, TripInstance, TripProgress, Vehicle } from './types.ts';
+import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, StopProgress, TripInstance, TripProgress, Vehicle } from './types.ts';
 
 /** A stop without dist_along_shape is matched to a pass of the shape within this distance (m)… */
 const STOP_MATCH_M = 100;
@@ -224,6 +224,22 @@ export function stopSequences(inst: TripInstance): number[] {
 }
 
 /** Trip progress as stored in the database (after a restart or for a new instance). */
+/**
+ * A stop nothing has happened at yet, one per sequence number, shared by
+ * every trip (server#318: a planned trip's stops were most of the Engine's
+ * memory). Stop states are replaced, never changed in place; frozen, so a
+ * change in place would throw.
+ */
+const blankStops = new Map<number, StopProgress>();
+function blankStop(sequence: number): StopProgress {
+  let stop = blankStops.get(sequence);
+  if (!stop) {
+    stop = Object.freeze({ sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null });
+    blankStops.set(sequence, stop);
+  }
+  return stop;
+}
+
 export function progressFromRow(row: InstanceRow, instance: TripInstance): TripProgress {
   const bySeq = new Map(row.stopEvents.map((e) => [e.sequence, e]));
   const sequences = stopSequences(instance);
@@ -253,13 +269,14 @@ export function progressFromRow(row: InstanceRow, instance: TripInstance): TripP
     // live trip on a pattern: the engine creates them when it starts).
     stops: sequences.map((sequence) => {
       const e = bySeq.get(sequence);
+      if (!e) return blankStop(sequence);
       return {
         sequence,
-        state: e?.state ?? 'upcoming',
-        arrivedAt: e?.arrivedAt ?? null,
-        departedAt: e?.departedAt ?? null,
-        passedAt: e?.passedAt ?? null,
-        eta: e?.eta ?? null,
+        state: e.state,
+        arrivedAt: e.arrivedAt,
+        departedAt: e.departedAt,
+        passedAt: e.passedAt,
+        eta: e.eta,
       };
     }),
     itinerary: instance.itinerary === null ? null : { touchedSeq: null, touchedAt: null, dwell: null },
