@@ -35,5 +35,22 @@ export function jsonInterner(): <T extends object | null>(value: T) => T {
   };
 }
 
+/**
+ * The pool's copy of a date: equal times share one Date (server#323). A Date
+ * costs about 90 bytes, and a day's trips start and end at the same minutes;
+ * the Engine never changes a Date in place.
+ */
+export function dateInterner(): <T extends Date | null>(value: T) => T {
+  const pool = new Map<number, Date>();
+  return <T extends Date | null>(value: T): T => {
+    if (value === null) return value;
+    const t = value.getTime();
+    const held = pool.get(t);
+    if (held !== undefined) return held as T;
+    pool.set(t, value);
+    return value;
+  };
+}
+
 /** Shared by every row without route ids (most follows): never changed. */
 export const NO_IDS: readonly string[] = Object.freeze([])

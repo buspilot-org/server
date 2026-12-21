@@ -8,8 +8,9 @@ import type { LonLat, XY } from '../geo/plane.ts';
 import { LocalPlane, Polyline, distance } from '../geo/plane.ts';
 import type { InstanceRow, ShiftRow, SnapshotRows } from '../store/store.ts';
 import type { OpenShift } from './shifts.ts';
+import { dateInterner } from '../store/intern.ts';
 import { serviceDayStart, serviceTime } from './time.ts';
-import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, StopProgress, TripInstance, TripProgress, Vehicle } from './types.ts';
+import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, RecentFix, StopProgress, TripInstance, TripProgress, Vehicle } from './types.ts';
 
 /** A stop without dist_along_shape is matched to a pass of the shape within this distance (m)… */
 const STOP_MATCH_M = 100;
@@ -53,7 +54,11 @@ export interface Cache {
   planeFromStops: Set<string>;
 }
 
+/** No recent fixes yet (shared, frozen; server#323). */
+const NO_FIXES: readonly RecentFix[] = Object.freeze([]);
+
 export function buildCache(rows: SnapshotRows): Cache {
+  const date = dateInterner();
   // One plane per operator, around all its shapes (an operator without
   // shapes: around its live trips' planned stops). Planned stops do not move
   // the plane of an operator with shapes: a far away game must not change
@@ -133,7 +138,7 @@ export function buildCache(rows: SnapshotRows): Cache {
   for (const r of rows.instances) {
     const op = operators.get(r.operatorId);
     if (!op) continue;
-    const instance = r.kind === 'scheduled' ? scheduledInstance(r, op, patterns) : liveInstance(r, op, patterns);
+    const instance = r.kind === 'scheduled' ? scheduledInstance(r, op, patterns, date) : liveInstance(r, op, patterns, date);
     if (instance) instances.set(r.id, { row: r, instance });
   }
 
@@ -155,15 +160,19 @@ export function instanceFromRow(cache: Pick<Cache, 'operators' | 'patterns'>, r:
   return r.kind === 'scheduled' ? scheduledInstance(r, op, cache.patterns) : liveInstance(r, op, cache.patterns);
 }
 
-function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>): TripInstance | null {
+/** Equal start and end times share one Date within a load (store/intern.ts); a single trip keeps its own. */
+type Dates = <T extends Date | null>(value: T) => T;
+const ownDates: Dates = (value) => value;
+
+function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>, date: Dates = ownDates): TripInstance | null {
   const pattern = r.patternId === null ? undefined : patterns.get(r.patternId);
   if (!pattern || r.startTimeS === null) return null;
-  const startAt = serviceTime(r.serviceDate, r.startTimeS, op.timezone);
+  const startAt = date(serviceTime(r.serviceDate, r.startTimeS, op.timezone));
   const lastOffset = pattern.stops[pattern.stops.length - 1]?.arrivalOffsetS ?? 0;
   return {
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'scheduled', tripId: r.tripId,
     routeId: pattern.routeId, pattern, itinerary: null, title: null, visibleUntil: null,
-    startAt, endAt: new Date(startAt.getTime() + lastOffset * 1000), timedStart: true, timedEnd: true, notBefore: null,
+    startAt, endAt: date(new Date(startAt.getTime() + lastOffset * 1000)), timedStart: true, timedEnd: true, notBefore: null,
   };
 }
 
@@ -174,7 +183,7 @@ function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<s
  * from when it was saved (not before its service day) to the end of its
  * service day; never before staff's earliest start (not_before).
  */
-function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>): TripInstance | null {
+function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string, Pattern>, date: Dates = ownDates): TripInstance | null {
   let pattern: Pattern | null = null;
   if (r.patternId !== null) {
     pattern = patterns.get(r.patternId) ?? null;
@@ -191,8 +200,8 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
   const dayStart = serviceDayStart(r.serviceDate, op.timezone);
   // Without a first planned time: from when it was saved, not before its
   // day nor staff's earliest start (server#121).
-  const startAt = firstTime ?? new Date(Math.max(dayStart.getTime(), r.createdAt.getTime(), r.notBefore?.getTime() ?? 0));
-  const endAt = lastTime ?? serviceTime(r.serviceDate, 24 * 3600, op.timezone);
+  const startAt = date(firstTime ?? new Date(Math.max(dayStart.getTime(), r.createdAt.getTime(), r.notBefore?.getTime() ?? 0)));
+  const endAt = date(lastTime ?? serviceTime(r.serviceDate, 24 * 3600, op.timezone));
   return {
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'live', tripId: null,
     routeId: pattern?.routeId ?? r.routeId, pattern, itinerary, title: r.title, visibleUntil: r.visibleUntil,
@@ -255,7 +264,8 @@ export function progressFromRow(row: InstanceRow, instance: TripInstance): TripP
     progressAt: row.progressAt,
     lastFixAt: row.progressAt,
     lastFixXY: null,
-    recentFixes: [],
+    // Shared until the first fix: recent fixes are replaced, never added to.
+    recentFixes: NO_FIXES,
     lastConfirmedStopSequence: row.lastConfirmedStopSequence,
     awaySince: row.offRouteSince,
     offRouteSince: row.offRouteSince,
