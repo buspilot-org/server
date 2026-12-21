@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:d4ea14372236ca6c701891ec6cda9737712f5e4f8e321713af9db54482655c94
+prose_version: threat-model.md@sha256:e5ecad30b0643e733c5e80c3ede5e21151ecf633a3b4b37599e3a189fe111c27
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2741,9 +2741,9 @@ properties_claimed:
   components:
   - engine-live
   tier: security-critical
-  conditions: tokens only for visible routes and the viewer's own channel; every holder checked again on each change of the
-    channel, after each reload and every 30 s, and unsubscribed before the next publication when it lost access; nothing while
-    access data is stale
+  conditions: tokens only for visible routes and the viewer's own channel, names salted per Engine process; every holder
+    checked again on each change of the channel, after each reload and every 30 s, and unsubscribed first when it lost access,
+    publications held back on a channel whose unsubscribe failed; nothing while access data is stale
   violation_symptoms:
   - info-leak
   provenance:
@@ -3054,7 +3054,7 @@ properties_disclaimed:
   components:
   - engine-live
   statement: 'ending a Centrifugo channel at once for a client that works against it: one that subscribes again with its unexpired
-    token keeps the last publication until the token expires (600 s by default)'
+    token gets the last publication and later ones, a little late, until the token expires (600 s by default)'
   conditions: 'engine-live, Centrifugo on. Basis: stated'
   tier: security-critical
   false_friend: false

@@ -10,7 +10,7 @@ import { createHmac } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
 import { CENTRIFUGO_MAX_ROUTES } from '../../src/http/live.ts';
-import { CentrifugoPublisher, routeChannel, type CentrifugoTokens } from '../../src/live/centrifugo.ts';
+import { CentrifugoPublisher, RESUBSCRIBE, routeChannel, type CentrifugoTokens } from '../../src/live/centrifugo.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { SharedViews } from '../../src/live/shared-views.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
@@ -27,8 +27,9 @@ const OTHER = '0f000000-0000-4000-8000-00000000000b';
 const UNKNOWN_ROUTE = '00000000-0000-4000-8000-00000000dead';
 const SECRET = 'a-test-secret-that-is-long-enough-1234';
 const AUDIENCE_2 = 'audience-2';
+const SALT = 'test-salt';
 
-type Command = { publish: { channel: string; data: RouteView; delta: boolean } } | { unsubscribe: { channel: string; user: string } };
+type Command = { publish: { channel: string; data: RouteView; delta?: boolean } } | { unsubscribe: { channel: string; user: string } };
 
 /** Centrifugo's server API, in memory: records batches, answers info with a node id. */
 class FakeCentrifugo {
@@ -37,6 +38,9 @@ class FakeCentrifugo {
   down = false;
   /** Refuse commands of this kind in the batch reply. */
   refuse: 'publish' | 'unsubscribe' | null = null;
+  /** Channels with subscribers, for /api/channels. */
+  channels: string[] = [];
+  channelLists = 0;
 
   readonly fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -44,6 +48,11 @@ class FakeCentrifugo {
     assert.equal(headers.get('X-API-Key'), 'test-api-key-0123456789');
     if (this.down) return Promise.reject(new Error('connect ECONNREFUSED'));
     if (url.endsWith('/api/info')) return Promise.resolve(Response.json({ result: { nodes: [{ uid: this.node }] } }));
+    if (url.endsWith('/api/channels')) {
+      this.channelLists++;
+      assert.deepEqual(JSON.parse(init?.body as string), { pattern: 'route:*' });
+      return Promise.resolve(Response.json({ result: { channels: Object.fromEntries(this.channels.map((c) => [c, { num_clients: 1 }])) } }));
+    }
     assert.ok(url.endsWith('/api/batch'), url);
     assert.equal(typeof init?.body, 'string');
     const body = JSON.parse(init?.body as string) as { commands: Command[] };
@@ -73,12 +82,12 @@ function payloadOf(jwt: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(body, 'base64url').toString()) as Record<string, unknown>;
 }
 
-async function setup(opts: { extras?: Partial<LiveExtras>; off?: boolean } = {}) {
+async function setup(opts: { extras?: Partial<LiveExtras>; off?: boolean; maxAgeS?: number } = {}) {
   const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
   const hub = new LiveHub({
     store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS,
-    debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: 7 * 24 * 3600,
+    debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600,
   });
   s.observers.push(hub);
   await s.restart();
@@ -88,7 +97,7 @@ async function setup(opts: { extras?: Partial<LiveExtras>; off?: boolean } = {})
   const shared = new SharedViews((l) => hub.onChange(l));
   const pub = new CentrifugoPublisher(hub, shared, {
     apiUrl: 'http://centrifugo:8000', apiKey: 'test-api-key-0123456789', tokenSecret: SECRET, clientUrl: 'wss://live.example/connection/websocket',
-    intervalMs: 0, fetch: fake.fetch,
+    intervalMs: 0, salt: SALT, fetch: fake.fetch,
   }, silentLogger);
   const signer = new TokenSigner();
   const streams = new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0 });
@@ -136,7 +145,7 @@ describe('Centrifugo route channels (server#312)', () => {
     assert.deepEqual(Object.keys(a.routes), [ROUTE]);
     const r = a.routes[ROUTE];
     assert.ok(r);
-    assert.equal(r.channel, routeChannel(ROUTE, `member:${JSON.stringify([AUDIENCE])}`));
+    assert.equal(r.channel, routeChannel(ROUTE, `member:${JSON.stringify([AUDIENCE])}`, SALT));
     assert.match(r.channel, new RegExp(`^route:${ROUTE}_[0-9a-f]{16}$`));
     assert.deepEqual(payloadOf(r.token), { sub: MEMBER, channel: r.channel, iat: now, exp: now + 600 });
     assert.deepEqual(payloadOf(a.connection), { sub: MEMBER, iat: now, exp: now + 600 });
@@ -257,7 +266,7 @@ describe('Centrifugo route channels (server#312)', () => {
   it('a route made private: viewers without a membership are unsubscribed', async () => {
     const t = await setup({ extras: { visibility: 'public' } });
     const { channel } = (await t.tokens(ROUTE, OTHER)).routes[ROUTE] ?? assert.fail('no token');
-    assert.equal(channel, routeChannel(ROUTE, 'plain'));
+    assert.equal(channel, routeChannel(ROUTE, 'plain', SALT));
     await t.tokens(ROUTE, MEMBER);
     await t.pub.flush();
     t.fake.take();
@@ -336,6 +345,95 @@ describe('Centrifugo route channels (server#312)', () => {
     await t.pub.flush();
     assert.deepEqual(t.fake.take(), []);
     assert.deepEqual({ ...t.pub.state, reachable: undefined }, { channels: 0, holders: 0, reachable: undefined });
+    t.pub.close();
+  });
+
+  it('unsubscribes go out first, in a batch of their own; a failed one holds back that channel\'s publication', async () => {
+    const t = await setup({
+      extras: {
+        memberships: [
+          { deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR },
+          { deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR },
+        ],
+      },
+    });
+    const { channel } = (await t.tokens(ROUTE, MEMBER)).routes[ROUTE] ?? assert.fail('no token');
+    await t.tokens(ROUTE, OTHER);
+    await t.pub.flush();
+    t.fake.take();
+    // MEMBER leaves while the view changes for the audience (map level).
+    t.live.extras.memberships = [{ deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR }];
+    t.live.extras.visibility = 'invited_map';
+    t.live.extras.audienceRoutes = [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: true }];
+    await t.changed();
+    t.fake.refuse = 'unsubscribe';
+    await t.pub.flush();
+    assert.equal(t.fake.batches.length, 1, 'no publication after a failed unsubscribe');
+    assert.deepEqual(t.fake.take(), [{ unsubscribe: { channel, user: MEMBER } }]);
+    t.fake.refuse = null;
+    await t.pub.flush();
+    const [first, second] = t.fake.batches;
+    assert.deepEqual(first, [{ unsubscribe: { channel, user: MEMBER } }]);
+    assert.equal(second?.length, 1);
+    assert.equal(second[0] && 'publish' in second[0] ? second[0].publish.channel : null, channel);
+    t.fake.take();
+    t.pub.close();
+  });
+
+  it('a revoked holder is unsubscribed again at the periodic check, even without a change', async () => {
+    const t = await setup();
+    const { channel } = (await t.tokens(ROUTE)).routes[ROUTE] ?? assert.fail('no token');
+    await t.pub.flush();
+    t.live.extras.memberships = [];
+    await t.changed();
+    await t.pub.flush();
+    t.fake.take();
+    await t.pub.flush();
+    assert.deepEqual(t.fake.take(), []);
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 31_000));
+    await t.pub.flush();
+    assert.deepEqual(t.fake.take(), [{ unsubscribe: { channel, user: MEMBER } }]);
+    t.pub.close();
+  });
+
+  it('an unchanged view is published again after 5 minutes, so Centrifugo\'s copy never runs out', async () => {
+    const t = await setup();
+    await t.tokens(ROUTE);
+    await t.pub.flush();
+    t.fake.take();
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 120_000));
+    await t.pub.flush();
+    assert.deepEqual(t.fake.take(), []);
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 181_000));
+    await t.pub.flush();
+    assert.equal(publishes(t.fake.take()).length, 1);
+    t.pub.close();
+  });
+
+  it('an earlier engine\'s channels are told to resubscribe, once, without data', async () => {
+    const t = await setup();
+    const { channel } = (await t.tokens(ROUTE)).routes[ROUTE] ?? assert.fail('no token');
+    const old = routeChannel(ROUTE, `member:${JSON.stringify([AUDIENCE])}`, 'old-salt');
+    t.fake.channels = [old, channel, 'other:x'];
+    await t.pub.check();
+    assert.deepEqual(t.fake.take(), [{ publish: { channel: old, data: RESUBSCRIBE } }]);
+    assert.equal(t.pub.metrics.retired, 1);
+    await t.pub.check();
+    assert.equal(t.fake.channelLists, 1);
+    assert.deepEqual(t.fake.take(), []);
+    t.pub.close();
+  });
+
+  it('stale access data: no tokens, nothing published', async () => {
+    const t = await setup({ maxAgeS: 60 });
+    await t.tokens(ROUTE);
+    t.live.failAlways = true;
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 61_000));
+    await t.hub.reload().catch(() => undefined);
+    assert.equal(t.hub.fresh, false);
+    await t.pub.flush();
+    assert.deepEqual(t.fake.take(), []);
+    assert.equal((await t.get(`/v1/live/centrifugo/token?routes=${ROUTE}`)).status, 503);
     t.pub.close();
   });
 });

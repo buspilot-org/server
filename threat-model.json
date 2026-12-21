@@ -1273,7 +1273,7 @@
       "property": "P-LIVE-CHANNEL-REVOKE",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
-      "conditions": "tokens only for visible routes and the viewer's own channel; every holder checked again on each change of the channel, after each reload and every 30 s, and unsubscribed before the next publication when it lost access; nothing while access data is stale",
+      "conditions": "tokens only for visible routes and the viewer's own channel, names salted per Engine process; every holder checked again on each change of the channel, after each reload and every 30 s, and unsubscribed first when it lost access, publications held back on a channel whose unsubscribe failed; nothing while access data is stale",
       "provenance": "documented",
       "source": "engine/README.md \"Route channels on Centrifugo\""
     }

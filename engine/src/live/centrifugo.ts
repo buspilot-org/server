@@ -6,6 +6,9 @@
  *   `route`). Viewers with the same key get the same view, so riders with
  *   the same audiences share a channel. A channel carries the route's live
  *   part (`routeView(…, 'live')`, server#311); the day list stays on HTTP.
+ *   The hash is salted per Engine process: after an Engine restart every
+ *   channel has a new name, so nobody keeps a channel the new process does
+ *   not know about.
  * - **Tokens:** the Engine signs a connection token and one subscription
  *   token per channel (HS256, `CENTRIFUGO_TOKEN_SECRET`), valid for
  *   `tokenTtlS` (10 min by default), only for routes the viewer may see.
@@ -14,19 +17,28 @@
  *   until that token expires. It publishes only channels that have holders.
  * - **Publishing:** at most once per `intervalMs`, only channels whose route
  *   changed (or everything after a reload), and only when the view changed
- *   (the hash without `generatedAt`), with `delta: true`: Centrifugo sends
- *   subscribers fossil deltas and keeps the last publication for new ones.
+ *   (the hash without `generatedAt`) or was last published `refreshMs` ago
+ *   (so Centrifugo's cached publication never runs out), with `delta: true`:
+ *   Centrifugo sends subscribers fossil deltas and keeps the last
+ *   publication for new ones.
  * - **Revocation:** whenever a channel wakes, and at least every
  *   `recheckMs`, each holder's access is checked again with AccessIndex
  *   (`P-LIVE-MIRRORS-RLS`): the route must still be visible and the holder's
  *   key must still lead to this channel. Anyone who lost access is
- *   unsubscribed through the server API, before anything new is published.
- *   A revoked holder is unsubscribed again on every later wake of the
- *   channel until its token expires: a client that subscribes again with
- *   its old token is thrown out each time, and the token's expiry ends it.
- * - **Restarts:** Centrifugo keeps channels in memory. When its node id
- *   changes, or it answers again after it could not be reached, every
- *   channel is published again at once.
+ *   unsubscribed through the server API; publications go out only after
+ *   that went through, and not to a channel whose unsubscribe failed. A
+ *   revoked holder is unsubscribed again before every later publication on
+ *   the channel and on every full check, until its token expires: a client
+ *   that subscribes again with its old token on purpose still gets the
+ *   channel's publications between those, until the token's expiry ends it
+ *   (D-CHANNEL-TOKEN-TTL).
+ * - **Engine restarts:** at the first answer from Centrifugo, every `route:`
+ *   channel it has that this process did not make (the old process's) gets
+ *   one publication `{"v": 1, "resubscribe": true}`, without data: its
+ *   clients ask for new tokens.
+ * - **Centrifugo restarts:** Centrifugo keeps channels in memory. When its
+ *   node id changes, or it answers again after it could not be reached,
+ *   every channel is published again at once.
  * - **Fails closed:** while the live directory is not fresh (hub.fresh),
  *   nothing is published and no token is issued (the member endpoints answer
  *   503).
@@ -34,7 +46,7 @@
  * Centrifugo never calls the Engine (no proxy): a restart storm of
  * subscriptions costs the Engine nothing.
  */
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { Change, LiveHub } from './hub.ts';
@@ -58,6 +70,10 @@ export interface CentrifugoOptions {
   checkMs?: number;
   /** Every holder's access is checked at least this often (ms), whether its route changed or not. */
   recheckMs?: number;
+  /** An unchanged view is published again after this long (ms); Centrifugo's `history_ttl` must be longer. */
+  refreshMs?: number;
+  /** Salt of channel names; random per process by default. */
+  salt?: string;
   fetch?: typeof fetch;
 }
 
@@ -72,13 +88,19 @@ export interface CentrifugoTokens {
 
 export interface CentrifugoMetrics {
   publishes: number;
+  /** UTF-8 bytes of publication batches sent. */
   publishedBytes: number;
   unsubscribes: number;
   revoked: number;
   republishes: number;
+  /** Channels of an earlier Engine process told to resubscribe. */
+  retired: number;
   errors: number;
   lastFlushMs: number;
 }
+
+/** What a channel of an earlier Engine process gets: no data, ask for new tokens. */
+export const RESUBSCRIBE = { v: 1, resubscribe: true } as const;
 
 const b64 = (s: string | Buffer): string => Buffer.from(s).toString('base64url');
 const hash = (s: string, len: number): string => createHash('sha256').update(s).digest('hex').slice(0, len);
@@ -91,17 +113,17 @@ export function signJwt(secret: string, payload: Record<string, unknown>): strin
 }
 
 /**
- * The channel of a route and route view key. A ref (imported route) can be
- * longer than a channel name may be, so it is hashed too.
+ * The channel of a route and route view key under `salt`. A ref (imported
+ * route) can be longer than a channel name may be, so it is hashed too.
  */
-export function routeChannel(routeId: string, viewKey: string): string {
-  return `route:${isUuid(routeId) ? routeId : `r${hash(routeId, 32)}`}_${hash(viewKey, 16)}`;
+export function routeChannel(routeId: string, viewKey: string, salt: string): string {
+  return `route:${isUuid(routeId) ? routeId : `r${hash(routeId, 32)}`}_${hash(`${salt}\n${viewKey}`, 16)}`;
 }
 
 interface Holder {
   /** When the holder's last token expires (ms). */
   until: number;
-  /** Lost access: unsubscribed on every wake of the channel until `until`. */
+  /** Lost access: unsubscribed again until `until`. */
   revoked: boolean;
   /** The last unsubscribe went through. */
   told: boolean;
@@ -109,40 +131,50 @@ interface Holder {
 
 interface Channel { routeId: string; holders: Map<string, Holder> }
 
-type Command =
-  | { kind: 'unsubscribe'; channel: string; user: string }
-  | { kind: 'publish'; channel: string; data: object; hash: string };
+interface Unsubscribe { channel: string; user: string }
+interface Publish { channel: string; data: object; hash: string }
 
 type Hub = Pick<LiveHub, 'context' | 'fresh' | 'onChange'>;
+
+const WARN_EVERY_MS = 60_000;
 
 export class CentrifugoPublisher {
   readonly #hub: Hub;
   readonly #shared: SharedViews;
-  readonly #opts: Required<Omit<CentrifugoOptions, 'fetch'>>;
+  readonly #opts: Required<Omit<CentrifugoOptions, 'fetch' | 'salt'>>;
   readonly #fetch: typeof fetch;
   readonly #log: Logger;
+  readonly #salt: string;
   readonly #channels = new Map<string, Channel>();
-  /** Hash of the last view published per channel. */
-  readonly #last = new Map<string, string>();
+  /** Hash and time (ms) of the last view published per channel. */
+  readonly #last = new Map<string, { hash: string; at: number }>();
   readonly #dirty = new Set<string>();
-  /** Channels with their first holder since the last flush. */
-  readonly #fresh = new Set<string>();
+  /** Channels with their first holder, or a failed publication, since the last flush. */
+  readonly #added = new Set<string>();
   #all = true;
   #republish = false;
   #recheckedAt = 0;
   /** Centrifugo's node ids at the last check; null: not known yet. */
   #nodes: string | null = null;
   #unreachable = false;
-  #busy = false;
+  /** The old process's channels were told to resubscribe. */
+  #retired = false;
+  /** Moves when Centrifugo restarted: answers to commands sent before are ignored. */
+  #gen = 0;
+  #flushing = false;
+  #checking = false;
+  readonly #warned = new Map<string, number>();
   readonly #timers: NodeJS.Timeout[] = [];
   readonly #unlisten: () => void;
-  readonly metrics: CentrifugoMetrics = { publishes: 0, publishedBytes: 0, unsubscribes: 0, revoked: 0, republishes: 0, errors: 0, lastFlushMs: 0 };
+  readonly metrics: CentrifugoMetrics = { publishes: 0, publishedBytes: 0, unsubscribes: 0, revoked: 0, republishes: 0, retired: 0, errors: 0, lastFlushMs: 0 };
 
   constructor(hub: Hub, shared: SharedViews, opts: CentrifugoOptions, log: Logger) {
     this.#hub = hub;
     this.#shared = shared;
-    this.#opts = { tokenTtlS: 600, intervalMs: 1000, checkMs: 5000, recheckMs: 30_000, ...opts };
-    this.#fetch = opts.fetch ?? fetch;
+    const { fetch: f, salt, ...rest } = opts;
+    this.#opts = { tokenTtlS: 600, intervalMs: 1000, checkMs: 5000, recheckMs: 30_000, refreshMs: 300_000, ...rest };
+    this.#fetch = f ?? fetch;
+    this.#salt = salt ?? randomBytes(12).toString('base64url');
     this.#log = log;
     this.#unlisten = hub.onChange((c: Change) => {
       if (c.all) this.#all = true;
@@ -169,6 +201,11 @@ export class CentrifugoPublisher {
     return { channels: this.#channels.size, holders, reachable: this.#nodes !== null && !this.#unreachable };
   }
 
+  /** The channel a viewer with this route view key gets in this process. */
+  channelOf(routeId: string, viewKey: string): string {
+    return routeChannel(routeId, viewKey, this.#salt);
+  }
+
   /**
    * Tokens for the routes this viewer may see now (`routes`: as asked for
    * and the Postgres id). The viewer becomes a holder of each channel.
@@ -180,13 +217,13 @@ export class CentrifugoPublisher {
     const out: Record<string, { channel: string; token: string }> = {};
     for (const { asked, id } of routes) {
       if (!ctx.dir.routes.has(id) || ctx.dir.access.routeAccess(uid, id) === 0) continue;
-      const channel = routeChannel(id, key);
+      const channel = this.channelOf(id, key);
       out[asked] = { channel, token: signJwt(this.#opts.tokenSecret, { sub: uid, channel, iat, exp }) };
       let ch = this.#channels.get(channel);
       if (!ch) {
         ch = { routeId: id, holders: new Map() };
         this.#channels.set(channel, ch);
-        this.#fresh.add(channel);
+        this.#added.add(channel);
       }
       const before = ch.holders.get(uid);
       // Access was just checked: a holder revoked earlier holds it again.
@@ -203,12 +240,12 @@ export class CentrifugoPublisher {
   /** Whether `uid` may still hold `channel`: the route is visible and the viewer's key still leads there. */
   #holds(ctx: ViewContext, uid: string, routeId: string, channel: string): boolean {
     if (!ctx.dir.routes.has(routeId) || ctx.dir.access.routeAccess(uid, routeId) === 0) return false;
-    return routeChannel(routeId, ctx.dir.access.viewKey(uid, ctx.now, 'route')) === channel;
+    return this.channelOf(routeId, ctx.dir.access.viewKey(uid, ctx.now, 'route')) === channel;
   }
 
-  /** Checks access, unsubscribes those who lost it, publishes what changed. */
+  /** Checks access, unsubscribes those who lost it, then publishes what changed. */
   async flush(): Promise<void> {
-    if (this.#busy) return;
+    if (this.#flushing) return;
     const ctx = this.#hub.context();
     if (!ctx || !this.#hub.fresh) return;
     const t0 = performance.now();
@@ -216,13 +253,13 @@ export class CentrifugoPublisher {
     const full = this.#all || this.#republish || now - this.#recheckedAt >= this.#opts.recheckMs;
     if (full) this.#recheckedAt = now;
     const dirty = new Set(this.#dirty);
-    const fresh = new Set(this.#fresh);
+    const added = new Set(this.#added);
     this.#all = false;
     this.#republish = false;
     this.#dirty.clear();
-    this.#fresh.clear();
-    const commands: Command[] = [];
-    const publishes: Command[] = [];
+    this.#added.clear();
+    const unsubscribes: Unsubscribe[] = [];
+    const publishes: Publish[] = [];
     for (const [name, ch] of this.#channels) {
       for (const [uid, h] of ch.holders) if (h.until <= now) ch.holders.delete(uid);
       if (ch.holders.size === 0) {
@@ -230,7 +267,7 @@ export class CentrifugoPublisher {
         this.#last.delete(name);
         continue;
       }
-      const woke = full || dirty.has(ch.routeId) || fresh.has(name);
+      const woke = full || dirty.has(ch.routeId) || added.has(name);
       let viewer: string | null = null;
       for (const [uid, h] of ch.holders) {
         if (woke && !h.revoked && !this.#holds(ctx, uid, ch.routeId, name)) {
@@ -238,37 +275,73 @@ export class CentrifugoPublisher {
           h.told = false;
           this.metrics.revoked++;
         }
-        if (h.revoked) {
-          if (woke || !h.told) commands.push({ kind: 'unsubscribe', channel: name, user: uid });
-        } else {
-          viewer ??= uid;
-        }
+        if (!h.revoked) viewer ??= uid;
       }
-      if (!woke || viewer === null) continue;
-      const v = { uid: viewer };
-      const s = this.#shared.get('route', ch.routeId, ctx, v, () => routeView(ctx, v, ch.routeId, 'live'), 'live');
-      if (!s) continue;
-      const h = s.digest().whole;
-      if (this.#last.get(name) !== h) publishes.push({ kind: 'publish', channel: name, data: s.view, hash: h });
+      let publish: Publish | null = null;
+      if (woke && viewer !== null) {
+        const v = { uid: viewer };
+        const s = this.#shared.get('route', ch.routeId, ctx, v, () => routeView(ctx, v, ch.routeId, 'live'), 'live');
+        const h = s?.digest().whole;
+        const last = this.#last.get(name);
+        if (s && h !== undefined && (last?.hash !== h || now - last.at >= this.#opts.refreshMs)) publish = { channel: name, data: s.view, hash: h };
+      }
+      if (publish) publishes.push(publish);
+      // Revoked holders: before every publication, on full checks, and until an unsubscribe went through.
+      for (const [uid, h] of ch.holders) {
+        if (h.revoked && (publish !== null || full || !h.told)) unsubscribes.push({ channel: name, user: uid });
+      }
     }
-    // Unsubscribes first: nobody who lost access gets the next view.
-    commands.push(...publishes);
-    if (commands.length === 0) return;
-    this.#busy = true;
+    if (unsubscribes.length === 0 && publishes.length === 0) return;
+    this.#flushing = true;
     try {
-      await this.#send(commands);
+      const blocked = await this.#unsubscribe(unsubscribes);
+      // Nobody who lost access gets the next view: not on a channel whose unsubscribe failed.
+      const go = publishes.filter((p) => !blocked.has(p.channel));
+      for (const p of publishes) if (blocked.has(p.channel)) this.#added.add(p.channel);
+      await this.#publish(go, now);
     } finally {
       this.metrics.lastFlushMs = Math.round(performance.now() - t0);
-      this.#busy = false;
+      this.#flushing = false;
     }
   }
 
-  async #send(commands: readonly Command[]): Promise<void> {
-    const body = JSON.stringify({
-      commands: commands.map((c) => c.kind === 'publish'
-        ? { publish: { channel: c.channel, data: c.data, delta: true } }
-        : { unsubscribe: { channel: c.channel, user: c.user } }),
+  /** Sends the unsubscribes; returns the channels where one failed. */
+  async #unsubscribe(list: readonly Unsubscribe[]): Promise<Set<string>> {
+    const blocked = new Set<string>();
+    if (list.length === 0) return blocked;
+    const replies = await this.#batch(list.map((u) => ({ unsubscribe: { channel: u.channel, user: u.user } })));
+    list.forEach((u, i) => {
+      const h = this.#channels.get(u.channel)?.holders.get(u.user);
+      if (replies?.[i] === true) {
+        if (h) h.told = true;
+        this.metrics.unsubscribes++;
+      } else {
+        if (h) h.told = false;
+        blocked.add(u.channel);
+      }
     });
+    return blocked;
+  }
+
+  async #publish(list: readonly Publish[], now: number): Promise<void> {
+    if (list.length === 0) return;
+    const gen = this.#gen;
+    const replies = await this.#batch(list.map((p) => ({ publish: { channel: p.channel, data: p.data, delta: true } })), true);
+    list.forEach((p, i) => {
+      if (replies?.[i] !== true) {
+        this.#last.delete(p.channel);
+        this.#added.add(p.channel);
+      } else if (gen === this.#gen && this.#channels.has(p.channel)) {
+        // Not after a Centrifugo restart meanwhile (everything goes out again) or for a dropped channel.
+        this.#last.set(p.channel, { hash: p.hash, at: now });
+        this.metrics.publishes++;
+      }
+    });
+  }
+
+  /** One batch: per command true when Centrifugo carried it out; null when the batch failed. */
+  async #batch(commands: readonly object[], count = false): Promise<boolean[] | null> {
+    const body = JSON.stringify({ commands });
     let replies: unknown[];
     try {
       const res = await this.#api('batch', body) as { replies?: unknown[] };
@@ -276,67 +349,88 @@ export class CentrifugoPublisher {
     } catch (err) {
       this.metrics.errors++;
       // Centrifugo may have restarted: once it answers again, everything is published again.
-      if (!this.#unreachable) this.#log.warn('Centrifugo could not be reached', { error: errorMessage(err) });
+      this.#warn('Centrifugo could not be reached', errorMessage(err));
       this.#unreachable = true;
-      for (const c of commands) this.#failed(c);
-      return;
+      return null;
     }
-    this.metrics.publishedBytes += body.length;
-    commands.forEach((c, i) => {
+    if (count) this.metrics.publishedBytes += Buffer.byteLength(body);
+    return commands.map((c, i) => {
       const r = replies[i] as { error?: { message?: string } } | undefined;
-      if (r === undefined || r.error) {
-        this.metrics.errors++;
-        this.#log.warn('Centrifugo refused a command', { command: c.kind, channel: c.channel, error: r?.error?.message ?? 'no reply' });
-        this.#failed(c);
-      } else if (c.kind === 'publish') {
-        this.#last.set(c.channel, c.hash);
-        this.metrics.publishes++;
-      } else {
-        const h = this.#channels.get(c.channel)?.holders.get(c.user);
-        if (h) h.told = true;
-        this.metrics.unsubscribes++;
-      }
+      if (r !== undefined && !r.error) return true;
+      this.metrics.errors++;
+      this.#warn('Centrifugo refused a command', r?.error?.message ?? 'no reply', { command: Object.keys(c)[0] ?? '' });
+      return false;
     });
-  }
-
-  /** Tried again on the next flush. */
-  #failed(c: Command): void {
-    if (c.kind === 'publish') {
-      this.#last.delete(c.channel);
-      this.#fresh.add(c.channel);
-    } else {
-      const h = this.#channels.get(c.channel)?.holders.get(c.user);
-      if (h) h.told = false;
-    }
   }
 
   /**
    * Checks Centrifugo's node ids: a new id (a restart) or an answer after it
-   * could not be reached publishes every channel again at once.
+   * could not be reached publishes every channel again at once. At the first
+   * answer, tells the channels of an earlier Engine process to resubscribe.
    */
   async check(): Promise<void> {
+    if (this.#checking) return;
+    this.#checking = true;
+    try {
+      await this.#check();
+    } finally {
+      this.#checking = false;
+    }
+  }
+
+  async #check(): Promise<void> {
     let nodes: string;
     try {
       const res = await this.#api('info', '{}') as { result?: { nodes?: { uid?: string }[] } };
       nodes = (res.result?.nodes ?? []).map((n) => n.uid ?? '').sort().join(',');
     } catch (err) {
-      if (!this.#unreachable) this.#log.warn('Centrifugo could not be reached', { error: errorMessage(err) });
+      this.#warn('Centrifugo could not be reached', errorMessage(err));
       this.#unreachable = true;
       return;
     }
     const restarted = this.#unreachable || (this.#nodes !== null && this.#nodes !== nodes);
     this.#nodes = nodes;
     this.#unreachable = false;
+    if (!this.#retired) await this.#retire();
     if (!restarted) return;
     this.#log.info('Centrifugo restarted or is back: publishing every channel again', { channels: this.#channels.size });
     this.metrics.republishes++;
+    this.#gen++;
     this.#last.clear();
     this.#republish = true;
     for (const ch of this.#channels.values()) for (const h of ch.holders.values()) h.told = false;
     await this.flush();
   }
 
-  async #api(method: 'batch' | 'info', body: string): Promise<unknown> {
+  /** The old process's channels (names under another salt): one data-free publication each. */
+  async #retire(): Promise<void> {
+    let names: string[];
+    try {
+      const res = await this.#api('channels', JSON.stringify({ pattern: 'route:*' })) as { result?: { channels?: Record<string, unknown> } };
+      names = Object.keys(res.result?.channels ?? {}).filter((n) => n.startsWith('route:') && !this.#channels.has(n));
+    } catch (err) {
+      this.#warn('Centrifugo could not list channels', errorMessage(err));
+      return;
+    }
+    if (names.length > 0) {
+      const replies = await this.#batch(names.map((channel) => ({ publish: { channel, data: RESUBSCRIBE } })));
+      if (replies === null || replies.includes(false)) return;
+      this.metrics.retired += names.length;
+      this.#log.info('channels of an earlier engine told to resubscribe', { channels: names.length });
+    }
+    this.#retired = true;
+  }
+
+  /** At most one warning per message a minute: a lasting refusal must not flood the log. */
+  #warn(message: string, error: string, fields: Record<string, string> = {}): void {
+    const key = `${message}\n${error}`;
+    const now = Date.now();
+    if (now - (this.#warned.get(key) ?? -Infinity) < WARN_EVERY_MS) return;
+    this.#warned.set(key, now);
+    this.#log.warn(message, { error, ...fields });
+  }
+
+  async #api(method: 'batch' | 'info' | 'channels', body: string): Promise<unknown> {
     const res = await this.#fetch(`${this.#opts.apiUrl}/api/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': this.#opts.apiKey },
