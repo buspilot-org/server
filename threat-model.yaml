@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:f4b173a6e4c32728bd29d4b2361de51e3402698aad5e9d225133e59d054975f6
+prose_version: threat-model.md@sha256:d4ea14372236ca6c701891ec6cda9737712f5e4f8e321713af9db54482655c94
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 310
+  documented: 318
   maintainer: 59
   inferred: 0
   assumption: 0
@@ -109,7 +109,8 @@ host_side_effects:
   - engine-positions
   - engine-live
   - engine-alerts
-  conditions: only the database, the JWKS URL, Google's token endpoint and FCM
+  conditions: only the database, the JWKS URL, Google's token endpoint and FCM; with CENTRIFUGO_* set, Centrifugo's server
+    API (server#312)
   provenance: &id001
     kind: assumption
     question_id: Q4
@@ -918,6 +919,19 @@ entry_points:
       kind: documented
       source: deploy/README.md "Automatic updates"
     obligation_id: ob-trusted
+- id: GET /v1/live/centrifugo/token
+  component: engine-live
+  parameters:
+  - name: ?routes=
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-LIVE-CHANNEL-REVOKE: tokens only for routes the viewer may see now; others left out; 400
+      for a bad list; 404 when Centrifugo is off'
+    provenance:
+      kind: documented
+      source: engine/README.md "Route channels on Centrifugo"
 contract_dimensions:
 - component: database
   dimension: numeric-domain
@@ -2126,6 +2140,18 @@ dependencies:
   provenance:
     kind: documented
     source: engine/README.md "Members"
+- name: centrifugo
+  relied_on_for: accepting only tokens signed with the shared key for the channel they name, delivering a channel only to its
+    subscribers, carrying out unsubscribe at once (optional, server#312)
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md "Route channels on Centrifugo"
 build_policy:
   security_relevant_flags_present: true
   provenance:
@@ -2380,6 +2406,16 @@ build_flags:
   provenance:
     kind: documented
     source: 'deploy/compose.yaml engine comment: "No published port"'
+- name: CENTRIFUGO_*
+  default: unset (off)
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-LIVE-CHANNEL-REVOKE
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "Route channels on Centrifugo"
 properties_claimed:
 - id: P-TENANT-RLS
   kind: confidentiality
@@ -2700,6 +2736,19 @@ properties_claimed:
     kind: documented
     source: '.github/workflows/engine-image.yml header: "so the engine never starts before its schema"; deploy/README.md "Migrations
       first", "On the host", step 5'
+- id: P-LIVE-CHANNEL-REVOKE
+  kind: confidentiality
+  components:
+  - engine-live
+  tier: security-critical
+  conditions: tokens only for visible routes and the viewer's own channel; every holder checked again on each change of the
+    channel, after each reload and every 30 s, and unsubscribed before the next publication when it lost access; nothing while
+    access data is stale
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Route channels on Centrifugo"
 properties_disclaimed:
 - id: D-POSITION-ID-IS-CREDENTIAL
   components:
@@ -3001,6 +3050,17 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: engine/README.md "Sending", "Known limits"
+- id: D-CHANNEL-TOKEN-TTL
+  components:
+  - engine-live
+  statement: 'ending a Centrifugo channel at once for a client that works against it: one that subscribes again with its unexpired
+    token keeps the last publication until the token expires (600 s by default)'
+  conditions: 'engine-live, Centrifugo on. Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Route channels on Centrifugo": "the token''s expiry ends it"'
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
@@ -3174,6 +3234,14 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: 'README "Minimum app build": "Raise either only once the new build is live in the store"'
+- id: R-CENTRIFUGO-PRIVATE
+  component: deploy-host
+  statement: with Centrifugo on, keep its server API reachable only from the Engine and its API key and token key in the host's
+    .env, shared only with Centrifugo .
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "Route channels on Centrifugo"
 known_misuses:
 - id: mu-school-route-public
   components:

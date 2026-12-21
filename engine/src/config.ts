@@ -266,6 +266,51 @@ export interface AppConfig {
     /** Header with the client IP set by a trusted proxy (e.g. CF-Connecting-IP); null: no per-IP stream limit. */
     clientIpHeader: string | null;
     streams: StreamLimits;
+    /** Route channels on Centrifugo (server#312); null: off, route views only on the Engine's own streams. */
+    centrifugo: CentrifugoConfig | null;
+  };
+}
+
+export interface CentrifugoConfig {
+  /** Centrifugo's HTTP server API (reachable only from the Engine). */
+  apiUrl: string;
+  apiKey: string;
+  /** HMAC key of connection and subscription tokens, shared with Centrifugo. */
+  tokenSecret: string;
+  /** Where clients connect (ws:// or wss://), handed out with the tokens. */
+  clientUrl: string;
+  /** Token lifetime (s): how long a client that resubscribes on purpose can keep a channel after losing access. */
+  tokenTtlS: number;
+}
+
+const CENTRIFUGO_VARS = ['CENTRIFUGO_API_URL', 'CENTRIFUGO_API_KEY', 'CENTRIFUGO_TOKEN_SECRET', 'CENTRIFUGO_CLIENT_URL'] as const;
+
+/** All four variables, or none (off). Never puts a value in an error. */
+function centrifugoConfig(env: NodeJS.ProcessEnv): CentrifugoConfig | null {
+  const missing = CENTRIFUGO_VARS.filter((n) => (env[n] ?? '').trim() === '');
+  if (missing.length === CENTRIFUGO_VARS.length) return null;
+  if (missing.length > 0) throw new Error(`Centrifugo needs ${CENTRIFUGO_VARS.join(', ')} (or none of them); missing: ${missing.join(', ')}`);
+  const get = (n: typeof CENTRIFUGO_VARS[number]): string => (env[n] ?? '').trim();
+  const url = (n: typeof CENTRIFUGO_VARS[number], schemes: readonly string[]): string => {
+    let u: URL;
+    try {
+      u = new URL(get(n));
+    } catch {
+      throw new Error(`${n} must be a URL`);
+    }
+    if (!schemes.includes(u.protocol)) throw new Error(`${n} must start with ${schemes.map((x) => `${x}//`).join(' or ')}`);
+    return get(n).replace(/\/+$/, '');
+  };
+  if (get('CENTRIFUGO_TOKEN_SECRET').length < 32) throw new Error('CENTRIFUGO_TOKEN_SECRET must be at least 32 characters');
+  if (get('CENTRIFUGO_API_KEY').length < 16) throw new Error('CENTRIFUGO_API_KEY must be at least 16 characters');
+  const tokenTtlS = int(env, 'CENTRIFUGO_TOKEN_TTL_SECONDS', 600);
+  if (tokenTtlS < 60 || tokenTtlS > 3600) throw new Error('CENTRIFUGO_TOKEN_TTL_SECONDS must be between 60 and 3600');
+  return {
+    apiUrl: url('CENTRIFUGO_API_URL', ['http:', 'https:']),
+    apiKey: get('CENTRIFUGO_API_KEY'),
+    tokenSecret: get('CENTRIFUGO_TOKEN_SECRET'),
+    clientUrl: url('CENTRIFUGO_CLIENT_URL', ['ws:', 'wss:']),
+    tokenTtlS,
   };
 }
 
@@ -459,6 +504,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         maxPerIp: int(env, 'LIVE_STREAMS_PER_IP', defaultStreamLimits.maxPerIp),
         heartbeatS: int(env, 'LIVE_HEARTBEAT_SECONDS', defaultStreamLimits.heartbeatS),
       },
+      centrifugo: centrifugoConfig(env),
     },
   };
   const s = config.live.streams;

@@ -55,6 +55,7 @@ import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
 import type { SharedKind } from '../live/shared-views.ts';
 import { SharedViews } from '../live/shared-views.ts';
+import type { CentrifugoPublisher } from '../live/centrifugo.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -72,7 +73,12 @@ export interface LiveDeps {
   scans?: ScanCounter;
   /** Route and trip views shared between streams (server#250); absent: one is made here. */
   sharedViews?: SharedViews;
+  /** Route channels on Centrifugo (server#312); absent: the token endpoint answers 404. */
+  centrifugo?: CentrifugoPublisher;
 }
+
+/** At most this many routes per token request. */
+export const CENTRIFUGO_MAX_ROUTES = 50;
 
 type Env = { Variables: { claims: Claims } };
 
@@ -250,6 +256,30 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const versions = hub.catalogVersions();
     if (versions === null) return notReady(c);
     return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => catalogVersionsView(ctx, viewerOf(c), ids, versions));
+  });
+
+  // Tokens for route channels on Centrifugo (server#312): a connection token
+  // and one subscription token per route the viewer may see now (others are
+  // left out, like unknown ones). Valid for CENTRIFUGO_TOKEN_TTL_SECONDS;
+  // clients ask again before `expiresAt`, and after being unsubscribed (their
+  // access or audiences changed, so their channel may have too).
+  live.get('/v1/live/centrifugo/token', (c) => {
+    c.header('Cache-Control', NO_STORE);
+    const publisher = deps.centrifugo;
+    if (!publisher) return c.json({ error: 'not configured' }, 404);
+    const raw = c.req.queries('routes');
+    const asked = raw?.length === 1 ? (raw[0] ?? '').split(',') : [];
+    if (asked.length === 0 || asked.length > CENTRIFUGO_MAX_ROUTES || !asked.every(isIdOrRef)) {
+      return badRequest(c, `routes: 1 to ${String(CENTRIFUGO_MAX_ROUTES)} route ids or refs, separated by commas`);
+    }
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const routes: { asked: string; id: string }[] = [];
+    for (const a of new Set(asked)) {
+      const id = idOf(ctx, 'route', a);
+      if (id !== undefined) routes.push({ asked: a, id });
+    }
+    return c.json(publisher.tokens(ctx, c.get('claims').sub, routes));
   });
 
   // --- Members: Server-Sent Events --------------------------------------

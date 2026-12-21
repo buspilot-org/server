@@ -16,6 +16,8 @@ import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
 import { TokenVerifier } from './live/auth.ts';
+import { CentrifugoPublisher } from './live/centrifugo.ts';
+import { SharedViews } from './live/shared-views.ts';
 import { LiveHub } from './live/hub.ts';
 import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
@@ -177,10 +179,15 @@ async function start(): Promise<void> {
   }
 }
 
+// Route views are shared between SSE streams and Centrifugo's channels (server#250, server#312).
+const sharedViews = new SharedViews((l) => liveHub.onChange(l));
+// Route channels on Centrifugo when CENTRIFUGO_* are set; otherwise SSE only.
+const centrifugo = config.live.centrifugo === null ? null : new CentrifugoPublisher(liveHub, sharedViews, config.live.centrifugo, log);
+if (centrifugo) log.info('route channels on Centrifugo', { clientUrl: config.live.centrifugo?.clientUrl });
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}),
-  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
+  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
@@ -422,6 +429,7 @@ function shutdown(signal: string): void {
   // reconnect to the next engine).
   replica?.close();
   subscriptionChanges?.close();
+  centrifugo?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the
