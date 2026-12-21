@@ -76,6 +76,8 @@ describe('PgStore: shifts', () => {
       assert.deepEqual(open, {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE,
         startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), vehicleActive: true,
+        // Who is on the shift (user, role, tracking; server#286).
+        crewKey: `${USER}:driver:true`,
       });
       assert.ok((await store.loadSnapshot(new Date('2027-03-01T00:00:00Z'))).shifts.some((s) => s.id === shift.id));
 
