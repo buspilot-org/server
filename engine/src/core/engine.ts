@@ -133,6 +133,12 @@ export class Engine {
   readonly #log: Logger;
   readonly #observers: TripObserver[];
   #cache: Cache | null = null;
+  /**
+   * The database row of each cached trip instance, which the change log
+   * patches (server#283). The trip itself is in #trips; the cache's
+   * `{ instance, row }` list is dropped after a load (server#323).
+   */
+  #rows = new Map<string, InstanceRow>();
   readonly #trips = new Map<string, TripRuntime>();
   readonly #lastFix = new Map<string, Date>();
   /** The last position received per vehicle, for the system check (check.ts); memory only. */
@@ -292,10 +298,14 @@ export class Engine {
       if (!known || known < at) this.#lastFix.set(vehicleId, at);
     }
     const seen = new Set<string>();
+    const loadedRows = new Map<string, InstanceRow>();
     for (const { instance, row } of cache.instances.values()) {
       seen.add(instance.id);
+      loadedRows.set(instance.id, row);
       this.#mergeRow(instance, row, cache, lastPositions);
     }
+    const tripInstances = cache.instances.size;
+    cache.instances.clear();
     // Drop instances that left the snapshot (past service dates, inactive
     // routes), except trips still running in memory.
     for (const [id, tr] of this.#trips) {
@@ -308,6 +318,7 @@ export class Engine {
     this.#releaseRefused.clear();
     this.#pendingTakeover.clear();
     this.#cache = cache;
+    this.#rows = loadedRows;
     this.#applyShifts(load, cache.shifts);
     this.metrics.lastReloadAt = this.#clock.now().toISOString();
     this.#notify((o) => { o.tripsReloaded(this.#trips.values()); });
@@ -332,7 +343,7 @@ export class Engine {
       vehicles: cache.vehicles.size,
       openShifts: this.#shifts.length,
       patterns: cache.patterns.size,
-      tripInstances: cache.instances.size,
+      tripInstances,
     });
   }
 
@@ -351,13 +362,13 @@ export class Engine {
     if (!cache) return false;
     for (const row of rows) {
       if (row.kind !== 'live' || row.plannedStops.length === 0 || !cache.planeFromStops.has(row.operatorId)) continue;
-      const prev = cache.instances.get(row.id)?.row;
+      const prev = this.#rows.get(row.id);
       if (!prev || !samePlannedStops(prev, row)) return false;
     }
     const changed: TripRuntime[] = [];
     const gone: string[] = [];
     const drop = (id: string): void => {
-      cache.instances.delete(id);
+      this.#rows.delete(id);
       const tr = this.#trips.get(id);
       if (tr && tr.progress.status !== 'active') {
         this.#trips.delete(id);
@@ -369,7 +380,7 @@ export class Engine {
     for (const row of rows) {
       const instance = instanceFromRow(cache, row);
       if (!instance) { drop(row.id); continue; }
-      cache.instances.set(row.id, { instance, row });
+      this.#rows.set(row.id, row);
       this.#applyRow(instance, row, cache);
       const tr = this.#trips.get(row.id);
       if (tr) changed.push(tr);
@@ -408,7 +419,7 @@ export class Engine {
 
   /** The cached database row of a trip instance (the change log patches it, server#283). */
   instanceRow(id: string): InstanceRow | undefined {
-    return this.#cache?.instances.get(id)?.row;
+    return this.#rows.get(id);
   }
 
   /**

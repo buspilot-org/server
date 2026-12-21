@@ -205,7 +205,7 @@ export interface TripProgress {
   run: number;
   /** Consecutive fixes away from the final stop after reaching it (itinerary: from the stop the bus is at). */
   finalLeaveCount: number;
-  stops: StopProgress[];
+  stops: readonly StopProgress[];
   /** Live trips without a pattern: matching state along the planned stops (itinerary.ts). */
   itinerary: ItineraryProgress | null;
 }

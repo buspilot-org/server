@@ -162,7 +162,7 @@ export class MemoryLiveStore implements LiveStore {
         ...rows.instances.filter((i) => i.kind === 'scheduled').map((i) => ({
           id: i.id, operatorId: OPERATOR, kind: 'scheduled' as const, tripId: i.tripId, patternId: PATTERN, routeId: ROUTE,
           serviceDate: i.serviceDate, status: i.status, vehicleId: i.vehicleId, visibleUntil: null, title: null,
-          startedAt: i.startedAt, endedAt: i.endedAt, offRouteSince: i.offRouteSince, stopEvents: i.stopEvents, plannedStops: [],
+          startedAt: i.startedAt, endedAt: i.endedAt, offRouteSince: i.offRouteSince, stopEvents: [...i.stopEvents], plannedStops: [],
         })),
         ...e.instances,
       ],

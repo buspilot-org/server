@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildCache } from '../../src/core/cache.ts';
+import { buildCache, progressFromRow } from '../../src/core/cache.ts';
 import { LocalPlane, Polyline, type XY } from '../../src/geo/plane.ts';
 import type { SnapshotRows } from '../../src/store/store.ts';
 
@@ -104,5 +104,51 @@ describe('live trips in the cache', () => {
     assert.equal(n?.startAt.toISOString(), noon.toISOString());
     assert.equal(n.notBefore?.toISOString(), noon.toISOString());
     assert.equal(c.get('early')?.instance.startAt.toISOString(), '2026-11-23T20:00:00.000Z', 'when it was saved, the later one');
+  });
+});
+
+describe('trips that have not started share their progress (server#323)', () => {
+  const scheduled = (id: string, over: Partial<SnapshotRows['instances'][number]> = {}): SnapshotRows['instances'][number] => ({
+    id, operatorId: 'o', serviceDate: '2026-11-24', kind: 'scheduled', tripId: `t-${id}`, patternId: 'p', routeId: 'r', startTimeS: 8 * 3600,
+    vehicleId: null, defaultVehicleId: 'v', status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
+    lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: null,
+    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null, plannedStops: [], ...over,
+  });
+  const built = (...instances: SnapshotRows['instances']): Map<string, ReturnType<typeof progressFromRow>> => {
+    const r = rows([{ x: 0, y: 0 }, { x: 1000, y: 0 }], [{ at: { x: 0, y: 0 }, offset: 0 }, { at: { x: 500, y: 0 }, offset: 60 }, { at: { x: 1000, y: 0 }, offset: 120 }]);
+    r.instances.push(...instances);
+    return new Map([...buildCache(r).instances.values()].map(({ row, instance }) => [row.id, progressFromRow(row, instance)]));
+  };
+
+  it('two untouched trips on one pattern: one frozen progress, with blank stops', () => {
+    const p = built(scheduled('a'), scheduled('b'));
+    assert.equal(p.get('a'), p.get('b'));
+    assert.ok(Object.isFrozen(p.get('a')));
+    assert.ok(Object.isFrozen(p.get('a')?.stops));
+    assert.deepEqual(p.get('a')?.stops.map((s) => [s.sequence, s.state]), [[1, 'upcoming'], [2, 'upcoming'], [3, 'upcoming']]);
+    assert.equal(p.get('a')?.status, 'planned');
+  });
+
+  it('a trip with a vehicle set has its own progress, sharing only the blank stops', () => {
+    const p = built(scheduled('a'), scheduled('b', { vehicleId: 'v2' }));
+    assert.notEqual(p.get('a'), p.get('b'));
+    assert.equal(p.get('b')?.vehicleId, 'v2');
+    assert.equal(p.get('a')?.stops, p.get('b')?.stops);
+  });
+
+  it('a trip with stop events or a run has its own progress and stops', () => {
+    const at = new Date('2026-11-23T23:01:00Z');
+    const p = built(scheduled('a'), scheduled('b', { stopEvents: [{ sequence: 1, state: 'arrived', eta: null, arrivedAt: at, departedAt: null, passedAt: null }] }), scheduled('c', { run: 1 }));
+    assert.notEqual(p.get('b')?.stops, p.get('a')?.stops);
+    assert.equal(p.get('b')?.stops[0]?.state, 'arrived');
+    assert.notEqual(p.get('c'), p.get('a'));
+    assert.equal(p.get('c')?.run, 1);
+    assert.ok(!Object.isFrozen(p.get('c')));
+  });
+
+  it('a trip started by a driver is not shared', () => {
+    const p = built(scheduled('a'), scheduled('b', { startedBy: 'driver' }));
+    assert.notEqual(p.get('a'), p.get('b'));
+    assert.equal(p.get('b')?.startedBy, 'driver');
   });
 });
