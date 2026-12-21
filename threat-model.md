@@ -40,7 +40,8 @@
   draft-first mode, `threat-model-authoring`, `threat-model-backtest`,
   `threat-model-sidecar`), and the Geolonia question bank
   (`geolonia-skills:threat-model-geolonia`), sections A (hosted service),
-  C (multi-tenant service), E (GitHub Actions: the Engine image workflow),
+  C (multi-tenant service), E (GitHub Actions: the Engine image workflow;
+  since 2026-12-22 also the gtfs daily job),
   F (infrastructure, used for the Compose deployment, the update timer and
   the Supabase GitHub integration) and G (meta). Two
   read-only survey subagents read the migrations and the Engine. No MCP
@@ -562,7 +563,7 @@ Coverage: 67 rows. They cover every Engine route in `engine/src/http/`
 routes), the Edge Functions (`invite-staff`, `bus-screen-sign-in`,
 `sign-up-account`, `create-operator`), the Data API as one surface
 (table writes are decided by RLS and column grants, not row by row here),
-the 30 RPCs that a rider or staff member can call, the image workflow and the host's updater (grouped where they share
+the 30 RPCs that a rider or staff member can call, the image workflow, the gtfs daily job, the outside checks and the host's updater (grouped where they share
 a guard), the access token hook and the database's own indirect inputs
 (the access token, change notifications). The other functions in `public`
 are trigger functions or are granted to `service_role` only.
@@ -636,6 +637,8 @@ are trigger functions or are granted to `service_role` only.
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
 | `.github/workflows/engine-image.yml` | the trigger: a push to `main` that changes `engine/`, or a manual run (publishes only from `main`) | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, deploy/README.md "Automatic updates", "The image")* |
 | `.github/workflows/engine-image.yml` | the Supabase check run on the head of `main` | no: the Supabase GitHub app, a trusted collaborator | collaborator-implementation | trusted | *(documented, deploy/README.md "Migrations first")* |
+| `.github/workflows/gtfs-daily.yml` | the trigger: the daily schedule or a manual run; runs only on `main` with `GTFS_DAILY_RUN` on | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| `checks/index.js` | GitHub's answer about the gtfs daily runs (run list, job conclusions) | no: GitHub, a trusted platform; a wrong answer gives a wrong or missing email only (`D-MISSED-RUN-NOTICE`) | data | trusted | *(documented, checks/README.md)* |
 | `deploy/engine-update.sh` | the image behind `ghcr.io/buspilot-org/buspilot-engine:main` (or a pinned tag) | no: whoever can write the package, trusted (`D-IMAGE-NOT-VERIFIED`) | serialized-state | trusted | *(documented, deploy/README.md "Automatic updates")* |
 
 ### Size, shape and rate
@@ -837,6 +840,7 @@ needed")*. The Edge Functions use `@supabase/supabase-js` pinned in each functio
 | `hono` (routing, `bodyLimit`, CORS) | its documented routing and body limits | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
 | `postgres` (postgres.js) | parameterised tagged-template queries | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md, first section)* |
 | GitHub Actions, GHCR | running the pinned workflow with the permissions it declares; serving the image that was pushed | `OUT-OF-MODEL: dependency-contract` | *(documented, deploy/README.md "Automatic updates", "The image")* |
+| GitHub REST API, Cloudflare Workers cron and Email Service (server#335) | answering run lists truthfully; running the Worker on its schedule; delivering its email to the configured address | `OUT-OF-MODEL: dependency-contract`; a missed alert is `D-MISSED-RUN-NOTICE` | *(documented, checks/README.md)* |
 | Node.js crypto | signature checks (ES256, RS256, EdDSA) and RS256 signing | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md "Members")* |
 | Centrifugo (optional, server#312) | accepting only connection and subscription tokens signed with `CENTRIFUGO_TOKEN_SECRET` and not expired, for the channel the token names; delivering a channel's publications only to its subscribers; carrying out the server API's `unsubscribe` at once | `OUT-OF-MODEL: dependency-contract`; the Engine's tokens, channel names and revocation are in model (`P-LIVE-CHANNEL-REVOKE`) | *(documented, engine/README.md "Route channels on Centrifugo")* |
 
@@ -930,7 +934,7 @@ statement. A disclaimer on absence never closes a security-critical report.
 
 | ID | The project does not provide | Conditions / boundary | Tier | False friend? | Provenance |
 | --- | --- | --- | --- | --- | --- |
-| `D-JOB-LOG-MASKING` | complete hiding of the deployment in the gtfs daily job's public log: GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, and the service hides the password and keys; an error that names a bare IP address, or a value the masks don't know, is shown | `gtfs-daily-job`. Basis: stated | correctness-only | no | *(documented, gtfs/README.md "Running on GitHub Actions": "An error with a bare IP address is not masked")* |
+| `D-JOB-LOG-MASKING` | complete hiding of the deployment in the gtfs daily job's public log: GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, and the service hides the password and keys; an error that names a bare IP address, a database user named `postgres` or shorter than 4 characters, or a value the masks don't know, is shown | `gtfs-daily-job`. Basis: stated | security-critical | no | *(documented, gtfs/README.md "Running on GitHub Actions": "An error with a bare IP address is not masked")* |
 | `D-MISSED-RUN-NOTICE` | a guaranteed alert for a missed gtfs daily run: the outside check runs once a day on Cloudflare's cron, may fail to ask GitHub (then it emails that instead) or to send its email (then it only logs), and is off until switched on | `outside-checks`. Basis: stated | correctness-only | no | *(documented, checks/README.md)* |
 | `D-POSITION-ID-IS-CREDENTIAL` | authentication of position senders beyond the device ID: whoever holds a valid ID can send positions for that vehicle while it may send, and fake its trip progress, ETAs and alerts | `engine-positions`; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated ("a per-device token is possible later; not done yet") | security-critical | yes: the ID looks like a name and is a credential | *(documented, engine/README.md "Positions (OsmAnd)", "Security")* |
 | `D-ENGINE-FULL-DB` | any protection of operator data against the Engine or its host: the Engine reads and writes every operator's rows with a role that bypasses RLS, so a compromise of the Engine, its `.env` or the host exposes all of it | `engine-*`, `deploy-host`; the live API's own checks (`P-LIVE-MIRRORS-RLS`) are what stand between the database and viewers. Basis: stated | security-critical | no | *(documented, engine/README.md "Running", `DATABASE_URL`: "A role that bypasses RLS (as the service role does)")* |
@@ -975,6 +979,12 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   or `db push` by hand *(documented, README "Hosted project (demo)",
   "Deploys")*. Who may merge to `main` and run workflows, and the branch
   rules, are operator configuration *(maintainer, 2026-12)*.
+- **`R-GTFS-IMPORT-ENVIRONMENT`** — keep the GitHub environment
+  `gtfs-import` limited to the `main` branch, without required reviewers
+  (they would hold every run), with a bucket key for that bucket only; the
+  rule lives in the repository settings, not in the code. Switch the daily
+  job on only while the host's gtfs profile is off *(documented,
+  gtfs/README.md "Running on GitHub Actions")*.
 - **`R-PLATFORM-SETTINGS`** — keep the settings that live outside the
   repository: "enable RLS on new tables automatically", the email rate
   limit, custom SMTP, anonymous sign-ins, pg_cron running *(documented,

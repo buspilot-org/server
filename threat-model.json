@@ -823,6 +823,24 @@
       "source": "deploy/README.md \"Migrations first\""
     },
     {
+      "entry_point": ".github/workflows/gtfs-daily.yml",
+      "parameter": "the trigger: the daily schedule or a manual run; runs only on main with GTFS_DAILY_RUN on",
+      "attacker_controllable": "no",
+      "component": "gtfs-daily-job",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "gtfs/README.md \"Running on GitHub Actions\""
+    },
+    {
+      "entry_point": "checks/index.js",
+      "parameter": "GitHub's answer about the gtfs daily runs (run list, job conclusions)",
+      "attacker_controllable": "no",
+      "component": "outside-checks",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "checks/README.md"
+    },
+    {
       "entry_point": "deploy/engine-update.sh",
       "parameter": "the image behind ghcr.io/buspilot-org/buspilot-engine:main (or a pinned tag)",
       "attacker_controllable": "no",
@@ -1321,7 +1339,7 @@
   "properties_not_provided": [
     {
       "property": "D-JOB-LOG-MASKING",
-      "reason": "gtfs-daily-job; GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, the service hides the password and keys. Basis: stated",
+      "reason": "gtfs-daily-job; GitHub masks the secrets, the job masks the database host and user, the bucket and its endpoint, the service hides the password and keys. a database user named postgres or shorter than 4 characters is not masked either. Basis: stated",
       "false_friend": false,
       "provenance": "documented",
       "source": "gtfs/README.md \"Running on GitHub Actions\""
@@ -1542,6 +1560,7 @@
   ],
   "downstream_responsibilities": [
     "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Who may merge to main and run workflows, and the branch rules, are operator configuration .",
+    "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers, with a bucket key for that bucket only; switch the daily job on only while the host's gtfs profile is off.",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, anonymous sign-ins, pg_cron running .",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI .",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",
