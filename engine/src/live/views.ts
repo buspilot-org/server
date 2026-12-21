@@ -32,7 +32,26 @@ export const MAX_STOP_VISITS = 50;
 export interface Viewer {
   /** auth.uid() of a signed-in user; null for visitors (public endpoints). */
   uid: string | null;
+  /**
+   * false: the viewer's follows are not read (route views, server#311): a
+   * stop gets no location just because the viewer follows it, and the
+   * audience-follow branch of stop access is left out. The follower gets
+   * those locations from the `me` topic. Default true.
+   */
+  follows?: boolean;
 }
+
+/**
+ * Which part of a route view (server#311):
+ * - `all`: every trip of the day, stops only for those around now (server#298);
+ * - `live`: only the trips around now, with their stops: what streams and
+ *   route channels carry;
+ * - `day`: every trip of the day without stops and without the fields that
+ *   change by the second (DayTripView), over HTTP, to join with `live`.
+ */
+export type RoutePart = 'all' | 'live' | 'day';
+
+export const ROUTE_PARTS: readonly RoutePart[] = ['all', 'live', 'day'];
 
 export interface ViewContext {
   dir: Directory;
@@ -48,6 +67,12 @@ export interface ViewContext {
   linesLoaded?(): boolean;
   now: Date;
   staleAfterS: number;
+  /**
+   * Route views list only trips around now (server#298): planned trips
+   * starting within this time, trips ended this long ago. Undefined: the
+   * whole service day.
+   */
+  routeWindowS?: number;
 }
 
 export type AccessName = 'eta' | 'map';
@@ -142,15 +167,38 @@ export interface TripView {
   stops: StopVisitView[];
 }
 
+/**
+ * A trip in a route view: its stops are left out for trips outside the
+ * window around now (server#298); their status and times are there, the
+ * stops come from the catalog.
+ */
+export type RouteTripView = Omit<TripView, 'stops'> & { stops?: StopVisitView[] };
+
+/**
+ * A trip in the day list of a route (server#311): what changes only when
+ * the trip's status does. Stops, position, ETAs and delay are in the `live`
+ * part, for the trips around now.
+ */
+export type DayTripView = Pick<TripView, 'id' | 'kind' | 'status' | 'serviceDate' | 'routeId' | 'access' | 'headsign'
+  | 'scheduledStart' | 'scheduledEnd' | 'startedAt' | 'endedAt' | 'tracked'>;
+
 export interface RouteView {
   v: number;
   generatedAt: string;
+  /** Only for the `live` part (server#311); the whole view has none. */
+  part?: 'live';
   operator: OperatorRef;
   route: RouteRef;
   access: AccessName;
-  /** Today's trips (operator time zone) and active ones, by start. */
-  trips: TripView[];
+  /**
+   * Today's trips (operator time zone) and active ones, by start; stops only
+   * around now (server#298). `live`: only the trips around now.
+   */
+  trips: RouteTripView[];
 }
+
+/** The `day` part of a route view (server#311): every trip of the day, as DayTripView. */
+export type DayRouteView = Omit<RouteView, 'part' | 'trips'> & { part: 'day'; trips: DayTripView[] };
 
 export interface TripOnlyView {
   v: number;
@@ -194,7 +242,7 @@ export interface StopView {
 }
 
 const iso = (d: Date | null | undefined): string | null => (d ? d.toISOString() : null);
-const round = (x: number, digits: number): number => {
+export const round = (x: number, digits: number): number => {
   const f = 10 ** digits;
   return Math.round(x * f) / f;
 };
@@ -227,8 +275,9 @@ function stopRef(ctx: ViewContext, viewer: Viewer, stop: LiveStopRow, cache?: Ma
   const cached = cache?.get(stop.id);
   if (cached !== undefined) return cached;
   let ref: StopRef | null = null;
-  if (ctx.dir.access.stopAccess(viewer.uid, stop.id, ctx.now) >= 1) {
-    const visible = ctx.dir.access.stopLocationVisible(viewer.uid, stop.id, ctx.now);
+  const follows = viewer.follows !== false;
+  if (ctx.dir.access.stopAccess(viewer.uid, stop.id, ctx.now, follows) >= 1) {
+    const visible = ctx.dir.access.stopLocationVisible(viewer.uid, stop.id, ctx.now, follows);
     ref = { id: stop.id, slug: stop.slug, name: stop.name, location: visible ? [round(stop.lon, 6), round(stop.lat, 6)] : null };
     if (stop.ref !== undefined) ref.ref = stop.ref;
   }
@@ -351,8 +400,10 @@ function headsignOf(ctx: ViewContext, i: LiveInstanceRow): I18nText | null {
   return i.tripId === null ? null : ctx.dir.trip(i.tripId)?.headsign ?? null;
 }
 
-/** A trip as the viewer may see it; null if not at all. */
-export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, stopRefs = new Map<string, StopRef | null>()): TripView | null {
+/** A trip as the viewer may see it; null if not at all. `withStops` false: `stops` stays empty (route views, server#298). */
+export function tripView(
+  ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, stopRefs = new Map<string, StopRef | null>(), withStops = true,
+): TripView | null {
   const level = ctx.dir.access.tripAccess(viewer.uid, i.id, ctx.now);
   if (level === 0) return null;
   const st = tripState(ctx, i);
@@ -369,7 +420,7 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   const patternHidden = i.patternId !== null && ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0;
   const atStart = atStartOf(ctx, i, st);
   const stops: StopVisitView[] = [];
-  for (const x of visits) {
+  for (const x of withStops ? visits : []) {
     const stop = ctx.dir.stop(x.v.stopId);
     if (!stop) continue;
     stops.push({
@@ -414,27 +465,91 @@ export function tripView(ctx: ViewContext, viewer: Viewer, i: LiveInstanceRow, s
   };
 }
 
-function startKey(t: TripView): string {
+function startKey(t: RouteTripView): string {
   return t.scheduledStart ?? t.startedAt ?? t.serviceDate;
 }
 
-/** GET /v1/live/routes/:routeId and /v1/public/routes/…: null = 404. */
-export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string): RouteView | null {
+/**
+ * Whether a route view gives the trip with its stops (server#298). Every
+ * trip of the day is listed (status, times: the website's next bus, the
+ * apps' cancellations), but the stops, most of the size, only for trips
+ * around now: running ones, planned ones starting within the window or with
+ * the bus at the first stop, and those that ended or were cancelled within
+ * it. The apps have the other trips' stops from the catalog.
+ */
+function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
+  const windowS = ctx.routeWindowS;
+  if (windowS === undefined || status === 'active') return true;
+  const now = ctx.now.getTime();
+  const st = tripState(ctx, i);
+  const visits = ctx.dir.visits(i);
+  const first = visits[0];
+  const last = visits[visits.length - 1];
+  const start = st.scheduledStart ?? (first ? st.timeOf(first, 'departure') ?? st.timeOf(first, 'arrival') : null);
+  const plannedEnd = last ? st.timeOf(last, 'arrival') : null;
+  // The later of the planned end and when it ended (cancelled early: ended_at is the cancellation).
+  const end = st.endedAt !== null && plannedEnd !== null ? (st.endedAt > plannedEnd ? st.endedAt : plannedEnd) : st.endedAt ?? plannedEnd;
+  // Without times (a live trip still being set up): listed, as before.
+  const from = start ?? end;
+  const to = end ?? start;
+  if (from === null || to === null) return true;
+  const startMs = from.getTime();
+  const endMs = to.getTime();
+  if (status === 'planned') {
+    if (atStartOf(ctx, i, st) !== null) return true;
+    return startMs <= now + windowS * 1000 && endMs >= now - windowS * 1000;
+  }
+  // Ended or cancelled: from the window before its start until the window
+  // after its end (a trip cancelled early keeps its stops while it would run).
+  return startMs <= now + windowS * 1000 && endMs >= now - windowS * 1000;
+}
+
+function dayTrip(t: RouteTripView): DayTripView {
+  return {
+    id: t.id, kind: t.kind, status: t.status, serviceDate: t.serviceDate, routeId: t.routeId, access: t.access, headsign: t.headsign,
+    scheduledStart: t.scheduledStart, scheduledEnd: t.scheduledEnd, startedAt: t.startedAt, endedAt: t.endedAt, tracked: t.tracked,
+  };
+}
+
+/**
+ * GET /v1/live/routes/:routeId (`?part=`) and /v1/public/routes/…: null = 404.
+ * Never reads the viewer's follows (server#311), so viewers with the same
+ * audiences get the same view (AccessIndex.viewKey, kind `route`).
+ */
+export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, part?: 'all' | 'live'): RouteView | null;
+export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, part: 'day'): DayRouteView | null;
+export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, part: RoutePart): RouteView | DayRouteView | null;
+export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, part: RoutePart = 'all'): RouteView | DayRouteView | null {
   const route = ctx.dir.routes.get(routeId);
   if (!route) return null;
   const level = ctx.dir.access.routeAccess(viewer.uid, routeId);
   if (level === 0) return null;
   const operator = operatorRef(ctx, route.operatorId);
   if (!operator) return null;
+  const v: Viewer = { uid: viewer.uid, follows: false };
   const stopRefs = new Map<string, StopRef | null>();
-  const trips: TripView[] = [];
+  const trips: RouteTripView[] = [];
   for (const i of ctx.dir.instancesOfRoute(routeId)) {
-    if (!isCurrent(ctx, i, statusOf(ctx, i))) continue;
-    const t = tripView(ctx, viewer, i, stopRefs);
-    if (t) trips.push(t);
+    const status = statusOf(ctx, i);
+    if (!isCurrent(ctx, i, status)) continue;
+    const withStops = part !== 'day' && inRouteWindow(ctx, i, status);
+    if (part === 'live' && !withStops) continue;
+    const t = tripView(ctx, v, i, stopRefs, withStops);
+    if (!t) continue;
+    if (withStops) {
+      trips.push(t);
+    } else {
+      const slim: RouteTripView = t;
+      delete slim.stops;
+      trips.push(slim);
+    }
   }
   trips.sort((a, b) => startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id));
-  return { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString(), operator, route: routeRef(route), access: accessName(level), trips };
+  const head = { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString() };
+  const rest = { operator, route: routeRef(route), access: accessName(level) };
+  if (part === 'all') return { ...head, ...rest, trips };
+  if (part === 'live') return { ...head, part, ...rest, trips };
+  return { ...head, part, ...rest, trips: trips.map(dayTrip) };
 }
 
 /** GET /v1/live/trips/:tripInstanceId: null = 404. */

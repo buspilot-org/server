@@ -32,6 +32,30 @@ export interface OpenShift {
   startedAt: Date;
   /** End of the planned shift it follows, if any. */
   plannedEndAt: Date | null;
+  /** Who is on the shift (ShiftRow.crewKey); compared only. */
+  crewKey?: string;
+}
+
+/** A shift's state as staff streams see it (server#286): what Office and Crew show. */
+export function shiftKey(s: OpenShift): string {
+  return [s.vehicleId, s.deviceId ?? '', s.startedAt.toISOString(), s.plannedEndAt?.toISOString() ?? '', s.crewKey ?? ''].join('|');
+}
+
+/** The users on a shift now (from crewKey). */
+export function crewUserIds(s: OpenShift): string[] {
+  return (s.crewKey ?? '').split(',').map((c) => c.split(':')[0] ?? '').filter((u) => u !== '');
+}
+
+/** The operators whose open shifts differ between `before` and `after`: a shift started, ended, moved, or its crew or planned end changed. */
+export function changedShiftOperators(before: readonly OpenShift[], after: readonly OpenShift[]): string[] {
+  const keys = (list: readonly OpenShift[]): Map<string, { op: string; key: string }> =>
+    new Map(list.map((s) => [s.id, { op: s.operatorId, key: shiftKey(s) }]));
+  const a = keys(before);
+  const b = keys(after);
+  const ops = new Set<string>();
+  for (const [id, x] of a) if (b.get(id)?.key !== x.key) ops.add(x.op);
+  for (const [id, x] of b) if (a.get(id)?.key !== x.key) ops.add(x.op);
+  return [...ops].sort();
 }
 
 export interface ShiftSettings {

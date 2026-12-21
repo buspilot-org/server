@@ -109,6 +109,12 @@ export interface Thresholds {
    */
   vehicleStateIntervalS: number;
   /**
+   * recent_position (48 hours: restarts, trip tracks) keeps a fix at most
+   * this often per vehicle (s); at once when the phase or the trip changes or
+   * the fix reached a stop. 0: every fix (server#246).
+   */
+  recentPositionIntervalS: number;
+  /**
    * Off duty (no trip window open), vehicle_state only records when the
    * vehicle was last seen (no coordinates): at most this often (s).
    */
@@ -167,6 +173,7 @@ export const defaultThresholds: Thresholds = {
   itinerarySpeedKmh: 30,
   staleAfterS: 120,
   vehicleStateIntervalS: 30,
+  recentPositionIntervalS: 10,
   offDutyStateIntervalS: 300,
   atStartStopM: 75,
   etaMaxSpeedKmh: 60,
@@ -233,6 +240,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   alerts: AlertConfig;
   subscriptionReloadS: number;
+  /** While the change log is live: subscriptions are read whole only this often (server#243). */
+  subscriptionFallbackReloadS: number;
   /**
    * The change log (server#283): the engine follows the publication by
    * logical replication on its own connection. null: off (ENGINE_REPLICATION=0,
@@ -250,11 +259,58 @@ export interface AppConfig {
     reloadS: number;
     /** Safety-net reload of the live directory's schedule and trips (s), which are notified on change (server#239). */
     slowReloadS: number;
+    /** Route views list trips starting or ended within this time of now (server#298). */
+    routeWindowMinutes: number;
     /** Members get 503 when access data could not be reloaded for this long (s). */
     maxAgeS: number;
     /** Header with the client IP set by a trusted proxy (e.g. CF-Connecting-IP); null: no per-IP stream limit. */
     clientIpHeader: string | null;
     streams: StreamLimits;
+    /** Route channels on Centrifugo (server#312); null: off, route views only on the Engine's own streams. */
+    centrifugo: CentrifugoConfig | null;
+  };
+}
+
+export interface CentrifugoConfig {
+  /** Centrifugo's HTTP server API (reachable only from the Engine). */
+  apiUrl: string;
+  apiKey: string;
+  /** HMAC key of connection and subscription tokens, shared with Centrifugo. */
+  tokenSecret: string;
+  /** Where clients connect (ws:// or wss://), handed out with the tokens. */
+  clientUrl: string;
+  /** Token lifetime (s): how long a client that resubscribes on purpose can keep a channel after losing access. */
+  tokenTtlS: number;
+}
+
+const CENTRIFUGO_VARS = ['CENTRIFUGO_API_URL', 'CENTRIFUGO_API_KEY', 'CENTRIFUGO_TOKEN_SECRET', 'CENTRIFUGO_CLIENT_URL'] as const;
+
+/** All four variables, or none (off). Never puts a value in an error. */
+function centrifugoConfig(env: NodeJS.ProcessEnv): CentrifugoConfig | null {
+  const missing = CENTRIFUGO_VARS.filter((n) => (env[n] ?? '').trim() === '');
+  if (missing.length === CENTRIFUGO_VARS.length) return null;
+  if (missing.length > 0) throw new Error(`Centrifugo needs ${CENTRIFUGO_VARS.join(', ')} (or none of them); missing: ${missing.join(', ')}`);
+  const get = (n: typeof CENTRIFUGO_VARS[number]): string => (env[n] ?? '').trim();
+  const url = (n: typeof CENTRIFUGO_VARS[number], schemes: readonly string[]): string => {
+    let u: URL;
+    try {
+      u = new URL(get(n));
+    } catch {
+      throw new Error(`${n} must be a URL`);
+    }
+    if (!schemes.includes(u.protocol)) throw new Error(`${n} must start with ${schemes.map((x) => `${x}//`).join(' or ')}`);
+    return get(n).replace(/\/+$/, '');
+  };
+  if (get('CENTRIFUGO_TOKEN_SECRET').length < 32) throw new Error('CENTRIFUGO_TOKEN_SECRET must be at least 32 characters');
+  if (get('CENTRIFUGO_API_KEY').length < 16) throw new Error('CENTRIFUGO_API_KEY must be at least 16 characters');
+  const tokenTtlS = int(env, 'CENTRIFUGO_TOKEN_TTL_SECONDS', 600);
+  if (tokenTtlS < 60 || tokenTtlS > 3600) throw new Error('CENTRIFUGO_TOKEN_TTL_SECONDS must be between 60 and 3600');
+  return {
+    apiUrl: url('CENTRIFUGO_API_URL', ['http:', 'https:']),
+    apiKey: get('CENTRIFUGO_API_KEY'),
+    tokenSecret: get('CENTRIFUGO_TOKEN_SECRET'),
+    clientUrl: url('CENTRIFUGO_CLIENT_URL', ['ws:', 'wss:']),
+    tokenTtlS,
   };
 }
 
@@ -395,6 +451,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const thresholds: Thresholds = {
     ...defaultThresholds,
     vehicleStateIntervalS: int(env, 'VEHICLE_STATE_INTERVAL_SECONDS', defaultThresholds.vehicleStateIntervalS),
+    recentPositionIntervalS: nonNegativeInt(env, 'RECENT_POSITION_INTERVAL_SECONDS', defaultThresholds.recentPositionIntervalS),
     // Trip windows are also the privacy windows (engine/README.md).
     tripWindowBeforeS: nonNegativeInt(env, 'TRIP_WINDOW_BEFORE_MINUTES', defaultThresholds.tripWindowBeforeS / 60) * 60,
     tripWindowAfterS: nonNegativeInt(env, 'TRIP_WINDOW_AFTER_MINUTES', defaultThresholds.tripWindowAfterS / 60) * 60,
@@ -408,7 +465,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const delayRaw = env.ALERT_DELAY_MINUTES;
   const delayMinutes = delayRaw === undefined || delayRaw === '' ? defaultAlertConfig.delayThresholdS / 60 : Number(delayRaw);
   if ((delayRaw !== undefined && delayRaw !== '' && !/^\d+$/.test(delayRaw)) || !Number.isInteger(delayMinutes) || delayMinutes < 0) throw new Error('ALERT_DELAY_MINUTES must be a whole number ≥ 0 (0 = no delay alerts)');
-  return {
+  const config: AppConfig = {
     databaseUrl,
     timetables: timetablesConfig(env),
     positions,
@@ -429,21 +486,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
+    subscriptionFallbackReloadS: int(env, 'SUBSCRIPTION_FALLBACK_RELOAD_SECONDS', 1800),
     ...replicationConfig(env),
     live: {
       supabaseUrl,
       jwtIssuer: env.SUPABASE_JWT_ISSUER || null,
       reloadS: int(env, 'LIVE_RELOAD_SECONDS', 60),
       slowReloadS: int(env, 'LIVE_SLOW_RELOAD_SECONDS', 900),
+      routeWindowMinutes: int(env, 'LIVE_ROUTE_WINDOW_MINUTES', 60),
       maxAgeS: int(env, 'LIVE_MAX_AGE_SECONDS', 300),
       clientIpHeader: clientIpHeader(env),
       streams: {
         ...defaultStreamLimits,
         maxTotal: int(env, 'LIVE_STREAMS_MAX', defaultStreamLimits.maxTotal),
         maxPerUser: int(env, 'LIVE_STREAMS_PER_USER', defaultStreamLimits.maxPerUser),
+        warnPerUser: int(env, 'LIVE_STREAMS_WARN_PER_USER', defaultStreamLimits.warnPerUser),
         maxPerIp: int(env, 'LIVE_STREAMS_PER_IP', defaultStreamLimits.maxPerIp),
         heartbeatS: int(env, 'LIVE_HEARTBEAT_SECONDS', defaultStreamLimits.heartbeatS),
       },
+      centrifugo: centrifugoConfig(env),
     },
   };
+  const s = config.live.streams;
+  if (s.warnPerUser >= s.maxPerUser) {
+    throw new Error('LIVE_STREAMS_WARN_PER_USER must be below LIVE_STREAMS_PER_USER: it is the level that is only logged');
+  }
+  return config;
 }

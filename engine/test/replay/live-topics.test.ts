@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
+import type { OpenShift } from '../../src/core/shifts.ts';
 import { AccessIndex } from '../../src/live/access.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
@@ -22,6 +23,9 @@ const TRIP = '00000000-0000-4000-8000-0000000007a1';
 const MEMBER = '0f000000-0000-4000-8000-00000000000a';
 const OTHER = '0f000000-0000-4000-8000-00000000000b';
 const UNKNOWN_OP = '00000000-0000-4000-8000-00000000dead';
+const EDITOR = '0f000000-0000-4000-8000-00000000000e';
+
+interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number }
 const ALL = `me,operator:${OPERATOR},route:${ROUTE},trip:${TRIP}`;
 
 interface Setup {
@@ -36,13 +40,14 @@ interface Setup {
   changed(table?: string): Promise<void>;
 }
 
-async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean } = {}): Promise<Setup> {
+async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean; shifts?: () => readonly OpenShift[] } = {}): Promise<Setup> {
   const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
   if (opts.failVersions) live.failPart = 'versions';
   const hub = new LiveHub({
     store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS,
     debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: 7 * 24 * 3600,
+    shifts: opts.shifts ?? (() => []),
   });
   s.observers.push(hub);
   await s.restart();
@@ -72,7 +77,10 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
 
 type Topical<T> = T & { topic: string };
 interface OperatorEvent { topic: string; v: number; versions: { timetable: number; places: number; posts: number } }
-interface MeEvent { topic: 'me'; v: number; access: string; trips: string; follows: string; changed?: string[] }
+interface MeEvent {
+  topic: 'me'; v: number; access: string; trips: string; follows: string; changed?: string[];
+  followedStops: { id: string; location: [number, number] }[];
+}
 interface GoneEvent { topic: string; reason: string }
 
 const pause = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -100,6 +108,7 @@ describe('live API: topic stream (server#253)', () => {
     assert.match(me.trips, /^[A-Za-z0-9_-]{16}$/);
     assert.match(me.follows, /^[A-Za-z0-9_-]{16}$/);
     assert.equal(me.changed, undefined, 'the first one has no "changed"');
+    assert.deepEqual(me.followedStops, [], 'no followed stops');
     assert.equal(t.streams.size, 1, 'one connection, one slot');
     await r.cancel();
     await pause();
@@ -168,6 +177,9 @@ describe('live API: topic stream (server#253)', () => {
     const last = (r.events('me') as MeEvent[])[3];
     assert.deepEqual(last?.changed, ['follows']);
     assert.equal(last.access, (r.events('me') as MeEvent[])[2]?.access);
+    // The followed stop's location comes with it (server#311: route views no longer carry it).
+    assert.deepEqual(last.followedStops.map((f) => f.id), [stopId(2)]);
+    assert.ok(last.followedStops[0]?.location.every((x) => typeof x === 'number'));
     await r.cancel();
   });
 
@@ -245,6 +257,28 @@ describe('live API: topic stream (server#253)', () => {
     await r.until((x) => x.includes('event: operator\n'));
     assert.deepEqual((r.events('operator') as OperatorEvent[])[0]?.versions, { timetable: 1, places: 0, posts: 0 });
     await r.cancel();
+  });
+
+  it('part=live: route topics carry only the trips around now, as GET …?part=live (server#311)', async () => {
+    const t = await setup();
+    const r = await t.open(`route:${ROUTE}`);
+    await r.until((x) => x.includes('event: route\n'));
+    await r.cancel();
+    const res = await t.get(`/v1/live/stream?topics=${encodeURIComponent(`route:${ROUTE}`)}&part=live`);
+    assert.equal(res.status, 200);
+    const live = new SseReader(res);
+    await live.until((x) => x.includes('event: route\n'));
+    const [route] = live.events('route') as Topical<RouteView>[];
+    assert.equal(route?.part, 'live');
+    const single = await (await t.get(`/v1/live/routes/${ROUTE}?part=live`)).json() as RouteView;
+    const strip = (o: object): unknown => ({ ...o, topic: undefined, generatedAt: undefined });
+    assert.deepEqual(strip(route), strip(single));
+    await live.cancel();
+    await pause();
+    for (const q of ['part=day', 'part=x', 'part=live&part=live']) {
+      assert.equal((await t.get(`/v1/live/stream?topics=me&${q}`)).status, 400, q);
+      assert.equal((await t.get(`/v1/live/routes/${ROUTE}/stream?${q}`)).status, 400, q);
+    }
   });
 
   it('counts once in the per-user limit; 400 for a malformed list, 401 without a token', async () => {
@@ -346,6 +380,102 @@ describe('live API: topic stream (server#253)', () => {
     await r.cancel();
   });
 
+  it('staff: counters of the operator\'s trips, positions and shifts for its staff only (server#286)', async () => {
+    const t = await setup({ extras: { staffRoles: [{ operatorId: OPERATOR, userId: EDITOR, role: 'editor' }] } });
+    const r = await t.open(`staff:${OPERATOR}`, EDITOR);
+    await r.until((x) => x.includes('event: staff\n'));
+    const first = r.events('staff')[0] as StaffEvent;
+    assert.equal(first.topic, `staff:${OPERATOR}`);
+    assert.equal(first.v, 1);
+    // The bus drives its trip: positions move (progress and ETAs count as
+    // positions), trips and shifts do not.
+    const track = new Track(t.s.shape, new Date(t.s.tripStart(TRIP).getTime() - 60_000));
+    track.dwell(60).drive(STOP_M[2] - 5, 30);
+    await t.s.feed(track.fixes);
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).positions > first.positions);
+    await pause(30);
+    const driven = r.events('staff').at(-1) as StaffEvent;
+    assert.equal(driven.trips, first.trips);
+    assert.equal(driven.shifts, first.shifts);
+    // A trip change from the database (here a reload of the trips part): trips move.
+    await t.changed('trip_instance');
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).trips > driven.trips);
+    // Shifts of another operator: nothing; of this one: the shifts counter.
+    const before = r.events('staff').length;
+    t.hub.shiftsChanged([UNKNOWN_OP]);
+    await pause(30);
+    assert.equal(r.events('staff').length, before);
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).shifts === first.shifts + 1);
+    await r.cancel();
+  });
+
+  it('staff: a member, a driver, and an unknown operator are answered alike (404)', async () => {
+    const t = await setup({ extras: { staffRoles: [{ operatorId: OPERATOR, userId: EDITOR, role: 'editor' }, { operatorId: OPERATOR, userId: OTHER, role: 'driver' }] } });
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${OPERATOR}`, MEMBER)).status, 404);
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${OPERATOR}`, OTHER)).status, 404);
+    assert.equal((await t.get(`/v1/live/stream?topics=staff:${UNKNOWN_OP}`, EDITOR)).status, 404);
+    const r = await t.open(`me,staff:${OPERATOR}`, MEMBER);
+    await r.until((x) => x.includes('event: gone\n'));
+    assert.deepEqual(r.events('gone'), [{ topic: `staff:${OPERATOR}`, reason: 'not_found' }]);
+    await r.cancel();
+  });
+
+  it('shift: its crew gets the shift\'s state when it changes, and gone when it ends; nothing for others (server#286)', async () => {
+    const SHIFT = '00000000-0000-4000-8000-00000000051f';
+    const open: OpenShift = {
+      id: SHIFT, operatorId: OPERATOR, vehicleId: 'v-1', deviceId: null, startedAt: new Date('2026-11-27T06:00:00Z'), plannedEndAt: null,
+      crewKey: `${MEMBER}:driver:true`,
+    };
+    // Not loaded yet (the engine reads a new shift within seconds, and after a restart).
+    // The engine replaces its list on every shift reload.
+    let shifts: OpenShift[] = [];
+    const t = await setup({ shifts: () => shifts, extras: { staffRoles: [{ operatorId: OPERATOR, userId: MEMBER, role: 'driver' }, { operatorId: OPERATOR, userId: OTHER, role: 'driver' }] } });
+    const r = await t.open(`me,shift:${SHIFT}`, MEMBER);
+    // Another driver of the operator, not on this shift: a stream that says nothing about it.
+    const other = await t.open(`me,shift:${SHIFT}`, OTHER);
+    await pause(30);
+    assert.deepEqual(r.events('gone'), []);
+    assert.deepEqual(r.events('shift'), []);
+    shifts = [open];
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until((x) => x.includes('event: shift\n'));
+    const first = r.events('shift')[0] as { topic: string; v: number; state: string };
+    assert.equal(first.topic, `shift:${SHIFT}`);
+    assert.equal(first.state.length, 16);
+    // A second person joins: a new state.
+    shifts = [{ ...open, crewKey: `${MEMBER}:driver:true,${OTHER}:guide:false` }];
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => r.events('shift').length === 2);
+    assert.notEqual((r.events('shift')[1] as { state: string }).state, first.state);
+    await other.until(() => other.events('shift').length === 1);
+    // Positions of the operator do not wake shift topics.
+    t.hub.vehicleUpdated({ vehicleId: 'v-1', operatorId: OPERATOR, tripInstanceId: null, lon: 135, lat: 34.7, speedKmh: 0, heading: null, accuracyM: null, at: new Date() });
+    await pause(30);
+    assert.equal(r.events('shift').length, 2);
+    // It ends.
+    shifts = [];
+    t.hub.shiftsChanged([OPERATOR]);
+    await r.until(() => r.events('gone').length === 1);
+    assert.deepEqual(r.events('gone'), [{ topic: `shift:${SHIFT}`, reason: 'not_found' }]);
+    await r.cancel();
+    await other.cancel();
+  });
+
+  it('shift: a crew member without a staff role gets nothing (server#286)', async () => {
+    const SHIFT = '00000000-0000-4000-8000-00000000052f';
+    const shifts: OpenShift[] = [{
+      id: SHIFT, operatorId: OPERATOR, vehicleId: 'v-1', deviceId: null, startedAt: new Date('2026-11-27T06:00:00Z'), plannedEndAt: null,
+      crewKey: `${MEMBER}:driver:true`,
+    }];
+    const t = await setup({ shifts: () => shifts });
+    const r = await t.open(`me,shift:${SHIFT}`, MEMBER);
+    await pause(30);
+    assert.deepEqual(r.events('shift'), []);
+    assert.deepEqual(r.events('gone'), []);
+    await r.cancel();
+  });
+
   it('equal access of two viewers gives different me hashes', async () => {
     const t = await setup({ extras: { memberships: [
       { deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }, { deviceId: OTHER, audienceId: AUDIENCE, operatorId: OPERATOR },
@@ -366,9 +496,9 @@ describe('live API: topic stream (server#253)', () => {
     const t = await setup({ limits: { maxPerUser: 1 } });
     const base = t.hub.listenerCount;
     const a = await t.open(`me,route:${ROUTE}`);
-    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1, staff: base.staff });
     assert.equal((await t.get(`/v1/live/stream?topics=me`)).status, 429);
-    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1 });
+    assert.deepEqual(t.hub.listenerCount, { change: base.change + 1, versions: base.versions + 1, staff: base.staff });
     await a.cancel();
     await pause();
     assert.deepEqual(t.hub.listenerCount, base);

@@ -15,6 +15,45 @@ describe('config', () => {
     assert.deepEqual(c.thresholds, defaultThresholds);
   });
 
+  it('stream limits: soft warn level below the hard one (server#294)', () => {
+    const c = loadConfig(base);
+    assert.equal(c.live.streams.maxPerUser, 10);
+    assert.equal(c.live.streams.warnPerUser, 4);
+    assert.equal(c.live.streams.maxPerIp, 200);
+    assert.equal(loadConfig({ ...base, LIVE_STREAMS_WARN_PER_USER: '6' }).live.streams.warnPerUser, 6);
+    assert.throws(() => loadConfig({ ...base, LIVE_STREAMS_WARN_PER_USER: '10' }), /LIVE_STREAMS_WARN_PER_USER/);
+  });
+
+  it('Centrifugo (server#312): off without its variables, all four or none, never echoing a value', () => {
+    assert.equal(loadConfig(base).live.centrifugo, null);
+    const all = {
+      ...base,
+      CENTRIFUGO_API_URL: 'http://centrifugo:8000/',
+      CENTRIFUGO_API_KEY: 'api-key-0123456789',
+      CENTRIFUGO_TOKEN_SECRET: 'token-secret-0123456789-0123456789',
+      CENTRIFUGO_CLIENT_URL: 'wss://live.example/connection/websocket',
+    };
+    assert.deepEqual(loadConfig(all).live.centrifugo, {
+      apiUrl: 'http://centrifugo:8000', apiKey: all.CENTRIFUGO_API_KEY, tokenSecret: all.CENTRIFUGO_TOKEN_SECRET,
+      clientUrl: all.CENTRIFUGO_CLIENT_URL, tokenTtlS: 600,
+    });
+    assert.equal(loadConfig({ ...all, CENTRIFUGO_TOKEN_TTL_SECONDS: '300' }).live.centrifugo?.tokenTtlS, 300);
+    const refused = (env: Record<string, string>, re: RegExp) => {
+      assert.throws(() => loadConfig(env), (err: unknown) => {
+        const m = errorMessage(err);
+        assert.match(m, re);
+        assert.ok(!m.includes(all.CENTRIFUGO_API_KEY) && !m.includes(all.CENTRIFUGO_TOKEN_SECRET), m);
+        return true;
+      });
+    };
+    refused({ ...all, CENTRIFUGO_CLIENT_URL: '' }, /missing: CENTRIFUGO_CLIENT_URL/);
+    refused({ ...all, CENTRIFUGO_TOKEN_SECRET: 'short' }, /CENTRIFUGO_TOKEN_SECRET must be at least 32/);
+    refused({ ...all, CENTRIFUGO_API_KEY: 'short' }, /CENTRIFUGO_API_KEY must be at least 16/);
+    refused({ ...all, CENTRIFUGO_CLIENT_URL: 'https://live.example' }, /CENTRIFUGO_CLIENT_URL must start with ws:\/\/ or wss:\/\//);
+    refused({ ...all, CENTRIFUGO_API_URL: 'centrifugo:8000' }, /CENTRIFUGO_API_URL must/);
+    refused({ ...all, CENTRIFUGO_TOKEN_TTL_SECONDS: '30' }, /between 60 and 3600/);
+  });
+
   it('trip (privacy) windows and the start-stop radius are configurable', () => {
     const c = loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '10', TRIP_WINDOW_AFTER_MINUTES: '20', AT_START_STOP_RADIUS_METERS: '100' });
     assert.equal(c.thresholds.tripWindowBeforeS, 600);

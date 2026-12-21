@@ -48,12 +48,14 @@ import type { EndReason, SseSource, StreamRegistry } from '../live/streams.ts';
 import { runSse, runStream } from '../live/streams.ts';
 import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
-import { routeView, stopView, tripOnlyView, tripShapeView } from '../live/views.ts';
+import type { RoutePart } from '../live/views.ts';
+import { ROUTE_PARTS, routeView, stopView, tripOnlyView, tripShapeView } from '../live/views.ts';
 import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
 import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
 import type { SharedKind } from '../live/shared-views.ts';
 import { SharedViews } from '../live/shared-views.ts';
+import type { CentrifugoPublisher } from '../live/centrifugo.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -71,7 +73,12 @@ export interface LiveDeps {
   scans?: ScanCounter;
   /** Route and trip views shared between streams (server#250); absent: one is made here. */
   sharedViews?: SharedViews;
+  /** Route channels on Centrifugo (server#312); absent: the token endpoint answers 404. */
+  centrifugo?: CentrifugoPublisher;
 }
+
+/** At most this many routes per token request. */
+export const CENTRIFUGO_MAX_ROUTES = 50;
 
 type Env = { Variables: { claims: Claims } };
 
@@ -84,6 +91,11 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const CODE = /^[0-9a-hjkmnp-tv-z]{7}$/;
 
 export const CACHE_MEMBER = 'private, max-age=5';
+/**
+ * A route's day list (`?part=day`, server#311): it changes only when a
+ * trip's status does, so apps keep it longer and revalidate with the ETag.
+ */
+export const CACHE_MEMBER_DAY = 'private, max-age=30';
 export const CACHE_PUBLIC = 'public, max-age=5, s-maxage=5';
 const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
 /** An earlier slug: as short as a miss, so a route made private stops redirecting within 30 s. */
@@ -174,14 +186,36 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     return c.json({ error: 'not found' }, 404);
   };
 
+  const badRequest = (c: Context, error: string): Response => {
+    c.header('Cache-Control', NO_STORE);
+    return c.json({ error }, 400);
+  };
+
+  /**
+   * `?part=` of a route view (server#311): `all` when missing, one of
+   * `allowed`, or a 400 Response (unknown part, more than one, or `day` on a
+   * stream).
+   */
+  const partOf = <P extends RoutePart>(c: Context, allowed: readonly P[]): P | Response => {
+    const raw = c.req.queries('part');
+    const part = raw === undefined ? 'all' : raw.length === 1 ? raw[0] : undefined;
+    const found = allowed.find((p) => p === part);
+    return found ?? badRequest(c, `part: one of ${allowed.join(', ')}`);
+  };
+
+
   // --- Members: polling -------------------------------------------------
 
+  // `?part=live` only the trips around now, `?part=day` every trip of the
+  // day without stops (server#311); none: the whole view, as before.
   live.get('/v1/live/routes/:routeId', (c) => {
     const raw = c.req.param('routeId');
+    const part = partOf(c, ROUTE_PARTS);
+    if (part instanceof Response) return part;
     if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
-    return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => {
+    return answer(c, part === 'day' ? CACHE_MEMBER_DAY : CACHE_MEMBER, NO_STORE, (ctx) => {
       const id = idOf(ctx, 'route', raw);
-      return id === undefined ? null : routeView(ctx, viewerOf(c), id);
+      return id === undefined ? null : routeView(ctx, viewerOf(c), id, part);
     });
   });
 
@@ -224,21 +258,46 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     return answer(c, CACHE_MEMBER, NO_STORE, (ctx) => catalogVersionsView(ctx, viewerOf(c), ids, versions));
   });
 
+  // Tokens for route channels on Centrifugo (server#312): a connection token
+  // and one subscription token per route the viewer may see now (others are
+  // left out, like unknown ones). Valid for CENTRIFUGO_TOKEN_TTL_SECONDS;
+  // clients ask again before `expiresAt`, and after being unsubscribed (their
+  // access or audiences changed, so their channel may have too).
+  live.get('/v1/live/centrifugo/token', (c) => {
+    c.header('Cache-Control', NO_STORE);
+    const publisher = deps.centrifugo;
+    if (!publisher) return c.json({ error: 'not configured' }, 404);
+    const raw = c.req.queries('routes');
+    const asked = raw?.length === 1 ? (raw[0] ?? '').split(',') : [];
+    if (asked.length === 0 || asked.length > CENTRIFUGO_MAX_ROUTES || !asked.every(isIdOrRef)) {
+      return badRequest(c, `routes: 1 to ${String(CENTRIFUGO_MAX_ROUTES)} route ids or refs, separated by commas`);
+    }
+    const ctx = hub.context();
+    if (!ctx) return notReady(c);
+    const routes: { asked: string; id: string }[] = [];
+    for (const a of new Set(asked)) {
+      const id = idOf(ctx, 'route', a);
+      if (id !== undefined) routes.push({ asked: a, id });
+    }
+    return c.json(publisher.tokens(ctx, c.get('claims').sub, routes));
+  });
+
   // --- Members: Server-Sent Events --------------------------------------
 
   /**
    * One slot of the stream limits (per user, per IP, in all; a topic stream
    * counts once like any other), or the 429 answer when a limit is reached.
    */
-  const reserveSlot = (c: Context<Env>): StreamSlot | Response => {
+  const reserveSlot = async (c: Context<Env>): Promise<StreamSlot | Response> => {
     // Only from a trusted proxy's header. In a list (X-Forwarded-For) the
     // client controls the left entries; the proxy appended the last one. A
     // missing header counts under one shared key, so it cannot skip the limit.
     const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
-    const slot = streams.reserve(c.get('claims').sub, ip);
+    const slot = await streams.reserveProbing(c.get('claims').sub, ip);
     if (slot) return slot;
     c.header('Cache-Control', NO_STORE);
-    c.header('Retry-After', '30');
+    // A dead stream frees its slot at its next heartbeat at the latest.
+    c.header('Retry-After', String(streams.limits.heartbeatS));
     return c.json({ error: 'too many streams' }, 429);
   };
 
@@ -266,18 +325,33 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
    * (server#250); `relevant` must wake on the same changes that drop a
    * shared view (everything, the route or the trip).
    */
-  const stream = (
+  const stream = async (
     c: Context<Env>, kind: SharedKind, id: string, build: (ctx: ViewContext, viewer: Viewer) => object | null, relevant: (ch: Change) => boolean,
-    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false,
-  ): Response => {
-    const ctx = hub.context();
-    if (!ctx) return notReady(c);
-    const viewer = viewerOf(c);
-    const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer));
-    const first = view(ctx);
-    if (first === null) return notFound(c, NO_STORE);
-    const slot = reserveSlot(c);
+    goneReason?: (ctx: ViewContext, viewer: Viewer) => EndReason, tripsOnly = false, variant = '',
+  ): Promise<Response> => {
+    if (!hub.context()) return notReady(c);
+    // The slot first (a client at its limit costs no build), then the view
+    // as it is after a possible wait (reserveSlot, server#292).
+    const slot = await reserveSlot(c);
     if (slot instanceof Response) return slot;
+    const ctx = hub.context();
+    if (!ctx) {
+      slot.release();
+      return notReady(c);
+    }
+    const viewer = viewerOf(c);
+    const view = (now: ViewContext) => shared.get(kind, id, now, viewer, () => build(now, viewer), variant);
+    let first: ReturnType<typeof view>;
+    try {
+      first = view(ctx);
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
+    if (first === null) {
+      slot.release();
+      return notFound(c, NO_STORE);
+    }
     return openSse(c, slot, (s, sl, sse) => runStream(s, {
       event: kind,
       build: () => {
@@ -302,22 +376,26 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // messages; if none is visible, 404 like the single streams. The slot is
   // reserved before any view is built, so a client at its limit gets 429
   // without costing the builds.
-  live.get('/v1/live/stream', (c) => {
+  live.get('/v1/live/stream', async (c) => {
     const raw = c.req.queries('topics');
     const topics = raw?.length === 1 ? parseTopics(raw[0]) : 'topics: one list, e.g. topics=me,route:<id>';
-    if (typeof topics === 'string') {
-      c.header('Cache-Control', NO_STORE);
-      return c.json({ error: topics }, 400);
-    }
-    const ctx = hub.context();
-    if (!ctx) return notReady(c);
-    const slot = reserveSlot(c);
+    if (typeof topics === 'string') return badRequest(c, topics);
+    const routePart = partOf(c, ['all', 'live'] as const);
+    if (routePart instanceof Response) return routePart;
+    if (!hub.context()) return notReady(c);
+    const slot = await reserveSlot(c);
     if (slot instanceof Response) return slot;
+    // Taken after the wait: the directory may have moved on.
+    const ctx = hub.context();
+    if (!ctx) {
+      slot.release();
+      return notReady(c);
+    }
     const viewer = { uid: c.get('claims').sub };
     let first: ReturnType<TopicSource['pull']>;
     let source: TopicSource;
     try {
-      source = new TopicSource(hub, viewer, topics, ctx, log, shared);
+      source = new TopicSource(hub, viewer, topics, ctx, log, shared, routePart);
       first = source.pull();
     } catch (err) {
       slot.release();
@@ -336,13 +414,15 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   live.get('/v1/live/routes/:routeId/stream', (c) => {
     const raw = c.req.param('routeId');
+    const part = partOf(c, ['all', 'live'] as const);
+    if (part instanceof Response) return part;
     if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
     const ctx = hub.context();
     if (!ctx) return notReady(c);
     // A ref is resolved once: the stream follows the route it named at the start.
     const id = idOf(ctx, 'route', raw);
     if (id === undefined) return notFound(c, NO_STORE);
-    return stream(c, 'route', id, (ctx, viewer) => routeView(ctx, viewer, id), (ch) => ch.all || ch.routeIds.includes(id), undefined, true);
+    return stream(c, 'route', id, (ctx, viewer) => routeView(ctx, viewer, id, part), (ch) => ch.all || ch.routeIds.includes(id), undefined, true, part);
   });
 
   live.get('/v1/live/trips/:tripInstanceId/stream', (c) => {

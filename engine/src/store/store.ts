@@ -143,6 +143,8 @@ export interface ShiftRow {
   plannedEndAt: Date | null;
   /** The vehicle is active (a shift on an inactive vehicle routes no positions, but still ends automatically). */
   vehicleActive: boolean;
+  /** Who is on the shift now (user, role, tracking), as one string: compared only, to tell staff streams of crew changes (server#286). */
+  crewKey?: string;
 }
 
 /** A date range (YYYY-MM-DD, both ends included). */

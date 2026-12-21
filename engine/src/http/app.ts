@@ -99,6 +99,11 @@ export function createApp(deps: AppDeps): Hono {
         lastReloadAt: deps.live.hub.metrics.lastReloadAt,
         reloadFailures: deps.live.hub.metrics.reloadFailures,
         streams: deps.live.streams.size,
+        // Since the engine started; refusals by limit (server#294).
+        streamsOpened: deps.live.streams.metrics.opened,
+        streamsRefused: { ...deps.live.streams.metrics.refused },
+        // Route channels on Centrifugo (server#312); null: off.
+        centrifugo: deps.live.centrifugo ? { ...deps.live.centrifugo.state, ...deps.live.centrifugo.metrics } : null,
       } : null,
       areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
     }, ok ? 200 : 503);

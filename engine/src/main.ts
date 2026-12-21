@@ -16,6 +16,8 @@ import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
 import { TokenVerifier } from './live/auth.ts';
+import { CentrifugoPublisher } from './live/centrifugo.ts';
+import { SharedViews } from './live/shared-views.ts';
 import { LiveHub } from './live/hub.ts';
 import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
@@ -25,6 +27,7 @@ import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
 import { EngineReplica } from './core/replica.ts';
 import { loadLiveSnapshot } from './store/live.ts';
 import { ReplicationFollower } from './store/replication.ts';
+import { SubscriptionChanges } from './alerts/subscription-changes.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
@@ -87,6 +90,14 @@ if (config.alertsDryRun) {
 } else if (alerts === null) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
+// Alert subscriptions follow the change log, the timetable and catalog
+// versions (server#243); the periodic reload below is the fallback.
+const subscriptionChanges = alerts === null ? null : new SubscriptionChanges({
+  reload: () => alerts.reloadSubscriptions(),
+  followed: () => alerts.followedNow(),
+  sendNotices: () => { alerts.sendNotices(); },
+  log,
+});
 // The live API is answered from memory: the engine's trips plus the live
 // directory (names, schedule, access), reloaded on change (LISTEN) and as a
 // safety net every LIVE_RELOAD_SECONDS (schedule and trips only every
@@ -99,7 +110,9 @@ const liveHub = new LiveHub({
   atStartStop: (id) => engineRef?.atStartStop(id),
   patternLine: (id) => engineRef?.patternLine(id),
   linesLoaded: () => engineRef?.loaded ?? false,
+  shifts: () => engineRef?.openShifts ?? [],
   staleAfterS: config.thresholds.staleAfterS,
+  routeWindowS: config.live.routeWindowMinutes * 60,
   maxAgeS: config.live.maxAgeS,
   slowReloadS: config.live.slowReloadS,
   // A pattern's stops or shape, a trip or a route changed (Office): reload the
@@ -108,15 +121,19 @@ const liveHub = new LiveHub({
   ...(config.replication ? { replicated: REPLICATED_PARTS } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
+    // Route visibility, stop and route names are part of the follows too.
+    subscriptionChanges?.request();
   },
 });
+// An operator's visibility or time zone (catalog versions move with them).
+liveHub.onVersionsChange(() => { subscriptionChanges?.request(); });
 timetableFile?.onChange(() => { liveHub.importedChanged(); });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
   ...(config.live.jwtIssuer ? { issuer: config.live.jwtIssuer } : {}),
 });
 if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for members (/v1/live) answers 503; public endpoints work');
-const streams = new StreamRegistry(config.live.streams);
+const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
 const engine = new Engine({ store, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
@@ -162,10 +179,15 @@ async function start(): Promise<void> {
   }
 }
 
+// Route views are shared between SSE streams and Centrifugo's channels (server#250, server#312).
+const sharedViews = new SharedViews((l) => liveHub.onChange(l));
+// Route channels on Centrifugo when CENTRIFUGO_* are set; otherwise SSE only.
+const centrifugo = config.live.centrifugo === null ? null : new CentrifugoPublisher(liveHub, sharedViews, config.live.centrifugo, log);
+if (centrifugo) log.info('route channels on Centrifugo', { clientUrl: config.live.centrifugo?.clientUrl });
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}),
-  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans },
+  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
@@ -202,10 +224,15 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
       databaseUrl: rc.databaseUrl,
       publication: rc.publication,
       log,
-      onSync: async (current) => { await Promise.all([rr.sync(current), cacheReplica.sync(current)]); },
+      onSync: async (current) => {
+        await Promise.all([rr.sync(current), cacheReplica.sync(current)]);
+        // Changes while the stream was down were not delivered.
+        subscriptionChanges?.request();
+      },
       onChanges: (changes) => {
         rr.apply(changes);
         cacheReplica.apply(changes);
+        subscriptionChanges?.apply(changes);
       },
       onLiveChange: (live) => {
         liveHub.setReplicationLive(live);
@@ -366,7 +393,15 @@ void start().then(async () => {
     every('tick', config.tickS, () => engine.tick()),
   );
   if (alerts) {
-    timers.push(every('subscription reload', config.subscriptionReloadS, () => alerts.reloadSubscriptions()));
+    // While the change log is live, changes reload at once (subscriptionChanges); this is the safety net.
+    let subscriptionsLoadedAt = Date.now();
+    timers.push(every('subscription reload', config.subscriptionReloadS, async () => {
+      const last = alerts.metrics.lastSubscriptionReloadAt;
+      if (last !== null) subscriptionsLoadedAt = Math.max(subscriptionsLoadedAt, Date.parse(last));
+      if (changeLogLive() && Date.now() - subscriptionsLoadedAt < config.subscriptionFallbackReloadS * 1000) return;
+      await alerts.reloadSubscriptions();
+      subscriptionsLoadedAt = Date.now();
+    }));
     // Timetable-based alerts for routes without realtime (server#94), and the first stop of trips not
     // started yet (server#133): in memory, no database reads until one is due.
     timers.push(every('timetable alerts', TIMETABLE_EVAL_SECONDS, () => {
@@ -393,6 +428,8 @@ function shutdown(signal: string): void {
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   replica?.close();
+  subscriptionChanges?.close();
+  centrifugo?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the

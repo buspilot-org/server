@@ -14,9 +14,12 @@ const DATE = '2026-11-24';
 /** The vehicle's fixed device (a dedicated phone), long enough for /v1/positions. */
 const DEVICE = `bpv-${'0f'.repeat(16)}`;
 
-/** A scenario whose vehicle's fixed device is DEVICE. */
-async function scenario(): Promise<Scenario> {
-  const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]));
+/**
+ * A scenario whose vehicle's fixed device is DEVICE. Every fix is kept in
+ * recent_position unless `recentPositionIntervalS` says otherwise (server#246).
+ */
+async function scenario(recentPositionIntervalS = 0): Promise<Scenario> {
+  const s = await Scenario.create(germanSchool([{ id: 'T1', serviceDate: DATE, start: '07:30' }]), { recentPositionIntervalS });
   const v = s.store.rows.vehicles.find((x) => x.id === VEHICLE);
   assert.ok(v);
   v.deviceId = DEVICE;
@@ -95,6 +98,29 @@ describe('replay through the OsmAnd endpoint', () => {
     const ll = s.plane.toLonLat(track.fixes[40]?.xy ?? { x: 0, y: 0 });
     const all = logs.join('\n');
     assert.ok(!all.includes(String(ll.lat).slice(0, 7)) && !all.includes(String(ll.lon).slice(0, 7)));
+  });
+
+  it('with the default interval, a fix at most every 10 s is kept, and every stop and the end (server#246)', async () => {
+    const s = await scenario(10);
+    const app = appFor(s);
+    const track = normalRun(s, 'T1');
+    await send(s, app, track.fixes);
+    assert.deepEqual(s.transitions('T1'), FULL_RUN);
+    const trip = s.store.instance('T1');
+    assert.equal(trip.status, 'completed');
+    assert.ok(trip.startedAt && trip.endedAt);
+    const startedAt = trip.startedAt;
+    const rows = s.store.recentPositions;
+    const all = track.fixes.filter((f) => f.t >= startedAt).length;
+    assert.ok(rows.length > 0 && rows.length < all * 0.75, `fewer rows: ${rows.length} of ${all}`);
+    const times = rows.map((r) => r.fixTime.getTime());
+    for (let i = 1; i < times.length; i++) {
+      const gap = ((times[i] ?? 0) - (times[i - 1] ?? 0)) / 1000;
+      assert.ok(gap >= 0, 'in fix order');
+      assert.ok(gap <= 15, `no long gap: ${gap} s`);
+    }
+    assert.ok(rows.some((r) => r.fixTime.getTime() === trip.endedAt?.getTime()), 'the completing fix is kept');
+    assert.ok(rows.some((r) => r.fixTime.getTime() === startedAt.getTime()), 'the starting fix is kept');
   });
 
   it('positions buffered offline arrive late, in order, and are all processed and kept', async () => {

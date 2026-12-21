@@ -297,7 +297,7 @@ export class AccessIndex {
    * (20270118100000_trip_access_speed.sql), so a bus screen reads its bus's
    * trips (20270126100000_bus_screen.sql).
    */
-  #hasStaffRow(uid: string | null, operatorId: string): boolean {
+  hasStaffRow(uid: string | null, operatorId: string): boolean {
     return this.#role(uid, operatorId) !== undefined;
   }
 
@@ -320,6 +320,11 @@ export class AccessIndex {
     return v === null || (this.#drives.get(uid)?.has(`${operatorId}:${v}`) ?? false);
   }
 
+  /** A bus screen's account for this vehicle (server#286: `shift:` topics). */
+  isBusOf(uid: string | null, operatorId: string, vehicleId: string): boolean {
+    return uid !== null && this.#bus.has(uid) && (this.#drives.get(uid)?.has(`${operatorId}:${vehicleId}`) ?? false);
+  }
+
   /** private.can_see_operator: staff, an active public route, or an active membership. */
   canSeeOperator(uid: string | null, operatorId: string): boolean {
     if (this.#publicOperators.has(operatorId)) return true;
@@ -331,7 +336,7 @@ export class AccessIndex {
   routeAccess(uid: string | null, routeId: string): Level {
     const r = this.#routes.get(routeId);
     if (!r) return 0;
-    if (uid !== null && this.#hasStaffRow(uid, r.operatorId)) return 3;
+    if (uid !== null && this.hasStaffRow(uid, r.operatorId)) return 3;
     if (!r.active) return 0;
     if (r.visibility === 'public') return 2;
     if (uid === null) return 0;
@@ -360,7 +365,7 @@ export class AccessIndex {
   tripAccess(uid: string | null, instanceId: string, now: Date): Level {
     const ti = this.#instances.get(instanceId);
     if (!ti) return 0;
-    if (uid !== null && this.#hasStaffRow(uid, ti.operatorId)) {
+    if (uid !== null && this.hasStaffRow(uid, ti.operatorId)) {
       // A bus screen: its own bus's trips with the map, never as staff
       // (20270126100000_bus_screen.sql).
       if (this.#bus.has(uid)) return this.#drivesOrNone(uid, ti.operatorId, ti.vehicleId, ti.tripId) ? 2 : 0;
@@ -383,8 +388,13 @@ export class AccessIndex {
     return level;
   }
 
-  /** private.stop_access (the live-trip part uses the database's current_date, which is UTC on Supabase). */
-  stopAccess(uid: string | null, stopId: string, now: Date): Level {
+  /**
+   * private.stop_access (the live-trip part uses the database's current_date, which is UTC on Supabase).
+   * `follows` false leaves out the audience-follow branch: route views, shared
+   * by audience, never read the viewer's follows (server#311). The result is
+   * never higher than with follows, so such a view shows no more than RLS.
+   */
+  stopAccess(uid: string | null, stopId: string, now: Date, follows = true): Level {
     const operatorId = this.#stopOperatorOf(stopId);
     if (operatorId === undefined) return 0;
     if (this.isStaff(uid, operatorId)) return 3;
@@ -405,7 +415,7 @@ export class AccessIndex {
     // Followed for an audience the device is a member of, while a trip of
     // the audience plans the stop (server#122): arrival times, also between
     // trips.
-    if (level < 1 && uid !== null) {
+    if (follows && level < 1 && uid !== null) {
       const audiences = this.#member.get(uid);
       if (audiences && (this.#subs.get(uid) ?? []).some((s) =>
         s.scope === 'audience' && s.stopId === stopId && s.audienceUsesStop && s.audienceId !== null && audiences.has(s.audienceId))) {
@@ -529,23 +539,29 @@ export class AccessIndex {
   }
 
   /**
-   * Equal for two viewers only when routeView and tripOnlyView give both
-   * the same: SSE streams share one built view per key (server#250). Views
-   * read the viewer only through routeAccess, patternAccess, tripAccess,
-   * stopAccess and stopLocationVisible, so the key holds what those read:
-   * - staff, bus screens and drivers: their uid (a key of their own; few);
-   * - everybody else: their audiences (routes and live trips they reach),
-   *   the stops of their audience follows that grant stop access (the
-   *   audience branch of stopAccess), and the stops whose location only
-   *   their follows show (stopLocationVisible). Riders without
-   *   memberships and members of the same audiences share a key, almost
-   *   always `plain:[]` or `member:[audiences]:[]:[]`.
+   * Equal for two viewers only when the view of `kind` is the same for both:
+   * SSE streams share one built view per key (server#250), and route
+   * channels will be per key (server#306).
+   *
+   * - **Route views** read the viewer only through routeAccess, tripAccess,
+   *   patternAccess and stopAccess / stopLocationVisible without follows
+   *   (server#311), so the key is the viewer's audiences: `plain` for
+   *   riders without memberships, `member:[audiences]` for members, and
+   *   `uid:<uid>` for staff, bus screens and drivers (few).
+   * - **Trip views** also read the viewer's follows: the key adds the stops
+   *   of their audience follows that grant stop access (the audience branch
+   *   of stopAccess) and the stops whose location only their follows show
+   *   (stopLocationVisible): `plain:[stops]` or
+   *   `member:[audiences]:[stops]:[stops]`.
+   *
    * Computed with `now`; a shared view may be up to a second older (a trip
    * past its visible_until, or an ended follow, shows for that second).
    */
-  viewKey(uid: string | null, now: Date): string {
+  viewKey(uid: string | null, now: Date, kind: 'route' | 'trip' = 'trip'): string {
     if (uid !== null && (this.#staff.has(uid) || this.#bus.has(uid) || this.#drives.has(uid))) return `uid:${uid}`;
     const audiences = uid === null ? undefined : this.#member.get(uid);
+    const members = audiences && audiences.size > 0 ? JSON.stringify([...audiences].sort()) : null;
+    if (kind === 'route') return members === null ? 'plain' : `member:${members}`;
     const audienceStops = new Set<string>();
     if (uid !== null && audiences) {
       for (const s of this.#subs.get(uid) ?? []) {
@@ -559,13 +575,32 @@ export class AccessIndex {
       if (this.followsStop(uid, stopId, now) && this.stopAccess(uid, stopId, now) < 2) extra.push(stopId);
     }
     const follows = JSON.stringify(extra.sort());
-    if (!audiences || audiences.size === 0) return `plain:${follows}`;
-    return `member:${JSON.stringify([...audiences].sort())}:${JSON.stringify([...audienceStops].sort())}:${follows}`;
+    if (members === null) return `plain:${follows}`;
+    return `member:${members}:${JSON.stringify([...audienceStops].sort())}:${follows}`;
   }
 
-  /** A row in public.stop_location for this user. */
-  stopLocationVisible(uid: string | null, stopId: string, now: Date): boolean {
-    return this.stopAccess(uid, stopId, now) >= 2 || this.followsStop(uid, stopId, now);
+  /**
+   * A row in public.stop_location for this user. `follows` false: only by
+   * access level, not by a follow (route views, server#311; the follower
+   * gets the location from the `me` topic, followedStopIds).
+   */
+  stopLocationVisible(uid: string | null, stopId: string, now: Date, follows = true): boolean {
+    return this.stopAccess(uid, stopId, now, follows) >= 2 || (follows && this.followsStop(uid, stopId, now));
+  }
+
+  /**
+   * The stops whose location this user sees because they follow them
+   * (private.follows_stop), by id: the `me` topic sends their locations
+   * (server#311). In the size of the viewer's own rows.
+   */
+  followedStopIds(uid: string, now: Date): string[] {
+    const ids: string[] = [];
+    for (const key of this.#followed.get(uid) ?? []) {
+      // `${operatorId}:${stopId}` (see followsStop).
+      const stopId = key.slice(key.indexOf(':') + 1);
+      if (this.followsStop(uid, stopId, now)) ids.push(stopId);
+    }
+    return [...new Set(ids)].sort();
   }
 }
 

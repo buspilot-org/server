@@ -56,13 +56,11 @@ select is(
   'idempotent: running again creates nothing'
 );
 
-select results_eq(
-  $$ select count(*), count(*) filter (where state = 'upcoming')
-       from public.stop_event se
+select is_empty(
+  $$ select 1 from public.stop_event se
        join public.trip_instance ti on ti.id = se.trip_instance_id
-      where ti.service_date = '2026-12-02' and ti.trip_id = 'd0000000-0000-4000-8000-000000000801' $$,
-  $$ values (6::bigint, 6::bigint) $$,
-  'one upcoming stop event per pattern stop, including both visits of the loop stop'
+      where ti.service_date between '2026-11-30' and '2026-12-06' $$,
+  'planned instances get no stop events (they come when the trip starts, server#246)'
 );
 select results_eq(
   $$ select distinct status::text, kind::text, vehicle_id, route_id from public.trip_instance $$,
