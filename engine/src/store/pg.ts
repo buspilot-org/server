@@ -23,6 +23,7 @@ import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
 import { LIVE_PARTS } from '../live/types.ts';
 import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.ts';
+import { interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
   InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, Store, VehicleAccess,
@@ -282,36 +283,37 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
           join public.stop s on s.id = tis.stop_id
          where tis.trip_instance_id = any(${ids}::uuid[])`,
     ]);
+    const i = interner();
     const eventsByInstance = new Map<string, InstanceRow['stopEvents']>();
     for (const e of events) {
       const list = eventsByInstance.get(e.trip_instance_id) ?? [];
-      list.push({ sequence: e.stop_sequence, state: e.state, eta: e.eta, arrivedAt: e.arrived_at, departedAt: e.departed_at, passedAt: e.passed_at });
+      list.push({ sequence: e.stop_sequence, state: i(e.state), eta: e.eta, arrivedAt: e.arrived_at, departedAt: e.departed_at, passedAt: e.passed_at });
       eventsByInstance.set(e.trip_instance_id, list);
     }
     const plannedByInstance = new Map<string, PlannedStopRow[]>();
     for (const p of planned) {
       const list = plannedByInstance.get(p.trip_instance_id) ?? [];
-      list.push({ sequence: p.stop_sequence, stopId: p.stop_id, lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
+      list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
     return [
-      ...instances.map((i): InstanceRow => ({
-        id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'scheduled', tripId: i.trip_id, patternId: i.pattern_id,
-        routeId: i.route_id, startTimeS: i.start_time, vehicleId: i.vehicle_id, defaultVehicleId: i.default_vehicle_id, status: i.status,
-        startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-        offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
-        stopEvents: eventsByInstance.get(i.id) ?? [],
-        title: null, visibleUntil: null, createdAt: i.created_at, notBefore: null, plannedStops: [],
+      ...instances.map((r): InstanceRow => ({
+        id: r.id, operatorId: i(r.operator_id), serviceDate: i(r.service_date), kind: 'scheduled', tripId: i(r.trip_id), patternId: i(r.pattern_id),
+        routeId: i(r.route_id), startTimeS: r.start_time, vehicleId: i(r.vehicle_id), defaultVehicleId: i(r.default_vehicle_id), status: i(r.status),
+        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: r.progress_at, lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
+        offRouteSince: r.off_route_since, startedAt: r.started_at, endedAt: r.ended_at, run: r.run,
+        stopEvents: eventsByInstance.get(r.id) ?? [],
+        title: null, visibleUntil: null, createdAt: r.created_at, notBefore: null, plannedStops: [],
       })),
-      ...live.map((i): InstanceRow => ({
-        id: i.id, operatorId: i.operator_id, serviceDate: i.service_date, kind: 'live', tripId: null, patternId: i.pattern_id,
-        routeId: i.route_id, startTimeS: null, vehicleId: i.vehicle_id, defaultVehicleId: null, status: i.status,
-        startedBy: i.started_by, progressM: i.progress_m, progressAt: i.progress_at, lastConfirmedStopSequence: i.last_confirmed_stop_sequence,
-        offRouteSince: i.off_route_since, startedAt: i.started_at, endedAt: i.ended_at, run: i.run,
-        stopEvents: eventsByInstance.get(i.id) ?? [],
-        title: i.title, visibleUntil: i.visible_until, createdAt: i.created_at, notBefore: i.not_before,
-        plannedStops: (plannedByInstance.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
+      ...live.map((r): InstanceRow => ({
+        id: r.id, operatorId: i(r.operator_id), serviceDate: i(r.service_date), kind: 'live', tripId: null, patternId: i(r.pattern_id),
+        routeId: i(r.route_id), startTimeS: null, vehicleId: i(r.vehicle_id), defaultVehicleId: null, status: i(r.status),
+        startedBy: i(r.started_by), progressM: r.progress_m, progressAt: r.progress_at, lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
+        offRouteSince: r.off_route_since, startedAt: r.started_at, endedAt: r.ended_at, run: r.run,
+        stopEvents: eventsByInstance.get(r.id) ?? [],
+        title: r.title, visibleUntil: r.visible_until, createdAt: r.created_at, notBefore: r.not_before,
+        plannedStops: (plannedByInstance.get(r.id) ?? []).sort((a, b) => a.sequence - b.sequence),
       })),
     ];
   }
@@ -671,15 +673,27 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     ]);
     const byRef = ofRefs.filter((r) => r.scope !== 'routes' || (r.route_ids ?? []).length > 0);
     const isRef = new Set(byRef);
+    // Repeated values once (server#318): a device's follows of scope stop
+    // have the same route list, many devices too; most live trip lists are
+    // empty. The sets are only read (ReadonlySet).
+    const i = interner();
+    const name = jsonInterner();
+    const sets = new Map<string, ReadonlySet<string>>();
+    const setOf = (ids: readonly string[] | null): ReadonlySet<string> => {
+      const key = ids === null || ids.length === 0 ? '' : [...ids].sort().join(',');
+      let set = sets.get(key);
+      if (!set) sets.set(key, set = new Set(ids ?? []));
+      return set;
+    };
     return {
       subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef].map((r) => ({
-        id: r.id, operatorId: r.operator_id, deviceId: r.device_id, scope: r.scope, stopId: r.stop_id, tripId: r.trip_id,
-        tripInstanceId: r.trip_instance_id, stopSequence: r.stop_sequence, routeIds: new Set(r.route_ids ?? []),
-        audienceId: r.audience_id, liveTripIds: new Set(r.live_trip_ids),
-        schedule: r.schedule, weekdays: r.weekdays, onDate: r.on_date,
-        trigger: r.trigger, triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
-        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: r.push_token, language: r.language, timezone: r.timezone,
-        stopName: r.stop_name,
+        id: r.id, operatorId: i(r.operator_id), deviceId: i(r.device_id), scope: i(r.scope), stopId: i(r.stop_id), tripId: i(r.trip_id),
+        tripInstanceId: i(r.trip_instance_id), stopSequence: r.stop_sequence, routeIds: setOf(r.route_ids),
+        audienceId: i(r.audience_id), liveTripIds: setOf(r.live_trip_ids),
+        schedule: i(r.schedule), weekdays: r.weekdays, onDate: i(r.on_date),
+        trigger: i(r.trigger), triggerValue: r.trigger_value, notifyPassed: r.notify_passed,
+        mutedUntil: r.muted_until, createdAt: r.created_at, pushToken: i(r.push_token), language: i(r.language), timezone: i(r.timezone),
+        stopName: name(r.stop_name),
         ...(r.feed_key === null ? {} : { feedKey: r.feed_key }),
         ...(r.stop_ref === null ? {} : { stopRef: r.stop_ref }),
         ...(isRef.has(r) ? { byRef: true, ...(r.scope === 'routes' ? {} : { allRoutes: true }) } : {}),

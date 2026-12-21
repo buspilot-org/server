@@ -278,17 +278,6 @@ async function startChangeLog(rc: ReplicationConfig, attempt = 0): Promise<void>
   });
 }
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
-// The live API loads on its own, retried in the background: a broken live
-// snapshot must never keep trips and alerts from starting. Until it has
-// loaded, /v1/live and /v1/public answer 503.
-void liveHub.loadInBackground(10_000, () => stopping).then(async () => {
-  if (stopping) return;
-  log.info('live API loaded');
-  if (config.replication) await startChangeLog(config.replication);
-  await liveHub.listen().catch((err: unknown) => {
-    log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
-  });
-}).catch((err: unknown) => { log.error('live API start failed', { error: errorMessage(err) }); });
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
 
 timers.push(every('live reload', config.live.reloadS, async () => {
@@ -362,7 +351,28 @@ async function listenTripEnds(): Promise<void> {
   unlistenTripEnds = await store.listenTripEnds(reload, reload);
 }
 
-void start().then(async () => {
+const started = start();
+// The live API loads on its own, retried in the background: a broken live
+// snapshot must never keep trips and alerts from starting. It starts after
+// the trip engine's load, not beside it, so the two large loads don't add up
+// to one memory peak (server#318); but it waits at most LIVE_WAIT_FOR_START_MS,
+// so a trip engine that keeps failing to start doesn't keep it down either.
+// Until it has loaded, /v1/live and /v1/public answer 503.
+const LIVE_WAIT_FOR_START_MS = 120_000;
+const startedOrLate = Promise.race([
+  started.catch(() => undefined),
+  new Promise<void>((resolve) => { setTimeout(resolve, LIVE_WAIT_FOR_START_MS).unref(); }),
+]);
+void startedOrLate.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(async () => {
+  if (stopping) return;
+  log.info('live API loaded');
+  if (config.replication) await startChangeLog(config.replication);
+  await liveHub.listen().catch((err: unknown) => {
+    log.error('LISTEN for live changes failed; relying on the periodic reload', { error: errorMessage(err) });
+  });
+}).catch((err: unknown) => { log.error('live API start failed', { error: errorMessage(err) }); });
+
+void started.then(async () => {
   await listenShifts().catch((err: unknown) => {
     log.error('LISTEN for shift changes failed; trying again soon', { error: errorMessage(err) });
     retryShiftsSoon();

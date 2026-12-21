@@ -14,6 +14,8 @@ import type postgres from 'postgres';
 import type { I18nText } from '../alerts/types.ts';
 import type { StopState, TripStatus } from '../core/types.ts';
 import type { LiveInstanceRow, LiveOperatorRow, LivePart, LiveRouteRow, LiveSnapshotPart, LiveStopRow, StaffRole, Visibility } from '../live/types.ts';
+import type { Interner } from './intern.ts';
+import { NO_IDS, interner, jsonInterner } from './intern.ts';
 import { office } from './scope.ts';
 
 export const LIVE_CHANNEL = 'buspilot_live';
@@ -29,7 +31,7 @@ type Tx = postgres.TransactionSql;
  * printed sheets: all of them (small, made in Office); short codes of
  * deleted operators (tombstones) too.
  */
-async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPart>> {
   const where = (column: string): postgres.Fragment => office(tx, column);
   const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, operatorHistory, sheets, imported] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
@@ -79,6 +81,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     tx<{ id: string }[]>`
       select id from public.operator where source = 'import'`,
   ]);
+  const text = jsonInterner();
   return {
     operators: operators.map((o): LiveOperatorRow => ({
       id: o.id, slug: o.slug, name: o.name, timezone: o.timezone, defaultVisibility: o.default_visibility,
@@ -90,9 +93,9 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
     stops: stops.map((s): LiveStopRow => ({ id: s.id, operatorId: s.operator_id, slug: s.slug, name: s.name, lon: s.lon, lat: s.lat })),
     patterns: patterns.map((p) => ({ id: p.id, operatorId: p.operator_id, routeId: p.route_id, archived: p.archived })),
     patternStops: patternStops.map((p) => ({
-      patternId: p.pattern_id, sequence: p.stop_sequence, stopId: p.stop_id, arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
+      patternId: i(p.pattern_id), sequence: p.stop_sequence, stopId: i(p.stop_id), arrivalOffsetS: p.arrival_offset, departureOffsetS: p.departure_offset,
     })),
-    trips: trips.map((t) => ({ id: t.id, patternId: t.pattern_id, startTimeS: t.start_time, headsign: t.headsign, vehicleId: t.vehicle_id })),
+    trips: trips.map((t) => ({ id: t.id, patternId: i(t.pattern_id), startTimeS: t.start_time, headsign: text(t.headsign), vehicleId: i(t.vehicle_id) })),
     routeSlugHistory: routeHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, routeId: h.route_id })),
     stopSlugHistory: stopHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id })),
     publicCodes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
@@ -102,7 +105,7 @@ async function loadSchedule(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   };
 }
 
-async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
+async function loadAccess(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPart>> {
   const [staff, drivers, memberships, audienceRoutes, tripAudiences] = await Promise.all([
     tx<{ operator_id: string; user_id: string; role: StaffRole; bus: boolean }[]>`
       select sr.operator_id, sr.user_id, sr.role,
@@ -120,9 +123,9 @@ async function loadAccess(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   return {
     staffRoles: staff.map((s) => ({ operatorId: s.operator_id, userId: s.user_id, role: s.role, bus: s.bus })),
     driverVehicles: drivers.map((d) => ({ operatorId: d.operator_id, userId: d.user_id, vehicleId: d.vehicle_id })),
-    memberships: memberships.map((m) => ({ deviceId: m.device_id, audienceId: m.audience_id, operatorId: m.operator_id })),
-    audienceRoutes: audienceRoutes.map((a) => ({ audienceId: a.audience_id, routeId: a.route_id, canSeeMap: a.can_see_map })),
-    tripAudiences: tripAudiences.map((a) => ({ tripInstanceId: a.trip_instance_id, audienceId: a.audience_id, canSeeMap: a.can_see_map })),
+    memberships: memberships.map((m) => ({ deviceId: i(m.device_id), audienceId: i(m.audience_id), operatorId: i(m.operator_id) })),
+    audienceRoutes: audienceRoutes.map((a) => ({ audienceId: i(a.audience_id), routeId: i(a.route_id), canSeeMap: a.can_see_map })),
+    tripAudiences: tripAudiences.map((a) => ({ tripInstanceId: i(a.trip_instance_id), audienceId: i(a.audience_id), canSeeMap: a.can_see_map })),
   };
 }
 
@@ -170,7 +173,7 @@ function idsInTripsPart(tx: Tx, ids: readonly string[]): postgres.Fragment {
  * those of the operator's today or later. Finished trips of earlier days
  * are in the part for the access rules, not for their events (server#241).
  */
-async function loadInstances(tx: Tx, selection: postgres.Fragment): Promise<LiveInstanceRow[]> {
+async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner = interner()): Promise<LiveInstanceRow[]> {
   const instances = await tx<{
     id: string; operator_id: string; kind: 'scheduled' | 'live'; trip_id: string | null; pattern_id: string | null;
     route_id: string | null; service_date: string; status: TripStatus; vehicle_id: string | null;
@@ -203,29 +206,29 @@ async function loadInstances(tx: Tx, selection: postgres.Fragment): Promise<Live
   const eventsBy = new Map<string, LiveInstanceRow['stopEvents']>();
   for (const e of events) {
     const list = eventsBy.get(e.trip_instance_id) ?? [];
-    list.push({ sequence: e.stop_sequence, state: e.state, eta: e.eta, arrivedAt: e.arrived_at, departedAt: e.departed_at, passedAt: e.passed_at });
+    list.push({ sequence: e.stop_sequence, state: i(e.state), eta: e.eta, arrivedAt: e.arrived_at, departedAt: e.departed_at, passedAt: e.passed_at });
     eventsBy.set(e.trip_instance_id, list);
   }
   const plannedBy = new Map<string, LiveInstanceRow['plannedStops']>();
   for (const p of planned) {
     const list = plannedBy.get(p.trip_instance_id) ?? [];
-    list.push({ sequence: p.stop_sequence, stopId: p.stop_id, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
+    list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
     plannedBy.set(p.trip_instance_id, list);
   }
-  return instances.map((i) => ({
-    id: i.id, operatorId: i.operator_id, kind: i.kind, tripId: i.trip_id, patternId: i.pattern_id, routeId: i.route_id,
-    serviceDate: i.service_date, status: i.status, vehicleId: i.vehicle_id, visibleUntil: i.visible_until, title: i.title,
-    startedAt: i.started_at, endedAt: i.ended_at, offRouteSince: i.off_route_since,
-    stopEvents: eventsBy.get(i.id) ?? [],
-    plannedStops: (plannedBy.get(i.id) ?? []).sort((a, b) => a.sequence - b.sequence),
+  return instances.map((r) => ({
+    id: r.id, operatorId: i(r.operator_id), kind: i(r.kind), tripId: r.trip_id, patternId: i(r.pattern_id), routeId: i(r.route_id),
+    serviceDate: i(r.service_date), status: i(r.status), vehicleId: i(r.vehicle_id), visibleUntil: r.visible_until, title: r.title,
+    startedAt: r.started_at, endedAt: r.ended_at, offRouteSince: r.off_route_since,
+    stopEvents: eventsBy.get(r.id) ?? [],
+    plannedStops: (plannedBy.get(r.id) ?? []).sort((a, b) => a.sequence - b.sequence),
   }));
 }
 
-async function loadTrips(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
-  return { instances: await loadInstances(tx, wholeTripsPart(tx)) };
+async function loadTrips(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPart>> {
+  return { instances: await loadInstances(tx, wholeTripsPart(tx), i) };
 }
 
-async function loadFollows(tx: Tx, deviceIds?: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
+async function loadFollows(tx: Tx, i: Interner, deviceIds?: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
   // deviceIds: only those devices' follows (the change log reads a changed device's, server#283).
   const ids = deviceIds ? [...deviceIds] : null;
   const onlyS = ids ? tx`and s.device_id = any(${ids}::uuid[])` : tx``;
@@ -274,11 +277,11 @@ async function loadFollows(tx: Tx, deviceIds?: readonly string[]): Promise<Parti
   ]);
   return {
     subscriptions: subscriptions.map((s) => ({
-      deviceId: s.device_id, stopId: s.stop_id, scope: s.scope, routeIds: s.route_ids, tripId: s.trip_id,
-      tripPatternId: s.trip_pattern_id, tripInstanceId: s.trip_instance_id,
-      audienceId: s.audience_id, audienceUsesStop: s.audience_uses_stop,
+      deviceId: i(s.device_id), stopId: i(s.stop_id), scope: i(s.scope), routeIds: s.route_ids.length === 0 ? NO_IDS : s.route_ids.map(i), tripId: i(s.trip_id),
+      tripPatternId: i(s.trip_pattern_id), tripInstanceId: i(s.trip_instance_id),
+      audienceId: i(s.audience_id), audienceUsesStop: s.audience_uses_stop,
     })),
-    followedStops: followed.map((f) => ({ deviceId: f.device_id, operatorId: f.operator_id, stopId: f.stop_id })),
+    followedStops: followed.map((f) => ({ deviceId: i(f.device_id), operatorId: i(f.operator_id), stopId: i(f.stop_id) })),
   };
 }
 
@@ -297,7 +300,7 @@ async function loadVersions(tx: Tx): Promise<Partial<LiveSnapshotPart>> {
   };
 }
 
-const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> = {
+const LOADERS: Record<LivePart, (tx: Tx, i: Interner) => Promise<Partial<LiveSnapshotPart>>> = {
   schedule: loadSchedule,
   access: loadAccess,
   trips: loadTrips,
@@ -307,7 +310,7 @@ const LOADERS: Record<LivePart, (tx: Tx) => Promise<Partial<LiveSnapshotPart>>> 
 
 /** The follows part of some devices only (the change log, server#283). */
 export async function loadDeviceFollows(sql: postgres.Sql, deviceIds: readonly string[]): Promise<Partial<LiveSnapshotPart>> {
-  return sql.begin('isolation level repeatable read read only', (tx) => loadFollows(tx, deviceIds));
+  return sql.begin('isolation level repeatable read read only', (tx) => loadFollows(tx, interner(), deviceIds));
 }
 
 /**
@@ -319,7 +322,9 @@ export async function loadLiveSnapshot(sql: postgres.Sql, parts: readonly LivePa
     // A hung load must not block every later reload.
     await tx`set local statement_timeout = '30s'`;
     const [clock] = await tx<{ now: Date }[]>`select now() as now`;
-    const loaded = await Promise.all([...new Set(parts)].map((p) => LOADERS[p](tx)));
+    // One pool for all parts: the same ids appear in several.
+    const i = interner();
+    const loaded = await Promise.all([...new Set(parts)].map((p) => LOADERS[p](tx, i)));
     return Object.assign({ loadedAt: clock?.now ?? new Date() }, ...loaded) as LiveSnapshotPart;
   });
 }

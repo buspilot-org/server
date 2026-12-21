@@ -160,7 +160,7 @@ export interface LiveSnapshot {
    */
   subscriptions: {
     deviceId: string; stopId: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip' | 'audience';
-    routeIds: string[]; tripId: string | null; tripPatternId: string | null; tripInstanceId: string | null;
+    routeIds: readonly string[]; tripId: string | null; tripPatternId: string | null; tripInstanceId: string | null;
     audienceId: string | null; audienceUsesStop: boolean;
   }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
