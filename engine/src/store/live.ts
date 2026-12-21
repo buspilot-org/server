@@ -30,6 +30,9 @@ type Tx = postgres.TransactionSql;
  * reload. Slug history of every operator and
  * printed sheets: all of them (small, made in Office); short codes of
  * deleted operators (tombstones) too.
+ * Short codes are two reads joined by `union all`, not one `or`: with the
+ * `or`, Postgres checks every code (most are imported operators' codes by
+ * ref) instead of using the operator index (server#245).
  */
 async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPart>> {
   const where = (column: string): postgres.Fragment => office(tx, column);
@@ -73,7 +76,11 @@ async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPa
     tx<{ code: string; kind: 'route' | 'stop'; operator_id: string | null; target_id: string | null; revoked: boolean }[]>`
       select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
         from public.public_code c
-       where c.operator_id is null or ${where('c.operator_id')}`,
+       where ${where('c.operator_id')}
+      union all
+      select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
+        from public.public_code c
+       where c.operator_id is null`,
     tx<{ slug: string; operator_id: string | null }[]>`
       select slug, operator_id from public.operator_slug_history`,
     tx<{ id: string; operator_id: string }[]>`
