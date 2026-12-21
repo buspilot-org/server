@@ -349,4 +349,28 @@ describe('live hub: change log and reloads', () => {
     assert.equal(n.timetableChanges, 1);
     await hub.close();
   });
+
+  it('notifications before the first load reload nothing: the first load reads them (server#324)', async () => {
+    const n = { reads: 0, timetableChanges: 0 };
+    let notify: (payload: string) => void = () => undefined;
+    const hub = new LiveHub({
+      store: {
+        loadLiveSnapshot: () => { n.reads++; return Promise.resolve(snapshot()); },
+        loadLiveInstances: () => Promise.resolve([]),
+        listenLiveChanges: (onChange) => { notify = onChange; return Promise.resolve(() => Promise.resolve()); },
+      },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, debounceMs: 0, minReloadIntervalMs: 0,
+      onTimetableChange: () => { n.timetableChanges++; },
+    });
+    await hub.listen({ beforeFirstLoad: true });
+    notify('trip_pattern');
+    notify('trip_instance:00000000-0000-4000-8000-000000000001');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual({ ...n }, { reads: 0, timetableChanges: 0 });
+    await hub.loadInBackground(10);
+    notify('trip_pattern');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(n.timetableChanges, 1, 'after the first load they reload as before');
+    await hub.close();
+  });
 });

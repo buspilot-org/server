@@ -530,7 +530,7 @@ export class LiveHub implements TripObserver {
           try {
             await this.#loadVersions();
           } catch (err) {
-            // Not retried at once: the safety net loads it again (it is due), and so does its next notification.
+            // Not retried at once: the next reload (any part, a notification or the safety net) loads it again.
             this.metrics.reloadFailures++;
             this.#log.error('live catalog versions reload failed', { error: errorMessage(err) });
           }
@@ -679,6 +679,10 @@ export class LiveHub implements TripObserver {
    */
   #scheduleReload(payload: string | null): void {
     this.metrics.notifications++;
+    // Before the first directory, the first load reads it anyway; a reload
+    // now (and of the engine's timetables) would load the same parts again
+    // (server#324).
+    if (this.#dir === null) return;
     const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
     if ((part && this.#skip(part)) || (table === 'trip_instance' && this.#skip('trips'))) {

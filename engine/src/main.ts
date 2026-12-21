@@ -165,7 +165,7 @@ function every(name: string, seconds: number, job: () => Promise<void>): NodeJS.
 
 /** Runs `job` until it succeeds, every 10 s; /healthz reports "degraded" meanwhile. */
 async function untilDone(job: () => Promise<unknown>): Promise<void> {
-  for (;;) {
+  while (!stopping) {
     try {
       await job();
       return;
@@ -205,13 +205,15 @@ async function start(): Promise<void> {
   const synced = config.replication ? await startChangeLog(config.replication, 0, FIRST_SYNC_WAIT_MS) : false;
   if (synced) {
     log.info('startup loads from the change log');
-    return;
+  } else {
+    // Subscriptions first, so the first reload can already send cancellations.
+    await untilDone(async () => {
+      await alerts?.reloadSubscriptions();
+      subscriptionsLoaded = true;
+      await engine.reload();
+    });
   }
-  // Subscriptions first, so the first reload can already send cancellations.
-  await untilDone(async () => {
-    await alerts?.reloadSubscriptions();
-    await engine.reload();
-  });
+  startupLoaded = true;
 }
 
 // Route views are shared between SSE streams and Centrifugo's channels (server#250, server#312).
@@ -247,6 +249,8 @@ if (config.replicationOff !== null) log.warn('change log off: the live API follo
 let stopping = false;
 const CHANGE_LOG_RETRY_S = [60, 120, 300, 600];
 let changeLogTimersStarted = false;
+/** The startup loads ran: before, a trip end is read by them (server#324). */
+let startupLoaded = false;
 /** Follows not loaded yet: the change log's first sync loads them before the trip cache (server#324). */
 let subscriptionsLoaded = false;
 /**
@@ -400,8 +404,9 @@ let unlistenTripEnds: (() => Promise<void>) | null = null;
 async function listenTripEnds(opts: { beforeFirstLoad?: boolean } = {}): Promise<void> {
   if (unlistenTripEnds || stopping) return;
   const reload = (): void => {
-    // The change log already brought the trip's row (server#283).
-    if (changeLogLive()) return;
+    // The change log already brought the trip's row (server#283); before
+    // the startup loads, they read it (server#324).
+    if (changeLogLive() || !startupLoaded) return;
     engine.reload().catch((err: unknown) => { log.warn('cache reload after a trip end failed', { error: errorMessage(err) }); });
   };
   // (Re)connected: ends may have been missed meanwhile. Not on a first
@@ -422,7 +427,9 @@ const started = start();
 // to one memory peak (server#318); but it waits at most LIVE_WAIT_FOR_START_MS,
 // so a trip engine that keeps failing to start doesn't keep it down either.
 // Until it has loaded, /v1/live and /v1/public answer 503.
-const LIVE_WAIT_FOR_START_MS = 120_000;
+// Longer than the wait for the change log's first sync inside start(), so the
+// live API doesn't read the replicated parts while that sync runs.
+const LIVE_WAIT_FOR_START_MS = 180_000;
 const startedOrLate = Promise.race([
   started.catch(() => undefined),
   new Promise<void>((resolve) => { setTimeout(resolve, LIVE_WAIT_FOR_START_MS).unref(); }),
