@@ -52,7 +52,7 @@ mkdir -p ~/.cloudflared-buspilot && chmod 700 ~/.cloudflared-buspilot
 cfd() { docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/cf \
   -v "$HOME/.cloudflared-buspilot:/cf/.cloudflared" \
   -v "$PWD/data/cloudflared:/out" \
-  cloudflare/cloudflared:2026.11.2 "$@"; }
+  cloudflare/cloudflared:2026.12.0 "$@"; }
 
 cfd tunnel login                     # open the URL, choose the zone buspilot.org
 cfd tunnel create --credentials-file /out/credentials.json buspilot-engine   # prints the tunnel ID
@@ -298,8 +298,8 @@ It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's 
    CENTRIFUGO_CLIENT_URL=wss://engine.buspilot.org/connection/websocket
    ```
 
-   `COMPOSE_PROFILES` makes every `docker compose up` include the service. Compose passes Centrifugo only its two keys (and `CENTRIFUGO_ALLOWED_ORIGINS`, empty by default), not the rest of `.env`.
-3. The tunnel: add the `path: ^/connection/websocket$` rule from `data/cloudflared/config.example.yml` to `data/cloudflared/config.yml`, **above** the engine's rule (the first match wins).
+   `COMPOSE_PROFILES` makes every `docker compose up` include the service; it replaces other profiles, so a host that also runs gtfs or demo-drive lists them all (`COMPOSE_PROFILES=centrifugo,gtfs,demo`), and a `--profile` on the command line overrides it for that command. Compose passes Centrifugo only its two keys, not the rest of `.env`. Add all four `CENTRIFUGO_*` lines at once (the engine refuses to start with only some of them), and with automatic updates do steps 2 to 4 together or stop the timer meanwhile (`sudo systemctl stop buspilot-engine-update.timer`, start it again after): the timer may restart the engine with the new settings before Centrifugo and the tunnel rule are up, and apps would get tokens for an address that answers `404` until then.
+3. The tunnel: uncomment the `path: ^/connection/websocket$` rule from `data/cloudflared/config.example.yml` in `data/cloudflared/config.yml`, **above** the engine's rule (the first match wins).
 4. Start it, then restart the engine with the new settings and the tunnel with the new rule:
 
    ```bash
@@ -309,7 +309,7 @@ It gets only `DATABASE_URL` from `.env` (Compose fills it in), not the engine's 
    curl -sS https://engine.buspilot.org/healthz | jq .live.centrifugo   # reachable: true (within 5 s)
    ```
 
-**What it can reach and who can reach it:** it publishes no port. Port 8000 serves only client connections (`/connection/websocket`), and the tunnel sends only that path there. Port 9000 serves the server API, `/health` and the Prometheus metrics, and is reached only on the Compose network, by the engine. Clients connect only with a token the engine signed, may subscribe only with a subscription token for that channel, and cannot publish. A user may have at most 10 connections. Browser origins: none allowed by default (apps send none); set `CENTRIFUGO_ALLOWED_ORIGINS` (space-separated) once a web page connects. It runs as its own user on a read-only file system with no capabilities and a 256 MB memory limit (about 75 MB measured with 1,800 subscriptions, server#299).
+**What it can reach and who can reach it:** it publishes no port. Port 8000 serves only client connections (`/connection/websocket`), and the tunnel sends only that path there. Port 9000 serves the server API (only with the key, which only the engine has), `/health` and the Prometheus metrics (no key), and is reachable only on the Compose network, never from outside. Clients connect only with a token the engine signed, may subscribe only with a subscription token for that channel, and cannot publish. A user may have at most 10 connections. Browser origins: Centrifugo's default, which lets apps connect (they send no `Origin`) and browsers only from the same origin; once a web page on another origin connects, set `CENTRIFUGO_CLIENT_ALLOWED_ORIGINS` (space-separated, e.g. `https://buspilot.org`) for the service in `compose.override.yaml`. It runs as its own user on a read-only file system with no capabilities and a 256 MB memory limit, with `GOMEMLIMIT` at 200 MiB (about 75 MB measured with 1,800 subscriptions, server#299).
 
 **Settings** (`centrifugo/config.json`, no secrets): the `route` namespace keeps the last publication of each channel for 15 minutes (`history_size: 1`, `history_ttl: 900s`; the engine publishes an unchanged view again every 5 minutes), gives it to new subscribers (`force_recovery`, mode `cache`), and sends changes as fossil deltas. Channels live in memory only: after a restart of Centrifugo the engine publishes every channel again within seconds, and clients reconnect by themselves.
 

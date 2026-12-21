@@ -130,17 +130,18 @@ services:
     command: ["centrifugo", "--config", "/centrifugo/config.json"]
     # Only its two keys, from the engine's CENTRIFUGO_* in .env: not the
     # whole env file. Empty keys: Centrifugo refuses every token and API call.
+    # Browser origins: Centrifugo's default (apps, which send no Origin, and
+    # the same origin); others in compose.override.yaml, see README.md.
     environment:
       CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-}
       CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-}
-      # Browser origins that may connect (space-separated); none: only apps
-      # (no Origin header) and the same origin.
-      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${CENTRIFUGO_ALLOWED_ORIGINS:-}
+      # Go's garbage collector works harder before mem_limit is reached.
+      GOMEMLIMIT: 200MiB
     volumes:
       - ./centrifugo/config.json:/centrifugo/config.json:ro
     # No published port. Port 8000: WebSocket connections only (the tunnel
-    # sends /connection/ there); port 9000: server API, health and metrics,
-    # reached only on the Compose network (the engine).
+    # sends /connection/websocket there); port 9000: server API (needs the
+    # key), health and metrics, reachable only on the Compose network.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health > /dev/null || exit 1"]
       interval: 30s

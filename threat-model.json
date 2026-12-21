@@ -1542,9 +1542,9 @@
       "instead": "reach the Engine only through the tunnel"
     },
     {
-      "pattern": "publishing Centrifugo's internal port, or a tunnel rule for it wider than /connection/websocket",
-      "why_unsafe": "**Publishing Centrifugo's internal port, or a wider tunnel rule for it** (a path other than `^/connection/websocket$`, or no path): the API key is then the only guard against anyone publishing to or unsubscribing from any channel, and health and metrics become public (`R-CENTRIFUGO-PRIVATE`).",
-      "instead": "no published port; only the documented tunnel path"
+      "pattern": "publishing Centrifugo's internal port 9000, or a tunnel rule to it",
+      "why_unsafe": "**Publishing Centrifugo's internal port 9000, or a tunnel rule to it**: the API key is then the only guard against anyone publishing to or unsubscribing from any channel, and health and metrics become public. A wider rule to port 8000 answers `404` today, but would expose any transport enabled there later (`R-CENTRIFUGO-PRIVATE`).",
+      "instead": "no published port; only the documented tunnel path to port 8000"
     },
     {
       "pattern": "running config push, db push or seed.sql against the hosted project",

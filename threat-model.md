@@ -814,7 +814,7 @@ Routing rule: a dependency that fails its own documented contract, while
 this project uses it as documented, is `OUT-OF-MODEL: dependency-contract`
 and goes upstream. This project misusing a dependency (a policy that grants
 too much, a query that interpolates text) is in model. Base images are
-pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.11.2`, `centrifugo/centrifugo:v6.10.6`), not
+pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.12.0`, `centrifugo/centrifugo:v6.10.6`), not
 by digest *(documented, deploy/README.md "Updating", "Base images")*. The
 workflow's actions are pinned to commits and kept current by Dependabot
 (`.github/dependabot.yml`, weekly, 7 days' cooldown) *(documented,
@@ -959,7 +959,8 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   shared only with Centrifugo's own settings *(documented, engine/README.md
   "Running", "Route channels on Centrifugo")*. The deploy setup does this
   when followed as written: the `centrifugo` service publishes no port,
-  serves the server API, health and metrics only on its internal port 9000,
+  serves the server API (with the key), health and metrics only on its
+  internal port 9000, reachable only on the Compose network,
   gets only its two keys from `.env`, and the tunnel sends only
   `/connection/websocket` to its client port *(documented, deploy/README.md
   "centrifugo service"; `deploy/compose.yaml`)*.
@@ -1062,11 +1063,11 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **Publishing the Engine's port** or setting `LIVE_CLIENT_IP_HEADER` while
   the Engine is reachable without Cloudflare: clients then forge their IP
   (`R-CLIENT-IP-HEADER`).
-- **Publishing Centrifugo's internal port, or a wider tunnel rule for it**
-  (a path other than `^/connection/websocket$`, or no path): the API key
-  is then the only guard against anyone publishing to or unsubscribing from
-  any channel, and health and metrics become public
-  (`R-CENTRIFUGO-PRIVATE`).
+- **Publishing Centrifugo's internal port 9000, or a tunnel rule to it**:
+  the API key is then the only guard against anyone publishing to or
+  unsubscribing from any channel, and health and metrics become public. A
+  wider rule to port 8000 answers `404` today, but would expose any
+  transport enabled there later (`R-CENTRIFUGO-PRIVATE`).
 - **Running `supabase config push`, `db push` or `seed.sql` against the
   hosted project**: the demo invite code and a short device ID would
   appear there (`P-MIGRATIONS-FROM-MAIN`).
