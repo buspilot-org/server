@@ -355,9 +355,15 @@ const started = start();
 // The live API loads on its own, retried in the background: a broken live
 // snapshot must never keep trips and alerts from starting. It starts after
 // the trip engine's load, not beside it, so the two large loads don't add up
-// to one memory peak (server#318). Until it has loaded, /v1/live and
-// /v1/public answer 503.
-void started.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(async () => {
+// to one memory peak (server#318); but it waits at most LIVE_WAIT_FOR_START_MS,
+// so a trip engine that keeps failing to start doesn't keep it down either.
+// Until it has loaded, /v1/live and /v1/public answer 503.
+const LIVE_WAIT_FOR_START_MS = 120_000;
+const startedOrLate = Promise.race([
+  started.catch(() => undefined),
+  new Promise<void>((resolve) => { setTimeout(resolve, LIVE_WAIT_FOR_START_MS).unref(); }),
+]);
+void startedOrLate.then(() => liveHub.loadInBackground(10_000, () => stopping)).then(async () => {
   if (stopping) return;
   log.info('live API loaded');
   if (config.replication) await startChangeLog(config.replication);

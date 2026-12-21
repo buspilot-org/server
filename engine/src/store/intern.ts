@@ -36,4 +36,4 @@ export function jsonInterner(): <T extends object | null>(value: T) => T {
 }
 
 /** Shared by every row without route ids (most follows): never changed. */
-export const NO_IDS: string[] = Object.freeze([]) as unknown as string[];
+export const NO_IDS: readonly string[] = Object.freeze([])

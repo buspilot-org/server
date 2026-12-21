@@ -223,7 +223,6 @@ export function stopSequences(inst: TripInstance): number[] {
   return inst.itinerary?.stops.map((s) => s.sequence) ?? [];
 }
 
-/** Trip progress as stored in the database (after a restart or for a new instance). */
 /**
  * A stop nothing has happened at yet, one per sequence number, shared by
  * every trip (server#318: a planned trip's stops were most of the Engine's
@@ -240,6 +239,7 @@ function blankStop(sequence: number): StopProgress {
   return stop;
 }
 
+/** Trip progress as stored in the database (after a restart or for a new instance). */
 export function progressFromRow(row: InstanceRow, instance: TripInstance): TripProgress {
   const bySeq = new Map(row.stopEvents.map((e) => [e.sequence, e]));
   const sequences = stopSequences(instance);
