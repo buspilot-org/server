@@ -972,6 +972,10 @@ export class Engine {
   }
 
   #commit(tr: TripRuntime, u: PendingUpdate): void {
+    // A trip that has not started shares one progress object per pattern
+    // (server#323): a reload during the write that finds its row still
+    // untouched gives it the same object back, and the update is kept. That
+    // is right, as the base it was made from is unchanged.
     if (tr.progress !== u.base) {
       this.metrics.concurrentTripUpdates++;
       this.#log.warn('trip changed concurrently; update not kept in memory', { tripInstanceId: tr.instance.id });

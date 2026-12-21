@@ -81,6 +81,11 @@ export class MemoryStore implements Store, AlertStore {
 
   loadSnapshot(): Promise<SnapshotRows> {
     const copy = structuredClone(this.rows);
+    // As PgStore: blank stop events are not loaded (server#239), so a trip
+    // that has not started gets the shared progress (server#323).
+    for (const i of copy.instances) {
+      i.stopEvents = i.stopEvents.filter((e) => !(e.state === 'upcoming' && e.eta === null && e.arrivedAt === null && e.departedAt === null && e.passedAt === null));
+    }
     for (const v of copy.vehicles) {
       const vs = this.vehicleState.get(v.id);
       v.lastFixAt = vs?.recordedAt ?? null;
