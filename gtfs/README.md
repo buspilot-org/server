@@ -135,6 +135,22 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_WORK_DIR` | system temp folder (image: `/var/lib/buspilot-gtfs/work`) | where timetable files are built |
 | `LOG_LEVEL` | `info` | |
 
+### Running on GitHub Actions (server#333)
+
+The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead of the host's `run` mode, so the host doesn't keep 2 GB of memory free all day. Every day at 04:00 JST (and when started by hand), it builds this image and runs `check` once, then exits. It uses the same image, so it reads and checks feeds and builds timetable files the same way. The work folder starts empty each time; the timetable files are rebuilt from the bucket's copies. One feed takes under a minute; all of Japan has not been timed on a runner yet (the job stops after 4 hours).
+
+To switch it on:
+
+1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
+2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
+3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
+
+To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again.
+
+**The logs are public.** The service logs only feed ids, counts and states, and hides the password and bucket keys. The workflow also masks the database host and user, the bucket name and the bucket's endpoint, in case an error message names them. An error with a bare IP address is not masked: read the first runs' logs.
+
+**Late or skipped runs.** GitHub may start a scheduled run late or skip it, and turns schedules off after 60 days without activity in the repository. A skipped day means next timetables switch a day late. Rerun by hand; a check that alerts when the timetable build is older than about 26 hours is still to do (server#333).
+
 ## The bucket (Cloudflare R2)
 
 The service needs one private bucket and a token that can reach only that bucket. To create once, in the Cloudflare dashboard:
