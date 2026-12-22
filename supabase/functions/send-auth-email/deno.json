@@ -1,0 +1,26 @@
+{
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1.0.13",
+    "@std/toml": "jsr:@std/toml@1.0.11",
+    "nodemailer": "npm:nodemailer@10.6.10"
+  },
+  "nodeModulesDir": "none",
+  "fmt": {
+    "lineWidth": 120,
+    "exclude": [
+      "templates.gen.ts"
+    ]
+  },
+  "test": {
+    "permissions": {
+      "read": [
+        "../.."
+      ]
+    }
+  },
+  "lint": {
+    "exclude": [
+      "templates.gen.ts"
+    ]
+  }
+}

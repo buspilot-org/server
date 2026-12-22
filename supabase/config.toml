@@ -450,6 +450,15 @@ enabled = true
 verify_jwt = true
 entrypoint = "./functions/create-operator/index.ts"
 
+# Supabase Auth's Send Email hook (server#13): sends the auth emails with an
+# HTML and a plain-text part over SMTP. Auth calls it with a signed request
+# (no JWT), and the function checks the signature itself. The hook itself is
+# switched on by hand on the hosted project, not here (README, "Auth emails").
+[functions.send-auth-email]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/send-auth-email/index.ts"
+
 [analytics]
 enabled = false
 port = 55327

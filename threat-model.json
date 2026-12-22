@@ -4,7 +4,7 @@
   "commit": "3086661f506755b3fc6193fcbe1dfb28e067b4da",
   "date": "2026-12-22",
   "scope_subpath": null,
-  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account and create-operator) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
+  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account, create-operator and send-auth-email) and the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
     "documented": 378,
     "inferred": 0
@@ -85,6 +85,16 @@
       "in_scope": true,
       "provenance": "documented",
       "source": "README \"Self-service sign-up\"; supabase/functions/create-operator/handler.ts header"
+    },
+    {
+      "name": "edge-send-auth-email",
+      "entry_points": [
+        "POST /functions/v1/send-auth-email"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "README \"Staff sign-in email\", \"Auth emails with a plain-text part\"; supabase/config.toml [functions.send-auth-email] comment"
     },
     {
       "name": "engine-positions",
@@ -228,6 +238,12 @@
       "boundary": "Client to the create-operator Edge Function: an access token of a confirmed, non-anonymous account and a Turnstile token; the function acts with the service role only while sign-up is on, for a person who is staff of no operator and never signed up before, who becomes the new operator's only owner.",
       "provenance": "documented",
       "reachability_precondition": "reachable with an access token of a confirmed, non-anonymous account; creates an operator only while sign-up is on, with a valid Turnstile token of the create-operator widget, for a person who is staff of no operator and never signed up before"
+    },
+    {
+      "component": "edge-send-auth-email",
+      "boundary": "Supabase Auth to the send-auth-email Edge Function to SMTP (only with the Send Email hook on, server#13): anyone can reach the function (verify_jwt = false), but it serves only calls Auth signed with SEND_EMAIL_HOOK_SECRET (Standard Webhooks) within 5 minutes, trusts the signed payload, and sends the sign-in code or the invitation to the payload's address over the SMTP server the SMTP_* secrets name.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by anyone without a session (verify_jwt = false); sends anything only for a call signed with SEND_EMAIL_HOOK_SECRET within 5 minutes, and only with that secret and the SMTP_* secrets set; otherwise 401 or 500 and nothing is sent"
     },
     {
       "component": "engine-positions",
@@ -625,6 +641,24 @@
       "source": "supabase/migrations/20270203100000_self_service_signup.sql and 20270205100000_signup_hardening.sql comments: \"Service role only\""
     },
     {
+      "entry_point": "POST /functions/v1/send-auth-email",
+      "parameter": "headers webhook-id, webhook-timestamp, webhook-signature",
+      "attacker_controllable": "yes",
+      "component": "edge-send-auth-email",
+      "caller_must_enforce": "none — P-AUTH-EMAIL-SIGNED; a v1 HMAC-SHA256 over id.timestamp.body with SEND_EMAIL_HOOK_SECRET, checked with crypto.subtle.verify before the body is parsed; a timestamp within 5 minutes; else 401, nothing sent; without the secret or SMTP 500, nothing sent; replay within the 5 minutes possible (D-AUTH-EMAIL-REPLAY)",
+      "provenance": "documented",
+      "source": "supabase/functions/send-auth-email/handler.ts header: \"calls without a valid signature, or older or newer than 5 minutes, are refused\""
+    },
+    {
+      "entry_point": "POST /functions/v1/send-auth-email",
+      "parameter": "signed body user.email, user.user_metadata (invited_to_ja, invited_to_en), email_data.token, email_data.email_action_type",
+      "attacker_controllable": "no",
+      "component": "edge-send-auth-email",
+      "caller_must_enforce": "trusted once signed (Supabase Auth); only magiclink and signup (with a token) and invite are sent, other kinds 400; sent only to user.email; values HTML-escaped in the HTML part",
+      "provenance": "documented",
+      "source": "README \"Staff sign-in email\", \"Auth emails with a plain-text part\"; supabase/functions/send-auth-email/render.ts header"
+    },
+    {
       "entry_point": "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
       "parameter": "vehicle, phone ID, shift, takeover",
       "attacker_controllable": "yes",
@@ -873,7 +907,9 @@
       "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:169`).",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
       "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — three `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`); the HTTP server comes from `@hono/node-server`.",
-      "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the SMTP_* secrets are set, the SMTP server they name (TLS required), for the notice to an address that already has an account (office#156).",
+      "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the SMTP_* secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
+      "**Outbound network, `send-auth-email`**: only the SMTP server the `SMTP_*` secrets name (TLS required: port 465 TLS from the start, any other port STARTTLS), through `supabase/functions/_shared/smtp.ts`, with a 3.5-second deadline for the whole send (short SMTP timeouts per step) because Auth waits about 5 seconds; no database, no Auth API, no other host. Search: `grep -rn \"fetch(\\|createTransport\\|Deno.connect\" supabase/functions/send-auth-email supabase/functions/_shared/smtp.ts` — the one transport at `supabase/functions/_shared/smtp.ts:35`.",
+      "**Logs, `send-auth-email`**: refusals and failures only, with the email kind and the SMTP error's `code`, `responseCode` and `command`; never the address, the code, a name or the SMTP server's reply text.",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Environment**: read only in `engine/src/config.ts`.",
       "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), automatic shift ends, `print_sheet_scan`.",
@@ -968,6 +1004,14 @@
       "source": "README \"Sign-in for app review\": \"without the hook, Supabase Auth allows it\""
     },
     {
+      "name": "Send Email hook (server#13)",
+      "default": "off locally (config.toml declares only the function); switched on by hand on the hosted project",
+      "effect": "preserves P-AUTH-EMAIL-SIGNED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Set by hand in the dashboard\": \"Keep [auth.hook.send_email] out of config.toml, so a merge cannot switch it off\""
+    },
+    {
       "name": "app review account and review data",
       "default": "none",
       "effect": "narrows P-PASSWORD-SIGNIN-REVIEW-ONLY",
@@ -993,7 +1037,7 @@
     },
     {
       "name": "settings set by hand in the dashboard",
-      "default": "SMTP through Cloudflare, email limit 30 per hour, \"enable RLS on new tables automatically\"",
+      "default": "SMTP through Cloudflare, email limit 30 per hour, \"enable RLS on new tables automatically\", the Send Email hook (server#13) with its secret",
       "effect": "preserves P-TENANT-RLS; narrows P-MIGRATIONS-FROM-MAIN",
       "discouraged": false,
       "provenance": "documented",
@@ -1062,6 +1106,22 @@
       "discouraged": false,
       "provenance": "documented",
       "source": "README \"Self-service sign-up\""
+    },
+    {
+      "name": "SEND_EMAIL_HOOK_SECRET",
+      "default": "unset",
+      "effect": "preserves P-AUTH-EMAIL-SIGNED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "README \"Set by hand in the dashboard\": \"copy that secret to Edge Functions → Secrets as SEND_EMAIL_HOOK_SECRET\""
+    },
+    {
+      "name": "SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM",
+      "default": "unset",
+      "effect": "narrows P-AUTH-EMAIL-SIGNED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "supabase/functions/_shared/smtp.ts header: \"Configured only when SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and MAIL_FROM are all set\""
     },
     {
       "name": "[remotes.demo] overrides",
@@ -1136,6 +1196,7 @@
       "person-who-reads-the-review-account-s-mailbox"
     ],
     "out_of_scope": [
+      "holder-of-the-send-email-hook-secret",
       "operator-of-the-deployment-holder-of-the-host-the-supabase-p",
       "contributor-without-merge-rights",
       "holder-of-write-access-to-the-ghcr-package-buspilot-engine",
@@ -1287,6 +1348,14 @@
       "conditions": "the same answer for new and existing addresses, counted alike, in whole 2-second steps; no email sent; no email address logged",
       "provenance": "documented",
       "source": "supabase/functions/sign-up-account/handler.ts header; README \"Self-service sign-up\""
+    },
+    {
+      "property": "P-AUTH-EMAIL-SIGNED",
+      "violation_symptom": "x-authentication-bypass, info-leak",
+      "severity_tier": "security",
+      "conditions": "sends only for a call signed with SEND_EMAIL_HOOK_SECRET within 5 minutes (else 401; without the secret or SMTP 500); one email, only to the payload's user.email, only the sign-in code or the invitation from the repository's templates; values HTML-escaped in the HTML part; TLS to the SMTP_* server only; logs only the kind and SMTP error codes. Voided by a leaked SEND_EMAIL_HOOK_SECRET (or the service role or project admin), SMTP_* secrets naming a server that is not the operator's, and a replay within 5 minutes (D-AUTH-EMAIL-REPLAY)",
+      "provenance": "documented",
+      "source": "supabase/functions/send-auth-email/handler.ts header: \"calls without a valid signature, or older or newer than 5 minutes, are refused\"; README \"Staff sign-in email\", \"Auth emails with a plain-text part\""
     },
     {
       "property": "P-PUSH-NO-POSITIONS",
@@ -1552,6 +1621,20 @@
       "source": "supabase/migrations/20270203100000_self_service_signup.sql header: \"A confirmed account proves nothing about the address\""
     },
     {
+      "property": "D-AUTH-EMAIL-REPLAY",
+      "reason": "edge-send-auth-email; no webhook-id is kept, so a captured signed call sent again within its 5 minutes sends the same email (same code, same address) again; a replay cannot change the address, kind or content. Basis: absence of a statement",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "supabase/functions/send-auth-email/handler.ts header: \"older or newer than 5 minutes, are refused\""
+    },
+    {
+      "property": "D-AUTH-EMAIL-SMTP-DOWN",
+      "reason": "edge-send-auth-email, Supabase Auth; with the Send Email hook on, a failing, refusing or slow (over about 5 s) SMTP server or a missing secret means nobody gets a code, and Auth does not fall back to its own mailer; signed-in devices keep their sessions; undo by switching the hook off. Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Staff sign-in email\", \"Auth emails with a plain-text part\": \"a failed send answers with an error that the person asking for the code sees\"; README \"Set by hand in the dashboard\": \"To undo it, disable the hook\""
+    },
+    {
       "property": "D-ALERT-DELIVERY-GUARANTEE",
       "reason": "engine-alerts. Basis: stated",
       "false_friend": false,
@@ -1585,6 +1668,7 @@
     "inflate scan counts",
     "learn whether an address has an account",
     "create accounts in bulk or use up the sign-up caps",
+    "send email from the project's sender through send-auth-email",
     "learn more than the public route shows",
     "as an anonymous rider",
     "several free operators",
@@ -1593,7 +1677,7 @@
   "downstream_responsibilities": [
     "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand *\", \"Deploys\")*. Who may merge to main and run workflows, and the branch rules, are operator configuration .",
     "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers, with a bucket key for that bucket only; switch the daily job on only while the host's gtfs profile is off.",
-    "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, anonymous sign-ins, pg_cron running .",
+    "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running .",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI .",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published .",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare .",
@@ -1610,6 +1694,7 @@
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set .",
     "show a bus screen code only to the screen it is for; revoke a bus screen that is lost, stolen or no longer in the bus.",
     "before switching sign-up on, set TURNSTILE_SECRET_KEY and TURNSTILE_HOSTNAMES (Office's host); use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get.",
+    "before switching the Send Email hook on, set the SMTP_* and MAIL_FROM secrets to the operator's own SMTP server; point the hook at the function's HTTPS URL, generate its secret and copy it to the Edge Function secrets as SEND_EMAIL_HOOK_SECRET, kept only in the dashboard and the team password manager; sign in once to check; keep [auth.hook.send_email] out of config.toml; disable the hook if codes stop arriving; on self-hosted Auth use GOTRUE_HOOK_SEND_EMAIL_ENABLED, _URI and _SECRETS.",
     "set SIGNUP_CLIENT_IP_HEADER only to a header the proxy in front of the Edge Functions sets or appends itself, never one the client controls.",
     "clients escape staff-written names, titles and posts before rendering them .",
     "raise latest_build and min_build in public.app_version_policy (readable by anyone, also before sign-in; only the service role or the operator's SQL writes it) only once the new build is live in the store, and keep note free of anything private, since anon reads it .",
