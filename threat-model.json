@@ -1096,6 +1096,14 @@
       "source": "deploy/README.md \"Everyday commands\""
     },
     {
+      "name": "ENGINE_VERIFY=off, ENGINE_SIGNER*",
+      "default": "on; this repository's image workflow on main",
+      "effect": "voids P-IMAGE-SIGNED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Signed images\""
+    },
+    {
       "name": "Engine port published on the host",
       "default": "none published",
       "effect": "narrows P-POSITION-SENDER-BOUND",
@@ -1337,6 +1345,14 @@
       "source": ".github/workflows/engine-image.yml header: \"so the engine never starts before its schema\"; deploy/README.md \"Migrations first\", \"On the host\", step 5"
     },
     {
+      "property": "P-IMAGE-SIGNED",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "with automatic updates the host pulls an Engine image only if its signature names the image workflow on main (cosign, keyless), and then exactly the digest it checked",
+      "provenance": "documented",
+      "source": "deploy/README.md \"Signed images\"; deploy/engine-update.sh header"
+    },
+    {
       "property": "P-LIVE-CHANNEL-REVOKE",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
@@ -1474,7 +1490,7 @@
     },
     {
       "property": "D-IMAGE-NOT-VERIFIED",
-      "reason": "release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signed images or provenance attestations are tracked in buspilot-org/server#97",
+      "reason": "release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signing since buspilot-org/server#97",
       "false_friend": false,
       "provenance": "documented",
       "source": "maintainer ruling, 2026-12"

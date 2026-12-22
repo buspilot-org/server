@@ -14,8 +14,13 @@
 # engine on it and wait for Docker's health check (/healthz); if the engine
 # is not healthy within HEALTH_TIMEOUT seconds, start the previous image
 # again and skip the failed one until a newer image is published.
+# Before it pulls, it checks the image's signature (server#97): signed keyless
+# by this repository's image workflow on main (cosign, the Sigstore public
+# log). It then pulls exactly the digest it checked; an image without that
+# signature is never pulled. A rollback runs a local image, checked when it
+# was pulled.
 #
-# Needs: Docker Engine with Compose v2, flock (util-linux), and
+# Needs: Docker Engine with Compose v2, flock (util-linux), cosign (v3), and
 # ENGINE_IMAGE=buspilot-engine:deployed in .env (see README.md, "Automatic
 # updates"). Exit status: 0 nothing to do or updated, 1 failed (see the log).
 
@@ -25,6 +30,15 @@ REMOTE="${ENGINE_REMOTE:-ghcr.io/buspilot-org/buspilot-engine}"
 DEPLOYED="buspilot-engine:deployed"
 PREVIOUS="buspilot-engine:previous"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
+# Who must have signed the image: the workflow that builds it, on main.
+SIGNER="${ENGINE_SIGNER:-https://github.com/buspilot-org/server/.github/workflows/engine-image.yml@refs/heads/main}"
+SIGNER_ISSUER="${ENGINE_SIGNER_ISSUER:-https://token.actions.githubusercontent.com}"
+# The repository and ref that ran it, checked too: if the workflow were ever
+# made reusable, a caller elsewhere would carry the same signer name.
+SIGNER_REPOSITORY="${ENGINE_SIGNER_REPOSITORY:-buspilot-org/server}"
+SIGNER_REF="${ENGINE_SIGNER_REF:-refs/heads/main}"
+# off: pull without checking (a build from before signing; README.md).
+VERIFY="${ENGINE_VERIFY:-on}"
 
 cd "$(dirname "$(readlink -f "$0")")"
 STATE="data/engine-update"
@@ -109,6 +123,27 @@ show_logs() {
   compose logs --no-color --tail 20 engine 2>&1 | sed 's/^/    /' || true
 }
 
+# The digest of $REMOTE:$1 whose signature names $SIGNER; fails otherwise.
+# cosign resolves the tag once and checks that digest, and the pull uses the
+# digest, so a tag moved in between is never pulled unchecked.
+verified_digest() {
+  local out err digests
+  err=$(mktemp)
+  local github=()
+  if [ "$SIGNER_ISSUER" = "https://token.actions.githubusercontent.com" ]; then
+    github=(--certificate-github-workflow-repository "$SIGNER_REPOSITORY" --certificate-github-workflow-ref "$SIGNER_REF")
+  fi
+  if ! out=$(cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$SIGNER_ISSUER" ${github[@]+"${github[@]}"} --output json "$REMOTE:$1" 2>"$err"); then
+    log "error: no valid signature for $REMOTE:$1 by $SIGNER: $(grep -m1 -i 'error' "$err" | cut -c1-300 || true)"
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  digests=$(grep -o '"docker-manifest-digest": *"sha256:[0-9a-f]\{64\}"' <<<"$out" | grep -o 'sha256:[0-9a-f]\{64\}' | sort -u)
+  [ "$(wc -l <<<"$digests")" -eq 1 ] && [ -n "$digests" ] || { log "error: cosign named no single digest for $REMOTE:$1"; return 1; }
+  printf '%s' "$digests"
+}
+
 # The image ID to run for a pin or for main. A pin is either a published tag
 # (sha-abc1234, pulled) or a local image ID (image:sha256:..., written by
 # rollback, never pulled, so a rollback works without GHCR).
@@ -120,11 +155,22 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
       [ -n "$out" ] || die "the pinned image ${ref#image:} is gone; pin a published build: $0 pin sha-<commit>"
       printf '%s' "$out" ;;
     *)
+      local src digest
+      if [ "$VERIFY" = "off" ]; then
+        log "warning: ENGINE_VERIFY=off: pulling $REMOTE:$ref without checking its signature"
+        src="$REMOTE:$ref"
+      else
+        command -v cosign >/dev/null 2>&1 \
+          || die "cosign is not installed, so the image's signature cannot be checked (README.md, \"Signed images\"). The engine was not touched."
+        digest=$(verified_digest "$ref") \
+          || die "could not verify $REMOTE:$ref: no valid signature by this repository's image workflow, or Sigstore or GHCR unreachable (cosign's error above). Nothing was pulled; the engine was not touched (README.md, \"Signed images\")."
+        src="$REMOTE@$digest"
+      fi
       # Ask for this host's platform: from a multi-platform tag Docker takes
       # that one; a tag without it fails here or in platform_ok (deploy).
-      out=$(docker pull --quiet --platform "$HOST_PLATFORM" "$REMOTE:$ref" 2>&1) || die "pull of $REMOTE:$ref for $HOST_PLATFORM failed: $out"
-      out=$(image_id "$REMOTE:$ref")
-      [ -n "$out" ] || die "no image for $REMOTE:$ref after the pull"
+      out=$(docker pull --quiet --platform "$HOST_PLATFORM" "$src" 2>&1) || die "pull of $src for $HOST_PLATFORM failed: $out"
+      out=$(image_id "$src")
+      [ -n "$out" ] || die "no image for $src after the pull"
       printf '%s' "$out" ;;
   esac
 }
