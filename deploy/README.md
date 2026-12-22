@@ -252,9 +252,13 @@ sudo install -m 0755 cosign /usr/local/bin/cosign && rm cosign
 cosign version
 ```
 
-cosign needs to reach Sigstore's public services (`tuf-repo-cdn.sigstore.dev` and friends) besides GHCR, and keeps their trust data in `~/.sigstore` of the user the timer runs as. If they are unreachable, the check fails and the engine stays on its image until they are back.
+The check also requires that the signature came from a run in `buspilot-org/server` on `refs/heads/main`. That way, a caller in another repository can't use the same signer name, even if the workflow were made reusable one day.
 
-Builds published before server#97 are not signed: `./engine-update.sh pin sha-<old>` refuses them. To run one anyway, run `ENGINE_VERIFY=off ./engine-update.sh pin sha-<old>`, and set `Environment=ENGINE_VERIFY=off` with `sudo systemctl edit buspilot-engine-update.service` while the pin stays. Remove both again afterwards. A fork that publishes its own image sets `ENGINE_REMOTE` and `ENGINE_SIGNER` (the workflow's URL with `@refs/heads/main`) the same way.
+cosign needs to reach Sigstore's public services (`tuf-repo-cdn.sigstore.dev` and friends) besides GHCR, and keeps their trust data in `~/.sigstore` of the user the timer runs as. If they are unreachable, the check fails and the engine stays on its image until they are back. A failed check is not remembered like a failed health check: every timer run tries again and logs an error (`journalctl -u buspilot-engine-update`, and `systemctl status` shows the unit as failed). Nothing alerts you, so look after a `git pull` that changes `engine-update.sh`.
+
+A signature doesn't expire: whoever can write the package could point `main` at an **older** signed build, and the host would take it (`D-IMAGE-NOT-VERIFIED`).
+
+Builds published before server#97 are not signed: `./engine-update.sh pin sha-<old>` refuses them. To run one anyway, run `ENGINE_VERIFY=off ./engine-update.sh pin sha-<old>`, and set `Environment=ENGINE_VERIFY=off` with `sudo systemctl edit buspilot-engine-update.service` while the pin stays. Remove both again afterwards. A fork that publishes its own image sets `ENGINE_REMOTE`, `ENGINE_SIGNER` (the workflow's URL with `@refs/heads/main`) and `ENGINE_SIGNER_REPOSITORY` the same way.
 
 #### Back to manual updates
 

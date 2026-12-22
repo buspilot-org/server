@@ -1096,6 +1096,14 @@
       "source": "deploy/README.md \"Everyday commands\""
     },
     {
+      "name": "ENGINE_VERIFY=off, ENGINE_SIGNER*",
+      "default": "on; this repository's image workflow on main",
+      "effect": "voids P-IMAGE-SIGNED",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "deploy/README.md \"Signed images\""
+    },
+    {
       "name": "Engine port published on the host",
       "default": "none published",
       "effect": "narrows P-POSITION-SENDER-BOUND",

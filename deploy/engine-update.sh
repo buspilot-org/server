@@ -33,6 +33,10 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 # Who must have signed the image: the workflow that builds it, on main.
 SIGNER="${ENGINE_SIGNER:-https://github.com/buspilot-org/server/.github/workflows/engine-image.yml@refs/heads/main}"
 SIGNER_ISSUER="${ENGINE_SIGNER_ISSUER:-https://token.actions.githubusercontent.com}"
+# The repository and ref that ran it, checked too: if the workflow were ever
+# made reusable, a caller elsewhere would carry the same signer name.
+SIGNER_REPOSITORY="${ENGINE_SIGNER_REPOSITORY:-buspilot-org/server}"
+SIGNER_REF="${ENGINE_SIGNER_REF:-refs/heads/main}"
 # off: pull without checking (a build from before signing; README.md).
 VERIFY="${ENGINE_VERIFY:-on}"
 
@@ -125,7 +129,11 @@ show_logs() {
 verified_digest() {
   local out err digests
   err=$(mktemp)
-  if ! out=$(cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$SIGNER_ISSUER" --output json "$REMOTE:$1" 2>"$err"); then
+  local github=()
+  if [ "$SIGNER_ISSUER" = "https://token.actions.githubusercontent.com" ]; then
+    github=(--certificate-github-workflow-repository "$SIGNER_REPOSITORY" --certificate-github-workflow-ref "$SIGNER_REF")
+  fi
+  if ! out=$(cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$SIGNER_ISSUER" ${github[@]+"${github[@]}"} --output json "$REMOTE:$1" 2>"$err"); then
     log "error: no valid signature for $REMOTE:$1 by $SIGNER: $(grep -m1 -i 'error' "$err" | cut -c1-300 || true)"
     rm -f "$err"
     return 1
@@ -155,7 +163,7 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
         command -v cosign >/dev/null 2>&1 \
           || die "cosign is not installed, so the image's signature cannot be checked (README.md, \"Signed images\"). The engine was not touched."
         digest=$(verified_digest "$ref") \
-          || die "$REMOTE:$ref is not signed by this repository's image workflow; the engine was not touched (README.md, \"Signed images\")."
+          || die "could not verify $REMOTE:$ref: no valid signature by this repository's image workflow, or Sigstore or GHCR unreachable (cosign's error above). Nothing was pulled; the engine was not touched (README.md, \"Signed images\")."
         src="$REMOTE@$digest"
       fi
       # Ask for this host's platform: from a multi-platform tag Docker takes

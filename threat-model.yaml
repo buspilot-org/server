@@ -2473,6 +2473,16 @@ build_flags:
   provenance:
     kind: documented
     source: deploy/README.md "Everyday commands"
+- name: ENGINE_VERIFY=off, ENGINE_SIGNER*
+  default: on; this repository's image workflow on main
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-IMAGE-SIGNED
+    effect: voids
+  provenance:
+    kind: documented
+    source: deploy/README.md "Signed images"
 - name: Engine port published on the host
   default: none published
   security_relevant: true
@@ -3065,7 +3075,8 @@ properties_disclaimed:
   statement: 'verification beyond the signer: the host checks who signed the image (P-IMAGE-SIGNED), not what went into
     it; whoever can push to main or change the image workflow there controls the Engine, as does a change to the Dockerfile''s
     base image or dependencies; there is no build provenance attestation, and a rollback runs a local image without checking
-    it again'
+    it again; a signature never expires, so whoever can write the package can point main or a sha tag at an older signed
+    build, and the host takes it (a downgrade, which also bypasses P-ENGINE-AFTER-MIGRATIONS)'
   conditions: 'release-path, deploy-host. Basis: a maintainer ruling: a stated limit; signing since buspilot-org/server#97'
   tier: security-critical
   false_friend: false
