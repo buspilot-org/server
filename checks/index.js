@@ -1,7 +1,8 @@
 // Buspilot outside checks (server#335): a Cloudflare Worker on crons, with
 // no route. Once a day: did the gtfs daily run (GitHub Actions,
 // .github/workflows/gtfs-daily.yml, server#333) succeed recently? Every five
-// minutes: does the engine answer /healthz with "ok" (server#24)? A failed
+// minutes: does the engine answer /healthz with "ok" (server#24), and did it
+// restart without an update or run high on memory (server#342)? A failed
 // check sends one plain-text email to the team.
 //
 // Logs say only which check ran and its outcome; never addresses. The
@@ -39,40 +40,100 @@ export async function run(env, { fetchFn = fetch, now = Date.now(), cron = DAILY
  * Does the engine answer GET /healthz with 200 and status "ok"? After
  * ENGINE_FAILURES_BEFORE_ALERT (2) failed checks in a row, one email; when it
  * answers again, one more. Nothing in between, however long it is down.
+ *
+ * While it answers, two more emails (server#342), from `process` in the
+ * answer: the engine restarted without an update (a new start time, the same
+ * revision: most likely killed for running out of memory), at most one an
+ * hour; and its memory stayed high (once, until it is ok again).
  * The state is written only when it changes.
  */
 export async function checkEngine(env, { fetchFn, now, state }) {
   const base = env.ENGINE_URL ?? 'https://engine.buspilot.org';
   const threshold = Math.max(1, Number(env.ENGINE_FAILURES_BEFORE_ALERT ?? 2) || 2);
-  const problem = await engineProblem(base, fetchFn);
+  const { problem, process: proc } = await askEngine(base, fetchFn);
   const stored = (await state.get()) ?? {};
   const prev = {
     failures: Math.max(0, Number(stored.failures) || 0),
     alerted: stored.alerted === true,
     since: Number.isFinite(stored.since) ? stored.since : null,
+    startedAt: typeof stored.startedAt === 'string' ? stored.startedAt : null,
+    revision: typeof stored.revision === 'string' ? stored.revision : null,
+    restartAlertAt: Number.isFinite(stored.restartAlertAt) ? stored.restartAlertAt : null,
+    restartsUnsent: Math.max(0, Number(stored.restartsUnsent) || 0),
+    memoryAlerted: stored.memoryAlerted === true,
+  };
+  const save = async (next) => {
+    if (Object.keys(next).some((k) => next[k] !== prev[k])) await state.put(next);
   };
 
   if (!problem) {
+    const next = { ...prev, failures: 0, alerted: false, since: null };
+    const outcomes = [];
+    let keepStart = false;
+    const restarted = proc !== null && prev.startedAt !== null && proc.startedAt !== prev.startedAt;
+    const updated = restarted && proc.revision !== prev.revision;
     if (prev.alerted) {
       const minutes = prev.since ? Math.round((now - prev.since) / 60_000) : null;
       const sent = await alert(env, 'engine answers again', [
         `The engine answers ${base}/healthz with "ok" again.`,
         minutes === null ? '' : `It failed the check for about ${minutes} minutes, from ${new Date(prev.since).toISOString()}.`,
+        restarted ? `It started at ${proc.startedAt}${updated ? ', with a new revision' : ''}.` : '',
       ].join('\n').trim());
       if (!sent) return 'alert_failed';
+      outcomes.push('recovered');
+    } else if (restarted && !updated) {
+      // Not after a "down" email: the "answers again" one says it.
+      if (prev.restartAlertAt !== null && now - prev.restartAlertAt < 3600_000) {
+        next.restartsUnsent = prev.restartsUnsent + 1;
+        outcomes.push('restart_held');
+      } else {
+        const sent = await alert(env, 'engine restarted', [
+          `The engine at ${base} started again at ${proc.startedAt}, without an update`,
+          `(revision ${proc.revision ?? 'unknown'}). The last check saw it running since ${prev.startedAt}.`,
+          prev.restartsUnsent > 0 ? `It also restarted ${prev.restartsUnsent} more times since the last such email.` : '',
+          '',
+          'If nobody restarted it by hand, it most likely ran out of memory. On the host:',
+          'docker inspect --format \'{{.RestartCount}} {{.State.OOMKilled}}\' $(docker compose ps -q engine)',
+          'and journalctl -k | grep -i oom. To raise the limit: deploy/README.md, "Engine memory as data grows".',
+          'At most one such email an hour.',
+        ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n'));
+        if (sent) {
+          next.restartAlertAt = now;
+          next.restartsUnsent = 0;
+        } else {
+          // Kept, so the next check sees the restart and tries again.
+          keepStart = true;
+        }
+        outcomes.push(sent ? 'restart_alerted' : 'alert_failed');
+      }
     }
-    if (prev.failures || prev.alerted) await state.put({ failures: 0, alerted: false, since: null });
-    return prev.alerted ? 'recovered' : 'ok';
+    if (proc !== null) {
+      if (!keepStart) {
+        next.startedAt = proc.startedAt;
+        next.revision = proc.revision;
+      }
+      if (proc.memory === 'high' && !prev.memoryAlerted) {
+        const sent = await alert(env, 'engine memory high', [
+          `The engine at ${base} has used more than 80 % of its memory limit for at least three minutes.`,
+          'When it reaches the limit, it is killed and restarted, and riders and crews lose live data meanwhile.',
+          'Raise its mem_limit: deploy/README.md, "Engine memory as data grows". The engine logs its figures',
+          'once an hour (msg "memory"). One email until its memory is ok again.',
+        ].join('\n'));
+        next.memoryAlerted = sent;
+        outcomes.push(sent ? 'memory_alerted' : 'alert_failed');
+      } else if (proc.memory !== 'high') {
+        next.memoryAlerted = false;
+      }
+    }
+    await save(next);
+    return outcomes.length ? outcomes.join('+') : 'ok';
   }
 
   if (prev.alerted) return 'still_down';
   const failures = Math.min(prev.failures + 1, threshold);
   const since = prev.since ?? now;
-  const save = async (next) => {
-    if (next.failures !== prev.failures || next.alerted !== prev.alerted || next.since !== prev.since) await state.put(next);
-  };
   if (failures < threshold) {
-    await save({ failures, alerted: false, since });
+    await save({ ...prev, failures, alerted: false, since });
     return 'failing';
   }
   const sent = await alert(env, 'engine not answering', [
@@ -83,12 +144,17 @@ export async function checkEngine(env, { fetchFn, now, state }) {
     'restart an unhealthy engine: look at the host (deploy/README.md), its logs and the database.',
     'One more email follows when it answers again.',
   ].join('\n'));
-  await save({ failures, alerted: sent, since });
+  await save({ ...prev, failures, alerted: sent, since });
   return sent ? 'alerted' : 'alert_failed';
 }
 
-/** null when the engine is healthy; otherwise what was wrong, without the body's counters. */
-async function engineProblem(base, fetchFn) {
+/**
+ * Asks the engine. problem: null when it is healthy, otherwise what was
+ * wrong, without the body's counters. process: start time, revision and
+ * memory state from a healthy answer, or null when it has none (an older
+ * engine) or they do not look right.
+ */
+async function askEngine(base, fetchFn) {
   let res;
   try {
     res = await fetchFn(new URL('/healthz', base), {
@@ -97,7 +163,7 @@ async function engineProblem(base, fetchFn) {
     });
   } catch (error) {
     const name = error instanceof Error ? error.name : 'error';
-    return name === 'TimeoutError' ? 'no answer within 10 seconds.' : `the request failed (${name}).`;
+    return { problem: name === 'TimeoutError' ? 'no answer within 10 seconds.' : `the request failed (${name}).`, process: null };
   }
   let body = null;
   let bodyProblem = null;
@@ -107,13 +173,20 @@ async function engineProblem(base, fetchFn) {
     const name = error instanceof Error ? error.name : 'error';
     bodyProblem = name === 'TimeoutError' ? 'the body did not arrive within 10 seconds' : 'no readable JSON body';
   }
-  if (res.status === 200 && body?.status === 'ok') return null;
+  if (res.status === 200 && body?.status === 'ok') return { problem: null, process: processOf(body.process) };
   const parts = [`HTTP ${res.status}`];
   if (bodyProblem) parts.push(bodyProblem);
   if (typeof body?.status === 'string') parts.push(`status "${body.status.slice(0, 20)}"`);
   if (body?.database === 'unreachable') parts.push('database unreachable');
   if (body?.cacheLoaded === false) parts.push('caches not loaded');
-  return `${parts.join(', ')}.`;
+  return { problem: `${parts.join(', ')}.`, process: null };
+}
+
+function processOf(p) {
+  if (typeof p !== 'object' || p === null) return null;
+  if (typeof p.startedAt !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(p.startedAt)) return null;
+  const revision = typeof p.revision === 'string' && /^[0-9a-f]{7,40}$/.test(p.revision) ? p.revision : null;
+  return { startedAt: p.startedAt, revision, memory: p.memory === 'high' ? 'high' : 'ok' };
 }
 
 /**

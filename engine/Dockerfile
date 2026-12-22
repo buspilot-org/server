@@ -13,6 +13,10 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 FROM node:26.15.0-alpine3.24
 ENV NODE_ENV=production
+# The commit the image was built from (engine-image.yml), shown in /healthz:
+# the uptime check tells an update from a crash by it (server#342).
+ARG ENGINE_REVISION=""
+ENV ENGINE_REVISION=${ENGINE_REVISION}
 WORKDIR /app
 
 # Owned by root and read-only for the `node` user the engine runs as. The

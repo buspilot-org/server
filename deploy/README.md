@@ -32,7 +32,7 @@ What the containers get, compared with a plain `docker run`:
 - At S3 size the engine starts with a 750 MB heap and peaks at about 1.3 GB of memory at startup. With the extra room for a timetable change, give it a 2 GB container (`mem_limit: 2g`, about 1 GB of heap).
 - The default 384 MB holds about 20 operators of that size. That is an estimate from the figures above, not a measurement.
 
-To raise the limit, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. Until server#342 is done, nothing alerts you when the limit is reached: the engine is killed and restarted again and again. `docker inspect --format '{{.RestartCount}} {{.State.OOMKilled}}' $(docker compose ps -q engine)` shows the restarts. `journalctl -k | grep -i oom` shows the kills in the kernel log, which is more reliable than `OOMKilled`, since that flag may be reset when the container is started again.
+To raise the limit, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. The engine warns before that: it logs `memory high` and, with the uptime check in `checks/` on, an email says so; another email follows when it restarted without an update (server#342). At the limit, the engine is killed and restarted again and again. `docker inspect --format '{{.RestartCount}} {{.State.OOMKilled}}' $(docker compose ps -q engine)` shows the restarts. `journalctl -k | grep -i oom` shows the kills in the kernel log, which is more reliable than `OOMKilled`, since that flag may be reset when the container is started again.
 
 ## First installation
 

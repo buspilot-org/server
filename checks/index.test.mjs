@@ -115,6 +115,9 @@ const memory = () => {
 };
 const engineEnv = (o = {}) => env({ CHECK_ENGINE: 'on', CHECK_GTFS_DAILY: 'off', ...o });
 const at = (min) => NOW + min * 60_000;
+const FRESH = { failures: 0, alerted: false, since: null, startedAt: null, revision: null, restartAlertAt: null, restartsUnsent: 0, memoryAlerted: false };
+// A healthy answer from an engine with `process` (server#342).
+const running = (startedAt, revision = 'ef6c0e5a1b2c', mem = 'ok') => ({ status: 200, body: { status: 'ok', database: 'ok', cacheLoaded: true, process: { startedAt, revision, memory: mem } } });
 
 test('engine healthy: no email, no state write', async () => {
   const e = engineEnv();
@@ -145,7 +148,7 @@ test('engine down: one email after two failures, none while down, one when back'
   assert.equal(e.sent.length, 2);
   assert.equal(e.sent[1].subject, '[Buspilot check] engine answers again');
   assert.match(e.sent[1].text, /for about 65 minutes/);
-  assert.deepEqual(s.value, { failures: 0, alerted: false, since: null });
+  assert.deepEqual(s.value, FRESH);
 });
 
 test('engine: one failed check alone sends nothing', async () => {
@@ -154,7 +157,7 @@ test('engine: one failed check alone sends nothing', async () => {
   assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: NOW, state: s }), 'failing');
   assert.equal(await checkEngine(e, { fetchFn: healthz(up), now: at(5), state: s }), 'ok');
   assert.equal(e.sent.length, 0);
-  assert.deepEqual(s.value, { failures: 0, alerted: false, since: null });
+  assert.deepEqual(s.value, FRESH);
 });
 
 test('engine: no answer, a network error and a 200 without "ok" all count as failures', async () => {
@@ -204,7 +207,7 @@ test('engine: a malformed stored state counts as a fresh start', async () => {
   const s = memory();
   s.value = { failures: 'x', since: 'y' };
   assert.equal(await checkEngine(e, { fetchFn: healthz(degraded), now: NOW, state: s }), 'failing');
-  assert.deepEqual(s.value, { failures: 1, alerted: false, since: NOW });
+  assert.deepEqual(s.value, { ...FRESH, failures: 1, since: NOW });
   assert.equal(e.sent.length, 0);
 });
 
@@ -237,4 +240,80 @@ test('engine: another ENGINE_URL, and a body that times out', async () => {
   assert.equal(calls[0], 'https://engine.example.org/healthz');
   assert.match(e.sent[0].text, /HTTP 200, the body did not arrive within 10 seconds\./);
   assert.match(e.sent[0].text, /failed the check once,/);
+});
+
+test('engine restarted without an update: one email, at most one an hour, with the count of held ones (server#342)', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z'), 0), 'ok');
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z'), 5), 'ok');
+  assert.equal(s.writes, 1, 'the first start is stored once');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z'), 10), 'restart_alerted');
+  assert.equal(e.sent.length, 1);
+  assert.equal(e.sent[0].subject, '[Buspilot check] engine restarted');
+  assert.match(e.sent[0].text, /started again at 2026-12-23T02:09:00\.000Z, without an update\n\(revision ef6c0e5a1b2c\)\. The last check saw it running since 2026-12-23T01:00:00\.000Z\./);
+  assert.match(e.sent[0].text, /most likely ran out of memory/);
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z'), 15), 'restart_held');
+  assert.equal(await check(running('2026-12-23T02:19:00.000Z'), 20), 'restart_held');
+  assert.equal(e.sent.length, 1);
+  assert.equal(await check(running('2026-12-23T03:09:00.000Z'), 71), 'restart_alerted');
+  assert.match(e.sent[1].text, /It also restarted 2 more times since the last such email\./);
+  assert.equal(s.value.restartsUnsent, 0);
+});
+
+test('engine: a restart with a new revision is an update, no email; an older engine without process is fine', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  assert.equal(await check(up, 0), 'ok');
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 'aaaaaaa'), 5), 'ok');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'bbbbbbb'), 10), 'ok');
+  assert.equal(e.sent.length, 0);
+  assert.equal(s.value.revision, 'bbbbbbb');
+  // Malformed process fields are ignored, not trusted.
+  assert.equal(await check({ status: 200, body: { status: 'ok', process: { startedAt: 'x', revision: 'bbbbbbb' } } }, 15), 'ok');
+  assert.equal(s.value.startedAt, '2026-12-23T02:09:00.000Z');
+});
+
+test('engine: a restart while it was down goes into the "answers again" email only', async () => {
+  const e = engineEnv({ ENGINE_FAILURES_BEFORE_ALERT: '1' });
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  await check(running('2026-12-23T01:00:00.000Z'), 0);
+  assert.equal(await check(degraded, 5), 'alerted');
+  assert.equal(await check(running('2026-12-23T02:08:00.000Z'), 10), 'recovered');
+  assert.equal(e.sent.length, 2);
+  assert.match(e.sent[1].text, /It started at 2026-12-23T02:08:00\.000Z\./);
+});
+
+test('engine memory high: one email until it is ok again', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const check = (mem, min) => checkEngine(e, { fetchFn: healthz(running('2026-12-23T01:00:00.000Z', 'ef6c0e5', mem)), now: at(min), state: s });
+  assert.equal(await check('ok', 0), 'ok');
+  assert.equal(await check('high', 5), 'memory_alerted');
+  assert.equal(e.sent[0].subject, '[Buspilot check] engine memory high');
+  assert.match(e.sent[0].text, /more than 80 % of its memory limit/);
+  assert.equal(await check('high', 10), 'ok');
+  assert.equal(e.sent.length, 1);
+  assert.equal(await check('ok', 15), 'ok');
+  assert.equal(await check('high', 20), 'memory_alerted');
+  assert.equal(e.sent.length, 2);
+});
+
+test('engine: a failed memory or restart email is tried again at the next check', async () => {
+  let fail = true;
+  const mails = [];
+  const e = engineEnv({ EMAIL: { send: async (m) => { if (fail) throw new Error('x'); mails.push(m); } } });
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  await check(running('2026-12-23T01:00:00.000Z'), 0);
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 'ef6c0e5a1b2c', 'high'), 5), 'alert_failed');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'ef6c0e5a1b2c', 'high'), 10), 'alert_failed+alert_failed');
+  fail = false;
+  // The same start again: the restart is still reported.
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'ef6c0e5a1b2c', 'high'), 15), 'restart_alerted+memory_alerted');
+  assert.match(mails[0].text, /started again at 2026-12-23T02:09:00\.000Z/);
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'ef6c0e5a1b2c', 'high'), 20), 'ok');
 });
