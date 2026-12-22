@@ -10,7 +10,7 @@
 --   bus accounts: S1 then S1b (B1), S2 (B2), SO (BO)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(80);
+select plan(84);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -362,6 +362,33 @@ select is(
   '… the end at the driver''s time (a shift-start check is always now)');
 select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
 set local role authenticated;
+-- server#350: the engine ended the shift first (no positions); the screen's queue still goes out.
+reset role;
+update public.shift set ended_at = now() - interval '10 minutes', ended_how = 'automatic', ended_by = null
+ where id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2');
+update public.shift_crew set joined_at = now() - interval '3 hours', left_at = now() - interval '10 minutes'
+ where shift_id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2');
+select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
+set local role authenticated;
+select lives_ok(
+  format('select public.bus_submit_checklist(%L, pg_temp.alc(), pg_temp.ans(), %L, null, %L)',
+         'b6000000-0000-4000-8000-0000000000d1', (select val -> 'shift' ->> 'id' from t where key = 'start2'),
+         'a6900000-0000-4000-8000-000000000002'),
+  'the screen sends the queued check of its shift the engine ended');
+select is(
+  public.bus_end_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2'), now() - interval '50 minutes') ->> 'status',
+  'ended', '… and the driver''s earlier end replaces the automatic one');
+reset role;
+update public.shift set ended_at = now() - interval '25 hours', started_at = now() - interval '30 hours'
+ where id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2');
+select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
+set local role authenticated;
+select throws_ok(
+  format('select public.bus_end_shift(%L, now() - interval ''26 hours'')', (select val -> 'shift' ->> 'id' from t where key = 'start2')),
+  '42501', null, 'not for a shift that ended more than a day ago');
+select throws_ok(
+  format('select public.bus_end_shift(%L)', (select val -> 'shift' ->> 'id' from t where key = 'b2')),
+  '42501', null, 'nor for another bus''s shift');
 
 select pg_temp.as_user('b6000000-0000-4000-8000-0000000000d1');
 select throws_ok($$select public.bus_screen_status()$$, '42501', null, 'a driver is no bus screen');

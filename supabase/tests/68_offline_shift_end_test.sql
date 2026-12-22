@@ -7,7 +7,7 @@
 --   vehicles V1, V2 (sign-in); shifts started three hours ago
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(30);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b6800000-0000-4000-8000-0000000000a1', 'ow-ose@example.test', false, '{}'),
@@ -197,6 +197,22 @@ select lives_ok($$select public.end_shift('a6820000-0000-4000-8000-000000000001'
 reset role;
 select is((select count(*)::int from pg_proc where proname in ('end_shift', 'submit_checklist', 'bus_end_shift', 'bus_submit_checklist')
              and pronamespace = 'public'::regnamespace), 4, 'one version of each function');
+
+-- server#350: a run queued on the phone keeps its time for up to 7 days.
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+insert into t values ('wait3', pg_temp.submit('a6830000-0000-4000-8000-000000000031', now() - interval '3 days'));
+insert into t values ('wait10', pg_temp.submit('a6830000-0000-4000-8000-000000000032', now() - interval '10 days'));
+insert into t values ('noid3', pg_temp.submit(null, now() - interval '3 days'));
+reset role;
+select is((select checked_at from public.checklist_record where client_id = 'a6830000-0000-4000-8000-000000000031'),
+  now() - interval '3 days', 'a queued run three days old keeps its time');
+select ok((select checked_at between now() - interval '7 days 1 minute' and now() - interval '6 days 23 hours'
+             from public.checklist_record where client_id = 'a6830000-0000-4000-8000-000000000032'),
+  'one older than 7 days is 7 days ago');
+select ok((select checked_at between now() - interval '24 hours 1 minute' and now() - interval '23 hours'
+             from public.checklist_record where id = (select (val ->> 'id')::uuid from t where key = 'noid3')),
+  'without an ID: a day at most, as before');
 
 select * from finish();
 rollback;
