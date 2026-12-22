@@ -101,6 +101,10 @@ describe('PgStore: shifts', () => {
       });
       await sql`update public.shift set started_at = now() - interval '3 days', ended_at = now() - interval '25 hours' where id = ${shift.id}`;
       assert.equal((await store.loadEndedShifts()).some((s) => s.id === shift.id), false, 'not after a day');
+      // A bus screen revoked or replaced since: its ID no longer tracks (server#274).
+      const revoked = `bps-${'0'.repeat(31)}9`;
+      await sql`update public.shift set tracking_device_id = ${revoked}, started_at = now() - interval '3 hours', ended_at = now() - interval '1 hour' where id = ${shift.id}`;
+      assert.equal((await store.loadEndedShifts()).some((s) => s.id === shift.id), false, 'not a revoked bus screen');
 
       for (let i = 0; i < 50 && notified < 2; i++) await new Promise((r) => setTimeout(r, 20));
       assert.ok(notified >= 2, `notified ${notified} times`);

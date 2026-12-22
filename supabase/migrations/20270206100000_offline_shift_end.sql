@@ -53,8 +53,11 @@ drop function public.end_shift(uuid);
 -- editors end the whole shift (ended_how = by_hand); the phone stops
 -- tracking. An assistant leaves the shift instead (their crew row gets
 -- left_at); the shift stays open. Idempotent: an ended shift is returned as
--- it is. p_ended_at: when the driver ended it on the phone (sent later
--- without signal); kept between the shift's start and now; null: now.
+-- it is, except that the driver's earlier p_ended_at replaces an
+-- automatic end (the engine ended it for lack of positions while the
+-- phone had no signal). p_ended_at: when the driver ended it on the phone
+-- (sent later without signal); kept between the shift's start and now;
+-- null: now.
 -- Returns {"status": "ended" | "left" | "already_ended", "shift": {…}}.
 create function public.end_shift(p_shift_id uuid, p_ended_at timestamptz default null)
 returns jsonb
@@ -77,11 +80,22 @@ begin
     raise exception 'not allowed to end this shift' using errcode = 'insufficient_privilege';
   end if;
 
+  v_end := least(now(), greatest(v_shift.started_at, coalesce(p_ended_at, now())));
+
   if v_shift.ended_at is not null then
+    -- The engine ended it for lack of positions (no signal) before the
+    -- driver's end reached us: the driver's earlier time counts.
+    if v_shift.ended_how = 'automatic' and p_ended_at is not null and v_end < v_shift.ended_at
+       and (v_role = 'driver' or private.can_edit(v_shift.operator_id)) then
+      update public.shift
+         set ended_at = v_end, ended_how = 'by_hand', ended_by = v_uid
+       where id = p_shift_id;
+      update public.shift_crew set left_at = greatest(joined_at, v_end)
+       where shift_id = p_shift_id and left_at = v_shift.ended_at;
+      return jsonb_build_object('status', 'ended', 'shift', private.shift_json(p_shift_id));
+    end if;
     return jsonb_build_object('status', 'already_ended', 'shift', private.shift_json(p_shift_id));
   end if;
-
-  v_end := least(now(), greatest(v_shift.started_at, coalesce(p_ended_at, now())));
 
   if v_role = 'assistant' and not private.can_edit(v_shift.operator_id) then
     update public.shift_crew set left_at = greatest(joined_at, v_end)
@@ -113,7 +127,9 @@ drop function public.submit_checklist(uuid, uuid, jsonb, uuid, uuid, text);
 -- Records one run of a checklist by the caller. p_client_id: the app's ID
 -- for this run; sent again, the first result comes back and nothing is
 -- written. p_checked_at: when the check was made (a run sent later without
--- signal); kept within the last day, never in the future; null: now.
+-- signal); kept within the last day, never in the future; null: now;
+-- ignored for shift-start runs. The same ID with another checklist or
+-- shift is refused (unique_violation), as is another person's.
 create function public.submit_checklist(
   p_checklist_id uuid,
   p_vehicle_id uuid,
@@ -148,6 +164,8 @@ declare
   v_known public.checklist_record;
   -- When the check was made: the phone's time for a run sent later (no
   -- signal), within the last day; never in the future.
+  -- Shift-start runs always now: the start needs the server anyway, and
+  -- the alcohol block counts from the check.
   v_at timestamptz := least(clock_timestamp(), greatest(coalesce(p_checked_at, clock_timestamp()), clock_timestamp() - interval '24 hours'));
 begin
   select * into v_list from public.checklist c where c.id = p_checklist_id;
@@ -159,8 +177,14 @@ begin
   if p_client_id is not null then
     select * into v_known from public.checklist_record r where r.client_id = p_client_id;
     if v_known.id is not null then
+      if v_known.checklist_id is distinct from p_checklist_id or v_known.shift_id is distinct from p_shift_id then
+        raise exception 'checklist run ID already used' using errcode = 'unique_violation';
+      end if;
       return private.checklist_record_result(v_known, v_uid);
     end if;
+  end if;
+  if v_list.moment = 'shift_start' then
+    v_at := clock_timestamp();
   end if;
   if not v_list.active then
     raise exception 'checklist is not active' using errcode = 'invalid_parameter_value';

@@ -134,7 +134,10 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, s.ended_at
         from public.shift s
        where s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S})
-         and s.tracking_device_id is not null`;
+         and s.tracking_device_id is not null
+         -- A bus screen revoked or replaced since (server#274): its ID no longer tracks.
+         and (s.tracking_device_id not like 'bps-%'
+              or exists (select 1 from public.bus_screen b where b.device_id = s.tracking_device_id))`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at, endedAt: r.ended_at,
     }));

@@ -131,7 +131,6 @@ export interface VehicleDeviceRow {
   signInRequired: boolean;
 }
 
-/** An open shift (`shift` with `ended_at` null). */
 /** A shift with a tracking phone that ended recently (server#348): its phone's late positions are still the shift's. */
 export interface EndedShiftRow {
   id: string;
@@ -143,6 +142,7 @@ export interface EndedShiftRow {
   endedAt: Date;
 }
 
+/** An open shift (`shift` with `ended_at` null). */
 export interface ShiftRow {
   id: string;
   operatorId: string;

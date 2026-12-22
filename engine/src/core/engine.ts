@@ -184,6 +184,8 @@ export class Engine {
   #shifts: OpenShift[] = [];
   /** Shifts with a phone that ended recently (shift reload, automatic ends): their late positions (server#348). */
   #endedShifts: EndedShift[] = [];
+  /** Shifts this engine ended, by the shift load counter when it ended them: a load started before keeps them. */
+  readonly #endedHere = new Map<string, number>();
   /** Device → vehicle routing from the cached vehicles and #shifts. */
   #routing: DeviceRouting = buildRouting([], []);
   /** Shift loads started / the newest applied: an older load never replaces a newer one. */
@@ -535,7 +537,13 @@ export class Engine {
   async reloadShifts(): Promise<void> {
     const load = ++this.#shiftLoads;
     const [rows, devices, ended] = await Promise.all([this.#store.loadShifts(), this.#store.loadVehicleDevices(), this.#store.loadEndedShifts()]);
-    if (load > this.#shiftLoadApplied) this.#endedShifts = ended.map((e) => ({ ...e }));
+    if (load > this.#shiftLoadApplied) {
+      // A shift this engine ended while the load ran is not in its rows yet.
+      const loaded = new Set(ended.map((e) => e.id));
+      const keep = this.#endedShifts.filter((e) => !loaded.has(e.id) && (this.#endedHere.get(e.id) ?? 0) >= load);
+      for (const [id, at] of this.#endedHere) if (at < load) this.#endedHere.delete(id);
+      this.#endedShifts = [...ended.map((e) => ({ ...e })), ...keep];
+    }
     // A shift on an active vehicle the snapshot does not have yet (created
     // after the last reload), or a vehicle whose own device changed (a bus
     // phone connected or replaced in Office, server#50): reload everything,
@@ -775,6 +783,7 @@ export class Engine {
           const endedAt = new Date(Math.max(now.getTime(), shift.startedAt.getTime()));
           this.#endedShifts = [...this.#endedShifts.filter((e) => e.id !== shift.id),
             { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt }];
+          this.#endedHere.set(shift.id, this.#shiftLoads);
         }
         this.#rebuildRouting();
         if (ended) {

@@ -355,11 +355,11 @@ select is(
   'ended', 'the screen ends its shift');
 reset role;
 select is(
-  (select array[s.ended_at, r.checked_at] from public.shift s, public.checklist_record r
+  (select array[s.ended_at = now() - interval '1 hour', r.checked_at >= now()] from public.shift s, public.checklist_record r
     where s.id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2')
       and r.client_id = 'a6900000-0000-4000-8000-000000000001'),
-  array[now() - interval '1 hour', now() - interval '1 hour'],
-  '… at the times the driver gave');
+  array[true, true],
+  '… the end at the driver''s time (a shift-start check is always now)');
 select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
 set local role authenticated;
 

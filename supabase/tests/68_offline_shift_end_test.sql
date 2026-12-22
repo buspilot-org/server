@@ -7,7 +7,7 @@
 --   vehicles V1, V2 (sign-in); shifts started three hours ago
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(19);
+select plan(27);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b6800000-0000-4000-8000-0000000000a1', 'ow-ose@example.test', false, '{}'),
@@ -146,6 +146,57 @@ select lives_ok($$select public.end_shift('a6820000-0000-4000-8000-000000000002'
 reset role;
 select is((select ended_at from public.shift where id = 'a6820000-0000-4000-8000-000000000002'),
   now() - interval '3 hours', '… is kept at the start');
+
+-- -----------------------------------------------------------------------------
+-- Review fixes: automatic end, shift-start runs, a reused ID, old callers
+-- -----------------------------------------------------------------------------
+
+-- The engine ended V2's shift for lack of positions; the driver's earlier end arrives later.
+update public.shift set ended_at = now() - interval '10 minutes', ended_how = 'automatic', ended_by = null
+ where id = 'a6820000-0000-4000-8000-000000000002';
+update public.shift_crew set left_at = now() - interval '10 minutes' where shift_id = 'a6820000-0000-4000-8000-000000000002';
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d2');
+set local role authenticated;
+select is(public.end_shift('a6820000-0000-4000-8000-000000000002', now() - interval '2 hours') ->> 'status', 'ended',
+  'a driver''s end sent after an automatic end …');
+reset role;
+select is(
+  (select array[s.ended_at::text, s.ended_how::text, c.left_at::text] from public.shift s join public.shift_crew c on c.shift_id = s.id
+    where s.id = 'a6820000-0000-4000-8000-000000000002'),
+  array[(now() - interval '2 hours')::text, 'by_hand', (now() - interval '2 hours')::text],
+  '… moves the end back to the driver''s time, by hand');
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d2');
+set local role authenticated;
+select is(public.end_shift('a6820000-0000-4000-8000-000000000002', now() - interval '1 hour') ->> 'status', 'already_ended',
+  'a later time does not move a hand end');
+
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d1');
+select throws_ok(
+  $$select pg_temp.submit('a6830000-0000-4000-8000-000000000001', null, false, 'a6820000-0000-4000-8000-000000000002')$$,
+  '23505', null, 'the same ID for another shift is refused');
+
+reset role;
+insert into t select 'start', public.submit_checklist(
+  (select id from public.checklist where operator_id = 'a6800000-0000-4000-8000-000000000001' and moment = 'shift_start'),
+  'a6810000-0000-4000-8000-000000000001',
+  (select jsonb_object_agg(i.id::text, case when i.kind = 'yes_no' then coalesce(i.expected, 'true') when i.kind = 'number' then '0'::jsonb
+                                            when i.kind = 'choice' then i.options -> 0 -> 'value' else '"ok"'::jsonb end)
+     from public.checklist_item i join public.checklist c on c.id = i.checklist_id
+    where c.operator_id = 'a6800000-0000-4000-8000-000000000001' and c.moment = 'shift_start'),
+  null, null, null, 'a6830000-0000-4000-8000-000000000009', now() - interval '5 hours')
+  where set_config('request.jwt.claims', '{"sub": "b6800000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true) is not null;
+select ok((select checked_at >= now() from public.checklist_record where client_id = 'a6830000-0000-4000-8000-000000000009'),
+  'a shift-start check is always now (the alcohol block counts from it)');
+
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+select lives_ok(
+  $$select public.submit_checklist(pg_temp.end_list(), 'a6810000-0000-4000-8000-000000000001', pg_temp.answers(false), 'a6820000-0000-4000-8000-000000000001', null, null)$$,
+  'old callers: submit_checklist with six arguments');
+select lives_ok($$select public.end_shift('a6820000-0000-4000-8000-000000000001')$$, 'old callers: end_shift with one');
+reset role;
+select is((select count(*)::int from pg_proc where proname in ('end_shift', 'submit_checklist', 'bus_end_shift', 'bus_submit_checklist')
+             and pronamespace = 'public'::regnamespace), 4, 'one version of each function');
 
 select * from finish();
 rollback;
