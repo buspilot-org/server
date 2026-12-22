@@ -4,12 +4,14 @@
 
 import { assert } from "@std/assert";
 
-const JA = "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}]";
-const SPACED = new RegExp(`${JA} Buspilot|Buspilot(?: Crew| Office)? ${JA}`, "u");
+const JA = "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}「」『』（）、。・：]";
+const SPACE = "[ \\u00a0\\u3000]+";
+const SPACED = new RegExp(`${JA}${SPACE}Buspilot|Buspilot(?: Crew| Office)?${SPACE}${JA}`, "u");
 
 export function assertNameRule(text: string) {
   const rest = text.replaceAll("Buspilot · バスパイロット", "").replaceAll("バスパイロット · Buspilot", "");
-  assert(!rest.includes("バスパイロット"), "write Buspilot, not the katakana");
+  const old = /バスパイロット|クルー|オフィス/.exec(rest);
+  assert(!old, `write Buspilot, Buspilot Crew or Buspilot Office, not ${old?.[0]}`);
   const spaced = SPACED.exec(rest);
   assert(!spaced, `no space between the name and Japanese text: ${spaced?.[0]}`);
 }

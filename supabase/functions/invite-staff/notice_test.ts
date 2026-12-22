@@ -1,5 +1,5 @@
 // Unit tests for the notice to existing accounts (no SMTP).
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import { assertNameRule } from "../_shared/name_rule.ts";
 import { addedNotice } from "./notice.ts";
 
@@ -44,4 +44,11 @@ Deno.test("Japanese texts write Buspilot, without spaces around it (#352)", () =
     const n = addedNotice("a@example.org", role, NAME, "https://office.example.org/");
     for (const text of [n.subject, n.text]) assertNameRule(text);
   }
+});
+
+Deno.test("the name rule refuses the katakana names and spaces around the name", () => {
+  const bad = ["バスパイロットに追加", "クルーを使って", "オフィスを開き", "Buspilot に追加", "を Buspilot"];
+  bad.push("Buspilot Crew のアプリ", "Buspilot 「設定」", "、 Buspilotに", "Buspilot\u3000に");
+  for (const text of bad) assertThrows(() => assertNameRule(text), Error, undefined, text);
+  assertNameRule("Buspilotに追加 / Added to Buspilot\nバスパイロット · Buspilot · https://buspilot.org");
 });
