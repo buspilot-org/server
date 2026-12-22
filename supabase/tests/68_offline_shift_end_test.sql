@@ -7,7 +7,7 @@
 --   vehicles V1, V2 (sign-in); shifts started three hours ago
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(30);
+select plan(31);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b6800000-0000-4000-8000-0000000000a1', 'ow-ose@example.test', false, '{}'),
@@ -29,11 +29,11 @@ insert into public.driver_vehicle (operator_id, user_id, vehicle_id) values
   ('a6800000-0000-4000-8000-000000000001', 'b6800000-0000-4000-8000-0000000000d2', 'a6810000-0000-4000-8000-000000000002');
 insert into public.shift (id, operator_id, vehicle_id, vehicle_name, tracking_device_id, started_by, started_at) values
   ('a6820000-0000-4000-8000-000000000001', 'a6800000-0000-4000-8000-000000000001', 'a6810000-0000-4000-8000-000000000001', 'V1',
-   'PHONE-OSE-D1-00000', 'b6800000-0000-4000-8000-0000000000d1', now() - interval '3 hours'),
+   'PHONE-OSE-D1-00000', 'b6800000-0000-4000-8000-0000000000d1', now() - interval '10 days'),
   ('a6820000-0000-4000-8000-000000000002', 'a6800000-0000-4000-8000-000000000001', 'a6810000-0000-4000-8000-000000000002', 'V2',
    'PHONE-OSE-D2-00000', 'b6800000-0000-4000-8000-0000000000d2', now() - interval '3 hours');
 insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at) values
-  ('a6800000-0000-4000-8000-000000000001', 'a6820000-0000-4000-8000-000000000001', 'b6800000-0000-4000-8000-0000000000d1', 'driver', true, now() - interval '3 hours'),
+  ('a6800000-0000-4000-8000-000000000001', 'a6820000-0000-4000-8000-000000000001', 'b6800000-0000-4000-8000-0000000000d1', 'driver', true, now() - interval '10 days'),
   ('a6800000-0000-4000-8000-000000000001', 'a6820000-0000-4000-8000-000000000001', 'b6800000-0000-4000-8000-0000000000c1', 'assistant', false, now() - interval '2 hours'),
   ('a6800000-0000-4000-8000-000000000001', 'a6820000-0000-4000-8000-000000000002', 'b6800000-0000-4000-8000-0000000000d2', 'driver', true, now() - interval '3 hours');
 select public.create_alcohol_check_template('a6800000-0000-4000-8000-000000000001');
@@ -204,6 +204,8 @@ set local role authenticated;
 insert into t values ('wait3', pg_temp.submit('a6830000-0000-4000-8000-000000000031', now() - interval '3 days'));
 insert into t values ('wait10', pg_temp.submit('a6830000-0000-4000-8000-000000000032', now() - interval '10 days'));
 insert into t values ('noid3', pg_temp.submit(null, now() - interval '3 days'));
+select pg_temp.as_user('b6800000-0000-4000-8000-0000000000d2');
+insert into t values ('wait3b', pg_temp.submit('a6830000-0000-4000-8000-000000000033', now() - interval '3 days', false, 'a6820000-0000-4000-8000-000000000002'));
 reset role;
 select is((select checked_at from public.checklist_record where client_id = 'a6830000-0000-4000-8000-000000000031'),
   now() - interval '3 days', 'a queued run three days old keeps its time');
@@ -213,6 +215,9 @@ select ok((select checked_at between now() - interval '7 days 1 minute' and now(
 select ok((select checked_at between now() - interval '24 hours 1 minute' and now() - interval '23 hours'
              from public.checklist_record where id = (select (val ->> 'id')::uuid from t where key = 'noid3')),
   'without an ID: a day at most, as before');
+select is((select checked_at from public.checklist_record where client_id = 'a6830000-0000-4000-8000-000000000033'),
+  (select started_at from public.shift where id = 'a6820000-0000-4000-8000-000000000002'),
+  '… and never before the shift it names started');
 
 select * from finish();
 rollback;

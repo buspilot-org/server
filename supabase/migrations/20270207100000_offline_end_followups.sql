@@ -94,6 +94,11 @@ begin
     raise exception 'a shift is required for this checklist' using errcode = 'invalid_parameter_value';
   end if;
 
+  -- A queued run is not dated before the shift it names started.
+  if v_shift.id is not null then
+    v_at := greatest(v_at, least(v_shift.started_at, clock_timestamp()));
+  end if;
+
   if p_trip_instance_id is not null and not exists (
     select 1 from public.trip_instance ti where ti.id = p_trip_instance_id and ti.operator_id = v_list.operator_id
   ) then
@@ -228,7 +233,10 @@ $$;
 -- -----------------------------------------------------------------------------
 
 -- The driver of this bus's shift p_shift_id: open, or ended within the last
--- 24 hours. Of an ended shift, the crew as it was (everyone has left).
+-- 24 hours and started on a bus screen. The person who started it first
+-- (the driver; only assistants leave an open shift), else a driver, else an
+-- assistant. The 24 hours count from the end as recorded: the app sends a
+-- queued check before the end, which may move the end earlier.
 create function private.bus_recent_shift_driver(p_screen public.bus_screen, p_shift_id uuid)
 returns uuid
 language plpgsql
@@ -243,7 +251,7 @@ begin
     from public.shift s
     join public.shift_crew c on c.shift_id = s.id and (c.left_at is null or s.ended_at is not null)
    where s.id = p_shift_id and s.vehicle_id = p_screen.vehicle_id
-     and (s.ended_at is null or s.ended_at > now() - interval '24 hours')
+     and (s.ended_at is null or (s.bus_screen and s.ended_at > now() - interval '24 hours'))
    order by c.user_id is distinct from s.started_by, c.role <> 'driver', c.joined_at, c.user_id
    limit 1;
   if v_driver is null then
@@ -281,6 +289,14 @@ begin
   if p_shift_id is not null then
     if p_user_id is distinct from private.bus_recent_shift_driver(v_screen, p_shift_id) then
       raise exception 'not the driver of this shift' using errcode = 'insufficient_privilege';
+    end if;
+    -- An ended shift: only a run queued on the screen (with its ID), never
+    -- a shift-start check (the alcohol check and its block are today's
+    -- crew's, with an open shift or none).
+    if exists (select 1 from public.shift s where s.id = p_shift_id and s.ended_at is not null)
+       and (p_client_id is null or exists (
+         select 1 from public.checklist c where c.id = p_checklist_id and c.moment = 'shift_start')) then
+      raise exception 'not an open shift of this bus' using errcode = 'insufficient_privilege';
     end if;
   else
     perform private.bus_crew_member(v_screen, p_user_id);
