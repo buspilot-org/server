@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:885795abd707d0d1826d35e31eac3ff2fb2cbe8204e501ac6eb7a60d01cdb549
+prose_version: threat-model.md@sha256:1b79a6a832c5a1cf3a60ae2fe805b23137d71d0d185e844a31541bbd38531a80
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 319
+  documented: 344
   maintainer: 59
   inferred: 0
   assumption: 0
@@ -57,6 +57,14 @@ components:
   provenance:
     kind: documented
     source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts header
+- name: edge-send-auth-email
+  scope: in
+  reachability_precondition: reachable by anyone without a session (verify_jwt = false); sends anything only for a call signed
+    with SEND_EMAIL_HOOK_SECRET (Supabase Auth's Send Email hook, server#13) within 5 minutes, and only with that secret and
+    the SMTP_* secrets set; otherwise 401 or 500 and nothing is sent
+  provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"; supabase/config.toml [functions.send-auth-email] comment
 - name: engine-positions
   scope: in
   reachability_precondition: reachable from the body or query string of /v1/positions by anyone; changes trip state only for
@@ -144,7 +152,7 @@ host_side_effects:
   stance: conditional
   components:
   - edge-invite-staff
-  conditions: Supabase Auth admin API and the database only
+  conditions: Supabase Auth admin API and the database; with SMTP_* set, the SMTP server they name (TLS required, supabase/functions/_shared/smtp.ts)
   provenance: *id001
 - effect: network-outbound
   stance: conditional
@@ -166,6 +174,24 @@ host_side_effects:
     kind: documented
     source: 'supabase/functions/sign-up-account/handler.ts comment "No email in logs"; supabase/functions/create-operator/index.ts
       comment "No names or emails in logs"'
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-send-auth-email
+  conditions: only the SMTP server the SMTP_* secrets name (TLS required) through supabase/functions/_shared/smtp.ts, with
+    a 3.5-second deadline for the whole send; no database, no Auth API, no other host
+  provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"; supabase/functions/_shared/smtp.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-send-auth-email
+  conditions: refusals and failures only, with the email kind and the SMTP error's code, responseCode and command; never the
+    address, the code, a name or the SMTP server's reply
+  provenance:
+    kind: documented
+    source: 'supabase/functions/send-auth-email/index.ts comment "No addresses, codes or names in logs"'
 - effect: child-processes
   stance: absent
   components:
@@ -660,6 +686,28 @@ entry_points:
       source: 'supabase/migrations/20270203100000_self_service_signup.sql and 20270205100000_signup_hardening.sql comments: "Service
         role only"'
     obligation_id: ob-trusted-service-role-only-signup
+- id: POST /functions/v1/send-auth-email
+  component: edge-send-auth-email
+  parameters:
+  - name: headers webhook-id, webhook-timestamp, webhook-signature
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: none — P-AUTH-EMAIL-SIGNED; a v1 HMAC-SHA256 over id.timestamp.body with SEND_EMAIL_HOOK_SECRET, checked
+      with crypto.subtle.verify before the body is parsed; a timestamp within 5 minutes; else 401, nothing sent; without the
+      secret or SMTP 500, nothing sent; replay within the 5 minutes possible (D-AUTH-EMAIL-REPLAY)
+    provenance:
+      kind: documented
+      source: 'supabase/functions/send-auth-email/handler.ts header: "calls without a valid signature, or older or newer than 5 minutes, are refused"'
+  - name: signed body user.email, user.user_metadata (invited_to_ja, invited_to_en), email_data.token, email_data.email_action_type
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted once signed (Supabase Auth); only magiclink and signup (with a token) and invite are sent, other
+      kinds 400; sent only to user.email; values HTML-escaped in the HTML part
+    provenance:
+      kind: documented
+      source: README "Staff sign-in email", "Auth emails with a plain-text part"; supabase/functions/send-auth-email/render.ts header
 - id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
   component: database
   parameters:
@@ -1326,6 +1374,67 @@ contract_dimensions:
   provenance:
     kind: documented
     source: README "Self-service sign-up"
+- component: edge-send-auth-email
+  dimension: numeric-domain
+  status: claimed
+  conditions: webhook-timestamp 1-12 digits and within 5 minutes (supabase/functions/send-auth-email/handler.ts:66, :67); the email kind from a closed set (magiclink, signup, invite), the sign-in code only with a non-empty token; anything else 401 or 400, nothing sent
+  property_id: P-AUTH-EMAIL-SIGNED
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/handler.ts header
+- component: edge-send-auth-email
+  dimension: failure-atomicity
+  status: claimed
+  conditions: one email per call, sent only after every check passed; a failed send answers 500 with a message Auth shows, no retry; with the hook on a failure means no code (D-AUTH-EMAIL-SMTP-DOWN)
+  property_id: P-AUTH-EMAIL-SIGNED
+  provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"
+- component: edge-send-auth-email
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: the signed JSON payload is read at fixed paths
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/handler.ts header
+- component: edge-send-auth-email
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no caller-supplied code; the templates and subjects are the repository's own; the renderer throws on any unknown action
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/render.ts header
+- component: edge-send-auth-email
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the signature is checked over the raw body before it is parsed; only the named fields are read; values HTML-escaped in the HTML part
+  property_id: P-AUTH-EMAIL-SIGNED
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/render.ts header
+- component: edge-send-auth-email
+  dimension: reference-lifecycle
+  status: disclaimed
+  conditions: stateless per call; no webhook-id is kept, so a captured signed call sent again within its 5 minutes sends the same email again
+  property_id: D-AUTH-EMAIL-REPLAY
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/handler.ts header
+- component: edge-send-auth-email
+  dimension: concurrency-reentrancy
+  status: not-applicable
+  conditions: stateless per call, nothing stored
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/handler.ts header
+- component: edge-send-auth-email
+  dimension: resource-complexity
+  status: claimed
+  conditions: one email per signed call, a 3.5-second deadline for the whole send; no limit of its own, so how many emails go out is up to Auth's own limits and whoever holds the hook secret
+  property_id: P-AUTH-EMAIL-SIGNED
+  provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
@@ -1813,6 +1922,20 @@ outputs:
     source: README "Staff sign-in email"
   invariants: []
   downstream_must_not_assume: []
+- component: edge-send-auth-email
+  channel: invitation and sign-in emails (with the Send Email hook on, server#13)
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-auth-email-text-part
+    statement: that the plain-text part is escaped (values are inserted as they are); that every email kind Auth knows is sent
+      (only the sign-in code and the invitation are)
+    provenance:
+      kind: documented
+      source: supabase/functions/send-auth-email/render.ts header
 - component: edge-sign-up-account
   channel: sign-up-account answers
   taint: constrained
@@ -1998,22 +2121,24 @@ adversaries:
 - name: unauthenticated-internet-client
   scope: in
   capabilities:
-  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff
+  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff and send-auth-email
   - while sign-up is on, call sign-up-account with any email address and solve Turnstile challenges
   excluded_capabilities:
   - a valid account
   - a device ID
   - a token Turnstile issued for another site or action
   - reading the mailbox of an address it names
+  - the Send Email hook secret
   goals:
   - find private routes, operators or shifts
   - overload the Engine
   - inflate scan counts
   - learn whether an address has an account
   - create accounts in bulk or use up the sign-up caps
+  - send email from the project's sender through send-auth-email
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth emails with a plain-text part"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -2052,6 +2177,18 @@ adversaries:
   provenance:
     kind: documented
     source: README "Sign-in for app review"
+- name: holder-of-the-send-email-hook-secret
+  scope: out
+  capabilities:
+  - sign calls to send-auth-email that make it send the sign-in or invitation email to any address, with a code string and
+    metadata values of its choice (spam or phishing-looking mail from the project's sender; use of the SMTP quota)
+  excluded_capabilities:
+  - choosing the template, subject, sender or any other email kind
+  - reading mail or codes
+  goals: []
+  provenance:
+    kind: documented
+    source: README "Staff sign-in email", "Auth emails with a plain-text part"; supabase/functions/send-auth-email/handler.ts header
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -2118,6 +2255,29 @@ dependencies:
   provenance:
     kind: documented
     source: README "Identities"
+- name: smtp-server
+  relied_on_for: accepting mail only over TLS with the configured login and delivering it to the address given (send-auth-email,
+    invite-staff)
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: supabase/functions/_shared/smtp.ts header
+- name: supabase-auth-send-email-hook
+  relied_on_for: signing a call only for an email it means to send, to the account's own address, with the documented payload
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: supabase/functions/send-auth-email/handler.ts header
 - name: postgrest-and-postgres-rls
   relied_on_for: enforcing policies and grants as written
   relied_on_properties: []
@@ -2321,6 +2481,17 @@ build_flags:
   provenance:
     kind: documented
     source: 'README "Sign-in for app review": "without the hook, Supabase Auth allows it"'
+- name: Send Email hook (server#13)
+  default: off locally (config.toml declares only the function); switched on by hand on the hosted project
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-AUTH-EMAIL-SIGNED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: 'README "Set by hand in the dashboard": "Keep [auth.hook.send_email] out of config.toml, so a merge cannot switch
+      it off"'
 - name: app review account and review data
   default: none
   security_relevant: true
@@ -2348,7 +2519,8 @@ build_flags:
     kind: documented
     source: supabase/config.toml [auth.rate_limit] anonymous_users
 - name: settings set by hand in the dashboard
-  default: SMTP through Cloudflare, email limit 30 per hour, "enable RLS on new tables automatically"
+  default: SMTP through Cloudflare, email limit 30 per hour, "enable RLS on new tables automatically", the Send Email hook
+    (server#13) with its secret
   security_relevant: true
   maintainer_stance: supported
   affects_properties:
@@ -2437,6 +2609,27 @@ build_flags:
   provenance:
     kind: documented
     source: README "Self-service sign-up"
+- name: SEND_EMAIL_HOOK_SECRET
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-AUTH-EMAIL-SIGNED
+    effect: preserves
+  provenance:
+    kind: documented
+    source: 'README "Set by hand in the dashboard": "copy that secret to Edge Functions → Secrets as SEND_EMAIL_HOOK_SECRET"'
+- name: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-AUTH-EMAIL-SIGNED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: 'supabase/functions/_shared/smtp.ts header: "Configured only when SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD
+      and MAIL_FROM are all set"'
 - name: '[remotes.demo] overrides'
   default: site URL https://office.buspilot.org, no redirect URLs, TOTP on, seed off
   security_relevant: false
@@ -2731,6 +2924,22 @@ properties_claimed:
   provenance:
     kind: documented
     source: supabase/functions/sign-up-account/handler.ts header; README "Self-service sign-up"
+- id: P-AUTH-EMAIL-SIGNED
+  kind: integrity
+  components:
+  - edge-send-auth-email
+  tier: security-critical
+  conditions: sends only for a call signed with SEND_EMAIL_HOOK_SECRET within 5 minutes (else 401; without the secret or SMTP
+    500); one email, only to the payload's user.email, only the sign-in code or the invitation from the repository's templates;
+    values HTML-escaped in the HTML part; TLS to the SMTP_* server only; logs only the kind and SMTP error codes. Voided by a
+    leaked SEND_EMAIL_HOOK_SECRET (or the service role or project admin), SMTP_* secrets naming a server that is not the operator's,
+    and a replay within 5 minutes (D-AUTH-EMAIL-REPLAY)
+  violation_symptoms:
+  - x-authentication-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'supabase/functions/send-auth-email/handler.ts header: "calls without a valid signature, or older or newer than 5 minutes, are refused"; README "Staff sign-in email", "Auth emails with a plain-text part"'
 - id: P-PUSH-NO-POSITIONS
   kind: confidentiality
   components:
@@ -3179,6 +3388,29 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'supabase/migrations/20270203100000_self_service_signup.sql header: "A confirmed account proves nothing about the address"'
+- id: D-AUTH-EMAIL-REPLAY
+  components:
+  - edge-send-auth-email
+  statement: protection against a replayed hook call; no webhook-id is kept, so a captured signed call sent again within its
+    5 minutes sends the same email (same code, same address) again
+  conditions: 'Auth calls the function over HTTPS; a replay cannot change the address, kind or content. Basis: absence of a statement'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'supabase/functions/send-auth-email/handler.ts header: "older or newer than 5 minutes, are refused"'
+- id: D-AUTH-EMAIL-SMTP-DOWN
+  components:
+  - edge-send-auth-email
+  statement: email sign-in that survives an SMTP failure; with the Send Email hook on, a failing, refusing or slow (over about
+    5 s) SMTP server or a missing secret means nobody gets a code, and Auth does not fall back to its own mailer
+  conditions: 'signed-in devices keep their sessions; undo by switching the hook off. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'README "Staff sign-in email", "Auth emails with a plain-text part": "a failed send answers with an error that the person asking for the code sees"; README "Set by hand in the
+      dashboard": "To undo it, disable the hook"'
 - id: D-ALERT-DELIVERY-GUARANTEE
   components:
   - engine-alerts
@@ -3221,7 +3453,7 @@ downstream_responsibilities:
 - id: R-PLATFORM-SETTINGS
   component: database
   statement: 'keep the settings that live outside the repository: "enable RLS on new tables automatically", the email rate
-    limit, custom SMTP, anonymous sign-ins, pg_cron running .'
+    limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running .'
   enforces: []
   provenance:
     kind: documented
@@ -3355,6 +3587,17 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: README hosted setup; README "Self-service sign-up"
+- id: R-SEND-EMAIL-HOOK-SETUP
+  component: edge-send-auth-email
+  statement: before switching the Send Email hook on, set the SMTP_* and MAIL_FROM secrets to the operator's own SMTP server;
+    point the hook at the function's HTTPS URL, generate its secret and copy it to the Edge Function secrets as SEND_EMAIL_HOOK_SECRET,
+    kept only in the dashboard and the team password manager; sign in once to check; keep [auth.hook.send_email] out of config.toml;
+    disable the hook if codes stop arriving; on self-hosted Auth use GOTRUE_HOOK_SEND_EMAIL_ENABLED, _URI and _SECRETS.
+  enforces:
+  - P-AUTH-EMAIL-SIGNED
+  provenance:
+    kind: documented
+    source: README "Set by hand in the dashboard"; README "Staff sign-in email", "Auth emails with a plain-text part"
 - id: R-SIGNUP-CLIENT-IP-HEADER
   component: edge-sign-up-account
   statement: set SIGNUP_CLIENT_IP_HEADER only to a header the proxy in front of the Edge Functions sets or appends itself, never
