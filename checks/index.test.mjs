@@ -115,9 +115,10 @@ const memory = () => {
 };
 const engineEnv = (o = {}) => env({ CHECK_ENGINE: 'on', CHECK_GTFS_DAILY: 'off', ...o });
 const at = (min) => NOW + min * 60_000;
-const FRESH = { failures: 0, alerted: false, since: null, startedAt: null, pendingRestart: null, restartAlertAt: null, restartsUnsent: 0, memoryAlerted: false };
+const FRESH = { failures: 0, alerted: false, since: null, startedAt: null, uncleanEnds: null, unreported: 0, restartAlertAt: null, memoryAlerted: false };
 // A healthy answer from an engine with `process` (server#342).
-const running = (startedAt, lastExit = 'clean', mem = 'ok') => ({ status: 200, body: { status: 'ok', database: 'ok', cacheLoaded: true, process: { startedAt, lastExit, memory: mem } } });
+// uncleanEnds: the engine's count of unclean ends (engine/src/lifecycle.ts).
+const running = (startedAt, uncleanEnds = 0, mem = 'ok') => ({ status: 200, body: { status: 'ok', database: 'ok', cacheLoaded: true, process: { startedAt, lastExit: 'clean', uncleanEnds, memory: mem } } });
 
 test('engine healthy: no email, no state write', async () => {
   const e = engineEnv();
@@ -242,70 +243,82 @@ test('engine: another ENGINE_URL, and a body that times out', async () => {
   assert.match(e.sent[0].text, /failed the check once,/);
 });
 
-test('engine restarted after an unclean end: one email, at most one an hour, held ones counted later (server#342)', async () => {
+test('engine ended uncleanly: one email, at most one an hour, the ones in between counted later (server#342)', async () => {
   const e = engineEnv();
   const s = memory();
   const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
-  assert.equal(await check(running('2026-12-23T01:00:00.000Z'), 0), 'ok');
-  assert.equal(await check(running('2026-12-23T01:00:00.000Z'), 5), 'ok');
-  assert.equal(s.writes, 1, 'the first start is stored once');
-  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'unclean'), 10), 'restart_alerted');
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 3), 0), 'ok', 'first sight: earlier ends are not news');
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 3), 5), 'ok');
+  assert.equal(s.writes, 1, 'the first answer is stored once');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 4), 10), 'restart_alerted');
   assert.equal(e.sent.length, 1);
   assert.equal(e.sent[0].subject, '[Buspilot check] engine restarted');
-  assert.match(e.sent[0].text, /started again at 2026-12-23T02:09:00\.000Z after an unclean end: it was killed or crashed, not stopped\./);
+  assert.match(e.sent[0].text, /ended uncleanly once since the last such email:\nit was killed or crashed, not stopped, and Docker started it again\.\nIt now runs since 2026-12-23T02:09:00\.000Z\./);
   assert.match(e.sent[0].text, /Most likely it ran out of memory/);
-  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 'unclean'), 15), 'restart_held');
-  assert.equal(await check(running('2026-12-23T02:19:00.000Z', 'unclean'), 20), 'restart_held');
-  assert.equal(await check(running('2026-12-23T02:19:00.000Z'), 25), 'ok');
+  // Two ends between two checks count as two.
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 6), 15), 'restart_held');
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 6), 20), 'ok');
   assert.equal(e.sent.length, 1);
   // The engine stays up: the held ones are still reported once the hour is over.
-  assert.equal(await check(running('2026-12-23T02:19:00.000Z'), 71), 'restart_alerted');
-  assert.match(e.sent[1].text, /more often than one email an hour\.\nIt did so at least 2 more times since the last such email\./);
-  assert.equal(await check(running('2026-12-23T02:19:00.000Z'), 76), 'ok');
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 6), 71), 'restart_alerted');
+  assert.match(e.sent[1].text, /ended uncleanly 2 times since the last such email/);
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 6), 76), 'ok');
   assert.equal(e.sent.length, 2);
 });
 
-test('engine: a clean restart (an update, a reboot) or an unknown end sends nothing; an older engine without process is fine', async () => {
+test('engine: an unclean end followed by a clean restart (an update) before the next check is still seen', async () => {
+  const e = engineEnv();
+  const s = memory();
+  const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
+  await check(running('2026-12-23T01:00:00.000Z', 0), 0);
+  // Killed, restarted (count 1), then updated cleanly: the count stays 1.
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 1), 10), 'restart_alerted');
+});
+
+test('engine: clean restarts send nothing; a lower count (a new volume) or an older engine without process is fine', async () => {
   const e = engineEnv();
   const s = memory();
   const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
   assert.equal(await check(up, 0), 'ok');
-  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 'unclean'), 5), 'ok', 'first sight: nothing to compare');
-  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'clean'), 10), 'ok');
-  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 'unknown'), 15), 'ok');
-  assert.equal(await check(running('2026-12-23T02:19:00.000Z', 'weird'), 20), 'ok');
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 5), 5), 'ok');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 5), 10), 'ok');
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 0), 15), 'ok');
+  assert.equal(s.value.uncleanEnds, 0);
+  assert.equal(await check(running('2026-12-23T02:19:00.000Z', 'x'), 20), 'ok');
+  assert.equal(s.value.uncleanEnds, 0, 'a malformed count keeps the last one');
   assert.equal(e.sent.length, 0);
   // Malformed process fields are ignored, not trusted.
-  assert.equal(await check({ status: 200, body: { status: 'ok', process: { startedAt: 'x', lastExit: 'unclean' } } }, 25), 'ok');
+  assert.equal(await check({ status: 200, body: { status: 'ok', process: { startedAt: 'x', uncleanEnds: 9 } } }, 25), 'ok');
   assert.equal(s.value.startedAt, '2026-12-23T02:19:00.000Z');
+  assert.equal(e.sent.length, 0);
 });
 
-test('engine: a restart while it was down goes into the "answers again" email only', async () => {
+test('engine: unclean ends while it was down go into the "answers again" email only', async () => {
   const e = engineEnv({ ENGINE_FAILURES_BEFORE_ALERT: '1' });
   const s = memory();
   const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
-  await check(running('2026-12-23T01:00:00.000Z'), 0);
+  await check(running('2026-12-23T01:00:00.000Z', 0), 0);
   assert.equal(await check(degraded, 5), 'alerted');
-  assert.equal(await check(running('2026-12-23T02:08:00.000Z', 'unclean'), 10), 'recovered');
+  assert.equal(await check(running('2026-12-23T02:08:00.000Z', 2), 10), 'recovered');
   assert.equal(e.sent.length, 2);
-  assert.match(e.sent[1].text, /It started again at 2026-12-23T02:08:00\.000Z, after an unclean end/);
-  assert.equal(await check(running('2026-12-23T02:08:00.000Z'), 15), 'ok');
+  assert.match(e.sent[1].text, /It started again at 2026-12-23T02:08:00\.000Z\.\nMeanwhile it ended uncleanly 2 times/);
+  assert.equal(await check(running('2026-12-23T02:08:00.000Z', 2), 15), 'ok');
   assert.equal(e.sent.length, 2);
 });
 
-test('engine: one failed check, then an unclean restart, without a "down" email: the restart email', async () => {
+test('engine: one failed check, then an unclean end, without a "down" email: the restart email', async () => {
   const e = engineEnv();
   const s = memory();
   const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
-  await check(running('2026-12-23T01:00:00.000Z'), 0);
+  await check(running('2026-12-23T01:00:00.000Z', 0), 0);
   assert.equal(await check(degraded, 5), 'failing');
-  assert.equal(await check(running('2026-12-23T02:08:00.000Z', 'unclean'), 10), 'restart_alerted');
+  assert.equal(await check(running('2026-12-23T02:08:00.000Z', 1), 10), 'restart_alerted');
 });
 
 test('engine memory high: one email until it is ok again; also in the same check as a recovery', async () => {
   const e = engineEnv({ ENGINE_FAILURES_BEFORE_ALERT: '1' });
   const s = memory();
-  const check = (mem, min) => checkEngine(e, { fetchFn: healthz(running('2026-12-23T01:00:00.000Z', 'clean', mem)), now: at(min), state: s });
+  const check = (mem, min) => checkEngine(e, { fetchFn: healthz(running('2026-12-23T01:00:00.000Z', 0, mem)), now: at(min), state: s });
   assert.equal(await check('ok', 0), 'ok');
   assert.equal(await check('high', 5), 'memory_alerted');
   assert.equal(e.sent[0].subject, '[Buspilot check] engine memory high');
@@ -317,18 +330,17 @@ test('engine memory high: one email until it is ok again; also in the same check
   assert.equal(await check('high', 25), 'recovered+memory_alerted');
 });
 
-test('engine: a failed memory or restart email is tried again at the next check, also after a clean restart', async () => {
+test('engine: a failed memory or restart email is tried again at the next check', async () => {
   let fail = true;
   const mails = [];
   const e = engineEnv({ EMAIL: { send: async (m) => { if (fail) throw new Error('x'); mails.push(m); } } });
   const s = memory();
   const check = (answer, min) => checkEngine(e, { fetchFn: healthz(answer), now: at(min), state: s });
-  await check(running('2026-12-23T01:00:00.000Z'), 0);
-  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 'clean', 'high'), 5), 'alert_failed');
-  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 'unclean', 'high'), 10), 'alert_failed+alert_failed');
+  await check(running('2026-12-23T01:00:00.000Z', 0), 0);
+  assert.equal(await check(running('2026-12-23T01:00:00.000Z', 0, 'high'), 5), 'alert_failed');
+  assert.equal(await check(running('2026-12-23T02:09:00.000Z', 1, 'high'), 10), 'alert_failed+alert_failed');
   fail = false;
-  // Restarted cleanly meanwhile (an update): the unclean one is still reported.
-  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 'clean', 'high'), 15), 'restart_alerted+memory_alerted');
-  assert.match(mails[0].text, /started again at 2026-12-23T02:09:00\.000Z after an unclean end/);
-  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 'clean', 'high'), 20), 'ok');
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 1, 'high'), 15), 'restart_alerted+memory_alerted');
+  assert.match(mails[0].text, /ended uncleanly once since the last such email/);
+  assert.equal(await check(running('2026-12-23T02:14:00.000Z', 1, 'high'), 20), 'ok');
 });

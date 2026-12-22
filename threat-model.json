@@ -842,7 +842,7 @@
     },
     {
       "entry_point": "checks/index.js",
-      "parameter": "the engine's /healthz answer (status code, status, database, cacheLoaded, and process: start time, how the last process ended, memory state, server#342)",
+      "parameter": "the engine's /healthz answer (status code, status, database, cacheLoaded, and process: start time, count of unclean ends, memory state, server#342)",
       "attacker_controllable": "no",
       "component": "outside-checks",
       "caller_must_enforce": "trusted",

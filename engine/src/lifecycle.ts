@@ -5,7 +5,9 @@
  * SIGINT). At the next start, `running` means the last one was killed or
  * crashed: in Docker most likely for running out of memory. A stop by Docker
  * (`docker compose stop`, `up` with a new image, a host reboot) is clean.
- * The uptime check in `checks/` emails after an unclean end.
+ * The file also counts the unclean ends so far, so the uptime check in
+ * `checks/` sees every one, even one followed by a clean restart before it
+ * looks again, and emails.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,6 +20,8 @@ const FILE = 'engine-lifecycle.json';
 
 export class Lifecycle {
   readonly lastExit: LastExit;
+  /** Unclean ends since the file was created (the volume's life). */
+  readonly uncleanEnds: number;
   readonly #path: string;
   readonly #log: Logger;
 
@@ -25,8 +29,10 @@ export class Lifecycle {
   constructor(dir: string, log: Logger) {
     this.#path = join(dir, FILE);
     this.#log = log;
-    this.lastExit = this.#read();
-    if (this.lastExit === 'unclean') log.warn('the last engine process did not stop cleanly (killed, out of memory or crashed)');
+    const last = this.#read();
+    this.lastExit = last.exit;
+    this.uncleanEnds = last.uncleanEnds + (last.exit === 'unclean' ? 1 : 0);
+    if (this.lastExit === 'unclean') log.warn('the last engine process did not stop cleanly (killed, out of memory or crashed)', { uncleanEnds: this.uncleanEnds });
     this.#write('running');
   }
 
@@ -35,12 +41,13 @@ export class Lifecycle {
     this.#write('stopped');
   }
 
-  #read(): LastExit {
+  #read(): { exit: LastExit; uncleanEnds: number } {
     try {
-      const v = (JSON.parse(readFileSync(this.#path, 'utf8')) as { state?: unknown }).state;
-      return v === 'stopped' ? 'clean' : v === 'running' ? 'unclean' : 'unknown';
+      const v = JSON.parse(readFileSync(this.#path, 'utf8')) as { state?: unknown; uncleanEnds?: unknown };
+      const n = typeof v.uncleanEnds === 'number' && Number.isSafeInteger(v.uncleanEnds) && v.uncleanEnds >= 0 ? v.uncleanEnds : 0;
+      return { exit: v.state === 'stopped' ? 'clean' : v.state === 'running' ? 'unclean' : 'unknown', uncleanEnds: n };
     } catch {
-      return 'unknown';
+      return { exit: 'unknown', uncleanEnds: 0 };
     }
   }
 
@@ -49,7 +56,7 @@ export class Lifecycle {
       // Written whole and renamed, so a kill mid-write leaves the old file.
       const tmp = `${this.#path}.tmp`;
       mkdirSync(join(this.#path, '..'), { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ state, at: new Date().toISOString() }));
+      writeFileSync(tmp, JSON.stringify({ state, at: new Date().toISOString(), uncleanEnds: this.uncleanEnds }));
       renameSync(tmp, this.#path);
     } catch (error) {
       this.#log.warn('could not write the lifecycle file', { error: error instanceof Error ? error.message : 'error' });

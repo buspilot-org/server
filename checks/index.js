@@ -42,11 +42,11 @@ export async function run(env, { fetchFn = fetch, now = Date.now(), cron = DAILY
  * answers again, one more. Nothing in between, however long it is down.
  *
  * While it answers, two more emails (server#342), from `process` in the
- * answer: the engine restarted after an unclean end (killed, most likely for
- * running out of memory, or crashed; a stop by Docker for an update or a
- * reboot is clean), at most one an hour, the ones held back counted in the
- * next; and its memory stayed high (once, until it is ok again).
- * The state is written only when it changes.
+ * answer: the engine ended uncleanly (killed, most likely for running out of
+ * memory, or crashed; a stop by Docker for an update or a reboot is clean),
+ * seen from its count of unclean ends, at most one email an hour, the ones
+ * in between counted in the next; and its memory stayed high (once, until it
+ * is ok again). The state is written only when it changes.
  */
 export async function checkEngine(env, { fetchFn, now, state }) {
   const base = env.ENGINE_URL ?? 'https://engine.buspilot.org';
@@ -54,16 +54,17 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   const { problem, process: proc } = await askEngine(base, fetchFn);
   const stored = (await state.get()) ?? {};
   const time = (v) => (Number.isFinite(v) ? v : null);
-  const text = (v) => (typeof v === 'string' ? v : null);
+  const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
   const prev = {
     failures: Math.max(0, Number(stored.failures) || 0),
     alerted: stored.alerted === true,
     since: time(stored.since),
-    startedAt: text(stored.startedAt),
-    // A restart after an unclean end whose email is still to send.
-    pendingRestart: text(stored.pendingRestart),
+    startedAt: typeof stored.startedAt === 'string' ? stored.startedAt : null,
+    // The engine's count of unclean ends at the last healthy answer.
+    uncleanEnds: count(stored.uncleanEnds),
+    // Unclean ends not emailed yet (held by the hourly limit, or a failed email).
+    unreported: count(stored.unreported) ?? 0,
     restartAlertAt: time(stored.restartAlertAt),
-    restartsUnsent: Math.max(0, Number(stored.restartsUnsent) || 0),
     memoryAlerted: stored.memoryAlerted === true,
   };
   const save = async (next) => {
@@ -73,33 +74,36 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   if (!problem) {
     const next = { ...prev, failures: 0, alerted: false, since: null };
     const outcomes = [];
+    // New unclean ends since the last answer; none on first sight, or when
+    // the count went down (a new volume).
+    const ended = proc?.uncleanEnds != null && prev.uncleanEnds !== null ? Math.max(0, proc.uncleanEnds - prev.uncleanEnds) : 0;
     const restarted = proc !== null && prev.startedAt !== null && proc.startedAt !== prev.startedAt;
-    const unclean = restarted && proc.lastExit === 'unclean';
-    if (proc !== null) next.startedAt = proc.startedAt;
+    if (proc !== null) {
+      next.startedAt = proc.startedAt;
+      if (proc.uncleanEnds !== null) next.uncleanEnds = proc.uncleanEnds;
+    }
     if (prev.alerted) {
       const minutes = prev.since ? Math.round((now - prev.since) / 60_000) : null;
       const sent = await alert(env, 'engine answers again', [
         `The engine answers ${base}/healthz with "ok" again.`,
         minutes === null ? '' : `It failed the check for about ${minutes} minutes, from ${new Date(prev.since).toISOString()}.`,
-        restarted ? `It started again at ${proc.startedAt}${unclean ? ', after an unclean end (killed, out of memory or crashed)' : ''}.` : '',
+        restarted ? `It started again at ${proc.startedAt}.` : '',
+        ended > 0 ? `Meanwhile it ended uncleanly ${times(ended)} (killed, out of memory or crashed).` : '',
       ].join('\n').trim());
       if (!sent) return 'alert_failed';
       outcomes.push('recovered');
-    } else if (unclean || prev.pendingRestart !== null || prev.restartsUnsent > 0) {
-      // A restart while it was reported down goes into the email above only.
-      const startedAt = unclean ? proc.startedAt : prev.pendingRestart;
-      const held = prev.restartAlertAt !== null && now - prev.restartAlertAt < 3600_000;
-      if (held && startedAt !== null) {
-        next.restartsUnsent = prev.restartsUnsent + 1;
-        next.pendingRestart = null;
-        outcomes.push('restart_held');
-      } else if (!held) {
-        const more = prev.restartsUnsent + (startedAt !== null && prev.pendingRestart !== null && unclean ? 1 : 0);
+    } else {
+      // An unclean end while it was reported down is in the email above only.
+      next.unreported = prev.unreported + ended;
+    }
+    if (next.unreported > 0) {
+      if (prev.restartAlertAt !== null && now - prev.restartAlertAt < 3600_000) {
+        if (ended > 0) outcomes.push('restart_held');
+      } else {
         const sent = await alert(env, 'engine restarted', [
-          startedAt === null
-            ? `The engine at ${base} restarted after an unclean end more often than one email an hour.`
-            : `The engine at ${base} started again at ${startedAt} after an unclean end: it was killed or crashed, not stopped.`,
-          more > 0 ? `It did so at least ${more} more times since the last such email.` : '',
+          `The engine at ${base} ended uncleanly ${times(next.unreported)} since the last such email:`,
+          'it was killed or crashed, not stopped, and Docker started it again.',
+          proc === null ? '' : `It now runs since ${proc.startedAt}.`,
           '',
           'Most likely it ran out of memory. On the host:',
           'docker inspect --format \'{{.RestartCount}} {{.State.OOMKilled}}\' $(docker compose ps -q engine)',
@@ -108,10 +112,7 @@ export async function checkEngine(env, { fetchFn, now, state }) {
         ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n'));
         if (sent) {
           next.restartAlertAt = now;
-          next.restartsUnsent = 0;
-          next.pendingRestart = null;
-        } else if (startedAt !== null) {
-          next.pendingRestart = startedAt;
+          next.unreported = 0;
         }
         outcomes.push(sent ? 'restart_alerted' : 'alert_failed');
       }
@@ -155,8 +156,8 @@ export async function checkEngine(env, { fetchFn, now, state }) {
 
 /**
  * Asks the engine. problem: null when it is healthy, otherwise what was
- * wrong, without the body's counters. process: start time, how the last
- * process ended and memory state from a healthy answer, or null when it has none (an older
+ * wrong, without the body's counters. process: start time, count of
+ * unclean ends and memory state from a healthy answer, or null when it has none (an older
  * engine) or they do not look right.
  */
 async function askEngine(base, fetchFn) {
@@ -190,9 +191,11 @@ async function askEngine(base, fetchFn) {
 function processOf(p) {
   if (typeof p !== 'object' || p === null) return null;
   if (typeof p.startedAt !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(p.startedAt)) return null;
-  const lastExit = p.lastExit === 'clean' || p.lastExit === 'unclean' ? p.lastExit : 'unknown';
-  return { startedAt: p.startedAt, lastExit, memory: p.memory === 'high' ? 'high' : 'ok' };
+  const uncleanEnds = Number.isSafeInteger(p.uncleanEnds) && p.uncleanEnds >= 0 ? p.uncleanEnds : null;
+  return { startedAt: p.startedAt, uncleanEnds, memory: p.memory === 'high' ? 'high' : 'ok' };
 }
+
+const times = (n) => (n === 1 ? 'once' : `${n} times`);
 
 /**
  * Did a daily run on main that started within the last GTFS_DAILY_MAX_AGE_HOURS

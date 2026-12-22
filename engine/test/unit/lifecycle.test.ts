@@ -17,6 +17,11 @@ describe('lifecycle file (server#342)', () => {
     // Killed: never told to stop.
     const third = new Lifecycle(dir, silentLogger);
     assert.equal(third.lastExit, 'unclean');
+    assert.equal(third.uncleanEnds, 1);
+    // The count stays across clean restarts and grows with each unclean end.
+    third.stopping();
+    assert.equal(new Lifecycle(dir, silentLogger).uncleanEnds, 1);
+    assert.equal(new Lifecycle(dir, silentLogger).uncleanEnds, 2);
     assert.equal((JSON.parse(readFileSync(join(dir, 'engine-lifecycle.json'), 'utf8')) as { state: string }).state, 'running');
   });
 

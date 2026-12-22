@@ -17,15 +17,16 @@ Docker marks an unhealthy engine but does not restart it (`restart: unless-stopp
 
 Two failures in a row (about five minutes apart) send one email, so an outage shorter than one check interval (a restart, a deploy) sends none; one of up to about ten minutes may send none either. While the engine stays down there is no further email; when it answers `"ok"` again, one more email says so and how long it was down. A failed email is tried again at the next check. The state (failing since when, emailed or not) lives in one SQLite-backed Durable Object (`CheckState`, binding `STATE`), which the Workers Free plan includes and which needs no setup; it is written only when it changes. Any cron other than the two in `wrangler.jsonc` runs nothing and logs `unknown cron`: change `DAILY_CRON` or `ENGINE_CRON` in `index.js` together with the config.
 
-**Restarts and memory** (server#342). A healthy answer carries `process`: when the engine started, how the process before it ended (`lastExit`, engine/README.md, "How the last process ended"), and whether its memory is `high`. The check keeps the last start time in its state.
+**Restarts and memory** (server#342). A healthy answer carries `process`: when the engine started, how many of its processes ended uncleanly so far (`uncleanEnds`, engine/README.md, "How the last process ended"), and whether its memory is `high`. The check keeps the last count in its state.
 
-- **A new start time with `lastExit: "unclean"`** means the engine was killed or crashed, not stopped. That is usually a kill for running out of memory: Docker restarts it within seconds, too fast for the "not answering" email.
-  - One email, at most one an hour. Restarts held back in between are counted in the next one, sent once the hour is over even if the engine stays up. Several restarts between two checks count as one.
+- **The count went up** means the engine was killed or crashed, not stopped. That is usually a kill for running out of memory: Docker restarts it within seconds, too fast for the "not answering" email.
+  - One email, at most one an hour, with the number of unclean ends since the last one. Ends held back in between are sent once the hour is over, even if the engine stays up.
+  - Each end counts, also several between two checks, and also one followed by a clean restart before the check looked.
   - A stop by Docker (an update, `docker compose stop` or `up --force-recreate`, a host reboot) is clean, and so is a rollback by the updater. These send nothing.
-  - A restart while the engine was reported down goes into the "answers again" email instead.
+  - Ends while the engine was reported down go into the "answers again" email instead.
 - **`memory: "high"`** means the engine's heap or memory stayed above 80 % of its limit for three minutes (engine/README.md, "Memory watch"). One email, then nothing until it is `ok` again.
 
-A host that loses power also ends the engine uncleanly, and that sends an email too. An engine without `process` (older than server#342), or with fields that don't fit their format, gets only the up-and-down check. A failed email is tried again at the next check, even when the engine restarted cleanly in between.
+A host that loses power also ends the engine uncleanly, and that sends an email too. On the first answer, and when the count goes down (a new volume), the check only notes the count. An engine without `process` (older than server#342), or with fields that don't fit their format, gets only the up-and-down check. A failed email is tried again at the next check.
 
 The check sees what a rider's phone sees, through Cloudflare and the tunnel: a failure can also be the tunnel or Cloudflare, not the engine. The email names the URL; look at the host next.
 
