@@ -2,14 +2,14 @@
      send-auth-email hook (server#13) sends both; Supabase Auth's own mailer,
      used when the hook is off, sends only the HTML. Keep the wording in step
      with invite.html. This comment is not sent. */ -}}
-バスパイロットへの招待
+Buspilotへの招待
 You are invited to Buspilot
 
-{{ with .Data.invited_to_ja }}「{{ . }}」の{{ end }}スタッフとして、バスパイロットに追加されました。
+{{ with .Data.invited_to_ja }}「{{ . }}」の{{ end }}スタッフとして、Buspilotに追加されました。
 
 次の手順で、ログインしてください。
-・ドライバーの方：バスパイロット クルーのアプリを開いて、このメールアドレスを入力してください。
-・事務所のスタッフの方：{{ .SiteURL }} でバスパイロット オフィスを開いて、このメールアドレスを入力してください。
+・ドライバーの方：Buspilot Crewのアプリを開いて、このメールアドレスを入力してください。
+・事務所のスタッフの方：{{ .SiteURL }} でBuspilot Officeを開いて、このメールアドレスを入力してください。
 
 ログインコードをメールでお送りします。パスワードはいりません。
 心当たりがない場合は、このメールを無視してください。ログインしなければ、何も起こりません。
@@ -24,6 +24,6 @@ We will send you a sign-in code by email. You do not need a password.
 If you did not expect this, you can ignore this email. Nothing happens unless you sign in.
 
 --
-このメールは、バスパイロット オフィスの管理者がこのメールアドレス（{{ .Email }}）をスタッフとして追加したため、バスパイロットから自動送信しています。このメールは送信専用です。ご不明な点は、追加した事業者にお問い合わせください。
+このメールは、Buspilot Officeの管理者がこのメールアドレス（{{ .Email }}）をスタッフとして追加したため、Buspilotから自動送信しています。このメールは送信専用です。ご不明な点は、追加した事業者にお問い合わせください。
 Buspilot sent this email automatically because an administrator in Buspilot Office added this address ({{ .Email }}) as staff. This address does not receive replies. If you have questions, please contact the organisation that added you.
 Buspilot · バスパイロット · https://buspilot.org

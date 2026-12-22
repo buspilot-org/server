@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { assertNameRule } from "../_shared/name_rule.ts";
 import { generate } from "./gen_templates.ts";
 import { render } from "./render.ts";
 import { TEMPLATES } from "./templates.gen.ts";
@@ -24,7 +25,11 @@ for (const [name, template] of Object.entries(TEMPLATES)) {
     }
     const text = render(template.text, data, false);
     assert(!/<[a-z]/i.test(text), "no HTML in the plain-text part");
-    assert(text.startsWith("バスパイロット"), "the plain-text part starts with the heading");
+    assert(text.startsWith("Buspilot"), "the plain-text part starts with the heading");
+  });
+
+  Deno.test(`${name}: Japanese texts write Buspilot, without spaces around it (#352)`, () => {
+    for (const part of [template.subject, template.html, template.text]) assertNameRule(render(part, data, false));
   });
 }
 
@@ -41,6 +46,6 @@ Deno.test("invite: the operator name and Office address in both parts", () => {
     assertStringIncludes(out, "https://office.example");
   }
   const noName = render(TEMPLATES.invite.text, { ...data, Data: {} }, false);
-  assertStringIncludes(noName, "\nスタッフとして、バスパイロットに追加されました。");
+  assertStringIncludes(noName, "\nスタッフとして、Buspilotに追加されました。");
   assertStringIncludes(noName, "as a staff member.");
 });

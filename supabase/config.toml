@@ -259,7 +259,7 @@ otp_expiry = 3600
 # so the code ({{ .Token }}) is in our template. The hosted project gets it
 # from here too ([remotes.demo] at the end of this file does not override it).
 [auth.email.template.magic_link]
-subject = "バスパイロット ログインコード / Buspilot sign-in code"
+subject = "Buspilotのログインコード / Buspilot sign-in code"
 content_path = "./supabase/templates/magic_link.html"
 
 # Owners add staff in Buspilot Office (invite-staff Edge Function). A new
@@ -267,7 +267,7 @@ content_path = "./supabase/templates/magic_link.html"
 # Buspilot Crew, office staff: Buspilot Office), no link and no code (they then
 # sign in with the code email above).
 [auth.email.template.invite]
-subject = "バスパイロットへの招待 / Invitation to Buspilot"
+subject = "Buspilotへの招待 / Invitation to Buspilot"
 content_path = "./supabase/templates/invite.html"
 
 # Uncomment to customize email template
