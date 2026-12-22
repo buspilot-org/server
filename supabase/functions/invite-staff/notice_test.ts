@@ -1,0 +1,39 @@
+// Unit tests for the notice to existing accounts (no SMTP).
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { addedNotice } from "./notice.ts";
+
+const NAME = { ja: "北野デモ国際学校", en: "Kitano Demo School" };
+
+Deno.test("driver: Crew app, no Office address, role and operator in both languages", () => {
+  const n = addedNotice("a@example.org", "driver", NAME, "https://office.example.org/");
+  assertEquals(n.subject, "バスパイロットに追加されました / You have been added to Buspilot: Kitano Demo School");
+  assertStringIncludes(n.text, "「北野デモ国際学校」の運転手として");
+  assertStringIncludes(n.text, "as a driver of Kitano Demo School.");
+  assertStringIncludes(n.text, "Buspilot Crew app");
+  assert(
+    !n.text.includes("Buspilot Office at") && !n.text.includes("でバスパイロット オフィス"),
+    "no Office address for drivers",
+  );
+  assertStringIncludes(n.text, "(a@example.org)");
+  assertStringIncludes(n.text, "「設定をやり直す」");
+  assertStringIncludes(n.text, '"Set up again"');
+  assert(n.text.indexOf("運転手") < n.text.indexOf("driver"), "Japanese first");
+});
+
+Deno.test("office staff: Office with its address, trailing slash removed", () => {
+  const n = addedNotice("a@example.org", "editor", NAME, "https://office.example.org/");
+  assertStringIncludes(n.text, "https://office.example.org でバスパイロット オフィスを開いて");
+  assertStringIncludes(n.text, "Open Buspilot Office at https://office.example.org and sign in");
+  assertStringIncludes(n.text, "編集者として");
+  assertStringIncludes(n.text, "open Office again");
+  assert(!n.text.includes("設定をやり直す"));
+  assertStringIncludes(addedNotice("a@example.org", "owner", NAME, null).text, "as an owner of");
+});
+
+Deno.test("without an Office address or operator name", () => {
+  const n = addedNotice("a@example.org", "owner", {}, null);
+  assertEquals(n.subject, "バスパイロットに追加されました / You have been added to Buspilot");
+  assertStringIncludes(n.text, "\nオーナーとして、バスパイロットに追加されました。".slice(1));
+  assertStringIncludes(n.text, "Open Buspilot Office and sign in");
+  assertStringIncludes(n.text, "You have been added to Buspilot as an owner.");
+});

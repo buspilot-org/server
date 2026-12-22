@@ -203,7 +203,7 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 | Family | Representative entry point | Touches outside the process | In model |
 | --- | --- | --- | --- |
 | `database` | the Data API (PostgREST) on `public` tables and views, RPCs such as `redeem_invite_code`, `follow_stop`, `resolve_public_code`, `save_pattern_stops`; triggers; pg_cron jobs; the custom access token hook | Postgres only; `pg_notify` to the Engine | yes |
-| `edge-invite-staff` | `POST /functions/v1/invite-staff` | Supabase Auth admin API (invite email), Postgres | yes |
+| `edge-invite-staff` | `POST /functions/v1/invite-staff` | Supabase Auth admin API (invite email), SMTP (notice to existing accounts), Postgres | yes |
 | `edge-bus-screen-sign-in` | `POST /functions/v1/bus-screen-sign-in` (no session) | Supabase Auth admin API (creates the bus account, a sign-in link that is used at once and never sent), Postgres | yes |
 | `edge-sign-up-account` | `POST /functions/v1/sign-up-account` (no session) | Cloudflare Turnstile siteverify, Supabase Auth admin API (creates or confirms an account, sends nothing), Postgres | yes |
 | `edge-create-operator` | `POST /functions/v1/create-operator` (access token) | Cloudflare Turnstile siteverify, Supabase Auth (checks the token), Postgres | yes |
@@ -469,7 +469,9 @@ modeled tree.
   all in `20261123111624_extensions.sql`.
 - **Outbound network, `invite-staff`**: Supabase Auth's admin API (which
   sends the invitation email) and the database, with the service-role key
-  *(maintainer, 2026-12)*.
+  *(maintainer, 2026-12)*; and, when the `SMTP_*` secrets are set, the SMTP
+  server they name (TLS required), for the notice to an address that already
+  has an account (office#156) *(documented, README "Staff")*.
 - **Outbound network, `sign-up-account` and `create-operator`**: Cloudflare
   Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the
   token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's
@@ -810,7 +812,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | `issue_vehicle_phone_id` result | database | the vehicle's device ID, which is its credential on `/v1/positions` | that it is not a secret (`R-DEVICE-ID-SECRET`) | *(documented, README "Bus phones")* |
 | `list_staff` result | database | emails to owners only; editors see names; drivers only themselves | — | *(documented, README "Staff names")* |
 | `invite-staff` answers | edge-invite-staff | `added` or `already_staff` for both new and existing addresses, rounded to 3-second steps; one remaining hint when the Auth email limit is used up | that it never reveals whether an address has an account | *(documented, README "Staff": "One hint remains")* |
-| invitation and sign-in emails | edge-invite-staff, Supabase Auth | the operator name the owner chose (≤ 60 characters) and the code; no links but the site URL | — | *(documented, README "Staff sign-in email")* |
+| invitation and sign-in emails | edge-invite-staff, Supabase Auth | the operator name the owner chose (≤ 60 characters, one line), the role, and the code; no links but the site URL or `OFFICE_URL`; the notice to an existing account is plain text, sent only to the address the owner entered, within the same hourly quotas | — | *(documented, README "Staff sign-in email")* |
 | `sign-up-account` answers | edge-sign-up-account | `{ "status": "ok" }` for a new and an existing address alike, in whole 2-second steps; `400`, `403`, `429` and `503` depend only on the body, the setting, the caps and the token | that it reveals whether an address has an account; that an account it made belongs to whoever asked (`D-SIGNUP-ACCOUNT-NOT-PROOF`) | *(documented, README "Self-service sign-up": "whether or not the address had an account, in whole 2-second steps")* |
 | `create-operator` answers | edge-create-operator | `{ operator_id, slug }` of the new operator, or an error about the caller's own state (`409 already_has_operator`, which bus screen and app review accounts normally get, `403 not_allowed` for an app review account without its role, `401 not_signed_in`) or the input | — | *(documented, README "Self-service sign-up")* |
 | sign-up records (`private.operator_signup`) | edge-create-operator, database | email domain, an HMAC of the normalised address, the referral code as entered, `review_reason`; service role only | that a referral code is valid (the referral module checks it); that a flagged sign-up is abuse (`D-SIGNUP-REPEATS-FLAGGED`) | *(documented, README "Self-service sign-up")* |

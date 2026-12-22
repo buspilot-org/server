@@ -2,8 +2,12 @@
 //
 // POST { operator_id, email, role, display_name? } with the caller's access
 // token. The caller must be an owner of the operator (checked in
-// add_staff_by_email). If the email has an account, it gets the staff role.
-// If not, Supabase Auth invites it (the "invite" email template, sent through
+// add_staff_by_email). If the email has an account, it gets the staff role
+// and, when SMTP is set up, a short notice email (notice.ts, office#156). It
+// is sent after the answer (deps.background), so neither its time nor a slow
+// SMTP server shows whether the address had an account; a failed send is
+// logged without the address, the person stays added. If not, Supabase Auth
+// invites it (the "invite" email template, sent through
 // the project's SMTP) and the new account gets the role. Staff then sign in
 // with an email code as usual; there are no passwords.
 //
@@ -55,6 +59,13 @@ export interface Deps {
   addStaff(req: InviteRequest, invitedBy: string, afterInvite: boolean): Promise<AddResult>;
   /** The operator's name as { ja, en } (either may be missing). */
   operatorName(operatorId: string): Promise<{ ja?: string; en?: string }>;
+  /**
+   * Sends the notice to an existing account (notice.ts); absent when SMTP is
+   * not set up, then nobody is told.
+   */
+  notifyAdded?(email: string, role: Role, operatorName: { ja?: string; en?: string }): Promise<void>;
+  /** Keeps work going after the answer (EdgeRuntime.waitUntil); awaited if absent. */
+  background?(work: Promise<void>): void;
   /** Sends Supabase's invite email; resolves to the new user's id. */
   invite(email: string, data: Record<string, string>): Promise<string>;
   /**
@@ -125,6 +136,16 @@ export function parseInviteRequest(body: unknown): Parsed {
   };
 }
 
+/**
+ * The operator's name for an email: owners can rename their operator, so it
+ * is cut to 60 characters on one line; each language falls back to the other.
+ */
+export function shortName(name: { ja?: string; en?: string }): { ja?: string; en?: string } {
+  const short = (v?: string) =>
+    v === undefined ? undefined : [...v.replace(/\s+/g, " ").trim()].slice(0, 60).join("") || undefined;
+  return { ja: short(name.ja) ?? short(name.en), en: short(name.en) ?? short(name.ja) };
+}
+
 function errorResponse(err: unknown, deps: Deps): Response {
   if (err instanceof DepError) {
     if (err.code === "42501") return json(403, { error: "not_allowed" });
@@ -172,15 +193,30 @@ async function invite(req: Request, deps: Deps, userId: string): Promise<Respons
 
   try {
     let result = await deps.addStaff(input, userId, false);
+    if (result === "added" && deps.notifyAdded) {
+      // An existing account. Only owners get here, as below.
+      const notify = deps.notifyAdded;
+      const work = (async () => {
+        try {
+          await notify(input.email, input.role, shortName(await deps.operatorName(input.operatorId)));
+        } catch (err) {
+          // SMTP errors quote the server's reply, which can contain the
+          // address: log only the codes.
+          const e = (err ?? {}) as { code?: unknown; responseCode?: unknown; command?: unknown };
+          deps.log("invite-staff could not send the notice to an existing account", {
+            code: e.code,
+            responseCode: e.responseCode,
+            command: e.command,
+          });
+        }
+      })();
+      if (deps.background) deps.background(work);
+      else await work;
+    }
     if (result === "no_account") {
       // Only owners get here: add_staff_by_email checked the role first.
-      const name = await deps.operatorName(input.operatorId);
+      const { ja, en } = shortName(await deps.operatorName(input.operatorId));
       const data: Record<string, string> = {};
-      // Owners can rename their operator: keep the name short in the email.
-      const short = (v?: string) =>
-        v === undefined ? undefined : [...v.replace(/\s+/g, " ").trim()].slice(0, 60).join("") || undefined;
-      const ja = short(name.ja) ?? short(name.en);
-      const en = short(name.en) ?? short(name.ja);
       if (ja) data.invited_to_ja = ja;
       if (en) data.invited_to_en = en;
       try {
@@ -194,7 +230,8 @@ async function invite(req: Request, deps: Deps, userId: string): Promise<Respons
           });
         }
       } catch (err) {
-        // Someone created the account in the meantime: add it below.
+        // Someone created the account in the meantime: add it below. That
+        // rare case gets no email at all.
         if (!(err instanceof DepError && err.code === "email_exists")) throw err;
       }
       result = await deps.addStaff(input, userId, true);

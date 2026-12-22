@@ -19,6 +19,7 @@ interface Calls {
   slept: number[];
   invite: Array<{ email: string; data: Record<string, string> }>;
   finished: string[];
+  notified: Array<{ email: string; role: string; name: { ja?: string; en?: string } }>;
   logs: string[];
 }
 
@@ -27,8 +28,10 @@ function fakeDeps(opts: {
   add?: AddResult[] | DepError;
   invite?: DepError;
   name?: { ja?: string; en?: string };
+  notify?: Error | "off";
+  background?: Promise<void>[];
 } = {}): { deps: Deps; calls: Calls } {
-  const calls: Calls = { add: [], invite: [], finished: [], logs: [], slept: [] };
+  const calls: Calls = { add: [], invite: [], finished: [], notified: [], logs: [], slept: [] };
   let clock = 0;
   const results = Array.isArray(opts.add) ? [...opts.add] : ["added" as AddResult];
   const deps: Deps = {
@@ -46,6 +49,18 @@ function fakeDeps(opts: {
       if (opts.invite) return Promise.reject(opts.invite);
       return Promise.resolve("new-user-id");
     },
+    notifyAdded: opts.notify === "off" ? undefined : (email, role, name) => {
+      calls.notified.push({ email, role, name });
+      // The send takes time on the fake clock, from the next task on.
+      return new Promise((resolve, reject) =>
+        setTimeout(() => {
+          clock += 700;
+          if (opts.notify instanceof Error) reject(opts.notify);
+          else resolve();
+        }, 0)
+      );
+    },
+    background: opts.background ? (work) => void opts.background!.push(work) : undefined,
     finishInvite: (id) => {
       calls.finished.push(id);
       return Promise.resolve();
@@ -130,7 +145,7 @@ Deno.test("bad bodies are 400 with the field", async () => {
   assertEquals(calls.add.length, 0);
 });
 
-Deno.test("existing account: added without an invite email", async () => {
+Deno.test("existing account: added without an invite email, with the notice", async () => {
   const { deps, calls } = fakeDeps({ add: ["added"] });
   const res = await handleInvite(post({ ...VALID, display_name: "Sato" }), deps);
   assertEquals(res.status, 200);
@@ -139,13 +154,67 @@ Deno.test("existing account: added without an invite email", async () => {
   assertEquals(calls.add[0].by, OWNER);
   assertEquals(calls.add[0].req.displayName, "Sato");
   assertEquals(calls.invite.length, 0);
+  assertEquals(calls.notified, [{
+    email: "new.person@example.org",
+    role: "driver",
+    name: { ja: "北野デモ国際学校", en: "Kitano Demo School" },
+  }]);
 });
 
-Deno.test("already staff", async () => {
+Deno.test("existing account: the notice carries a short one-line name", async () => {
+  const long = "Ａ".repeat(70);
+  const { deps, calls } = fakeDeps({ add: ["added"], name: { ja: ` 北野\n  学校 ` } });
+  await handleInvite(post(VALID), deps);
+  assertEquals(calls.notified[0].name, { ja: "北野 学校", en: "北野 学校" });
+  const other = fakeDeps({ add: ["added"], name: { en: long } });
+  await handleInvite(post(VALID), other.deps);
+  assertEquals([...other.calls.notified[0].name.ja!].length, 60);
+});
+
+Deno.test("existing account: a failed notice is logged, still added", async () => {
+  const err = Object.assign(new Error("550 <new.person@example.org>: Recipient address rejected"), {
+    code: "EENVELOPE",
+    responseCode: 550,
+    command: "RCPT TO",
+  });
+  const logged: unknown[] = [];
+  const { deps, calls } = fakeDeps({ add: ["added"], notify: err });
+  const log = deps.log;
+  deps.log = (m, d) => {
+    logged.push(d);
+    log(m, d);
+  };
+  const res = await handleInvite(post(VALID), deps);
+  assertEquals(res.status, 200);
+  assertEquals(await res.json(), { status: "added" });
+  assertEquals(calls.logs, ["invite-staff could not send the notice to an existing account"]);
+  assertEquals(logged, [{ code: "EENVELOPE", responseCode: 550, command: "RCPT TO" }]);
+});
+
+Deno.test("existing account: with a background, the notice is sent after the answer", async () => {
+  const pending: Promise<void>[] = [];
+  const { deps, calls } = fakeDeps({ add: ["added"], background: pending });
+  await handleInvite(post(VALID), deps);
+  assertEquals(calls.slept, [MIN_ANSWER_MS - 50]);
+  assertEquals(pending.length, 1);
+  await Promise.all(pending);
+  assertEquals(calls.notified.length, 1);
+});
+
+Deno.test("existing account: no SMTP, added without any email", async () => {
+  const { deps, calls } = fakeDeps({ add: ["added"], notify: "off" });
+  const res = await handleInvite(post(VALID), deps);
+  assertEquals(await res.json(), { status: "added" });
+  assertEquals(calls.notified.length, 0);
+  assertEquals(calls.logs, []);
+});
+
+Deno.test("already staff: no email", async () => {
   const { deps, calls } = fakeDeps({ add: ["already_staff"] });
   const res = await handleInvite(post(VALID), deps);
   assertEquals(await res.json(), { status: "already_staff" });
   assertEquals(calls.invite.length, 0);
+  assertEquals(calls.notified.length, 0);
 });
 
 Deno.test("new address: invite email, then added (same answer as for an existing account)", async () => {
@@ -159,6 +228,7 @@ Deno.test("new address: invite email, then added (same answer as for an existing
   }]);
   assertEquals(calls.finished, ["new-user-id"]);
   assertEquals(calls.add.map((a) => a.after), [false, true]);
+  assertEquals(calls.notified.length, 0);
 });
 
 Deno.test("new address: confirming the user fails, still added and logged", async () => {
@@ -175,7 +245,7 @@ Deno.test("answers take the same minimum time with or without an invitation emai
   await handleInvite(post(VALID), existing.deps);
   const fresh = fakeDeps({ add: ["no_account", "added"] });
   await handleInvite(post(VALID), fresh.deps);
-  assertEquals(existing.calls.slept, [MIN_ANSWER_MS - 50]);
+  assertEquals(existing.calls.slept, [MIN_ANSWER_MS - 750]);
   assertEquals(fresh.calls.slept, [MIN_ANSWER_MS - 900]);
   const refused = fakeDeps({ add: new DepError("no", "42501") });
   await handleInvite(post(VALID), refused.deps);
