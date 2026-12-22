@@ -1,8 +1,17 @@
 // Entry point of the invite-staff Edge Function: wires handler.ts to
 // Supabase. SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set by the Edge
-// runtime (locally and hosted); nothing else is needed.
+// runtime (locally and hosted).
+//
+// The notice to existing accounts (office#156) goes out over SMTP only when
+// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and MAIL_FROM are set (Edge
+// Function secrets, shared with other functions of the project); OFFICE_URL,
+// if set, is the Office address in it. Without them nobody is told.
+// Port 465: TLS from the start; any other port: STARTTLS, required. The Edge
+// runtime blocks ports 25 and 587, so use 465 or 2525.
 import { createClient } from "@supabase/supabase-js";
+import nodemailer from "nodemailer";
 import { DepError, type Deps, handleInvite } from "./handler.ts";
+import { addedNotice } from "./notice.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -11,6 +20,25 @@ if (!url || !serviceKey) throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE
 const admin = createClient(url, serviceKey, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
+
+const smtpHost = Deno.env.get("SMTP_HOST");
+const smtpPort = Number(Deno.env.get("SMTP_PORT"));
+const smtpUser = Deno.env.get("SMTP_USER");
+const smtpPassword = Deno.env.get("SMTP_PASSWORD");
+const mailFrom = Deno.env.get("MAIL_FROM");
+const officeUrl = Deno.env.get("OFFICE_URL") || null;
+const mailer = smtpHost && Number.isInteger(smtpPort) && smtpPort > 0 && smtpUser && smtpPassword && mailFrom
+  ? nodemailer.createTransport({
+    host: smtpHost,
+    port: smtpPort,
+    secure: smtpPort === 465,
+    requireTLS: smtpPort !== 465,
+    auth: { user: smtpUser, pass: smtpPassword },
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 8000,
+  })
+  : undefined;
 
 const deps: Deps = {
   async getUserId(token) {
@@ -41,6 +69,14 @@ const deps: Deps = {
       en: typeof name.en === "string" ? name.en : undefined,
     };
   },
+
+  notifyAdded: mailer && mailFrom
+    ? async (email, role, operatorName) => {
+      const notice = addedNotice(email, role, operatorName, officeUrl);
+      const info = await mailer.sendMail({ from: mailFrom, to: [email], subject: notice.subject, text: notice.text });
+      if (Array.isArray(info.rejected) && info.rejected.length > 0) throw new DepError("recipient refused");
+    }
+    : undefined,
 
   async invite(email, data) {
     const { data: res, error } = await admin.auth.admin.inviteUserByEmail(email, { data });
