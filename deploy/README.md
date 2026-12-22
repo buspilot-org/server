@@ -26,6 +26,14 @@ What the containers get, compared with a plain `docker run`:
 - **cloudflared:** pinned release, read-only, no capabilities, 128 MB memory limit. `docker compose up` starts it only once the engine is healthy (after a reboot, Docker starts both at once, and the tunnel answers 502 for the few seconds until the engine is up).
 - **Logs:** Docker's `json-file` driver with rotation, at most 5 × 10 MB per service.
 
+**Engine memory as data grows** (server#318). The engine keeps the live data of every operator in memory, whether or not anyone is watching. Imported GTFS feeds don't count here: they stay in the timetable file on disk. Node takes about half the container's limit as its heap: 268 MB at 384 MB, 408 MB at 768 MB, 816 MB at 1.5 GB. So the container limit is the only setting to change. Measured with S3-sized test data (server#210: 100 operators with 5 routes, 5 buses, 500 riders and about 1,400 trips a day each):
+
+- The heap needs about 60 MB, plus about 7 MB per operator of that size. A timetable change briefly needs room for one more copy of the trip data, about 1 MB per operator.
+- At S3 size the engine starts with a 750 MB heap and peaks at about 1.3 GB of memory. That needs a 1.5 GB container (`mem_limit: 1536m`).
+- The default 384 MB holds about 25 operators of that size.
+
+To raise it, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. Until server#342 is done, nothing alerts you when the limit is reached. The engine is then killed and restarted again and again: `docker compose ps` shows the restarts, and `docker inspect --format '{{.State.OOMKilled}}' <container>` shows why.
+
 ## First installation
 
 Wait until [server#17](https://github.com/buspilot-org/server/issues/17) (privacy windows) is merged, so the deployed engine stores no positions outside trip windows.
