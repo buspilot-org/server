@@ -57,7 +57,7 @@ Deno.test("sign-in code: HTML and plain text to the user", async () => {
   assertEquals(await res.json(), {});
   assertEquals(sent.length, 1);
   assertEquals(sent[0].to, "driver@example.org");
-  assertEquals(sent[0].subject, "バスパイロット ログインコード / Buspilot sign-in code");
+  assertEquals(sent[0].subject, "Buspilotのログインコード / Buspilot sign-in code");
   assertStringIncludes(sent[0].html!, "482913");
   assertStringIncludes(sent[0].text, "482913");
 });
@@ -78,7 +78,7 @@ Deno.test("invite: operator name from the user metadata", async () => {
   // Office's address from OFFICE_URL, never the hook's site_url (Auth's own URL).
   assertStringIncludes(sent[0].text, "https://office.example");
   assert(!sent[0].text.includes("auth.example") && !sent[0].html!.includes("auth.example"));
-  assertEquals(sent[0].subject, "バスパイロットへの招待 / Invitation to Buspilot");
+  assertEquals(sent[0].subject, "Buspilotへの招待 / Invitation to Buspilot");
   assertStringIncludes(sent[0].text, "「北野バス」の");
   assertStringIncludes(sent[0].html!, "of Kitano Bus");
   assert(!sent[0].text.includes("111111"), "the invitation carries no code");

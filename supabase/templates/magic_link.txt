@@ -2,13 +2,13 @@
      send-auth-email hook (server#13) sends both; Supabase Auth's own mailer,
      used when the hook is off, sends only the HTML. Keep the wording in step
      with magic_link.html. This comment is not sent. */ -}}
-バスパイロットのログインコード
+Buspilotのログインコード
 Your Buspilot sign-in code
 
 {{ .Token }}
 60分間有効 · Valid for 60 minutes
 
-バスパイロットのログインコードをお送りします。バスパイロット クルー（ドライバー用アプリ）またはバスパイロット オフィスのログイン画面で、このコードを入力してください。コードは60分間有効です。
+Buspilotのログインコードをお送りします。Buspilot Crew（ドライバー用アプリ）またはBuspilot Officeのログイン画面で、このコードを入力してください。コードは60分間有効です。
 
 ログインした覚えがない場合は、何もする必要はありません。このコードがなければ、だれもログインできません。
 
@@ -17,6 +17,6 @@ Hello, here is your code to sign in to Buspilot. Enter it on the sign-in screen 
 If you did not try to sign in, you do not need to do anything. Nobody can sign in without this code.
 
 --
-このメールは、バスパイロット クルーまたはバスパイロット オフィスでこのメールアドレス（{{ .Email }}）が入力されたため、バスパイロットから自動送信しています。このメールは送信専用です。
+このメールは、Buspilot CrewまたはBuspilot Officeでこのメールアドレス（{{ .Email }}）が入力されたため、Buspilotから自動送信しています。このメールは送信専用です。
 Buspilot sent this email automatically because someone entered this address ({{ .Email }}) in Buspilot Crew or Buspilot Office. This address does not receive replies.
 Buspilot · バスパイロット · https://buspilot.org

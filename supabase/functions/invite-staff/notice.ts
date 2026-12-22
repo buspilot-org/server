@@ -27,22 +27,22 @@ export function addedNotice(
   const en = name.en ?? name.ja;
   const what = role === "driver"
     ? {
-      ja: "バスパイロット クルーのアプリを開いて、このメールアドレスでログインしてください。",
+      ja: "Buspilot Crewのアプリを開いて、このメールアドレスでログインしてください。",
       en: "Open the Buspilot Crew app and sign in with this email address.",
     }
     : {
-      ja: `${office ? `${office} で` : ""}バスパイロット オフィスを開いて、このメールアドレスでログインしてください。`,
+      ja: `${office ? `${office} で` : ""}Buspilot Officeを開いて、このメールアドレスでログインしてください。`,
       en: `Open Buspilot Office${office ? ` at ${office}` : ""} and sign in with this email address.`,
     };
   // Office reads the person's operators again when it opens; Crew only when
   // it is set up, so drivers already using it set it up again.
   const already = role === "driver"
     ? {
-      ja: "すでにクルーを使っている場合は、メニューの「設定をやり直す」から選んでください。",
+      ja: "すでにBuspilot Crewを使っている場合は、メニューの「設定をやり直す」から選んでください。",
       en: 'If you already use Crew, choose it with "Set up again" in the menu.',
     }
     : {
-      ja: "すでにログインしている場合は、オフィスを開き直すと表示されます。",
+      ja: "すでにログインしている場合は、Buspilot Officeを開き直すと表示されます。",
       en: "If you are already signed in, open Office again to see it.",
     };
   const roleName = {
@@ -51,7 +51,7 @@ export function addedNotice(
     driver: { ja: "運転手", en: "a driver" },
   }[role];
   const text = [
-    `${ja ? `「${ja}」の` : ""}${roleName.ja}として、バスパイロットに追加されました。`,
+    `${ja ? `「${ja}」の` : ""}${roleName.ja}として、Buspilotに追加されました。`,
     "",
     what.ja,
     "いつものとおり、ログインコードをメールでお送りします。パスワードはいりません。",
@@ -70,12 +70,12 @@ export function addedNotice(
     "If you did not expect this, please contact the organisation that added you.",
     "",
     "--",
-    `このメールは、バスパイロット オフィスの管理者がこのメールアドレス（${email}）をスタッフとして追加したため、自動送信しています。このメールは送信専用です。`,
+    `このメールは、Buspilot Officeの管理者がこのメールアドレス（${email}）をスタッフとして追加したため、自動送信しています。このメールは送信専用です。`,
     `Buspilot sent this email automatically because an administrator in Buspilot Office added this address (${email}) as staff. This address does not receive replies.`,
     "バスパイロット · Buspilot · https://buspilot.org",
   ].join("\n");
   return {
-    subject: `バスパイロットに追加されました / You have been added to Buspilot${en ? `: ${en}` : ""}`,
+    subject: `Buspilotに追加されました / You have been added to Buspilot${en ? `: ${en}` : ""}`,
     text,
   };
 }
