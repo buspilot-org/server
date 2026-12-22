@@ -26,13 +26,13 @@ What the containers get, compared with a plain `docker run`:
 - **cloudflared:** pinned release, read-only, no capabilities, 128 MB memory limit. `docker compose up` starts it only once the engine is healthy (after a reboot, Docker starts both at once, and the tunnel answers 502 for the few seconds until the engine is up).
 - **Logs:** Docker's `json-file` driver with rotation, at most 5 × 10 MB per service.
 
-**Engine memory as data grows** (server#318). The engine keeps the live data of every operator in memory, whether or not anyone is watching. Imported GTFS feeds don't count here: they stay in the timetable file on disk. Node takes about half the container's limit as its heap: 268 MB at 384 MB, 408 MB at 768 MB, 816 MB at 1.5 GB. So the container limit is the only setting to change. Measured with S3-sized test data (server#210: 100 operators with 5 routes, 5 buses, 500 riders and about 1,400 trips a day each):
+**Engine memory as data grows** (server#318). The engine keeps the live data of every Office operator in memory, whether or not anyone is watching. Imported GTFS feeds mostly stay in the timetable file on disk: only their operator and route list, the trips at followed stops and recent shapes are in memory. Node takes about half the container's limit as its heap, more at small limits: 268 MB at 384 MB, 408 MB at 768 MB, 816 MB at 1.5 GB. So the container limit is the only setting to change. Measured with the S3 test data (server#210, `engine/loadtest/README.md`, "Scale steps": 100 operators with 5 routes, 5 buses and 500 riders each, about 475 trips a day, so about 1,400 trip instances in memory from yesterday to tomorrow):
 
 - The heap needs about 60 MB, plus about 7 MB per operator of that size. A timetable change briefly needs room for one more copy of the trip data, about 1 MB per operator.
-- At S3 size the engine starts with a 750 MB heap and peaks at about 1.3 GB of memory. That needs a 1.5 GB container (`mem_limit: 1536m`).
-- The default 384 MB holds about 25 operators of that size.
+- At S3 size the engine starts with a 750 MB heap and peaks at about 1.3 GB of memory at startup. With the extra room for a timetable change, give it a 2 GB container (`mem_limit: 2g`, about 1 GB of heap).
+- The default 384 MB holds about 20 operators of that size. That is an estimate from the figures above, not a measurement.
 
-To raise it, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. Until server#342 is done, nothing alerts you when the limit is reached. The engine is then killed and restarted again and again: `docker compose ps` shows the restarts, and `docker inspect --format '{{.State.OOMKilled}}' <container>` shows why.
+To raise the limit, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. Until server#342 is done, nothing alerts you when the limit is reached: the engine is killed and restarted again and again. `docker inspect --format '{{.RestartCount}} {{.State.OOMKilled}}' $(docker compose ps -q engine)` shows the restarts. `journalctl -k | grep -i oom` shows the kills in the kernel log, which is more reliable than `OOMKilled`, since that flag may be reset when the container is started again.
 
 ## First installation
 
