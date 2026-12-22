@@ -34,6 +34,11 @@ import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
+import { MemoryWatch } from './memory.ts';
+import { Lifecycle } from './lifecycle.ts';
+
+/** When this process started (server#342: the uptime check tells a restart from it). */
+const STARTED_AT = new Date().toISOString();
 
 const config = loadConfig();
 /** How often timetable-based alerts and first-stop alerts of trips not started yet are worked out (s). */
@@ -41,6 +46,8 @@ const TIMETABLE_EVAL_SECONDS = 30;
 /** How often news posts with "send notification" are looked for and pushed (s). */
 const NEWS_POLL_SECONDS = 30;
 const log = createLogger(config.logLevel);
+// How the last process ended, read before anything else can fail (server#342).
+const lifecycle = new Lifecycle(config.timetables.dataDir, log);
 const store = new PgStore(config.databaseUrl);
 const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
 // Delivered alerts count as rider activity (server#99), written once a minute.
@@ -221,11 +228,14 @@ const sharedViews = new SharedViews((l) => liveHub.onChange(l));
 // Route channels on Centrifugo when CENTRIFUGO_* are set; otherwise SSE only.
 const centrifugo = config.live.centrifugo === null ? null : new CentrifugoPublisher(liveHub, sharedViews, config.live.centrifugo, log);
 if (centrifugo) log.info('route channels on Centrifugo', { clientUrl: config.live.centrifugo?.clientUrl });
+const memory = new MemoryWatch(log);
+memory.start();
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
+  process: { startedAt: STARTED_AT, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info('listening', { port: info.port });
@@ -497,8 +507,10 @@ void started.then(async () => {
 
 function shutdown(signal: string): void {
   log.info('shutting down', { signal });
+  if (!stopping) lifecycle.stopping();
   stopping = true;
   for (const t of timers) clearInterval(t);
+  memory.stop();
   // News first: no new sends, waiting retries cut short and queued again.
   const newsStopped = news?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients

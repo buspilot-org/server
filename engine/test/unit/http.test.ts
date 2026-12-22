@@ -26,6 +26,21 @@ describe('HTTP API', () => {
     assert.equal(body.status, 'ok');
   });
 
+  it('healthz shows the process: start, how the last one ended and memory state, no figures (server#342)', async () => {
+    const s = await Scenario.create({
+      shape: [{ x: 0, y: 0 }, { x: 1000, y: 0 }],
+      stops: [{ sequence: 1, at: { x: 0, y: 0 }, arrivalOffsetS: 0, departureOffsetS: 0 }, { sequence: 2, at: { x: 1000, y: 0 }, arrivalOffsetS: 300, departureOffsetS: 300 }],
+      trips: [{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }],
+    });
+    let memory: 'ok' | 'high' = 'ok';
+    const app = createApp({ engine: s.engine, log: silentLogger, process: { startedAt: '2026-12-22T01:00:00.000Z', lastExit: 'clean', uncleanEnds: 2, memory: () => memory } });
+    const proc = async (): Promise<unknown> => ((await (await app.request('/healthz')).json()) as { process: unknown }).process;
+    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', lastExit: 'clean', uncleanEnds: 2, memory: 'ok' });
+    memory = 'high';
+    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', lastExit: 'clean', uncleanEnds: 2, memory: 'high' });
+    assert.equal((await (await app.request('/healthz')).json() as { status: string }).status, 'ok');
+  });
+
   it('healthz says when alerts are a dry run (server#15)', async () => {
     const s = await Scenario.create({
       shape: [{ x: 0, y: 0 }, { x: 1000, y: 0 }],

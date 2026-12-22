@@ -13,6 +13,8 @@ import type { AlertMetrics } from '../alerts/dispatcher.ts';
 import type { AreaFiles } from '../timetables/areas.ts';
 import type { Engine } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
+import type { LastExit } from '../lifecycle.ts';
+import type { MemoryState } from '../memory.ts';
 import { errorMessage } from '../log.ts';
 import { registerAreaRoutes } from './areas.ts';
 import type { LiveDeps } from './live.ts';
@@ -43,6 +45,8 @@ export interface AppDeps {
   areas?: AreaFiles;
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
+  /** This process, for the uptime check (server#342): a restart and memory that stays high. */
+  process?: { startedAt: string; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
 }
 
 /** Health counters only (no subscription count: not public). */
@@ -106,6 +110,10 @@ export function createApp(deps: AppDeps): Hono {
         centrifugo: deps.live.centrifugo ? { ...deps.live.centrifugo.state, ...deps.live.centrifugo.metrics } : null,
       } : null,
       areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
+      // When this process started, whether the one before it stopped cleanly
+      // (lifecycle.ts), and whether its memory stayed above 80 % of its limit
+      // (memory.ts). No figures: public.
+      process: deps.process ? { startedAt: deps.process.startedAt, lastExit: deps.process.lastExit, uncleanEnds: deps.process.uncleanEnds, memory: deps.process.memory() } : null,
     }, ok ? 200 : 503);
   });
 
