@@ -9,9 +9,11 @@
 // Port 465: TLS from the start; any other port: STARTTLS, required. The Edge
 // runtime blocks ports 25 and 587, so use 465 or 2525.
 import { createClient } from "@supabase/supabase-js";
-import nodemailer from "nodemailer";
 import { DepError, type Deps, handleInvite } from "./handler.ts";
 import { addedNotice } from "./notice.ts";
+
+// The Edge runtime's global: keeps a promise running after the answer.
+declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void };
 
 const url = Deno.env.get("SUPABASE_URL");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -27,8 +29,9 @@ const smtpUser = Deno.env.get("SMTP_USER");
 const smtpPassword = Deno.env.get("SMTP_PASSWORD");
 const mailFrom = Deno.env.get("MAIL_FROM");
 const officeUrl = Deno.env.get("OFFICE_URL") || null;
+// Loaded only when SMTP is set up, so the function never depends on it otherwise.
 const mailer = smtpHost && Number.isInteger(smtpPort) && smtpPort > 0 && smtpUser && smtpPassword && mailFrom
-  ? nodemailer.createTransport({
+  ? (await import("nodemailer")).default.createTransport({
     host: smtpHost,
     port: smtpPort,
     secure: smtpPort === 465,
@@ -73,10 +76,13 @@ const deps: Deps = {
   notifyAdded: mailer && mailFrom
     ? async (email, role, operatorName) => {
       const notice = addedNotice(email, role, operatorName, officeUrl);
-      const info = await mailer.sendMail({ from: mailFrom, to: [email], subject: notice.subject, text: notice.text });
-      if (Array.isArray(info.rejected) && info.rejected.length > 0) throw new DepError("recipient refused");
+      await mailer.sendMail({ from: mailFrom, to: [email], subject: notice.subject, text: notice.text });
     }
     : undefined,
+
+  background(work) {
+    EdgeRuntime.waitUntil(work);
+  },
 
   async invite(email, data) {
     const { data: res, error } = await admin.auth.admin.inviteUserByEmail(email, { data });

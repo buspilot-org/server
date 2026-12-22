@@ -34,6 +34,17 @@ export function addedNotice(
       ja: `${office ? `${office} で` : ""}バスパイロット オフィスを開いて、このメールアドレスでログインしてください。`,
       en: `Open Buspilot Office${office ? ` at ${office}` : ""} and sign in with this email address.`,
     };
+  // Office reads the person's operators again when it opens; Crew only when
+  // it is set up, so drivers already using it set it up again.
+  const already = role === "driver"
+    ? {
+      ja: "すでにクルーを使っている場合は、メニューの「設定をやり直す」から選んでください。",
+      en: 'If you already use Crew, choose it with "Set up again" in the menu.',
+    }
+    : {
+      ja: "すでにログインしている場合は、オフィスを開き直すと表示されます。",
+      en: "If you are already signed in, open Office again to see it.",
+    };
   const roleName = {
     owner: { ja: "オーナー", en: "an owner" },
     editor: { ja: "編集者", en: "an editor" },
@@ -44,7 +55,7 @@ export function addedNotice(
     "",
     what.ja,
     "いつものとおり、ログインコードをメールでお送りします。パスワードはいりません。",
-    "すでにログインしている場合は、アプリを開き直すと表示されます。",
+    already.ja,
     "",
     "心当たりがない場合は、追加した事業者にお問い合わせください。",
     "",
@@ -54,7 +65,7 @@ export function addedNotice(
     "",
     what.en,
     "As usual, we will send you a sign-in code by email. You do not need a password.",
-    "If you are already signed in, open the app again to see it.",
+    already.en,
     "",
     "If you did not expect this, please contact the organisation that added you.",
     "",

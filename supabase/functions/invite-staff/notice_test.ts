@@ -12,6 +12,8 @@ Deno.test("driver: Crew app, no Office address, role and operator in both langua
   assertStringIncludes(n.text, "Buspilot Crew app");
   assert(!n.text.includes("office.example.org"));
   assertStringIncludes(n.text, "(a@example.org)");
+  assertStringIncludes(n.text, "「設定をやり直す」");
+  assertStringIncludes(n.text, '"Set up again"');
   assert(n.text.indexOf("運転手") < n.text.indexOf("driver"), "Japanese first");
 });
 
@@ -20,6 +22,8 @@ Deno.test("office staff: Office with its address, trailing slash removed", () =>
   assertStringIncludes(n.text, "https://office.example.org でバスパイロット オフィスを開いて");
   assertStringIncludes(n.text, "Open Buspilot Office at https://office.example.org and sign in");
   assertStringIncludes(n.text, "編集者として");
+  assertStringIncludes(n.text, "open Office again");
+  assert(!n.text.includes("設定をやり直す"));
   assertStringIncludes(addedNotice("a@example.org", "owner", NAME, null).text, "as an owner of");
 });
 

@@ -29,6 +29,7 @@ function fakeDeps(opts: {
   invite?: DepError;
   name?: { ja?: string; en?: string };
   notify?: Error | "off";
+  background?: Promise<void>[];
 } = {}): { deps: Deps; calls: Calls } {
   const calls: Calls = { add: [], invite: [], finished: [], notified: [], logs: [], slept: [] };
   let clock = 0;
@@ -50,9 +51,16 @@ function fakeDeps(opts: {
     },
     notifyAdded: opts.notify === "off" ? undefined : (email, role, name) => {
       calls.notified.push({ email, role, name });
-      clock += 700;
-      return opts.notify ? Promise.reject(opts.notify) : Promise.resolve();
+      // The send takes time on the fake clock, from the next task on.
+      return new Promise((resolve, reject) =>
+        setTimeout(() => {
+          clock += 700;
+          if (opts.notify instanceof Error) reject(opts.notify);
+          else resolve();
+        }, 0)
+      );
     },
+    background: opts.background ? (work) => void opts.background!.push(work) : undefined,
     finishInvite: (id) => {
       calls.finished.push(id);
       return Promise.resolve();
@@ -164,11 +172,33 @@ Deno.test("existing account: the notice carries a short one-line name", async ()
 });
 
 Deno.test("existing account: a failed notice is logged, still added", async () => {
-  const { deps, calls } = fakeDeps({ add: ["added"], notify: new Error("smtp down") });
+  const err = Object.assign(new Error("550 <new.person@example.org>: Recipient address rejected"), {
+    code: "EENVELOPE",
+    responseCode: 550,
+    command: "RCPT TO",
+  });
+  const logged: unknown[] = [];
+  const { deps, calls } = fakeDeps({ add: ["added"], notify: err });
+  const log = deps.log;
+  deps.log = (m, d) => {
+    logged.push(d);
+    log(m, d);
+  };
   const res = await handleInvite(post(VALID), deps);
   assertEquals(res.status, 200);
   assertEquals(await res.json(), { status: "added" });
   assertEquals(calls.logs, ["invite-staff could not send the notice to an existing account"]);
+  assertEquals(logged, [{ code: "EENVELOPE", responseCode: 550, command: "RCPT TO" }]);
+});
+
+Deno.test("existing account: with a background, the notice is sent after the answer", async () => {
+  const pending: Promise<void>[] = [];
+  const { deps, calls } = fakeDeps({ add: ["added"], background: pending });
+  await handleInvite(post(VALID), deps);
+  assertEquals(calls.slept, [MIN_ANSWER_MS - 50]);
+  assertEquals(pending.length, 1);
+  await Promise.all(pending);
+  assertEquals(calls.notified.length, 1);
 });
 
 Deno.test("existing account: no SMTP, added without any email", async () => {
