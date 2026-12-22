@@ -951,7 +951,7 @@ entry_points:
       kind: documented
       source: checks/README.md
     obligation_id: ob-trusted
-  - name: the engine's /healthz answer (status code, status, database, cacheLoaded)
+  - name: 'the engine''s /healthz answer (status code, status, database, cacheLoaded, and process: start time, how the last process ended, memory state, server#342)'
     attacker_controllable: false
     control_kinds:
     - data
@@ -2857,8 +2857,9 @@ properties_disclaimed:
     one of up to about ten minutes may not), sends no reminder while it stays down, may fail to send (then it tries again
     at the next check), cannot tell the engine from the tunnel or Cloudflare, and is off until switched on; the restart and
     memory emails (server#342) come only from healthy answers: memory that rises and kills the engine within three minutes
-    sends no memory email, several restarts between two checks count as one, restart emails are at most one an hour, and
-    an engine restarted by hand without an update also sends one'
+    sends no memory email, several restarts between two checks count as one, restart emails are at most one an hour (the
+    held ones counted later), a host losing power also counts as an unclean end, and a kill the engine cannot see (the
+    lifecycle file not writable) sends none'
   conditions: 'outside-checks. Basis: stated'
   tier: correctness-only
   false_friend: false

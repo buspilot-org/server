@@ -8,6 +8,7 @@
  * The engine at its limit is killed and restarted by Docker, so this is the
  * only warning before that (deploy/README.md, "Engine memory as data grows").
  */
+import { PerformanceObserver, constants } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
 import type { Logger } from './log.ts';
 
@@ -29,10 +30,28 @@ export type MemoryState = 'ok' | 'high';
 
 const MB = 1024 * 1024;
 
+/**
+ * The heap kept after the last full garbage collection: the heap in use at a
+ * random moment also holds garbage V8 has not collected yet, often well
+ * above 80 % of the limit on a healthy engine.
+ */
+let heapAfterMajorGc: number | null = null;
+let gcObserver: PerformanceObserver | null = null;
+function watchGc(): void {
+  gcObserver ??= new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (((e as { detail?: { kind?: number } }).detail)?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) heapAfterMajorGc = getHeapStatistics().used_heap_size;
+    }
+  });
+  gcObserver.observe({ entryTypes: ['gc'] });
+}
+
 export function readMemory(): MemorySample {
+  watchGc();
   const heap = getHeapStatistics();
   return {
-    heapUsed: heap.used_heap_size, heapLimit: heap.heap_size_limit, rss: process.memoryUsage.rss(),
+    // Before the first full collection, the heap in use (the startup load).
+    heapUsed: heapAfterMajorGc ?? heap.used_heap_size, heapLimit: heap.heap_size_limit, rss: process.memoryUsage.rss(),
     containerLimit: process.constrainedMemory(),
   };
 }
@@ -68,6 +87,7 @@ export class MemoryWatch {
   }
 
   start(): void {
+    if (this.#read === readMemory) watchGc();
     this.#timer ??= setInterval(() => { this.sample(); }, SAMPLE_MS).unref();
   }
 

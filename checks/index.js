@@ -2,7 +2,7 @@
 // no route. Once a day: did the gtfs daily run (GitHub Actions,
 // .github/workflows/gtfs-daily.yml, server#333) succeed recently? Every five
 // minutes: does the engine answer /healthz with "ok" (server#24), and did it
-// restart without an update or run high on memory (server#342)? A failed
+// restart after being killed or run high on memory (server#342)? A failed
 // check sends one plain-text email to the team.
 //
 // Logs say only which check ran and its outcome; never addresses. The
@@ -42,9 +42,10 @@ export async function run(env, { fetchFn = fetch, now = Date.now(), cron = DAILY
  * answers again, one more. Nothing in between, however long it is down.
  *
  * While it answers, two more emails (server#342), from `process` in the
- * answer: the engine restarted without an update (a new start time, the same
- * revision: most likely killed for running out of memory), at most one an
- * hour; and its memory stayed high (once, until it is ok again).
+ * answer: the engine restarted after an unclean end (killed, most likely for
+ * running out of memory, or crashed; a stop by Docker for an update or a
+ * reboot is clean), at most one an hour, the ones held back counted in the
+ * next; and its memory stayed high (once, until it is ok again).
  * The state is written only when it changes.
  */
 export async function checkEngine(env, { fetchFn, now, state }) {
@@ -52,13 +53,16 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   const threshold = Math.max(1, Number(env.ENGINE_FAILURES_BEFORE_ALERT ?? 2) || 2);
   const { problem, process: proc } = await askEngine(base, fetchFn);
   const stored = (await state.get()) ?? {};
+  const time = (v) => (Number.isFinite(v) ? v : null);
+  const text = (v) => (typeof v === 'string' ? v : null);
   const prev = {
     failures: Math.max(0, Number(stored.failures) || 0),
     alerted: stored.alerted === true,
-    since: Number.isFinite(stored.since) ? stored.since : null,
-    startedAt: typeof stored.startedAt === 'string' ? stored.startedAt : null,
-    revision: typeof stored.revision === 'string' ? stored.revision : null,
-    restartAlertAt: Number.isFinite(stored.restartAlertAt) ? stored.restartAlertAt : null,
+    since: time(stored.since),
+    startedAt: text(stored.startedAt),
+    // A restart after an unclean end whose email is still to send.
+    pendingRestart: text(stored.pendingRestart),
+    restartAlertAt: time(stored.restartAlertAt),
     restartsUnsent: Math.max(0, Number(stored.restartsUnsent) || 0),
     memoryAlerted: stored.memoryAlerted === true,
   };
@@ -69,49 +73,50 @@ export async function checkEngine(env, { fetchFn, now, state }) {
   if (!problem) {
     const next = { ...prev, failures: 0, alerted: false, since: null };
     const outcomes = [];
-    let keepStart = false;
     const restarted = proc !== null && prev.startedAt !== null && proc.startedAt !== prev.startedAt;
-    const updated = restarted && proc.revision !== prev.revision;
+    const unclean = restarted && proc.lastExit === 'unclean';
+    if (proc !== null) next.startedAt = proc.startedAt;
     if (prev.alerted) {
       const minutes = prev.since ? Math.round((now - prev.since) / 60_000) : null;
       const sent = await alert(env, 'engine answers again', [
         `The engine answers ${base}/healthz with "ok" again.`,
         minutes === null ? '' : `It failed the check for about ${minutes} minutes, from ${new Date(prev.since).toISOString()}.`,
-        restarted ? `It started at ${proc.startedAt}${updated ? ', with a new revision' : ''}.` : '',
+        restarted ? `It started again at ${proc.startedAt}${unclean ? ', after an unclean end (killed, out of memory or crashed)' : ''}.` : '',
       ].join('\n').trim());
       if (!sent) return 'alert_failed';
       outcomes.push('recovered');
-    } else if (restarted && !updated) {
-      // Not after a "down" email: the "answers again" one says it.
-      if (prev.restartAlertAt !== null && now - prev.restartAlertAt < 3600_000) {
+    } else if (unclean || prev.pendingRestart !== null || prev.restartsUnsent > 0) {
+      // A restart while it was reported down goes into the email above only.
+      const startedAt = unclean ? proc.startedAt : prev.pendingRestart;
+      const held = prev.restartAlertAt !== null && now - prev.restartAlertAt < 3600_000;
+      if (held && startedAt !== null) {
         next.restartsUnsent = prev.restartsUnsent + 1;
+        next.pendingRestart = null;
         outcomes.push('restart_held');
-      } else {
+      } else if (!held) {
+        const more = prev.restartsUnsent + (startedAt !== null && prev.pendingRestart !== null && unclean ? 1 : 0);
         const sent = await alert(env, 'engine restarted', [
-          `The engine at ${base} started again at ${proc.startedAt}, without an update`,
-          `(revision ${proc.revision ?? 'unknown'}). The last check saw it running since ${prev.startedAt}.`,
-          prev.restartsUnsent > 0 ? `It also restarted ${prev.restartsUnsent} more times since the last such email.` : '',
+          startedAt === null
+            ? `The engine at ${base} restarted after an unclean end more often than one email an hour.`
+            : `The engine at ${base} started again at ${startedAt} after an unclean end: it was killed or crashed, not stopped.`,
+          more > 0 ? `It did so at least ${more} more times since the last such email.` : '',
           '',
-          'If nobody restarted it by hand, it most likely ran out of memory. On the host:',
+          'Most likely it ran out of memory. On the host:',
           'docker inspect --format \'{{.RestartCount}} {{.State.OOMKilled}}\' $(docker compose ps -q engine)',
           'and journalctl -k | grep -i oom. To raise the limit: deploy/README.md, "Engine memory as data grows".',
-          'At most one such email an hour.',
+          'A stop by Docker (an update, a reboot) is clean and sends nothing. At most one such email an hour.',
         ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n'));
         if (sent) {
           next.restartAlertAt = now;
           next.restartsUnsent = 0;
-        } else {
-          // Kept, so the next check sees the restart and tries again.
-          keepStart = true;
+          next.pendingRestart = null;
+        } else if (startedAt !== null) {
+          next.pendingRestart = startedAt;
         }
         outcomes.push(sent ? 'restart_alerted' : 'alert_failed');
       }
     }
     if (proc !== null) {
-      if (!keepStart) {
-        next.startedAt = proc.startedAt;
-        next.revision = proc.revision;
-      }
       if (proc.memory === 'high' && !prev.memoryAlerted) {
         const sent = await alert(env, 'engine memory high', [
           `The engine at ${base} has used more than 80 % of its memory limit for at least three minutes.`,
@@ -150,8 +155,8 @@ export async function checkEngine(env, { fetchFn, now, state }) {
 
 /**
  * Asks the engine. problem: null when it is healthy, otherwise what was
- * wrong, without the body's counters. process: start time, revision and
- * memory state from a healthy answer, or null when it has none (an older
+ * wrong, without the body's counters. process: start time, how the last
+ * process ended and memory state from a healthy answer, or null when it has none (an older
  * engine) or they do not look right.
  */
 async function askEngine(base, fetchFn) {
@@ -185,8 +190,8 @@ async function askEngine(base, fetchFn) {
 function processOf(p) {
   if (typeof p !== 'object' || p === null) return null;
   if (typeof p.startedAt !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(p.startedAt)) return null;
-  const revision = typeof p.revision === 'string' && /^[0-9a-f]{7,40}$/.test(p.revision) ? p.revision : null;
-  return { startedAt: p.startedAt, revision, memory: p.memory === 'high' ? 'high' : 'ok' };
+  const lastExit = p.lastExit === 'clean' || p.lastExit === 'unclean' ? p.lastExit : 'unknown';
+  return { startedAt: p.startedAt, lastExit, memory: p.memory === 'high' ? 'high' : 'ok' };
 }
 
 /**

@@ -86,7 +86,6 @@ jobs:
       - name: Build
         run: |
           docker build --pull --platform "linux/${ARCH}" \
-            --build-arg "ENGINE_REVISION=${GITHUB_SHA}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.licenses=AGPL-3.0-only" \

@@ -35,6 +35,7 @@ import { AreaFiles } from './timetables/areas.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
 import { MemoryWatch } from './memory.ts';
+import { Lifecycle } from './lifecycle.ts';
 
 /** When this process started (server#342: the uptime check tells a restart from it). */
 const STARTED_AT = new Date().toISOString();
@@ -45,6 +46,8 @@ const TIMETABLE_EVAL_SECONDS = 30;
 /** How often news posts with "send notification" are looked for and pushed (s). */
 const NEWS_POLL_SECONDS = 30;
 const log = createLogger(config.logLevel);
+// How the last process ended, read before anything else can fail (server#342).
+const lifecycle = new Lifecycle(config.timetables.dataDir, log);
 const store = new PgStore(config.databaseUrl);
 const sender = config.push === null ? null : new FcmSender({ serviceAccount: config.push.serviceAccount, projectId: config.push.projectId, targetField: config.push.targetField });
 // Delivered alerts count as rider activity (server#99), written once a minute.
@@ -227,14 +230,12 @@ const centrifugo = config.live.centrifugo === null ? null : new CentrifugoPublis
 if (centrifugo) log.info('route channels on Centrifugo', { clientUrl: config.live.centrifugo?.clientUrl });
 const memory = new MemoryWatch(log);
 memory.start();
-/** The image's commit (engine-image.yml); null in a local build. */
-const revision = /^[0-9a-f]{7,40}$/.test(process.env.ENGINE_REVISION ?? '') ? (process.env.ENGINE_REVISION ?? '').slice(0, 12) : null;
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
-  process: { startedAt: STARTED_AT, revision, memory: () => memory.state },
+  process: { startedAt: STARTED_AT, lastExit: lifecycle.lastExit, memory: () => memory.state },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info('listening', { port: info.port });
@@ -506,6 +507,7 @@ void started.then(async () => {
 
 function shutdown(signal: string): void {
   log.info('shutting down', { signal });
+  if (!stopping) lifecycle.stopping();
   stopping = true;
   for (const t of timers) clearInterval(t);
   memory.stop();
