@@ -10,7 +10,10 @@ Deno.test("driver: Crew app, no Office address, role and operator in both langua
   assertStringIncludes(n.text, "「北野デモ国際学校」の運転手として");
   assertStringIncludes(n.text, "as a driver of Kitano Demo School.");
   assertStringIncludes(n.text, "Buspilot Crew app");
-  assert(!n.text.includes("office.example.org"));
+  assert(
+    !n.text.includes("Buspilot Office at") && !n.text.includes("でバスパイロット オフィス"),
+    "no Office address for drivers",
+  );
   assertStringIncludes(n.text, "(a@example.org)");
   assertStringIncludes(n.text, "「設定をやり直す」");
   assertStringIncludes(n.text, '"Set up again"');
