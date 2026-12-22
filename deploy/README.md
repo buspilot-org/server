@@ -172,8 +172,8 @@ Back to the current version: `git checkout main && git pull && docker compose up
 merge to main ─▶ GitHub Actions: lint, typecheck, test ─▶ build ─▶ ghcr.io/buspilot-org/buspilot-engine:sha-<commit>
                                                                    │ waits for the "Supabase Preview" check (migrations live)
                                                                    ▼
-                                                          ghcr.io/buspilot-org/buspilot-engine:main
-host, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─▶ restart engine only ─▶ healthy? ─▶ done
+                                                          ghcr.io/buspilot-org/buspilot-engine:main (signed, cosign)
+host, every 5 min: engine-update.sh ─▶ signature ok? ─▶ docker pull that digest ─▶ changed? ─▶ restart engine only ─▶ healthy? ─▶ done
                                                                                                 └─ no ─▶ previous image again
 ```
 
@@ -183,7 +183,7 @@ host, every 5 min: engine-update.sh ─▶ docker pull :main ─▶ changed? ─
 
 **On the host.** [`engine-update.sh`](engine-update.sh), run by [`systemd/buspilot-engine-update.timer`](systemd/buspilot-engine-update.timer) every 5 minutes:
 
-1. pulls `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag) for the host's platform; if it is the image that already runs, it ends without a word. An image for another platform is refused before the engine is touched (Docker itself would only warn, and the engine would then fail with `exec format error`) and skipped like a failed one until a newer image is published;
+1. checks the signature of `ghcr.io/buspilot-org/buspilot-engine:main` (or the pinned tag) and pulls exactly the digest it checked, for the host's platform ([Signed images](#signed-images)); an image without a valid signature is never pulled, and the engine is not touched; if it is the image that already runs, it ends without a word. An image for another platform is refused before the engine is touched (Docker itself would only warn, and the engine would then fail with `exec format error`) and skipped like a failed one until a newer image is published;
 2. tags the running image `buspilot-engine:previous` and the new one `buspilot-engine:deployed`, which is the engine's `image` in Compose (through `ENGINE_IMAGE` in `.env`);
 3. recreates only the `engine` service (`docker compose up -d --no-deps --no-build --pull never --force-recreate engine`): never cloudflared, never another project's container, never a prune;
 4. waits up to 180 s for Docker's health check (`/healthz`: database reachable, caches loaded);
@@ -236,6 +236,25 @@ journalctl -u buspilot-engine-update -n 50 # what the timer did
 ```
 
 `rollback` and `pin` keep the engine on that image until `unpin`, so the timer does not bring the bad one back. They go through the same health check. Only commits that changed `engine/` have an image. A rollback of the engine does not roll back database migrations.
+
+#### Signed images
+
+Every image the workflow publishes is signed keyless with [cosign](https://github.com/sigstore/cosign) (server#97): the signature names the workflow `.github/workflows/engine-image.yml` of `buspilot-org/server` on `refs/heads/main` as the signer, with a short-lived certificate from Sigstore's public authority, and is recorded in Sigstore's public transparency log. There is no key to keep or leak. Before it pulls, `engine-update.sh` runs `cosign verify` with exactly that signer, then pulls the digest cosign checked, so a tag that moves in between is never pulled unchecked. Whoever can push to the package but cannot run that workflow on `main` can no longer get an image onto the host. Rollbacks run a local image, checked when it was pulled.
+
+Install cosign v3 on the host once, **before** the `git pull` that brings this check: from then on, a run without cosign touches nothing and fails with `cosign is not installed`.
+
+```bash
+COSIGN=v3.1.7; ARCH=$(dpkg --print-architecture)   # amd64 or arm64
+curl -fsSLo cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN}/cosign-linux-${ARCH}"
+curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN}/cosign_checksums.txt" \
+  | grep " cosign-linux-${ARCH}\$" | sed "s/cosign-linux-${ARCH}/cosign/" | sha256sum -c -
+sudo install -m 0755 cosign /usr/local/bin/cosign && rm cosign
+cosign version
+```
+
+cosign needs to reach Sigstore's public services (`tuf-repo-cdn.sigstore.dev` and friends) besides GHCR, and keeps their trust data in `~/.sigstore` of the user the timer runs as. If they are unreachable, the check fails and the engine stays on its image until they are back.
+
+Builds published before server#97 are not signed: `./engine-update.sh pin sha-<old>` refuses them. To run one anyway, run `ENGINE_VERIFY=off ./engine-update.sh pin sha-<old>`, and set `Environment=ENGINE_VERIFY=off` with `sudo systemctl edit buspilot-engine-update.service` while the pin stays. Remove both again afterwards. A fork that publishes its own image sets `ENGINE_REMOTE` and `ENGINE_SIGNER` (the workflow's URL with `@refs/heads/main`) the same way.
 
 #### Back to manual updates
 

@@ -12,6 +12,9 @@
 # platform when pulling.
 #
 # The host follows the `main` tag (deploy/engine-update.sh, deploy/README.md).
+# Every published digest is signed keyless with cosign (server#97): the
+# signature names this workflow on main as the signer, and the host refuses
+# an image without it.
 # `main` moves only after the Supabase GitHub integration has applied the
 # commit's migrations to the hosted project (check run "Supabase Preview"),
 # so the engine never starts before its schema.
@@ -117,8 +120,14 @@ jobs:
     permissions:
       contents: read  # reading the head of main
       checks: read    # waiting for the Supabase check run
-      packages: write # pushing to GHCR
+      packages: write # pushing to GHCR, and the signatures next to the image
+      id-token: write # keyless signing: the workflow's identity, no key to keep
     steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
       - name: Log in to GHCR
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -131,6 +140,15 @@ jobs:
           docker buildx imagetools create --tag "${IMAGE}:sha-${GITHUB_SHA::7}" \
             "${IMAGE}:sha-${GITHUB_SHA::7}-amd64" "${IMAGE}:sha-${GITHUB_SHA::7}-arm64"
           docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA::7}"
+
+      # Signs the multi-platform digest; the host checks it before it pulls
+      # (deploy/engine-update.sh). Each platform image is part of that digest.
+      - name: Sign sha tag
+        run: |
+          digest=$(docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA::7}" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for sha-${GITHUB_SHA::7}"; exit 1; }
+          cosign sign --yes "${IMAGE}@${digest}"
+          echo "SIGNED_DIGEST=${digest}" >> "$GITHUB_ENV"
 
       # The Supabase GitHub integration applies migrations when main moves and
       # reports it as the check run "Supabase Preview" on that commit (usually
@@ -178,7 +196,13 @@ jobs:
 
       - name: Move main tag
         if: steps.wait.outputs.move == 'true'
-        run: docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}:sha-${GITHUB_SHA::7}"
+        run: |
+          docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}@${SIGNED_DIGEST}"
+          # Copying the manifest list may write it anew under another digest:
+          # then sign that one too, so the host can verify what `main` names.
+          digest=$(docker buildx imagetools inspect "${IMAGE}:main" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for main"; exit 1; }
+          if [ "$digest" != "$SIGNED_DIGEST" ]; then cosign sign --yes "${IMAGE}@${digest}"; fi
 
       - name: Log out
         if: always()
