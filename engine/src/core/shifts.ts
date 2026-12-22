@@ -6,6 +6,10 @@
  * - A phone tracks only during an open shift: device → open shift → vehicle.
  *   Positions with a fix time before the shift started are not the shift's
  *   (a phone sending buffered positions from before check-in).
+ * - A shift's phone that had no signal sends its buffered positions after
+ *   the shift ended (the driver ended it offline, server#348): a position
+ *   fixed during a shift that ended within ENDED_SHIFT_LATE_S is still that
+ *   shift's.
  * - Installed trackers and dedicated phones send with the vehicle's fixed
  *   device ID (`traccar_device_id`) on a vehicle with `sign_in_required = false`.
  * - Anything else is ignored: nothing about the device is kept.
@@ -35,6 +39,19 @@ export interface OpenShift {
   /** Who is on the shift (ShiftRow.crewKey); compared only. */
   crewKey?: string;
 }
+
+/** A shift that ended recently, for its phone's late positions (server#348). */
+export interface EndedShift {
+  id: string;
+  operatorId: string;
+  vehicleId: string;
+  deviceId: string;
+  startedAt: Date;
+  endedAt: Date;
+}
+
+/** How long after a shift ended its phone's positions from the shift still count (s): a day without signal. */
+export const ENDED_SHIFT_LATE_S = 24 * 3600;
 
 /** A shift's state as staff streams see it (server#286): what Office and Crew show. */
 export function shiftKey(s: OpenShift): string {
@@ -74,6 +91,8 @@ export const defaultShiftSettings: ShiftSettings = { endMarginS: 30 * 60, idleEn
 export interface DeviceRouting {
   /** Open shifts with a tracking phone, by device ID. */
   shiftsByDevice: ReadonlyMap<string, OpenShift>;
+  /** Recently ended shifts, by their phone's device ID. */
+  endedByDevice: ReadonlyMap<string, readonly EndedShift[]>;
   /** Vehicles without sign-in, by their fixed device ID. */
   fallbackByDevice: ReadonlyMap<string, Vehicle>;
   vehiclesById: ReadonlyMap<string, Vehicle>;
@@ -81,27 +100,39 @@ export interface DeviceRouting {
 
 export type Resolution =
   | { kind: 'shift'; vehicle: Vehicle; shift: OpenShift }
+  | { kind: 'ended_shift'; vehicle: Vehicle; shift: EndedShift }
   | { kind: 'fixed'; vehicle: Vehicle }
   | { kind: 'none' };
 
 /**
  * The vehicle a device's position belongs to. An open shift wins over a
  * vehicle's own device ID. With `fixTime`, a position from before the
- * shift started is not the shift's.
+ * shift started is not the shift's, but the position of a recently ended
+ * shift of the phone whose time it lies in (a phone that had no signal,
+ * server#348).
  */
 export function resolveDevice(routing: DeviceRouting, deviceId: string, fixTime?: Date): Resolution {
   const shift = routing.shiftsByDevice.get(deviceId);
   if (shift) {
     const vehicle = routing.vehiclesById.get(shift.vehicleId);
     if (vehicle && (fixTime === undefined || fixTime >= shift.startedAt)) return { kind: 'shift', vehicle, shift };
-    return { kind: 'none' };
   }
+  if (fixTime !== undefined) {
+    const ended = routing.endedByDevice.get(deviceId)?.find((e) => fixTime >= e.startedAt && fixTime <= e.endedAt);
+    const vehicle = ended && routing.vehiclesById.get(ended.vehicleId);
+    if (ended && vehicle) return { kind: 'ended_shift', vehicle, shift: ended };
+  }
+  if (shift) return { kind: 'none' };
   const vehicle = routing.fallbackByDevice.get(deviceId);
   return vehicle ? { kind: 'fixed', vehicle } : { kind: 'none' };
 }
 
-/** Builds the routing from the active vehicles and the open shifts. */
-export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenShift>): DeviceRouting {
+/**
+ * Builds the routing from the active vehicles, the open shifts and the
+ * recently ended shifts (those ended before `now` minus ENDED_SHIFT_LATE_S
+ * are left out).
+ */
+export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenShift>, ended: Iterable<EndedShift> = [], now?: Date): DeviceRouting {
   const vehiclesById = new Map<string, Vehicle>();
   const fallbackByDevice = new Map<string, Vehicle>();
   for (const v of vehicles) {
@@ -112,7 +143,15 @@ export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenS
   for (const s of shifts) {
     if (s.deviceId !== null && vehiclesById.has(s.vehicleId)) shiftsByDevice.set(s.deviceId, s);
   }
-  return { shiftsByDevice, fallbackByDevice, vehiclesById };
+  const endedByDevice = new Map<string, EndedShift[]>();
+  const since = now === undefined ? -Infinity : now.getTime() - ENDED_SHIFT_LATE_S * 1000;
+  for (const e of ended) {
+    if (e.endedAt.getTime() <= since || !vehiclesById.has(e.vehicleId)) continue;
+    const list = endedByDevice.get(e.deviceId);
+    if (list) list.push(e);
+    else endedByDevice.set(e.deviceId, [e]);
+  }
+  return { shiftsByDevice, endedByDevice, fallbackByDevice, vehiclesById };
 }
 
 export type ShiftEndReason = 'idle' | 'after_last_trip' | 'planned_end' | 'too_long';

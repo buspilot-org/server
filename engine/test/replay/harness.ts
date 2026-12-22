@@ -12,7 +12,7 @@ import type { I18nText, RecentPositionWrite, StopState, TripStatus, VehicleState
 import { offDutyState, phaseHasPosition, stopStateRank } from '../../src/core/types.ts';
 import { LocalPlane, Polyline, distance, type XY } from '../../src/geo/plane.ts';
 import { silentLogger, type LogFields, type Logger } from '../../src/log.ts';
-import type { InstanceRow, PersistResult, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from '../../src/store/store.ts';
+import type { EndedShiftRow, InstanceRow, PersistResult, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from '../../src/store/store.ts';
 
 export const TZ = 'Asia/Tokyo';
 export const OPERATOR = 'op-1';
@@ -294,6 +294,13 @@ export class MemoryStore implements Store, AlertStore {
 
   loadShifts(): Promise<ShiftRow[]> {
     return Promise.resolve(structuredClone(this.rows.shifts));
+  }
+
+  /** Shifts with a phone that ended recently (server#348); the test fills it. */
+  endedShiftRows: EndedShiftRow[] = [];
+
+  loadEndedShifts(): Promise<EndedShiftRow[]> {
+    return Promise.resolve(structuredClone(this.endedShiftRows));
   }
 
   /** The snapshot rows hold active vehicles only. */

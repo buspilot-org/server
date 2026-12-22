@@ -10,7 +10,7 @@
 --   bus accounts: S1 then S1b (B1), S2 (B2), SO (BO)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(78);
+select plan(80);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -336,10 +336,32 @@ select throws_ok(
 select throws_ok($$select public.bus_start_shift('b6000000-0000-4000-8000-0000000000d1')$$,
   '42501', null, 'or start one for its driver');
 
+-- Sent later without signal (server#348): the run's ID and the driver's end time.
+reset role;
+update public.shift set started_at = now() - interval '3 hours'
+ where id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2');
 select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
+set local role authenticated;
 select is(
-  public.bus_end_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2')) ->> 'status',
+  public.bus_submit_checklist('b6000000-0000-4000-8000-0000000000d1', pg_temp.alc(), pg_temp.ans(),
+    (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2'), null,
+    'a6900000-0000-4000-8000-000000000001', now() - interval '1 hour') ->> 'id',
+  public.bus_submit_checklist('b6000000-0000-4000-8000-0000000000d1', pg_temp.alc(), pg_temp.ans(),
+    (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2'), null,
+    'a6900000-0000-4000-8000-000000000001', now() - interval '1 hour') ->> 'id',
+  'a check the screen sends twice with its ID is recorded once');
+select is(
+  public.bus_end_shift((select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2'), now() - interval '1 hour') ->> 'status',
   'ended', 'the screen ends its shift');
+reset role;
+select is(
+  (select array[s.ended_at = now() - interval '1 hour', r.checked_at >= now()] from public.shift s, public.checklist_record r
+    where s.id = (select (val -> 'shift' ->> 'id')::uuid from t where key = 'start2')
+      and r.client_id = 'a6900000-0000-4000-8000-000000000001'),
+  array[true, true],
+  '… the end at the driver''s time (a shift-start check is always now)');
+select pg_temp.as_user('b6000000-0000-4000-8000-000000000052');
+set local role authenticated;
 
 select pg_temp.as_user('b6000000-0000-4000-8000-0000000000d1');
 select throws_ok($$select public.bus_screen_status()$$, '42501', null, 'a driver is no bus screen');

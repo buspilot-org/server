@@ -33,7 +33,7 @@ import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
-import type { DeviceRouting, OpenShift } from './shifts.ts';
+import type { DeviceRouting, EndedShift, OpenShift } from './shifts.ts';
 import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
 import { localDate, secondsBetween } from './time.ts';
 import type {
@@ -71,6 +71,8 @@ export interface EngineMetrics {
   positionsUnknownDevice: number;
   /** Positions of a shift's phone fixed before the shift started. */
   positionsOutsideShift: number;
+  /** Positions of a shift's phone that arrived after the shift ended, fixed during it (server#348). */
+  positionsLateShift: number;
   /** Shifts the engine ended (after the last trip, the planned end, or without positions). */
   shiftsEndedAutomatically: number;
   /** Open shifts with a tracking phone. */
@@ -180,6 +182,10 @@ export class Engine {
   readonly #atStart = new Map<string, AtStartStop>();
   /** Open shifts (shifts.ts), from the snapshot or the more frequent shift reload. */
   #shifts: OpenShift[] = [];
+  /** Shifts with a phone that ended recently (shift reload, automatic ends): their late positions (server#348). */
+  #endedShifts: EndedShift[] = [];
+  /** Shifts this engine ended, by the shift load counter when it ended them: a load started before keeps them. */
+  readonly #endedHere = new Map<string, number>();
   /** Device → vehicle routing from the cached vehicles and #shifts. */
   #routing: DeviceRouting = buildRouting([], []);
   /** Shift loads started / the newest applied: an older load never replaces a newer one. */
@@ -197,6 +203,7 @@ export class Engine {
     positionsProcessed: 0,
     positionsUnknownDevice: 0,
     positionsOutsideShift: 0,
+    positionsLateShift: 0,
     shiftsEndedAutomatically: 0,
     trackingShifts: 0,
     positionsDuplicate: 0,
@@ -529,7 +536,14 @@ export class Engine {
    */
   async reloadShifts(): Promise<void> {
     const load = ++this.#shiftLoads;
-    const [rows, devices] = await Promise.all([this.#store.loadShifts(), this.#store.loadVehicleDevices()]);
+    const [rows, devices, ended] = await Promise.all([this.#store.loadShifts(), this.#store.loadVehicleDevices(), this.#store.loadEndedShifts()]);
+    if (load > this.#shiftLoadApplied) {
+      // A shift this engine ended while the load ran is not in its rows yet.
+      const loaded = new Set(ended.map((e) => e.id));
+      const keep = this.#endedShifts.filter((e) => !loaded.has(e.id) && (this.#endedHere.get(e.id) ?? 0) >= load);
+      for (const [id, at] of this.#endedHere) if (at < load) this.#endedHere.delete(id);
+      this.#endedShifts = [...ended.map((e) => ({ ...e })), ...keep];
+    }
     // A shift on an active vehicle the snapshot does not have yet (created
     // after the last reload), or a vehicle whose own device changed (a bus
     // phone connected or replaced in Office, server#50): reload everything,
@@ -579,7 +593,7 @@ export class Engine {
   }
 
   #rebuildRouting(): void {
-    this.#routing = buildRouting(this.#cache?.vehicles.values() ?? [], this.#shifts);
+    this.#routing = buildRouting(this.#cache?.vehicles.values() ?? [], this.#shifts, this.#endedShifts, this.#clock.now());
     this.metrics.trackingShifts = this.#routing.shiftsByDevice.size;
   }
 
@@ -670,10 +684,14 @@ export class Engine {
       return 'unknown_device';
     }
     const vehicle = r.vehicle;
-    const shiftId = r.kind === 'shift' ? r.shift.id : null;
-    // The phone reached Buspilot (system check), also for a duplicate (the
-    // SDK's heartbeat repeats the last fix).
-    this.#received.set(vehicle.id, { receivedAt: this.#clock.now(), fixAt: p.fixTime, shiftId });
+    const shiftId = r.kind === 'shift' || r.kind === 'ended_shift' ? r.shift.id : null;
+    if (r.kind === 'ended_shift') {
+      this.metrics.positionsLateShift++;
+    } else {
+      // The phone reached Buspilot (system check), also for a duplicate (the
+      // SDK's heartbeat repeats the last fix). Not for a shift that has ended.
+      this.#received.set(vehicle.id, { receivedAt: this.#clock.now(), fixAt: p.fixTime, shiftId });
+    }
     return this.#enqueue(vehicle.id, () => this.#process(vehicle, p, shiftId));
   }
 
@@ -760,6 +778,13 @@ export class Engine {
         if (reason === null) return;
         const ended = await this.#store.endShift(shift.id, now);
         this.#shifts = this.#shifts.filter((s) => s.id !== shift.id);
+        // Its phone may still send positions it could not send before (no signal).
+        if (ended && shift.deviceId !== null) {
+          const endedAt = new Date(Math.max(now.getTime(), shift.startedAt.getTime()));
+          this.#endedShifts = [...this.#endedShifts.filter((e) => e.id !== shift.id),
+            { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt }];
+          this.#endedHere.set(shift.id, this.#shiftLoads);
+        }
         this.#rebuildRouting();
         if (ended) {
           this.metrics.shiftsEndedAutomatically++;

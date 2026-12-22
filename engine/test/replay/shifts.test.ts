@@ -245,3 +245,47 @@ describe('shifts: a bus phone connected or replaced in Office (server#50)', () =
     assert.equal(s.engine.vehicleForDevice(OLD)?.id, VEHICLE);
   });
 });
+
+describe('shifts: late positions after the shift ended (server#348)', () => {
+  /** The driver ended the shift without signal at `endedAt`; the phone sends its positions afterwards. */
+  async function endedOffline(s: Scenario, endedAt: Date): Promise<void> {
+    s.store.endedShiftRows.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: shiftOf(s).startedAt, endedAt });
+    s.store.rows.shifts = [];
+    await s.engine.reloadShifts();
+  }
+
+  it('positions fixed during the shift run the trip when they arrive after its end', async () => {
+    const s = await setup();
+    const fixes = phone(exampleRun(s, 'T1').fixes);
+    const last = fixes[fixes.length - 1];
+    assert.ok(last);
+    s.clock.set(new Date(last.t.getTime() + 60 * 60_000));
+    await endedOffline(s, new Date(last.t.getTime() + 5 * 60_000));
+    const outcomes = await s.feed(fixes, { latencyS: 3600 });
+    assert.ok(outcomes.every((o) => o === 'processed'), outcomes.join());
+    assert.equal(s.store.instance('T1').status, 'completed');
+    assert.equal(s.engine.metrics.positionsLateShift, fixes.length);
+    assert.equal(s.engine.vehicleForDevice(PHONE), undefined, 'the phone no longer tracks');
+  });
+
+  it('positions fixed after the end are not the shift\'s', async () => {
+    const s = await setup();
+    const endedAt = s.tripStart('T1');
+    await endedOffline(s, endedAt);
+    const after = await s.feed([{ t: new Date(endedAt.getTime() + 60_000), xy: { x: 0, y: 0 }, speedKmh: 0, deviceId: PHONE }]);
+    assert.deepEqual(after, ['unknown_device']);
+  });
+
+  it('a shift the engine ended takes its phone\'s late positions too', async () => {
+    const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: '2026-11-29', start: '07:30' }]));
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+    await s.restart();
+    const startedAt = new Date('2026-11-30T00:00:00Z');
+    await startShift(s, { startedAt });
+    await s.tickAt(new Date(startedAt.getTime() + 120 * 60_000));
+    assert.equal(s.store.endedShifts.length, 1, 'ended without positions');
+    const late = await s.feed([{ t: new Date(startedAt.getTime() + 30 * 60_000), xy: { x: 0, y: 0 }, speedKmh: 0, deviceId: PHONE }], { latencyS: 6000 });
+    assert.deepEqual(late, ['processed']);
+    assert.equal(s.engine.metrics.positionsLateShift, 1);
+  });
+});

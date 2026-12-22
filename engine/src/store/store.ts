@@ -131,6 +131,17 @@ export interface VehicleDeviceRow {
   signInRequired: boolean;
 }
 
+/** A shift with a tracking phone that ended recently (server#348): its phone's late positions are still the shift's. */
+export interface EndedShiftRow {
+  id: string;
+  operatorId: string;
+  vehicleId: string;
+  /** `shift.tracking_device_id`. */
+  deviceId: string;
+  startedAt: Date;
+  endedAt: Date;
+}
+
 /** An open shift (`shift` with `ended_at` null). */
 export interface ShiftRow {
   id: string;
@@ -249,6 +260,8 @@ export interface Store {
   persist(writes: Writes): Promise<PersistResult>;
   /** Open shifts only (reloaded on every shift change, and more often than the snapshot). */
   loadShifts(): Promise<ShiftRow[]>;
+  /** Shifts with a tracking phone that ended within ENDED_SHIFT_LATE_S (shifts.ts). */
+  loadEndedShifts(): Promise<EndedShiftRow[]>;
   /**
    * Every active vehicle's own device, loaded with the shifts: when one
    * changed (a bus phone connected or replaced in Office, server#50), the

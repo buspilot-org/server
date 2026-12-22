@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { OpenShift, ShiftContext } from '../../src/core/shifts.ts';
-import { MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from '../../src/core/shifts.ts';
+import type { EndedShift, OpenShift, ShiftContext } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -55,6 +55,44 @@ describe('vehicle resolution: device → open shift → vehicle', () => {
 
   it('a shift without a tracking phone routes nothing', () => {
     assert.equal(buildRouting([signIn], [shift({ deviceId: null })]).shiftsByDevice.size, 0);
+  });
+});
+
+describe('vehicle resolution: late positions of a shift that ended (server#348)', () => {
+  // The phone had no signal: the driver ended the shift at min(60), its positions arrive later.
+  const ended = (o: Partial<EndedShift> = {}): EndedShift => ({
+    id: 'shift-0', operatorId: 'op', vehicleId: 'bus-1', deviceId: 'PHONE-A', startedAt: T0, endedAt: min(60), ...o,
+  });
+
+  it('a position fixed during the ended shift is still the shift\'s', () => {
+    const r = resolveDevice(buildRouting([signIn], [], [ended()], min(90)), 'PHONE-A', min(30));
+    assert.equal(r.kind === 'ended_shift' ? `${r.vehicle.id}/${r.shift.id}` : r.kind, 'bus-1/shift-0');
+  });
+
+  it('one fixed after the end or before the start is not', () => {
+    const routing = buildRouting([signIn], [], [ended()], min(90));
+    assert.equal(resolveDevice(routing, 'PHONE-A', min(61)).kind, 'none');
+    assert.equal(resolveDevice(routing, 'PHONE-A', min(-1)).kind, 'none');
+    assert.equal(resolveDevice(routing, 'PHONE-A').kind, 'none', 'without a fix time the phone is not tracking');
+  });
+
+  it('only for a day after the end', () => {
+    const late = (m: number) => resolveDevice(buildRouting([signIn], [], [ended()], min(60 + m)), 'PHONE-A', min(30)).kind;
+    assert.equal(late(ENDED_SHIFT_LATE_S / 60 - 1), 'ended_shift');
+    assert.equal(late(ENDED_SHIFT_LATE_S / 60), 'none');
+  });
+
+  it('the next shift on the same phone wins from its start; earlier fixes go to the ended one', () => {
+    const routing = buildRouting([signIn, legacy], [shift({ id: 'shift-1', vehicleId: 'bus-2', startedAt: min(70) })], [ended()], min(90));
+    const next = resolveDevice(routing, 'PHONE-A', min(75));
+    assert.equal(next.kind === 'shift' ? next.vehicle.id : null, 'bus-2');
+    const earlier = resolveDevice(routing, 'PHONE-A', min(30));
+    assert.equal(earlier.kind === 'ended_shift' ? earlier.vehicle.id : null, 'bus-1');
+    assert.equal(resolveDevice(routing, 'PHONE-A', min(65)).kind, 'none', 'between the two shifts');
+  });
+
+  it('a vehicle that is not loaded (inactive) routes nothing', () => {
+    assert.equal(resolveDevice(buildRouting([tracker], [], [ended()], min(90)), 'PHONE-A', min(30)).kind, 'none');
   });
 });
 
