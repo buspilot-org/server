@@ -95,6 +95,12 @@ describe('PgStore: shifts', () => {
          where s.id = ${shift.id}`;
       assert.deepEqual(row, { ended_at: at, ended_how: 'automatic', left_at: at });
       assert.equal((await store.loadShifts()).some((s) => s.id === shift.id), false);
+      // Its phone's late positions still count (server#348).
+      assert.deepEqual((await store.loadEndedShifts()).find((s) => s.id === shift.id), {
+        id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: new Date('2027-02-28T22:05:00Z'), endedAt: at,
+      });
+      await sql`update public.shift set started_at = now() - interval '3 days', ended_at = now() - interval '25 hours' where id = ${shift.id}`;
+      assert.equal((await store.loadEndedShifts()).some((s) => s.id === shift.id), false, 'not after a day');
 
       for (let i = 0; i < 50 && notified < 2; i++) await new Promise((r) => setTimeout(r, 20));
       assert.ok(notified >= 2, `notified ${notified} times`);

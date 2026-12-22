@@ -18,6 +18,7 @@
 import postgres from 'postgres';
 import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
+import { ENDED_SHIFT_LATE_S } from '../core/shifts.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
@@ -26,7 +27,7 @@ import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.t
 import { dateInterner, interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
-  InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
+  EndedShiftRow, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
   VehicleDeviceRow,
 } from './store.ts';
 
@@ -123,6 +124,19 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
       plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
+    }));
+  }
+
+  async loadEndedShifts(): Promise<EndedShiftRow[]> {
+    const rows = await this.sql<{
+      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string; started_at: Date; ended_at: Date;
+    }[]>`
+      select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, s.ended_at
+        from public.shift s
+       where s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S})
+         and s.tracking_device_id is not null`;
+    return rows.map((r) => ({
+      id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at, endedAt: r.ended_at,
     }));
   }
 
