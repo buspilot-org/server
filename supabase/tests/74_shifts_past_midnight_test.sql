@@ -20,10 +20,12 @@
 --   B2 23:30-25:30, B3 25:00-27:00, no bus 25:00-27:00
 --   B4 a running live trip without times
 --   B5 a live trip without times that never started (operators 1 and 3; its
---      window ends 30 minutes after its service day)
+--      window ends 30 minutes after its service day); for operator 2 one with
+--      planned stops 25:00-26:00 instead
+--   no bus: a live trip 25:00-26:00 that is no longer visible since 22:00
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(37);
 
 -- IDs: kind (2 hex digits), operator, number.
 create function pg_temp.id(p_kind text, p_op integer, p_n integer) returns uuid language sql immutable as $$
@@ -103,6 +105,14 @@ insert into public.trip_instance (operator_id, service_date, kind, vehicle_id, s
 insert into public.trip_instance (operator_id, service_date, kind, vehicle_id, status, title)
   select id, evening, 'live', pg_temp.id('c0', n, 5), 'planned', '{"en": "Never started"}' from op where n <> 2;
 
+insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, title, visible_until)
+  select pg_temp.id('f0', n, 1), id, evening, 'live'::public.trip_instance_kind, pg_temp.id('c0', n, 5), 'planned'::public.trip_instance_status, '{"en": "Timed"}'::jsonb, null::timestamptz from op where n = 2
+  union all
+  select pg_temp.id('f0', n, 2), id, evening, 'live', null, 'planned', '{"en": "Hidden"}'::jsonb, pg_temp.at(n, '22:00') from op;
+insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure)
+  select ti.operator_id, ti.id, s, pg_temp.id('d1', op.n, s), pg_temp.at(op.n, (24 + s) || ':00'), pg_temp.at(op.n, (24 + s) || ':00')
+    from public.trip_instance ti join op on ti.id in (pg_temp.id('f0', op.n, 1), pg_temp.id('f0', op.n, 2)), generate_series(1, 2) s;
+
 select public.attach_bus_screen(pg_temp.id('b0', n, 9), pg_temp.id('c0', n, 1), pg_temp.id('b0', n, 1)) from op;
 
 create function pg_temp.as_user(p_op integer, p_k integer) returns void language sql as $$
@@ -157,7 +167,8 @@ select is(
 );
 select is(public.bus_trips_today(pg_temp.id('b0', 2, 1)) -> 'planned_shift' ->> 'vehicle_name', 'B1',
   'and gives them the bus''s trips and their planned shift');
-select is(public.bus_start_shift(pg_temp.id('b0', 2, 1)) ->> 'status', 'started', 'and they can start their shift');
+select is(public.bus_start_shift(pg_temp.id('b0', 2, 1), (select (c ->> 'planned_shift_id')::uuid
+    from jsonb_array_elements(public.bus_screen_status() -> 'crew') c where c ->> 'user_id' = pg_temp.id('b0', 2, 1)::text)) ->> 'status', 'started', 'and they can start that planned shift');
 select throws_ok(format($$select public.bus_trips_today(%L)$$, pg_temp.id('b0', 2, 3)),
   '42501', null, 'the editor whose shift is over is refused');
 reset role;
@@ -207,14 +218,15 @@ $$;
 select is((select array_agg((val ->> 'service_date')::date order by n) from today where name = 'OW'),
   (select array_agg(today order by n) from op), 'service_date stays today''s date');
 select is(pg_temp.buses(1), array['B2', 'B3', 'B4', 'B5'], 'in the evening: the buses with trips left');
-select is(pg_temp.buses(2), array['B2', 'B3', 'B1', 'B4'], 'after midnight: also those with yesterday''s trips left');
+select is(pg_temp.buses(2), array['B2', 'B3', 'B5', 'B1', 'B4'], 'after midnight: also those with yesterday''s trips left');
 select is(pg_temp.buses(3), array['B3', 'B1', 'B4'],
   'at 02:xx: not the trip that ended 25:30, nor yesterday''s live trip that never started');
 select is(pg_temp.bus(2, 'B2'), '1 from 23.50', 'a trip that began before midnight and is not over');
 select is(pg_temp.bus(2, 'B3'), '1 from 25.00', 'a trip that begins after midnight');
+select is(pg_temp.bus(2, 'B5'), '1 from 25.00', 'a live trip of yesterday with planned times');
 select is(pg_temp.bus(2, 'B1'), '1 from 32.00', 'today''s trip; yesterday''s finished and cancelled ones do not count');
 select is((select array_agg((val ->> 'unassigned_trips')::int order by n) from today where name = 'OW'), array[1, 1, 1],
-  'a trip any bus may run counts past midnight too');
+  'a trip any bus may run counts past midnight too, one no longer visible does not');
 
 -- -----------------------------------------------------------------------------
 -- Grants and settings stay
