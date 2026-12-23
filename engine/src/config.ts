@@ -313,7 +313,7 @@ export function mailConfig(env: NodeJS.ProcessEnv): { mail: SmtpConfig | null; m
   if (missing.length > 0) return off(`missing: ${missing.join(', ')}`);
   const port = Number(get('SMTP_PORT'));
   if (!Number.isInteger(port) || port < 1 || port > 65535) return off('SMTP_PORT is not a port number');
-  if (!/^(?:(?:"[^"]*"|[^<>@,"]*)<[^\s<>@,]+@[^\s<>@,]+>|[^\s<>@,]+@[^\s<>@,]+)$/.test(get('MAIL_FROM'))) return off('MAIL_FROM must be one address, e.g. Buspilot <noreply@example.org>');
+  if (!/^(?:(?:"[^"]*"\s*|[^<>@,"]*)<[^\s<>@,]+@[^\s<>@,]+>|[^\s<>@,]+@[^\s<>@,]+)$/.test(get('MAIL_FROM'))) return off('MAIL_FROM must be one address, e.g. Buspilot <noreply@example.org>');
   if (officeUrl !== null && !/^https?:\/\/[^\s]+$/.test(officeUrl)) return off('OFFICE_URL must start with https:// (or http://)');
   return { mail: { host: get('SMTP_HOST'), port, user: get('SMTP_USER'), password, from: get('MAIL_FROM') }, mailOff: null, officeUrl };
 }

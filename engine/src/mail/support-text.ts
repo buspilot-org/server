@@ -63,7 +63,7 @@ export function supportMailText(m: TextInput, officeUrl: string | null): { subje
     started: { subject: ['Buspilotの担当者が編集できるようになりました', 'The Buspilot team can now edit'], ja: `期限: ${until.ja}`, en: `Until: ${until.en}` },
     extended: { subject: ['Buspilotの担当者が編集できる期間が延びました', 'The Buspilot team can edit for longer'], ja: `新しい期限: ${until.ja}`, en: `Extended until: ${until.en}` },
     changed: { subject: ['Buspilotの担当者が編集できる期間が変わりました', 'New end date for the Buspilot team’s editing'], ja: `新しい期限: ${until.ja}`, en: `New end: ${until.en}` },
-    ended: { subject: ['Buspilotの担当者は編集できなくなりました', 'The Buspilot team can no longer edit'], ja: `終えた日時: ${ended.ja}`, en: `Ended: ${ended.en}` },
+    ended: { subject: ['Buspilotの担当者は編集できなくなりました', 'The Buspilot team can no longer edit'], ja: `終了日時: ${ended.ja}`, en: `Ended: ${ended.en}` },
     expired: { subject: ['Buspilotの担当者が編集できる期間が終わりました', 'The Buspilot team can no longer edit'], ja: `終わった日時: ${until.ja}`, en: `Ended: ${until.en}` },
   }[m.kind];
 

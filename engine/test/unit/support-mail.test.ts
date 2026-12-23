@@ -41,7 +41,7 @@ describe('support access mails: text', () => {
     assert.match(of({ kind: 'extended' }), /期間を延ばしました。\n新しい期限: 2026年12月30日[\s\S]*Extended until: Wednesday 30 December 2026, 17:28/);
     assert.match(of({ kind: 'changed' }), /期間を変えました。\n新しい期限: 2026年12月30日[\s\S]*New end: Wednesday 30 December 2026/);
     const ended = of({ kind: 'ended', endedAt: new Date('2026-12-24T00:05:00Z') });
-    assert.match(ended, /終えた日時: 2026年12月24日\(木\) 09:05[\s\S]*Ended: Thursday 24 December 2026, 09:05/);
+    assert.match(ended, /終了日時: 2026年12月24日\(木\) 09:05[\s\S]*Ended: Thursday 24 December 2026, 09:05/);
     assert.match(ended, /もう編集できません/);
     assert.match(of({ kind: 'expired' }), /期間が終わりました[\s\S]*終わった日時: 2026年12月30日[\s\S]*has run out/);
   });

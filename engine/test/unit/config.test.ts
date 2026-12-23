@@ -61,6 +61,9 @@ describe('config', () => {
     assert.deepEqual(c.mail, { host: 'smtp.example.org', port: 465, user: 'mailer', password: 'mail-pass-0123', from: 'Buspilot <noreply@example.org>' });
     assert.equal(c.officeUrl, 'https://office.example.org');
     assert.equal(errorMessage(new Error('login mail-pass-0123 refused')), 'login [redacted] refused');
+    for (const from of ['noreply@example.org', '"Buspilot, Inc." <noreply@example.org>', 'バスパイロット <noreply@example.org>']) {
+      assert.equal(loadConfig({ ...all, MAIL_FROM: from }).mail?.from, from);
+    }
     for (const [env, reason] of [
       [{ ...all, SMTP_PASSWORD: '' }, /^missing: SMTP_PASSWORD$/], [{ ...all, SMTP_PORT: 'smtps' }, /SMTP_PORT/], [{ ...all, MAIL_FROM: 'Buspilot' }, /MAIL_FROM/], [{ ...all, MAIL_FROM: 'a@example.org, b@example.org' }, /MAIL_FROM/], [{ ...all, OFFICE_URL: 'office.example.org' }, /OFFICE_URL/],
     ] as const) {
