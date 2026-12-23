@@ -11,7 +11,7 @@
  *    before any scheduled trip: staff planned it for this vehicle on purpose
  *    (an away game after the morning run).
  * 3. Except: a live trip without a planned time at its first stop (this
- *    includes every live trip on a pattern) yields to the vehicle's
+ *    includes a live trip on a pattern without a planned start) yields to the vehicle's
  *    scheduled trips. It does not start while a scheduled trip of that
  *    vehicle is due (window open, not started), only once none is (decided
  *    2026-11-26). Once started in a gap it keeps the vehicle (rule 1),
@@ -45,14 +45,20 @@
  *    running trip's window always includes its start, so no later change
  *    of its window (earliest start, first planned time, service date) ends
  *    it as "window closed".
+ * 8. A live trip on a pattern with a planned start (server#355) counts as a
+ *    scheduled trip of its vehicle in all of these rules: same window, same
+ *    start detection, and of several trips the bus could start, the one
+ *    whose planned time is nearest (chooseStart). So an extra run at 07:30
+ *    and the scheduled one at 07:45 are told apart.
  * Live trips are only followed with a vehicle (`trip_instance.vehicle_id`);
  * one saved for "any vehicle" waits until staff choose one.
  */
 import type { Thresholds } from '../config.ts';
 import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
-import { expectedProgressAt } from './eta.ts';
-import { addSeconds } from './time.ts';
+import { scheduledOffsetAt } from './eta.ts';
+import { addSeconds, secondsBetween } from './time.ts';
+import { hasTimetable } from './types.ts';
 import type { TripInstance, TripProgress, TripRuntime, Vehicle } from './types.ts';
 
 /**
@@ -65,6 +71,9 @@ import type { TripInstance, TripProgress, TripRuntime, Vehicle } from './types.t
  *   the last planned stop's time, or without one after the end of its
  *   service day; a live trip on a pattern, once started, until its start
  *   plus the pattern's running time plus tripWindowAfterS.
+ * - Live on a pattern with a planned start: as scheduled; once started, at
+ *   least as long as without one (a late bus, or a start time changed while
+ *   it runs, does not cut it off).
  * - Live: never before not_before (staff's earliest start, rule 7).
  * - Live: never after visible_until (riders no longer see the trip).
  */
@@ -79,8 +88,9 @@ export function tripWindow(tr: TripRuntime, t: Thresholds): { from: Date; to: Da
   // A running trip's window always includes its start: an earliest start
   // set later never ends it (the engine releases it instead, rule 7).
   if (started !== null && started < from) from = started;
-  if (!i.timedEnd && i.pattern !== null && started !== null) {
-    to = addSeconds(started, (i.pattern.stops[i.pattern.stops.length - 1]?.arrivalOffsetS ?? 0) + t.tripWindowAfterS);
+  if (i.pattern !== null && started !== null) {
+    const fromStart = addSeconds(started, (i.pattern.stops[i.pattern.stops.length - 1]?.arrivalOffsetS ?? 0) + t.tripWindowAfterS);
+    if (!i.timedEnd || fromStart > to) to = fromStart;
   }
   if (i.visibleUntil !== null && i.visibleUntil < to) to = i.visibleUntil;
   return { from, to };
@@ -93,11 +103,12 @@ export function windowOpen(tr: TripRuntime, at: Date, t: Thresholds): boolean {
 
 /**
  * The time a trip's schedule counts from. Scheduled trips: the scheduled
- * start. A live trip on a pattern has no start time: the pattern's offsets
- * count from when it started (before that, from when it may start).
+ * start, or a live trip's planned start. A live trip on a pattern without
+ * one: the pattern's offsets count from when it started (before that, from
+ * when it may start).
  */
 export function scheduleStart(tr: TripRuntime): Date {
-  return tr.instance.kind === 'live' ? tr.progress.startedAt ?? tr.instance.startAt : tr.instance.startAt;
+  return hasTimetable(tr.instance) ? tr.instance.startAt : tr.progress.startedAt ?? tr.instance.startAt;
 }
 
 /** The instance with startAt moved to scheduleStart, for the pattern-based ETA and tie breaks. */
@@ -124,23 +135,25 @@ export function activeTrip(trips: Iterable<TripRuntime>, vehicleId: string): Tri
 }
 
 /**
- * Planned scheduled trips this vehicle may start now: for this vehicle (the
- * instance's vehicle if staff set one, else the trip's default vehicle, else
- * any vehicle of the operator) with an open window.
+ * Planned trips on a schedule this vehicle may start now, with an open
+ * window: scheduled trips for this vehicle (the instance's vehicle if staff
+ * set one, else the trip's default vehicle, else any vehicle of the
+ * operator), and its own live trips with a planned start (rule 8).
  */
 export function startCandidates(trips: Iterable<TripRuntime>, vehicle: Vehicle, at: Date, t: Thresholds): TripRuntime[] {
   const out: TripRuntime[] = [];
   for (const tr of trips) {
-    if (tr.instance.kind !== 'scheduled' || tr.progress.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
+    if (!hasTimetable(tr.instance) || tr.progress.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
     const v = tr.progress.vehicleId ?? tr.scheduledVehicleId;
-    if (v !== null && v !== vehicle.id) continue;
+    if (v !== vehicle.id && (v !== null || tr.instance.kind === 'live')) continue;
     if (windowOpen(tr, at, t)) out.push(tr);
   }
   return out;
 }
 
 /**
- * Planned live trips of this vehicle with an open window, earliest first.
+ * Planned live trips of this vehicle with an open window, earliest first
+ * (those with a planned start on a pattern are startCandidates, rule 8).
  * They go before scheduled trips (rule 2 above), except that one without a
  * first planned time is left out while a scheduled trip of this vehicle is
  * due (rule 3), or a live trip of this vehicle with a first planned time
@@ -158,7 +171,7 @@ export function liveStartCandidates(
   const out: TripRuntime[] = [];
   let scheduledDue: boolean | null = null;
   for (const tr of all) {
-    if (tr.instance.kind !== 'live' || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
+    if (tr.instance.kind !== 'live' || hasTimetable(tr.instance) || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
     if (tr.instance.operatorId !== vehicle.operatorId || !windowOpen(tr, at, t) || refused(tr)) continue;
     if (!tr.instance.timedStart) {
       scheduledDue ??= scheduledTripDue(all, vehicle, at, t, refused);
@@ -170,7 +183,7 @@ export function liveStartCandidates(
   return (timed.length > 0 ? timed : out).sort((a, b) => a.instance.startAt.getTime() - b.instance.startAt.getTime());
 }
 
-/** Rule 6: the due live trips of this vehicle with a first planned time, earliest first. */
+/** Rule 6: the due live trips of this vehicle with a first planned time (not those on a schedule, rule 8), earliest first. */
 export function ownTimedLiveDue(
   trips: Iterable<TripRuntime>,
   vehicle: Vehicle,
@@ -181,7 +194,7 @@ export function ownTimedLiveDue(
 ): TripRuntime[] {
   const out: TripRuntime[] = [];
   for (const tr of trips) {
-    if (tr.instance.kind !== 'live' || !tr.instance.timedStart || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
+    if (tr.instance.kind !== 'live' || !tr.instance.timedStart || hasTimetable(tr.instance) || tr.progress.status !== 'planned' || tr.progress.vehicleId !== vehicle.id) continue;
     if (refused(tr)) continue;
     if (tr.instance.operatorId === vehicle.operatorId && windowOpen(tr, at, t)) out.push(tr);
   }
@@ -227,8 +240,8 @@ export function releasedProgress(p: TripProgress): TripProgress {
 
 /**
  * A scheduled trip of this vehicle (staff set it for the day, or the trip's
- * default vehicle) is due: planned, window open. Trips any vehicle may run
- * do not count.
+ * default vehicle), or a live trip of it with a planned start (rule 8), is
+ * due: planned, window open. Trips any vehicle may run do not count.
  */
 export function scheduledTripDue(
   trips: Iterable<TripRuntime>,
@@ -307,16 +320,30 @@ export function evaluateStart(
   return { streak, startM: null };
 }
 
-/** Several trips could start (e.g. two trips of the same pattern): the one whose schedule fits the position best. */
+/**
+ * Several trips could start (e.g. two trips of the same pattern): the one
+ * whose planned time at the bus's position is nearest to now, so the bus
+ * runs the trip whose planned start is nearest, late or early. Compared in
+ * time, not in metres along the route: a trip that has not started by its
+ * schedule expects the bus at the first stop, which is always near a bus
+ * that starts, so in metres the next trip won over a bus a minute late.
+ * Equally near: the trip set for this vehicle before one any vehicle may
+ * run, then the earlier one.
+ */
 export function chooseStart<T extends { trip: TripRuntime; startM: number }>(options: readonly T[], at: Date): T | undefined {
-  let best: T | undefined;
-  let bestScore = Infinity;
+  const keyOf = (o: T): [number, number, number] => {
+    const i = o.trip.instance;
+    const planned = addSeconds(i.startAt, scheduledOffsetAt(i.pattern?.stops ?? [], o.startM));
+    return [
+      Math.abs(secondsBetween(planned, at)),
+      (o.trip.progress.vehicleId ?? o.trip.scheduledVehicleId) === null ? 1 : 0,
+      i.startAt.getTime(),
+    ];
+  };
+  let best: { o: T; key: [number, number, number] } | undefined;
   for (const o of options) {
-    const score = Math.abs(expectedProgressAt(scheduledInstance(o.trip), at) - o.startM);
-    if (score < bestScore || (score === bestScore && best && o.trip.instance.startAt < best.trip.instance.startAt)) {
-      best = o;
-      bestScore = score;
-    }
+    const key = keyOf(o);
+    if (!best || (key[0] - best.key[0] || key[1] - best.key[1] || key[2] - best.key[2]) < 0) best = { o, key };
   }
-  return best;
+  return best?.o;
 }

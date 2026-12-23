@@ -384,7 +384,7 @@ describe('live API: members polling a route', () => {
     const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
     const extraTrip = (over: Partial<LiveInstanceRow> = {}): LiveInstanceRow => ({
       id: LIVE_TRIP, operatorId: OPERATOR, kind: 'live', tripId: null, patternId: null, routeId: ROUTE, serviceDate: DATE,
-      status: 'planned', vehicleId: VEHICLE, visibleUntil: null, title: { en: 'Extra run' }, startedAt: null, endedAt: null,
+      status: 'planned', vehicleId: VEHICLE, visibleUntil: null, title: { en: 'Extra run' }, plannedStart: null, startedAt: null, endedAt: null,
       offRouteSince: null, stopEvents: [], plannedStops: [{ sequence: 1, stopId: stopId(1), plannedArrival: null, plannedDeparture: null }],
       ...over,
     });
@@ -756,7 +756,7 @@ describe('live API: stops and live trips', () => {
     const start = new Date('2026-11-27T01:00:00Z');
     const liveTrip: LiveInstanceRow = {
       id: LIVE_TRIP, operatorId: OPERATOR, kind: 'live', tripId: null, patternId: null, routeId: null, serviceDate: DATE,
-      status: 'active', vehicleId: VEHICLE, visibleUntil: null, title: { en: 'Kiyomizu tour' }, startedAt: start, endedAt: null,
+      status: 'active', vehicleId: VEHICLE, visibleUntil: null, title: { en: 'Kiyomizu tour' }, plannedStart: null, startedAt: start, endedAt: null,
       offRouteSince: null,
       stopEvents: [{ sequence: 1, state: 'departed', arrivedAt: start, departedAt: start, passedAt: null, eta: null }],
       plannedStops: [

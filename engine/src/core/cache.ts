@@ -169,16 +169,16 @@ function scheduledInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<s
   const pattern = r.patternId === null ? undefined : patterns.get(r.patternId);
   if (!pattern || r.startTimeS === null) return null;
   const startAt = date(serviceTime(r.serviceDate, r.startTimeS, op.timezone));
-  const lastOffset = pattern.stops[pattern.stops.length - 1]?.arrivalOffsetS ?? 0;
   return {
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'scheduled', tripId: r.tripId,
     routeId: pattern.routeId, pattern, itinerary: null, title: null, visibleUntil: null,
-    startAt, endAt: date(new Date(startAt.getTime() + lastOffset * 1000)), timedStart: true, timedEnd: true, notBefore: null,
+    startAt, endAt: date(patternEnd(pattern, startAt)), timedStart: true, timedEnd: true, notBefore: null,
   };
 }
 
 /**
- * A live trip: on a pattern (followed like a scheduled trip), with planned
+ * A live trip: on a pattern (followed like a scheduled trip, with a planned
+ * start also timed like one, server#355), with planned
  * stops (an itinerary), or neither (position only). Its window (assigner.ts,
  * tripWindow): from the first to the last planned time if it has any, else
  * from when it was saved (not before its service day) to the end of its
@@ -196,8 +196,12 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
   const stops = itinerary?.stops ?? [];
   const first = stops[0];
   const last = stops[stops.length - 1];
-  const firstTime = first?.plannedDeparture ?? first?.plannedArrival ?? null;
-  const lastTime = last?.plannedArrival ?? last?.plannedDeparture ?? null;
+  let firstTime = first?.plannedDeparture ?? first?.plannedArrival ?? null;
+  let lastTime = last?.plannedArrival ?? last?.plannedDeparture ?? null;
+  if (pattern !== null && r.plannedStart !== null) {
+    firstTime = r.plannedStart;
+    lastTime = patternEnd(pattern, r.plannedStart);
+  }
   const dayStart = serviceDayStart(r.serviceDate, op.timezone);
   // Without a first planned time: from when it was saved, not before its
   // day nor staff's earliest start (server#121).
@@ -208,6 +212,11 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
     routeId: pattern?.routeId ?? r.routeId, pattern, itinerary, title: r.title, visibleUntil: r.visibleUntil,
     startAt, endAt, timedStart: firstTime !== null, timedEnd: lastTime !== null, notBefore: r.notBefore,
   };
+}
+
+/** The arrival at the pattern's last stop of a trip that starts at `start`. */
+function patternEnd(pattern: Pattern, start: Date): Date {
+  return new Date(start.getTime() + (pattern.stops[pattern.stops.length - 1]?.arrivalOffsetS ?? 0) * 1000);
 }
 
 function buildItinerary(r: InstanceRow, op: Operator): Itinerary {

@@ -308,7 +308,7 @@ export class LiveReplica {
         id, operatorId: s(r.operator_id), kind: r.kind as LiveInstanceRow['kind'],
         tripId: (r.trip_id ?? null) as string | null, patternId: (r.pattern_id ?? null) as string | null, routeId: (r.route_id ?? null) as string | null,
         serviceDate: dateText(r.service_date), status: r.status as LiveInstanceRow['status'], vehicleId: (r.vehicle_id ?? null) as string | null,
-        visibleUntil: d(r.visible_until), title, startedAt: d(r.started_at), endedAt: d(r.ended_at), offRouteSince: d(r.off_route_since),
+        visibleUntil: d(r.visible_until), title, plannedStart: d(r.planned_start), startedAt: d(r.started_at), endedAt: d(r.ended_at), offRouteSince: d(r.off_route_since),
         stopEvents: prev?.stopEvents ?? [], plannedStops: prev?.plannedStops ?? [],
       };
       const shown = this.#shown(row);

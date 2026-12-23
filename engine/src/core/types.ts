@@ -108,25 +108,36 @@ export interface TripInstance {
   visibleUntil: Date | null;
   /**
    * Scheduled trips: the scheduled start. Live trips: when the trip may
-   * start: the first planned stop's time if it has one (`timedStart`), else
+   * start: the first planned stop's time, or on a pattern the planned start
+   * (server#355), if it has one (`timedStart`), else
    * when it was saved (not before its service day, nor its `notBefore`).
    */
   startAt: Date;
   /**
    * Scheduled trips: the scheduled arrival at the last stop. Live trips: the
-   * last planned stop's time if it has one (`timedEnd`), else the end of the
+   * last planned stop's time, or on a pattern the planned start plus its
+   * running time, if it has one (`timedEnd`), else the end of the
    * service day.
    */
   endAt: Date;
-  /** Live trips: startAt is the first planned stop's time. */
+  /** Live trips: startAt is the first planned stop's time, or the planned start on a pattern. */
   timedStart: boolean;
-  /** Live trips: endAt is the last planned stop's time. */
+  /** Live trips: endAt is the last planned stop's time, or follows from the planned start on a pattern. */
   timedEnd: boolean;
   /**
    * Live trips: staff's earliest start (`trip_instance.not_before`, server#121).
    * The window opens no earlier; without planned times it is already in startAt.
    */
   notBefore: Date | null;
+}
+
+/**
+ * The trip runs to a schedule: a start time plus its pattern's offsets.
+ * Every scheduled trip, and a live trip on a pattern with a planned start
+ * (server#355), which the engine starts, times and announces as one.
+ */
+export function hasTimetable(i: Pick<TripInstance, 'pattern' | 'timedStart'>): boolean {
+  return i.pattern !== null && i.timedStart;
 }
 
 export interface StopProgress {

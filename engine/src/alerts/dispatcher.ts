@@ -58,7 +58,7 @@ import { NO_GATE, type LoadGate } from '../core/load-gate.ts';
 import type { Clock } from '../core/engine.ts';
 import { addSeconds } from '../core/time.ts';
 import type { StopProgress, TripInstance, TripProgress, TripRuntime } from '../core/types.ts';
-import { isFinalStopState } from '../core/types.ts';
+import { hasTimetable, isFinalStopState } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
@@ -835,13 +835,14 @@ function hidden(instance: TripInstance, now: Date): boolean {
 }
 
 /**
- * When the bus should leave a stop by the plan: scheduled trips from the
- * schedule, live trips from the planned departure (falling back to the
- * planned arrival). A live trip on a pattern has no plan: null. Used at a
+ * When the bus should leave a stop by the plan: scheduled trips and live
+ * trips with a planned start from the schedule, other live trips from the
+ * planned departure (falling back to the planned arrival). A live trip on a
+ * pattern without a planned start has no plan: null. Used at a
  * trip's first stop (server#123).
  */
 export function scheduledDeparture(instance: TripInstance, sequence: number): Date | null {
-  if (instance.kind === 'scheduled') {
+  if (hasTimetable(instance)) {
     const ps = instance.pattern?.stops.find((p) => p.sequence === sequence);
     return ps === undefined ? null : addSeconds(instance.startAt, ps.departureOffsetS);
   }
@@ -850,12 +851,13 @@ export function scheduledDeparture(instance: TripInstance, sequence: number): Da
 }
 
 /**
- * When the bus should be at a stop by the plan: scheduled trips from the
- * schedule, live trips from the planned arrival (falling back to the
- * planned departure). A live trip on a pattern has no plan: null.
+ * When the bus should be at a stop by the plan: scheduled trips and live
+ * trips with a planned start from the schedule, other live trips from the
+ * planned arrival (falling back to the planned departure). A live trip on a
+ * pattern without a planned start has no plan: null.
  */
 export function scheduledArrival(instance: TripInstance, sequence: number): Date | null {
-  if (instance.kind === 'scheduled') {
+  if (hasTimetable(instance)) {
     const ps = instance.pattern?.stops.find((p) => p.sequence === sequence);
     return ps === undefined ? null : addSeconds(instance.startAt, ps.arrivalOffsetS);
   }

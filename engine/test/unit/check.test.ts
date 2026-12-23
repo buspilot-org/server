@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Polyline } from '../../src/geo/plane.ts';
 import { defaultThresholds } from '../../src/config.ts';
 import { progressFromRow } from '../../src/core/cache.ts';
 import { positionCheck, ridersCheck, tripCheck } from '../../src/core/check.ts';
@@ -25,7 +26,7 @@ function trip(id: string, over: Partial<TripInstance>, progress: Partial<TripPro
     id, operatorId: 'op', serviceDate: instance.serviceDate, kind: instance.kind, tripId: instance.tripId, patternId: null, routeId: 'r',
     startTimeS: null, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: null, visibleUntil: null,
-    createdAt: START, notBefore: null, plannedStops: [],
+    createdAt: START, notBefore: null, plannedStart: null, plannedStops: [],
   }, instance);
   return { instance, scheduledVehicleId, progress: { ...base, ...progress } };
 }
@@ -78,6 +79,17 @@ describe('system check: trip', () => {
     const a = trip('A', { kind: 'live', tripId: null, pattern: null, startAt: min(60), endAt: min(90), notBefore: min(200) }, { vehicleId: 'v1' }, 'v1');
     const b = trip('B', { kind: 'live', tripId: null, pattern: null, startAt: min(120), endAt: min(240) }, { vehicleId: 'v1' }, 'v1');
     assert.equal(id(tripCheck([a, b], vehicle, min(0), TZ, t)), 'B');
+  });
+
+  it('a live trip on a pattern with a planned start is listed among the scheduled trips by time, before one without (server#355)', () => {
+    const p = { id: 'p', operatorId: 'op', routeId: 'r', shape: new Polyline([{ x: 0, y: 0 }, { x: 1000, y: 0 }]), stops: [] };
+    const live = (id: string, start: number, timed: boolean) => trip(
+      id, { kind: 'live', tripId: null, pattern: p, startAt: min(start), endAt: min(start + 30), timedStart: timed, timedEnd: timed }, { vehicleId: 'v1' }, 'v1');
+    const id = (r: ReturnType<typeof tripCheck>): string | null => ('trip' in r ? r.trip.instance.id : null);
+    const sched = trip('S', { startAt: min(5), endAt: min(35) }, {}, 'v1');
+    assert.equal(id(tripCheck([live('X', 10, true), sched], vehicle, min(0), TZ, t)), 'S');
+    assert.equal(id(tripCheck([live('X', 1, true), sched], vehicle, min(0), TZ, t)), 'X');
+    assert.equal(id(tripCheck([live('U', -60, false), live('X', 1, true)], vehicle, min(0), TZ, t)), 'X');
   });
 
   it('a live trip only for the vehicle staff set', () => {

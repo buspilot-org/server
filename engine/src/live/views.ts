@@ -324,7 +324,7 @@ function tripState(ctx: ViewContext, i: LiveInstanceRow): TripState {
   const rt = ctx.runtime(i.id);
   const tz = ctx.dir.operators.get(i.operatorId)?.timezone ?? 'Asia/Tokyo';
   const trip = i.tripId === null ? undefined : ctx.dir.trip(i.tripId);
-  const scheduledStart = trip ? serviceTime(i.serviceDate, trip.startTimeS, tz) : null;
+  const scheduledStart = trip ? serviceTime(i.serviceDate, trip.startTimeS, tz) : i.plannedStart;
   const timeOf = (v: PlannedVisit, which: 'arrival' | 'departure'): Date | null => {
     const offset = which === 'arrival' ? v.arrivalOffsetS : v.departureOffsetS;
     if (scheduledStart !== null && offset !== null) return new Date(scheduledStart.getTime() + offset * 1000);

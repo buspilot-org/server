@@ -13,7 +13,7 @@ const MAPPER = 'mapper';
 function instance(id: string, over: Partial<LiveInstanceRow> = {}): LiveInstanceRow {
   return {
     id, operatorId: OP, kind: 'scheduled', tripId: 't', patternId: 'p', routeId: 'r', serviceDate: '2026-11-27', status: 'active',
-    vehicleId: 'bus', visibleUntil: null, title: null, startedAt: NOW, endedAt: null, offRouteSince: null,
+    vehicleId: 'bus', visibleUntil: null, title: null, plannedStart: null, startedAt: NOW, endedAt: null, offRouteSince: null,
     stopEvents: [
       { sequence: 1, state: 'departed', arrivedAt: NOW, departedAt: NOW, passedAt: null, eta: null },
       { sequence: 2, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: new Date(NOW.getTime() + 15 * 60_000) },

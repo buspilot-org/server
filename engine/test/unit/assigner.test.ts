@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds } from '../../src/config.ts';
 import {
-  activeTrip, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduleStart, startCandidates, takeoverEligible,
+  activeTrip, chooseStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduleStart, startCandidates, takeoverEligible,
   tripWindow,
 } from '../../src/core/assigner.ts';
 import { progressFromRow } from '../../src/core/cache.ts';
@@ -33,7 +33,7 @@ function trip(id: string, over: Partial<TripInstance>, progress: Partial<TripPro
     id, operatorId: 'op', serviceDate: '2026-11-24', kind: instance.kind, tripId: instance.tripId, patternId: 'p', routeId: 'r',
     startTimeS: null, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: null, visibleUntil: null,
-    createdAt: START, notBefore: null, plannedStops: [],
+    createdAt: START, notBefore: null, plannedStart: null, plannedStops: [],
   }, instance);
   return { instance, scheduledVehicleId: null, progress: { ...base, ...progress } };
 }
@@ -64,6 +64,44 @@ describe('trip windows', () => {
     assert.deepEqual(Object.values(tripWindow(tr, t)), [min(55), min(210)]);
     tr.instance.notBefore = min(30);
     assert.deepEqual(Object.values(tripWindow(tr, t)), [min(45), min(210)]);
+  });
+});
+
+describe('a live trip on a pattern with a planned start counts as a scheduled trip (server#355)', () => {
+  const planned = (id: string, start: number, vehicleId: string | null = 'v1'): TripRuntime => trip(
+    id, { kind: 'live', tripId: null, startAt: min(start), endAt: min(start + 10) }, { vehicleId });
+
+  it('window: as scheduled; never before not_before nor after visible_until; once started, at least its running time', () => {
+    const tr = planned('X', 0);
+    assert.deepEqual(Object.values(tripWindow(tr, t)), [min(-15), min(40)]);
+    tr.instance.notBefore = min(-5);
+    tr.instance.visibleUntil = min(30);
+    assert.deepEqual(Object.values(tripWindow(tr, t)), [min(-5), min(30)]);
+    tr.instance.visibleUntil = null;
+    tr.progress = { ...tr.progress, status: 'active', startedAt: min(35) };
+    assert.deepEqual(Object.values(tripWindow(tr, t)), [min(-5), min(35 + 10 + 30)]);
+    assert.equal(scheduleStart(tr).getTime(), min(0).getTime(), 'the pattern offsets count from the planned start');
+  });
+
+  it('is a candidate next to the scheduled trips, for its own vehicle only, and never taken over', () => {
+    const x = planned('X', 0);
+    const all = [x, planned('OTHER', 0, 'v2'), planned('NONE', 0, null), trip('S', {})];
+    assert.deepEqual(startCandidates(all, vehicle, min(1), t).map((c) => c.instance.id), ['X', 'S']);
+    assert.deepEqual(ownScheduledDue(all, vehicle, min(1), t).map((c) => c.instance.id), ['X']);
+    assert.deepEqual(liveStartCandidates(all, vehicle, min(1), t), []);
+    assert.deepEqual(ownTimedLiveDue(all, vehicle, min(1), t), []);
+    x.progress = { ...x.progress, status: 'active', startedAt: min(0) };
+    assert.equal(takeoverEligible(x), false);
+  });
+
+  it('chooseStart: the nearest planned start, late or early; the same time: the trip of this vehicle first', () => {
+    const options = [planned('X', 0), trip('S', { startAt: min(15), endAt: min(25) })].map((c) => ({ trip: c, startM: 50 }));
+    const chosen = (at: number): string | undefined => chooseStart(options, min(at))?.trip.instance.id;
+    assert.deepEqual([-3, 1, 7, 9, 14, 16].map(chosen), ['X', 'X', 'X', 'S', 'S', 'S']);
+    const same = [trip('ANY', {}), planned('OWN', 0)].map((c) => ({ trip: c, startM: 50 }));
+    assert.equal(chooseStart(same, min(1))?.trip.instance.id, 'OWN');
+    const none: typeof options = [];
+    assert.equal(chooseStart(none, min(1)), undefined);
   });
 });
 
