@@ -49,11 +49,11 @@ create table public.gtfs_publication (
   -- 法人番号, recommended by GTFS-JP as agency_id; without it the operator's id is used.
   corporate_number text check (private.is_corporate_number(corporate_number)),
   -- Required by GTFS (agency_url); percent-encoded, so ASCII only.
-  website text check (website ~ '^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?([/?#][A-Za-z0-9/?#@!$&''()*+,;=:%._~-]*)?$' and char_length(website) <= 500),
+  website text check (website ~ '^https?://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]+)?([/?#][A-Za-z0-9/?#@!$&''()*+,;=:%._~-]*)?$' and char_length(website) <= 500),
   -- With the area code and hyphens (GTFS-JP 4.0 §4.13).
   phone text check (phone ~ '^0[0-9]{1,4}-[0-9]{1,4}-[0-9]{3,4}$'),
   -- Published in the feed: an address for questions about the data.
-  contact_email text check (contact_email ~ '^[A-Za-z0-9.!#$%&''*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' and char_length(contact_email) <= 254),
+  contact_email text check (contact_email ~ '^[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&''*+/=?^_`{|}~-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$' and char_length(contact_email) <= 254),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

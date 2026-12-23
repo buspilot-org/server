@@ -2,7 +2,7 @@
 -- change the settings, and that only public routes are ever in the scope.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(49);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fc000000-0000-4000-8000-0000000000a1', 'owner-gtfs@example.test', false),
@@ -99,6 +99,8 @@ select throws_ok($$ update public.gtfs_publication set feed_code = '0000000' $$,
 select throws_ok($$ update public.gtfs_publication set website = 'https://example.org/バス' $$, '23514', null, 'an address must be percent-encoded');
 select throws_ok($$ update public.gtfs_publication set website = 'https://"' $$, '23514', null, 'an address needs a host');
 select throws_ok($$ update public.gtfs_publication set phone = '0781234567' $$, '23514', null, 'a phone number needs hyphens');
+select throws_ok($$ update public.gtfs_publication set website = 'https://-.example.org/' $$, '23514', null, 'and a real one');
+select throws_ok($$ update public.gtfs_publication set contact_email = 'a..b@example.org' $$, '23514', null, 'no two dots in an email address');
 select throws_ok($$ update public.gtfs_publication set phone = '1-2' $$, '23514', null, 'and an area code');
 select throws_ok($$ update public.gtfs_publication set contact_email = '日本@例え.jp' $$, '23514', null, 'an email address in ASCII');
 select lives_ok($$ update public.gtfs_publication set enabled = true, phone = '078-123-4567', corporate_number = '7000012050002' $$, 'an owner switches it on');

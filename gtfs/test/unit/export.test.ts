@@ -160,7 +160,12 @@ describe('GTFS export: files', () => {
   it('never names another place when a destination has no Japanese text', () => {
     const s = changed((x) => { first(x.trips).headsign = { en: 'Airport' }; });
     assert.equal(first(table(s, 'trips.txt')).trip_headsign, '');
-    assert.deepEqual(codes(s), ['trip-no-japanese-destination']);
+    assert.deepEqual(buildFeed(s, 'v1').problems.map((p) => `${p.code}:${p.severity}`), ['trip-no-japanese-destination:warning']);
+    const often = changed((x) => { for (const t of x.trips) t.headsign = { en: 'Airport' }; });
+    assert.deepEqual(codes(often), ['trip-no-japanese-destination'], 'once per destination');
+    const unknown = changed((x) => { first(x.trips).headsign = { 'xx-12': 'Airport' }; });
+    assert.equal(first(table(unknown, 'trips.txt')).trip_headsign, '');
+    assert.deepEqual(codes(unknown), ['trip-no-japanese-destination']);
     const blank = changed((x) => { first(x.trips).headsign = { ja: ' ' }; });
     assert.equal(first(table(blank, 'trips.txt')).trip_headsign, '病院');
   });
@@ -201,6 +206,13 @@ describe('GTFS export: problems', () => {
     ['a pattern with one stop', (s) => { first(s.patterns).stops.length = 1; }, ['pattern-too-short']],
     ['times going backwards', (s) => { const p = first(s.patterns).stops[2]; if (p) p.arrival = 100; }, ['pattern-time-backwards']],
   ];
+  it('blocks publishing only for what GTFS-JP requires', () => {
+    const severities: Record<string, string> = {};
+    for (const [, change] of cases) for (const p of buildFeed(changed(change), 'v1').problems) severities[p.code] = p.severity;
+    assert.deepEqual(Object.entries(severities).filter(([, s]) => s === 'warning').map(([c]) => c).sort(),
+      ['no-trips-soon', 'pattern-too-short', 'stop-no-english-name']);
+  });
+
   it('is not blocked by a timetable that is not in the file', () => {
     const s = changed((x) => {
       x.patterns.push({ id: 'old', name: '旧', direction: 0, stops: [

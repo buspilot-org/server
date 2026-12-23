@@ -46,7 +46,9 @@ it('a file the validators cannot read is a failed check, not a clean one', async
   try {
     const path = join(dir, 'gtfs.zip');
     await writeFile(path, 'not a zip');
-    assert.deepEqual([(await runGtfsJpKit(path, tools)).status, (await runMobilityData(path, tools)).status], ['failed', 'failed']);
+    const mobilityData = await runMobilityData(path, tools);
+    assert.deepEqual([(await runGtfsJpKit(path, tools)).status, mobilityData.status], ['failed', 'failed']);
+    assert.match(mobilityData.error ?? '', /i_o_error/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

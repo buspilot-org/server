@@ -64,6 +64,7 @@ function tidy(names: Names): Names {
   }
   return out;
 }
+const isBlank = (names: Names): boolean => Object.values(names).every((v) => v.trim() === '');
 const text = (names: Names | null, language: string): string => names?.[language] ?? '';
 /** The id in the feed: the source's own where there is one. */
 const feedId = (row: { id: string; gtfsId: string | null }): string => row.gtfsId?.trim() || row.id;
@@ -94,7 +95,7 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     operator: { ...raw.operator, name: tidy(raw.operator.name) },
     routes: raw.routes.map((r) => ({ ...r, name: tidy(r.name) })),
     stops: raw.stops.map((s) => ({ ...s, name: tidy(s.name) })),
-    trips: raw.trips.map((t) => ({ ...t, headsign: t.headsign === null ? null : tidy(t.headsign) })),
+    trips: raw.trips.map((t) => ({ ...t, headsign: t.headsign === null || isBlank(t.headsign) ? null : tidy(t.headsign) })),
   };
   const problems: Problem[] = [];
   const problem = (code: ProblemCode, severity: Problem['severity'], row?: { id: string; name: string }): void => {
@@ -202,8 +203,10 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
 
   const stopNames = new Map(source.stops.map((s) => [s.id, s.name]));
   /** Where the bus says it goes; without a text, its last stop, unless it ends where it began. */
+  /** Destinations without Japanese text already reported, each once. */
+  const unnamed = new Set<string>();
   const destination = (t: ExportSource['trips'][number], p: ExportSource['patterns'][number]): Names | null => {
-    if (t.headsign !== null && Object.keys(t.headsign).length > 0) return t.headsign;
+    if (t.headsign !== null) return t.headsign;
     const last = p.stops.at(-1)?.stopId;
     return last === undefined || last === p.stops[0]?.stopId ? null : (stopNames.get(last) ?? null);
   };
@@ -216,7 +219,10 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     const heading = destination(t, p);
     const headsign = text(heading, 'ja');
     // Never another place instead: the trip goes out without a destination.
-    if (heading !== null && heading === t.headsign && headsign === '') problem('trip-no-japanese-destination', 'warning', { id: t.id, name: label(heading) });
+    if (heading !== null && heading === t.headsign && headsign === '' && !unnamed.has(label(heading))) {
+      unnamed.add(label(heading));
+      problem('trip-no-japanese-destination', 'warning', { id: t.id, name: label(heading) });
+    }
     tripRows.push([routeId.get(t.routeId) ?? '', serviceId.get(t.calendarId) ?? '', id, headsign, p.direction, t.shapeId === null ? null : (shapeId.get(t.shapeId) ?? null)]);
     if (heading !== null && headsign !== '') translate('trips', 'trip_headsign', id, heading);
     const dist = t.shapeId === null ? null : distances(p.stops, shapeLength.get(t.shapeId) ?? 0);

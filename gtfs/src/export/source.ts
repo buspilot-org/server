@@ -27,6 +27,7 @@ export interface ExportSource {
 }
 
 /** How long a feed is valid from the day it is built. */
+// Also in public.gtfs_export_preview(), which shows staff what is in the file.
 export const FEED_DAYS = 90;
 
 /**
