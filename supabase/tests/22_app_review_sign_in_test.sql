@@ -3,7 +3,7 @@
 -- accounts, and a review account is only ever a driver of its operator.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(35);
+select plan(39);
 
 -- e1: review account, driver of A. s1: ordinary staff (owner of A).
 -- f1: anonymous rider. c1: not staff yet. d1: invited editor of A, not
@@ -105,6 +105,17 @@ select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 
 select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'magiclink', '{magiclink}')), 'review account: magic link refused');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'token_refresh', '{password}')), 'review account: refresh passes');
 select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'password', '{password}')), 'other staff: password still refused');
+
+-- Passkeys (office#12): staff sign in with them like with an email code; a
+-- review account keeps to its password, also when its session added a passkey.
+select is(
+  public.custom_access_token_hook(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'passkey', '{passkey}')),
+  jsonb_build_object('claims', pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'passkey', '{passkey}') -> 'claims'),
+  'staff: passkey passes with claims unchanged'
+);
+select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'token_refresh', '{passkey}')), 'staff: refresh of a passkey session passes');
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000e1', 'passkey', '{passkey}')), 'review account: passkey refused');
+select ok(pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'token_refresh', '{password,passkey}')), 'staff: a password in the session is refused, passkey or not');
 
 -- A review account never gets more than "driver" at its operator.
 select throws_ok(

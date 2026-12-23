@@ -189,15 +189,19 @@ minimum_password_length = 6
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
 password_requirements = ""
 
-# Configure passkey sign-ins.
-# [auth.passkey]
-# enabled = false
+# Passkeys for staff sign-in in Buspilot Office (office#12), next to the email
+# code. Still experimental in Supabase; Office shows them only while this is on.
+[auth.passkey]
+enabled = true
 
-# Configure WebAuthn relying party settings (required when passkey is enabled).
-# [auth.webauthn]
-# rp_display_name = "Supabase"
-# rp_id = "localhost"
-# rp_origins = ["http://127.0.0.1:3000"]
+# The site a passkey belongs to. Changing rp_id makes every passkey unusable:
+# everyone signs in with an email code and adds a new one. Locally Office must
+# be opened as localhost, not 127.0.0.1 (browsers allow no passkeys for an IP
+# address). The hosted project has its own values in [remotes.demo] below.
+[auth.webauthn]
+rp_display_name = "Buspilot"
+rp_id = "localhost"
+rp_origins = ["http://localhost:3100", "http://localhost:3101", "http://localhost:8787"]
 
 [auth.rate_limit]
 # Number of emails that can be sent per hour. Requires auth.email.smtp to be enabled.
@@ -525,6 +529,13 @@ enabled = false
 # extra redirect URLs are needed.
 site_url = "https://office.buspilot.org"
 additional_redirect_urls = []
+
+# Passkeys belong to Buspilot Office's address (office#12). Previews on other
+# addresses cannot use them; the email code works there.
+[remotes.demo.auth.webauthn]
+rp_display_name = "Buspilot"
+rp_id = "office.buspilot.org"
+rp_origins = ["https://office.buspilot.org"]
 
 [remotes.demo.auth.rate_limit]
 # Hosted sends through custom SMTP (Cloudflare), so more than the local 2/hour.
