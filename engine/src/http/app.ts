@@ -45,8 +45,8 @@ export interface AppDeps {
   areas?: AreaFiles;
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
-  /** This process, for the uptime check (server#342): a restart and memory that stays high. */
-  process?: { startedAt: string; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
+  /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
+  process?: { startedAt: string; revision: string | null; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
 }
 
 /** Health counters only (no subscription count: not public). */
@@ -113,7 +113,7 @@ export function createApp(deps: AppDeps): Hono {
       // When this process started, whether the one before it stopped cleanly
       // (lifecycle.ts), and whether its memory stayed above 80 % of its limit
       // (memory.ts). No figures: public.
-      process: deps.process ? { startedAt: deps.process.startedAt, lastExit: deps.process.lastExit, uncleanEnds: deps.process.uncleanEnds, memory: deps.process.memory() } : null,
+      process: deps.process ? { startedAt: deps.process.startedAt, revision: deps.process.revision, lastExit: deps.process.lastExit, uncleanEnds: deps.process.uncleanEnds, memory: deps.process.memory() } : null,
     }, ok ? 200 : 503);
   });
 

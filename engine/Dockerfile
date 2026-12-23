@@ -27,6 +27,11 @@ COPY tools/demo-drive.ts ./tools/demo-drive.ts
 RUN mkdir -p /var/lib/buspilot/timetables && chown node:node /var/lib/buspilot/timetables
 ENV TIMETABLES_DATA_DIR=/var/lib/buspilot/timetables
 
+# The commit it was built from, for /healthz (server#375). Set by the image
+# workflow; last, so a new commit rebuilds nothing above it.
+ARG ENGINE_REVISION=
+ENV ENGINE_REVISION=${ENGINE_REVISION}
+
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

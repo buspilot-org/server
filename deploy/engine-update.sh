@@ -20,7 +20,8 @@
 # signature is never pulled. A rollback runs a local image, checked when it
 # was pulled.
 #
-# Needs: Docker Engine with Compose v2, flock (util-linux), cosign (v3), and
+# Needs: Docker Engine with Compose v2, flock (util-linux), cosign (v3,
+# ./install-cosign.sh), and
 # ENGINE_IMAGE=buspilot-engine:deployed in .env (see README.md, "Automatic
 # updates"). Exit status: 0 nothing to do or updated, 1 failed (see the log).
 
@@ -161,7 +162,7 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
         src="$REMOTE:$ref"
       else
         command -v cosign >/dev/null 2>&1 \
-          || die "cosign is not installed, so the image's signature cannot be checked (README.md, \"Signed images\"). The engine was not touched."
+          || die "cosign is not installed, so the image's signature cannot be checked: run ./install-cosign.sh (README.md, \"Signed images\"). The engine was not touched."
         digest=$(verified_digest "$ref") \
           || die "could not verify $REMOTE:$ref: no valid signature by this repository's image workflow, or Sigstore or GHCR unreachable (cosign's error above). Nothing was pulled; the engine was not touched (README.md, \"Signed images\")."
         src="$REMOTE@$digest"
@@ -243,6 +244,20 @@ deploy() { # $1: what to run (see target_id)
   die "the previous image is not healthy either: check the database and .env. The next run tries the update again."
 }
 
+# "cosign v3.1.7", and whether cosign.env names a newer one.
+cosign_status() {
+  local have want
+  command -v cosign >/dev/null 2>&1 || { echo "not installed: updates fail (run ./install-cosign.sh)"; return; }
+  have=$(cosign version 2>/dev/null | sed -n 's/^GitVersion: *//p') || true
+  want=$(sed -n 's/^COSIGN_VERSION=//p' cosign.env 2>/dev/null) || true
+  if [ -z "$have" ] || [ -z "$want" ] || [ "$have" = "$want" ]; then echo "${have:-unknown version}"; return; fi
+  if [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n 1)" = "$have" ]; then
+    echo "$have, older than $want in cosign.env (run ./install-cosign.sh)"
+  else
+    echo "$have (cosign.env: $want)"
+  fi
+}
+
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 HOST_PLATFORM=$(host_platform) || die "cannot ask Docker for the host's platform"
@@ -291,6 +306,7 @@ case "${1:-follow}" in
     else
       echo "mode:     manual (git pull && docker compose up -d --build); engine-update.sh does nothing"
     fi
+    echo "cosign:   $(cosign_status)"
     ;;
   *) usage ;;
 esac

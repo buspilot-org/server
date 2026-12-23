@@ -91,6 +91,7 @@ jobs:
           docker build --pull --platform "linux/${ARCH}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --build-arg "ENGINE_REVISION=${GITHUB_SHA}" \
             --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
             --label "org.opencontainers.image.title=buspilot-engine" \
             --tag "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}" \
@@ -123,10 +124,23 @@ jobs:
       packages: write # pushing to GHCR, and the signatures next to the image
       id-token: write # keyless signing: the workflow's identity, no key to keep
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+
+      # One place for the version: deploy/cosign.env, as on the host.
+      - name: cosign version
+        id: cosign
+        run: |
+          version=$(sed -n 's/^COSIGN_VERSION=//p' deploy/cosign.env)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no cosign version in deploy/cosign.env"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.7
+          cosign-release: ${{ steps.cosign.outputs.version }}
 
       - name: Log in to GHCR
         env:

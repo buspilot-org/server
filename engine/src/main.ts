@@ -41,6 +41,8 @@ import { Lifecycle } from './lifecycle.ts';
 
 /** When this process started (server#342: the uptime check tells a restart from it). */
 const STARTED_AT = new Date().toISOString();
+/** The commit the image was built from (Dockerfile); null when built by hand. */
+const REVISION = /^[0-9a-f]{40}$/.exec(process.env['ENGINE_REVISION'] ?? '')?.[0] ?? null;
 
 const config = loadConfig();
 /** How often timetable-based alerts and first-stop alerts of trips not started yet are worked out (s). */
@@ -244,7 +246,7 @@ const app = createApp({
   ...(areas ? { areas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
-  process: { startedAt: STARTED_AT, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
+  process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info('listening', { port: info.port });
