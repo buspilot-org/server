@@ -815,6 +815,18 @@ entry_points:
       kind: documented
       source: README "Bus phones"
     obligation_id: ob-none-owners-and-editors-of-the-vehicle-s-operato
+- id: vehicle_trackers(operator)
+  component: database
+  parameters:
+  - name: operator id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — owners and editors of the operator
+    provenance:
+      kind: documented
+      source: README "Bus phones"
+    obligation_id: ob-none-owners-and-editors-of-the-operator-trackers
 - id: vehicle_booking (Data API), log_vehicle_booking(…)
   component: database
   parameters:
@@ -1890,6 +1902,19 @@ outputs:
   downstream_must_not_assume:
   - id: nma-issue-vehicle-phone-id-result
     statement: that it is not a secret (R-DEVICE-ID-SECRET)
+    provenance:
+      kind: documented
+      source: README "Bus phones"
+- component: database
+  channel: vehicle_trackers result
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Bus phones"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-vehicle-trackers-result
+    statement: that a tracker's ID is not a secret (R-DEVICE-ID-SECRET)
     provenance:
       kind: documented
       source: README "Bus phones"
