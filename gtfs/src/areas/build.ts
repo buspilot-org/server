@@ -79,7 +79,8 @@ export interface CatalogueArea {
   validFrom: string | null;
   validTo: string | null;
   counts: { operators: number; routes: number; stops: number; trips: number };
-  operators: { id: string; name: Text; realtime: boolean; attribution: FileOperator['attribution'] }[];
+  /** `feedKey`: which area has a followed stop or an opened link, before the area file is there (server#357). */
+  operators: { id: string; feedKey?: string; name: Text; realtime: boolean; attribution: FileOperator['attribution'] }[];
 }
 
 /** One built area: its file (uncompressed JSON) and what the catalogue says about it, except the download size. */
@@ -288,7 +289,7 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
       version, url: areaFileUrl(id, version),
       validFrom, validTo,
       counts: { operators: body.operators.length, routes: body.routes.length, stops: body.stops.length, trips: body.trips.length },
-      operators: body.operators.map((o) => ({ id: o.id, name: o.name, realtime: o.realtime, attribution: o.attribution })),
+      operators: body.operators.map((o) => ({ id: o.id, ...(o.feedKey ? { feedKey: o.feedKey } : {}), name: o.name, realtime: o.realtime, attribution: o.attribution })),
     },
   };
 }
