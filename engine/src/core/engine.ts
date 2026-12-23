@@ -107,10 +107,17 @@ export interface AtStartStop {
 
 /** A vehicle at a first stop, with what decides how long its silence may count as a paused phone (#stillAtStart). */
 interface WaitingVehicle extends AtStartStop {
-  /** The shift whose phone sent the latest fix; null for the vehicle's own device. */
-  shiftId: string | null;
-  /** The latest fix arrived live (not from the phone's queue) and the vehicle was standing. */
-  standing: boolean;
+  /** The device that sent the latest fix. */
+  deviceId: string;
+  /** At the latest fix it had stood long enough for the phone to pause (atStartStopStayS). */
+  mayPause: boolean;
+}
+
+/** Where a vehicle has stayed (within STAY_RADIUS_M) since when, by the fixes of one device. In memory only. */
+interface Stay {
+  since: Date;
+  xy: XY;
+  deviceId: string;
 }
 
 /** The vehicle's phase for one position (privacy windows). */
@@ -188,6 +195,8 @@ export class Engine {
   readonly #positionKept = new Map<string, { at: Date; phase: string; tripInstanceId: string | null }>();
   /** Vehicles at the first stop of a trip before departure, by vehicle. */
   readonly #atStart = new Map<string, WaitingVehicle>();
+  /** How long each vehicle has stayed where it is, by vehicle (also before a trip's window opens). */
+  readonly #stays = new Map<string, Stay>();
   /** Open shifts (shifts.ts), from the snapshot or the more frequent shift reload. */
   #shifts: OpenShift[] = [];
   /** Shifts with a phone that ended recently (shift reload, automatic ends): their late positions (server#348). */
@@ -986,16 +995,17 @@ export class Engine {
    * as waiting there: for staleAfterS after its last fix, and for
    * atStartStopPausedS if the silence can be the phone's stop detection
    * (vehicle-app#197). The phone does not say that it paused, so that is
-   * taken from what is known: the bus stood there at its last, live fix, the
-   * phone's shift is still open, and the trip is still due for this vehicle.
+   * taken from what is known: the bus had stood long enough for a pause at
+   * its last fix, the phone still sends for this vehicle (its shift is open
+   * and was not moved to another bus), and the trip is still due for it.
    */
   #stillAtStart(a: WaitingVehicle, now: Date): boolean {
     const tr = this.#trips.get(a.tripInstanceId);
     if (tr?.progress.status !== 'planned') return false;
     const silentS = secondsBetween(a.at, now);
     if (silentS <= this.#t.staleAfterS) return true;
-    if (silentS > this.#t.atStartStopPausedS || !a.standing) return false;
-    if (a.shiftId !== null && !this.#shifts.some((s) => s.id === a.shiftId)) return false;
+    if (silentS > this.#t.atStartStopPausedS || !a.mayPause) return false;
+    if (this.vehicleForDevice(a.deviceId)?.id !== a.vehicleId) return false;
     const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
     return (runner === null || runner === a.vehicleId) && windowOpen(tr, now, this.#t);
   }
@@ -1329,7 +1339,7 @@ export class Engine {
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, at);
-    this.#updateAtStart(vehicle.id, ph, at, p.speedKmh, shiftId);
+    this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#mayPause(vehicle.id, xy, p));
     if (ph.phase === 'on_trip') {
       // Only a position on a trip reaches the live API (it shows it only
       // for that trip, active, on route and fresh).
@@ -1347,8 +1357,16 @@ export class Engine {
     return 'processed';
   }
 
+  /** Notes how long the vehicle has stayed where it is; true once its phone may have paused after this fix. */
+  #mayPause(vehicleId: string, xy: XY, p: PositionInput): boolean {
+    const prev = this.#stays.get(vehicleId);
+    const stay = prev?.deviceId === p.deviceId && distance(prev.xy, xy) <= STAY_RADIUS_M ? prev : { since: p.fixTime, xy, deviceId: p.deviceId };
+    this.#stays.set(vehicleId, stay);
+    return p.speedKmh < this.#t.arrivedMaxSpeedKmh && secondsBetween(stay.since, p.fixTime) >= this.#t.atStartStopStayS;
+  }
+
   /** Keeps the "at the first stop" state of a vehicle; tells observers when it starts, ends or moves to another trip. */
-  #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date, speedKmh: number, shiftId: string | null): void {
+  #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date, deviceId: string, mayPause: boolean): void {
     const prev = this.#atStart.get(vehicleId);
     if (ph.phase !== 'at_start_stop' || ph.tripInstanceId === null || ph.atStopSequence === null) {
       if (!prev) return;
@@ -1358,8 +1376,7 @@ export class Engine {
     }
     const same = prev?.tripInstanceId === ph.tripInstanceId && prev.sequence === ph.atStopSequence;
     this.#atStart.set(vehicleId, {
-      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, shiftId,
-      standing: speedKmh <= this.#t.arrivedMaxSpeedKmh && secondsBetween(at, this.#clock.now()) <= this.#t.staleAfterS,
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
     });
     // A fix after a gap in which it no longer counted shows it again: tell listeners then too.
     if (!same || !this.#stillAtStart(prev, at)) {
@@ -1559,6 +1576,9 @@ interface FollowResult {
 
 /** "At the first stop" ends only this far beyond atStartStopM (m), so GPS jitter at the edge does not flip it. */
 const AT_START_EXIT_MARGIN_M = 25;
+
+/** A vehicle stays where it is while its fixes are within this distance (m) of the first one there (GPS jitter, moving up in a bay). */
+const STAY_RADIUS_M = 50;
 
 /** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
 function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {

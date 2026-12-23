@@ -514,18 +514,51 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
     assert.equal(s.store.instance(TRIP).status, 'planned', 'never started');
   });
 
-  it('a bus that was moving at its last position is not taken as waiting: gone after staleAfterS', async () => {
+  it('a bus that only stopped briefly is not taken as waiting: gone after staleAfterS', async () => {
     const { s } = await setup();
-    await at(s, local('07:20'), NEAR_FIRST_STOP, 30);
+    await at(s, local('07:19', 50), { x: -200, y: 0 }, 30);
+    await at(s, local('07:20'), NEAR_FIRST_STOP, 3);
     assert.ok(s.engine.atStartStop(TRIP));
     await s.tickAt(local('07:22', 5));
     assert.equal(s.engine.atStartStop(TRIP), undefined);
   });
 
-  it('old positions a phone sends later (no signal meanwhile) do not count as waiting now', async () => {
+  it('a bus that moves at its last position there is not taken as waiting, however long it stood', async () => {
     const { s } = await setup();
-    await s.feed([{ t: local('07:20'), xy: NEAR_FIRST_STOP, speedKmh: 0 }], { latencyS: 5 * 60 });
+    await s.feed(waitUntilPause(s).fixes);
+    await at(s, local('07:21', 10), { x: -20, y: 0 }, 20);
+    await s.tickAt(local('07:23', 15));
     assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  it('parked before the window opened, the phone already paused: waiting from its next position on', async () => {
+    const { s } = await setup();
+    await s.feed(new Track(s.shape, local('07:07'), { startXY: NEAR_FIRST_STOP, intervalS: 10 }).dwell(300).fixes);
+    await s.tickAt(local('07:16'));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+    await at(s, local('07:27'), NEAR_FIRST_STOP);
+    await s.tickAt(local('07:35'));
+    assert.ok(s.engine.atStartStop(TRIP));
+  });
+
+  it('no signal while waiting: positions that arrive later keep it', async () => {
+    const { s } = await setup();
+    await s.feed(waitUntilPause(s).fixes, { latencyS: 5 * 60 });
+    assert.ok(s.engine.atStartStop(TRIP));
+    await s.tickAt(local('07:30'));
+    assert.ok(s.engine.atStartStop(TRIP));
+  });
+
+  it('observers are told again only if it no longer counted meanwhile', async () => {
+    const { s } = await setup();
+    const told: string[] = [];
+    s.observers.push({ tripsReloaded: () => undefined, tripUpdated: () => undefined, atStartStopChanged: (i) => { told.push(i.id); } });
+    await s.restart();
+    await s.feed(waitUntilPause(s).fixes);
+    await at(s, local('07:36'), NEAR_FIRST_STOP);
+    assert.equal(told.length, 1, 'a position during the pause changes nothing');
+    await at(s, local('07:55'), NEAR_FIRST_STOP);
+    assert.equal(told.length, 2, 'it was gone since 07:53, no tick in between');
   });
 
   it('the trip given to another bus: the paused one no longer waits for it', async () => {
@@ -546,19 +579,40 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
     assert.equal(s.engine.atStartStop(TRIP), undefined);
   });
 
-  it('the crew ends the shift at the first stop: the silent phone is not a pause; during the shift it is', async () => {
+  describe('with a shift\'s phone', () => {
     const PHONE = 'PHONE-TANAKA';
-    const { s } = await setup();
-    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
-    s.store.rows.shifts.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: local('07:00'), plannedEndAt: null, vehicleActive: true });
-    await s.restart();
-    await s.feed(waitUntilPause(s).fixes.map((f) => ({ ...f, deviceId: PHONE })));
-    await s.tickAt(local('07:25'));
-    assert.ok(s.engine.atStartStop(TRIP));
-    s.store.rows.shifts = [];
-    await s.engine.reloadShifts();
-    assert.equal(s.engine.atStartStop(TRIP), undefined);
-    await s.tickAt(local('07:25', 30));
-    assert.equal(s.engine.atStartStop(TRIP), undefined);
+    async function pausedOnShift(): Promise<Scenario> {
+      const { s } = await setup();
+      s.store.rows.vehicles = s.store.rows.vehicles.map((v) => ({ ...v, deviceId: null, signInRequired: true }));
+      s.store.rows.shifts.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: local('07:00'), plannedEndAt: null, vehicleActive: true });
+      await s.restart();
+      await s.feed(waitUntilPause(s).fixes.map((f) => ({ ...f, deviceId: PHONE })));
+      await s.tickAt(local('07:25'));
+      assert.ok(s.engine.atStartStop(TRIP), 'during the shift');
+      return s;
+    }
+
+    it('the crew ends the shift: the bus no longer counts as waiting', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = [];
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+      await s.tickAt(local('07:25', 30));
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('the shift moved to another bus (signed in on the wrong one): the first bus no longer counts', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, vehicleId: VEHICLE_2 }));
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('the shift goes on without its phone: the bus no longer counts', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, deviceId: null }));
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
   });
 });
