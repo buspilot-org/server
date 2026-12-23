@@ -23,7 +23,7 @@ The rider app finds buses without sending the rider's position or search terms a
 1. On start (and before showing results for tomorrow), fetch the catalogue with `If-None-Match` (the ETag of the last answer). `304`: nothing changed.
 2. For each area the app keeps (the ones the rider uses, see step 4), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed.
 3. Search and plan on the stored files. Show the attribution of the operator wherever its data is shown (below).
-4. Which areas to keep: the one the rider is in, or those they pick from a list. The app works out the prefecture from the phone's position on the phone, with outlines it carries; the position is never sent. A followed stop or an opened link names a feed: find the area whose catalogue operator has that `feedKey`.
+4. Which areas to keep: the one the rider is in, or those they pick from a list. The app works out the prefecture from the phone's position on the phone, with outlines it carries; the position is never sent, but the download tells the server which prefecture was asked for, and that is usually where the rider is. A followed stop or an opened link names a feed: find the area whose catalogue operator has that `feedKey`.
 
 An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. The engine keeps the files on disk, so this holds across an engine restart too (files from before a restart that the catalogue no longer names count as replaced at the restart).
 

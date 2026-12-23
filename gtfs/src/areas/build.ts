@@ -23,7 +23,7 @@ export const AREA_FORMAT = 1;
  * raise it when a change here or in rows.ts changes the files, so the next
  * run builds them again although no feed changed. Not the format (`v`).
  */
-export const AREA_BUILD = 1;
+export const AREA_BUILD = 2;
 
 export const PROCESSED_BY: I18nText = { ja: 'Buspilot が加工して作成', en: 'Processed by Buspilot' };
 
