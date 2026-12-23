@@ -74,7 +74,7 @@ select is(
 );
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'magiclink', '{magiclink}')), 'magic link passes');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'token_refresh', '{otp}')), 'refresh of a code session passes');
-select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000f1', 'anonymous', '{anonymous}')), 'anonymous rider passes');
+select ok(not pg_temp.refused(jsonb_set(pg_temp.event('b2200000-0000-4000-8000-0000000000f1', 'anonymous', '{anonymous}'), '{claims,is_anonymous}', 'true')), 'anonymous rider passes');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'recovery', '{recovery}')), 'recovery passes');
 select ok(not pg_temp.refused(pg_temp.event('b2200000-0000-4000-8000-0000000000a1', 'invite', '{invite}')), 'invite passes');
 
