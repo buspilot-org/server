@@ -113,6 +113,48 @@ describe('shifts: automatic end', () => {
     assert.deepEqual(s.store.endedShifts, [], 'the afternoon trip T2 is left');
   });
 
+  describe('past midnight (server#373)', () => {
+    /** T1 at 23:50 is driven; T2 comes later. */
+    async function night(t2: { serviceDate: string; start: string }): Promise<{ s: Scenario; endedAt: Date }> {
+      const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: DATE, start: '23:50' }, { id: 'T2', ...t2 }]));
+      s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+      await s.restart();
+      await startShift(s);
+      await s.feed(phone(exampleRun(s, 'T1').fixes));
+      const endedAt = s.engine.trips.get('T1')?.progress.endedAt;
+      assert.ok(endedAt);
+      assert.ok(endedAt > new Date('2026-11-30T15:00:00Z'), 'T1 ends after midnight');
+      return { s, endedAt };
+    }
+
+    it('23:50 and 25:00: the shift stays open and runs both trips', async () => {
+      const { s, endedAt } = await night({ serviceDate: DATE, start: '25:00' });
+      await s.tickAt(new Date(endedAt.getTime() + 31 * 60_000));
+      assert.deepEqual(s.store.endedShifts, []);
+      await s.feed(phone(exampleRun(s, 'T2').fixes));
+      assert.equal(s.store.instance('T2').status, 'completed');
+      const t2End = s.engine.trips.get('T2')?.progress.endedAt;
+      assert.ok(t2End);
+      await s.tickAt(new Date(t2End.getTime() + 30 * 60_000));
+      assert.equal(s.store.endedShifts.length, 1, 'and ends after the second');
+    });
+
+    it('23:50 and 01:00 of the next service day: the shift stays open and runs both trips', async () => {
+      const { s, endedAt } = await night({ serviceDate: '2026-12-01', start: '01:00' });
+      await s.tickAt(new Date(endedAt.getTime() + 31 * 60_000));
+      assert.deepEqual(s.store.endedShifts, []);
+      await s.feed(phone(exampleRun(s, 'T2').fixes));
+      assert.equal(s.store.instance('T2').status, 'completed');
+    });
+
+    it('a forgotten shift does not wait for the morning\'s first trip', async () => {
+      const { s, endedAt } = await night({ serviceDate: '2026-12-01', start: '07:30' });
+      const due = new Date(endedAt.getTime() + 30 * 60_000);
+      await s.tickAt(due);
+      assert.deepEqual(s.store.endedShifts, [{ id: 'shift-1', at: due }]);
+    });
+  });
+
   it('ends without positions for the idle time once no trip is left', async () => {
     const s = await Scenario.create(exampleRoute([{ id: 'T1', serviceDate: '2026-11-29', start: '07:30' }]));
     s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));

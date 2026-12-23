@@ -298,11 +298,25 @@ export function isFuture(ctx: ViewContext, i: LiveInstanceRow): boolean {
   return i.serviceDate > localDate(ctx.now, tz);
 }
 
-/** Today's trips (operator-local service date) and active ones. */
+/** How long after its planned end a planned trip of an earlier service day is still shown (ms): a late bus may still start. */
+const EARLIER_DAY_LATE_MS = 30 * 60_000;
+
+/**
+ * Today's trips (operator-local service date), active ones, and planned ones
+ * of an earlier service day that are still to come: a trip at 25:00 stays
+ * after midnight (server#373).
+ */
 function isCurrent(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
   if (status === 'active') return true;
   const tz = ctx.dir.operators.get(i.operatorId)?.timezone ?? 'Asia/Tokyo';
-  return i.serviceDate === localDate(ctx.now, tz);
+  const today = localDate(ctx.now, tz);
+  if (i.serviceDate === today) return true;
+  if (status !== 'planned' || i.serviceDate > today) return false;
+  const visits = ctx.dir.visits(i);
+  const last = visits[visits.length - 1];
+  const st = last && tripState(ctx, i);
+  const end = last && st && (st.timeOf(last, 'arrival') ?? st.timeOf(last, 'departure'));
+  return end != null && ctx.now.getTime() <= end.getTime() + EARLIER_DAY_LATE_MS;
 }
 
 interface TripState {

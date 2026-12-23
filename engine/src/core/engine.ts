@@ -34,8 +34,8 @@ import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
 import type { DeviceRouting, EndedShift, OpenShift } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
-import { localDate, secondsBetween } from './time.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue, tripLeftForShift } from './shifts.ts';
+import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
   TripStatus,
@@ -836,15 +836,14 @@ export class Engine {
 
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
     const vehicleId = shift.vehicleId;
-    const today = localDate(now, timezone);
-    let tripLeftToday = false;
+    let tripLeft = false;
     for (const tr of this.#trips.values()) {
       if (tr.progress.status !== 'planned' || tr.instance.operatorId !== shift.operatorId) continue;
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      if (tr.instance.serviceDate === today && now <= tripWindow(tr, this.#t).to) {
-        tripLeftToday = true;
+      if (tripLeftForShift(shift, tr.instance, tripWindow(tr, this.#t), now, timezone)) {
+        tripLeft = true;
         break;
       }
     }
@@ -853,7 +852,7 @@ export class Engine {
       lastSeenAt: this.#lastFix.get(vehicleId) ?? null,
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
       lastTripEndedAt: this.#lastTripEnded(vehicleId, new Map()),
-      tripLeftToday,
+      tripLeft,
     };
   }
 

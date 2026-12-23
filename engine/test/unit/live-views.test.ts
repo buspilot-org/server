@@ -107,6 +107,22 @@ describe('live views', () => {
     assert.deepEqual(routeView(ctx(s, undefined), { uid: MEMBER }, 'r')?.trips.map((t) => t.id).sort(), ['today', 'yesterday-late']);
   });
 
+  it('a planned trip at 25:00 stays after midnight until 30 minutes after its planned end (server#373)', () => {
+    const s = snapshot({
+      // 25:00 on the 26th is 01:00 on the 27th; it ends at 01:20.
+      trips: [{ id: 't', patternId: 'p', startTimeS: 25 * 3600, headsign: null, vehicleId: null }],
+      instances: [instance('night', { serviceDate: '2026-11-26', status: 'planned', startedAt: null, stopEvents: [] })],
+    });
+    const at = (hhmm: string): ViewContext => ({ ...ctx(s, undefined), now: new Date(`2026-11-27T${hhmm}:00+09:00`) });
+    for (const time of ['00:00', '00:30', '01:50']) {
+      assert.equal(routeView(at(time), { uid: MEMBER }, 'r')?.trips[0]?.scheduledStart, '2026-11-26T16:00:00.000Z', time);
+      assert.equal(stopView(at(time), { uid: MEMBER }, 's3')?.arrivals.length, 1, time);
+      assert.equal(tripOnlyView(at(time), { uid: MEMBER }, 'night')?.trip.id, 'night', time);
+    }
+    assert.deepEqual(routeView(at('01:51'), { uid: MEMBER }, 'r')?.trips, []);
+    assert.equal(tripOnlyView(at('01:51'), { uid: MEMBER }, 'night'), null);
+  });
+
   it('a stop lists the visits around now, at most MAX_STOP_VISITS', () => {
     const many = Array.from({ length: 80 }, (_, i) => instance(`ti-${String(i).padStart(2, '0')}`, {
       status: 'planned',

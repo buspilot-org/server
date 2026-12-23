@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { EndedShift, OpenShift, ShiftContext } from '../../src/core/shifts.ts';
-import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue, tripLeftForShift } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -99,7 +99,7 @@ describe('vehicle resolution: late positions of a shift that ended (server#348)'
 describe('automatic shift end', () => {
   const s = defaultShiftSettings; // 30 min margin, 120 min idle
   const ctx = (o: Partial<ShiftContext>): ShiftContext => ({
-    now: min(60), lastSeenAt: min(59), tripRunning: false, lastTripEndedAt: null, tripLeftToday: false, ...o,
+    now: min(60), lastSeenAt: min(59), tripRunning: false, lastTripEndedAt: null, tripLeft: false, ...o,
   });
 
   it('never while a trip runs', () => {
@@ -112,7 +112,7 @@ describe('automatic shift end', () => {
   });
 
   it('not while another trip of the vehicle is left today', () => {
-    assert.equal(shiftEndDue(shift(), ctx({ now: min(200), lastSeenAt: min(199), lastTripEndedAt: min(60), tripLeftToday: true }), s), null);
+    assert.equal(shiftEndDue(shift(), ctx({ now: min(200), lastSeenAt: min(199), lastTripEndedAt: min(60), tripLeft: true }), s), null);
   });
 
   it('a trip that ended before the shift started does not count', () => {
@@ -130,7 +130,7 @@ describe('automatic shift end', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: null }), s), 'idle');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: min(-600) }), s), 'idle', 'a fix from before the shift');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(150), lastSeenAt: min(40) }), s), null);
-    assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeftToday: true }), s), null, 'not while a trip is left (parked between runs)');
+    assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeft: true }), s), null, 'not while a trip is left (parked between runs)');
   });
 
   it('the operator\'s settings apply', () => {
@@ -143,5 +143,47 @@ describe('automatic shift end', () => {
     const at = min(MAX_SHIFT_S / 60);
     assert.equal(shiftEndDue(shift(), ctx({ now: at, lastSeenAt: at }), s), 'too_long');
     assert.equal(shiftEndDue(shift(), ctx({ now: at, lastSeenAt: at, tripRunning: true }), s), null);
+  });
+});
+
+describe('trips left for a shift (server#373)', () => {
+  const TZ = 'Asia/Tokyo';
+  const jst = (s: string): Date => new Date(`${s}:00+09:00`);
+  const window = (start: Date): { from: Date; to: Date } => ({ from: new Date(start.getTime() - 15 * 60_000), to: new Date(start.getTime() + 60 * 60_000) });
+  const left = (o: { shiftStart: string; plannedEnd?: string; date: string; start: string; now: string; timed?: boolean }): boolean => {
+    const startAt = jst(o.start);
+    const s = { id: 's', operatorId: 'op', vehicleId: 'v', deviceId: 'p', startedAt: jst(o.shiftStart), plannedEndAt: o.plannedEnd === undefined ? null : jst(o.plannedEnd) };
+    return tripLeftForShift(s, { serviceDate: o.date, startAt, timedStart: o.timed ?? true }, window(startAt), jst(o.now), TZ);
+  };
+  const night = { shiftStart: '2026-11-30T20:00' };
+
+  it('any trip of the day the shift started, also after midnight, until its window closes', () => {
+    assert.equal(left({ shiftStart: '2026-11-30T06:00', date: '2026-11-30', start: '2026-11-30T18:00', now: '2026-11-30T09:00' }), true);
+    assert.equal(left({ ...night, date: '2026-11-30', start: '2026-12-01T01:00', now: '2026-12-01T00:50' }), true);
+    assert.equal(left({ ...night, date: '2026-11-30', start: '2026-12-01T01:00', now: '2026-12-01T02:01' }), false);
+  });
+
+  it('a shift started after midnight: the service day before counts too', () => {
+    assert.equal(left({ shiftStart: '2026-12-01T00:20', date: '2026-11-30', start: '2026-12-01T01:00', now: '2026-12-01T00:30' }), true);
+  });
+
+  it('a trip of the next service day only shortly before its start, before and after midnight', () => {
+    const next = { ...night, date: '2026-12-01', start: '2026-12-01T01:30' };
+    assert.equal(left({ ...next, now: '2026-11-30T23:29' }), false);
+    assert.equal(left({ ...next, now: '2026-11-30T23:30' }), true);
+    assert.equal(left({ ...next, now: '2026-12-01T01:40' }), true);
+    assert.equal(left({ ...night, date: '2026-12-01', start: '2026-12-01T07:00', now: '2026-12-01T00:10' }), false);
+  });
+
+  it('the planned shift goes on: its trips of the next service day count until it ends', () => {
+    const coach = { ...night, plannedEnd: '2026-12-01T08:00', date: '2026-12-01', start: '2026-12-01T06:00' };
+    assert.equal(left({ ...coach, now: '2026-12-01T00:10' }), true);
+    assert.equal(left({ ...coach, plannedEnd: '2026-12-01T01:00', now: '2026-12-01T00:10' }), false, 'after the planned end');
+  });
+
+  it('a live trip of the next service day without a planned start does not hold the shift, except a planned one', () => {
+    const tour = { ...night, date: '2026-12-01', start: '2026-12-01T00:00', now: '2026-11-30T23:50', timed: false };
+    assert.equal(left(tour), false);
+    assert.equal(left({ ...tour, plannedEnd: '2026-12-01T05:00' }), true);
   });
 });
