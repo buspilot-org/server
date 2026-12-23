@@ -103,6 +103,7 @@ begin
   with trips as (
     select coalesce(ti.vehicle_id, t.vehicle_id) as vehicle_id,
            ti.status,
+           ti.service_date,
            ti.visible_until,
            case when ti.kind = 'scheduled'
              then (ti.service_date::timestamp + make_interval(secs => t.start_time)) at time zone v_tz
@@ -113,10 +114,8 @@ begin
              then (ti.service_date::timestamp + make_interval(secs => t.start_time + coalesce(
                     (select max(ps.arrival_offset) from public.pattern_stop ps where ps.pattern_id = t.pattern_id), 0)))
                   at time zone v_tz
-             else coalesce(
-                    (select max(coalesce(st.planned_arrival, st.planned_departure))
-                       from public.trip_instance_stop st where st.trip_instance_id = ti.id),
-                    (ti.service_date + 1)::timestamp at time zone v_tz)
+             else (select max(coalesce(st.planned_arrival, st.planned_departure))
+                     from public.trip_instance_stop st where st.trip_instance_id = ti.id)
            end as ends_at
       from public.trip_instance ti
       left join public.trip t on t.id = ti.trip_id
@@ -128,7 +127,7 @@ begin
     select *
       from trips
      where status = 'active'
-        or (ends_at + interval '30 minutes' > now()
+        or (coalesce(ends_at, (service_date + 1)::timestamp at time zone v_tz) + interval '30 minutes' > now()
             and (visible_until is null or visible_until > now()))
   ),
   per_vehicle as (
