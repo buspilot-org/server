@@ -20,6 +20,7 @@
     "@hono/node-server": "^2.1.11",
     "aws4fetch": "1.0.20",
     "hono": "^5.0.2",
+    "nodemailer": "10.6.10",
     "postgres": "^4.3.0"
   },
   "devDependencies": {

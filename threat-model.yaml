@@ -138,7 +138,7 @@ host_side_effects:
   - engine-live
   - engine-alerts
   conditions: only the database, the JWKS URL, Google's token endpoint and FCM; with CENTRIFUGO_* set, Centrifugo's server
-    API (server#312)
+    API (server#312); with SMTP_* and MAIL_FROM set, the SMTP server they name (engine-alerts, TLS required, server#198)
   provenance: &id001
     kind: assumption
     question_id: Q4
@@ -2999,7 +2999,7 @@ properties_claimed:
   - edge-sign-up-account
   tier: security-critical
   conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; sign-up-account's
-    request log goes after a day at the next request; trip_instance, stop_event, scan counts and sign-up records are not purged
+    request log goes after a day at the next request; the outbox of emails about support access (no addresses) after 7 days; trip_instance, stop_event, scan counts and sign-up records are not purged
     by time
   violation_symptoms:
   - x-data-retained

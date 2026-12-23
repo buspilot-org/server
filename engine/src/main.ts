@@ -2,7 +2,7 @@
  * Entry point: configuration, database, cache, alert dispatcher, HTTP server
  * and the periodic jobs (cache and subscription reload, trip instance
  * creation, closing trips whose window passed, device activity, retention
- * warnings, news pushes).
+ * warnings, news pushes, emails about support access).
  */
 import { serve } from '@hono/node-server';
 import { LoadGate } from './core/load-gate.ts';
@@ -34,6 +34,8 @@ import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
+import { SmtpSender } from './mail/smtp.ts';
+import { SupportMailer } from './mail/support.ts';
 import { MemoryWatch } from './memory.ts';
 import { Lifecycle } from './lifecycle.ts';
 
@@ -45,6 +47,8 @@ const config = loadConfig();
 const TIMETABLE_EVAL_SECONDS = 30;
 /** How often news posts with "send notification" are looked for and pushed (s). */
 const NEWS_POLL_SECONDS = 30;
+/** How often emails to owners about support access are looked for and sent (s). */
+const SUPPORT_MAIL_POLL_SECONDS = 30;
 const log = createLogger(config.logLevel);
 // How the last process ended, read before anything else can fail (server#342).
 const lifecycle = new Lifecycle(config.timetables.dataDir, log);
@@ -75,6 +79,11 @@ const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
 const retention = pushSender === null ? null : new RetentionWarner({ store, sender: pushSender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
+// Emails to owners when support access starts and ends (server#198); like every other send, not in a dry run.
+const supportMails = config.mail === null || config.alertsDryRun ? null
+  : new SupportMailer({ store, sender: new SmtpSender(config.mail), clock: systemClock, log, officeUrl: config.officeUrl });
+if (config.mailOff !== null) log.warn('emails about support access are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
+else if (supportMails === null) log.info('emails about support access are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
 // Imported timetables from the gtfs service's file (server#173): alerts read the
 // followed stops' timetables from it. Off without TIMETABLES_SOURCE.
 const timetableSource = config.timetables.source === null ? null
@@ -502,6 +511,7 @@ void started.then(async () => {
     void retention.run().catch((err: unknown) => { log.warn('retention warnings failed', { error: errorMessage(err) }); });
   }
   if (news) timers.push(every('news pushes', NEWS_POLL_SECONDS, () => news.run()));
+  if (supportMails) timers.push(every('support access mails', SUPPORT_MAIL_POLL_SECONDS, () => supportMails.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
 
@@ -513,6 +523,7 @@ function shutdown(signal: string): void {
   memory.stop();
   // News first: no new sends, waiting retries cut short and queued again.
   const newsStopped = news?.stop() ?? Promise.resolve();
+  const mailsStopped = supportMails?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   replica?.close();
@@ -525,6 +536,7 @@ function shutdown(signal: string): void {
       void (alerts?.idle() ?? Promise.resolve())
         .then(() => retention?.stop())
         .then(() => newsStopped)
+        .then(() => mailsStopped)
         .then(() => scans.flush())
         .then(() => activity.flush())
         .then(() => store.close())

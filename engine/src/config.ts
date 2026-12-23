@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { SmtpConfig } from './mail/smtp.ts';
 import type { AlertConfig } from './alerts/dispatcher.ts';
 import { defaultAlertConfig } from './alerts/dispatcher.ts';
 import type { ServiceAccount } from './alerts/fcm.ts';
@@ -255,6 +256,12 @@ export interface AppConfig {
    */
   alertsDryRun: boolean;
   alerts: AlertConfig;
+  /** Emails to owners about support access (server#198); null: off (nothing set, or see `mailOff`). */
+  mail: SmtpConfig | null;
+  /** Why mail is off although some of its settings are there, for the start log; null otherwise. Never contains a value. */
+  mailOff: string | null;
+  /** Buspilot Office's address, shown in those emails; null: not shown. */
+  officeUrl: string | null;
   subscriptionReloadS: number;
   /** While the change log is live: subscriptions are read whole only this often (server#243). */
   subscriptionFallbackReloadS: number;
@@ -285,6 +292,29 @@ export interface AppConfig {
     /** Route channels on Centrifugo (server#312); null: off, route views only on the Engine's own streams. */
     centrifugo: CentrifugoConfig | null;
   };
+}
+
+const MAIL_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM'] as const;
+
+/**
+ * The mail server, with the names the Edge Functions use. All five or none;
+ * a wrong setting switches mail off with a reason instead of stopping the
+ * engine: buses matter more.
+ */
+export function mailConfig(env: NodeJS.ProcessEnv): { mail: SmtpConfig | null; mailOff: string | null; officeUrl: string | null } {
+  const get = (n: string): string => (env[n] ?? '').trim();
+  const officeUrl = get('OFFICE_URL').replace(/\/+$/, '') || null;
+  const off = (mailOff: string | null): ReturnType<typeof mailConfig> => ({ mail: null, mailOff, officeUrl });
+  // As written too: the password goes out untrimmed.
+  const password = env.SMTP_PASSWORD ?? '';
+  addSecrets(password, password.trim());
+  const missing = MAIL_VARS.filter((n) => get(n) === '');
+  if (missing.length === MAIL_VARS.length) return off(null);
+  if (missing.length > 0) return off(`missing: ${missing.join(', ')}`);
+  const port = Number(get('SMTP_PORT'));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return off('SMTP_PORT is not a port number');
+  if (officeUrl !== null && !/^https?:\/\/[^\s]+$/.test(officeUrl)) return off('OFFICE_URL must start with https:// (or http://)');
+  return { mail: { host: get('SMTP_HOST'), port, user: get('SMTP_USER'), password, from: get('MAIL_FROM') }, mailOff: null, officeUrl };
 }
 
 export interface CentrifugoConfig {
@@ -501,6 +531,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
+    ...mailConfig(env),
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
     subscriptionFallbackReloadS: int(env, 'SUBSCRIPTION_FALLBACK_RELOAD_SECONDS', 1800),
     ...replicationConfig(env),

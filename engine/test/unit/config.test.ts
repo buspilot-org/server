@@ -54,6 +54,24 @@ describe('config', () => {
     refused({ ...all, CENTRIFUGO_TOKEN_TTL_SECONDS: '30' }, /between 60 and 3600/);
   });
 
+  it('mail (server#198): off without its variables; incomplete or wrong ones switch it off with a reason, never a value', () => {
+    assert.deepEqual([loadConfig(base).mail, loadConfig(base).mailOff, loadConfig(base).officeUrl], [null, null, null]);
+    const all = { ...base, SMTP_HOST: 'smtp.example.org', SMTP_PORT: '465', SMTP_USER: 'mailer', SMTP_PASSWORD: 'mail-pass-0123', MAIL_FROM: 'Buspilot <noreply@example.org>', OFFICE_URL: 'https://office.example.org/' };
+    const c = loadConfig(all);
+    assert.deepEqual(c.mail, { host: 'smtp.example.org', port: 465, user: 'mailer', password: 'mail-pass-0123', from: 'Buspilot <noreply@example.org>' });
+    assert.equal(c.officeUrl, 'https://office.example.org');
+    assert.equal(errorMessage(new Error('login mail-pass-0123 refused')), 'login [redacted] refused');
+    for (const [env, reason] of [
+      [{ ...all, SMTP_PASSWORD: '' }, /^missing: SMTP_PASSWORD$/], [{ ...all, SMTP_PORT: 'smtps' }, /SMTP_PORT/], [{ ...all, OFFICE_URL: 'office.example.org' }, /OFFICE_URL/],
+    ] as const) {
+      const off = loadConfig(env);
+      assert.equal(off.mail, null);
+      assert.match(off.mailOff ?? '', reason);
+      assert.ok(!/smtps|mail-pass|office\.example/.test(off.mailOff ?? ''));
+    }
+    clearSecrets();
+  });
+
   it('trip (privacy) windows and the start-stop radius are configurable', () => {
     const c = loadConfig({ ...base, TRIP_WINDOW_BEFORE_MINUTES: '10', TRIP_WINDOW_AFTER_MINUTES: '20', AT_START_STOP_RADIUS_METERS: '100' });
     assert.equal(c.thresholds.tripWindowBeforeS, 600);
