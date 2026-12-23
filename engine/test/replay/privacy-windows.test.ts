@@ -232,7 +232,7 @@ describe('privacy windows: a scheduled trip, phase by phase', () => {
     assert.equal(stored(s).position, null);
   });
 
-  it('"at the first stop" goes once the bus leaves the stop, or its fixes are stale', async () => {
+  it('"at the first stop" goes once the bus leaves the stop, or is silent after passing it', async () => {
     const t = await setup();
     const s = t.s;
     await at(s, local('07:20'), NEAR_FIRST_STOP);
@@ -245,8 +245,8 @@ describe('privacy windows: a scheduled trip, phase by phase', () => {
     await at(s, local('07:21'), { x: -150, y: 0 }, 10);
     assert.equal(s.engine.atStartStop(TRIP), undefined);
     assert.equal(stored(s).phase, 'before_start');
-    // Back, then silent for longer than staleAfterS.
-    await at(s, local('07:22'), NEAR_FIRST_STOP);
+    // Back, but not standing (driving past), then silent for longer than staleAfterS.
+    await at(s, local('07:22'), NEAR_FIRST_STOP, 30);
     assert.deepEqual((await tripOf(t, ETA_MEMBER)).atStartStop?.sequence, 1);
     await s.tickAt(local('07:25'));
     assert.equal(s.engine.atStartStop(TRIP), undefined);
@@ -445,5 +445,212 @@ describe('privacy windows: live trips', () => {
     assert.equal(s.store.instance('L3').status, 'active');
     assert.equal(stored(s).phase, 'on_trip');
     assert.equal(s.engine.atStartStop('L3'), undefined);
+  });
+});
+
+describe('a long wait at the first stop: the phone pauses its positions (vehicle-app#197)', () => {
+  const since = local('07:16', 10).toISOString(); // The track's first fix.
+  /** The bus stands at the first stop from 07:16; the phone pauses at 07:21 (its last fix). */
+  const waitUntilPause = (s: Scenario): Track => new Track(s.shape, local('07:16'), { startXY: NEAR_FIRST_STOP, intervalS: 10 }).dwell(300);
+
+  it('stays "at the first stop" through the pause until the bus leaves; no coordinates before that', async () => {
+    const t = await setup();
+    const s = t.s;
+    await s.feed(waitUntilPause(s).fixes, { tickEveryS: 30 });
+    for (const m of ['07:24', '07:28', '07:29']) {
+      await s.tickAt(local(m));
+      for (const uid of [ETA_MEMBER, MAP_MEMBER]) {
+        const trip = await tripOf(t, uid);
+        assert.deepEqual(trip.atStartStop, { sequence: 1, since }, m);
+        assert.equal(trip.status, 'planned');
+        assert.equal(trip.vehicle, null, 'no coordinates');
+        assert.equal(trip.lastSeenAt, null);
+      }
+    }
+    // The bus pulls away: the phone resumes, the trip starts.
+    await s.feed(run(s, local('07:30')).fixes.slice(0, 30), { tickEveryS: 30 });
+    assert.equal(s.store.instance(TRIP).status, 'active');
+    await t.hub.reload();
+    const trip = await tripOf(t, MAP_MEMBER);
+    assert.equal(trip.atStartStop, null);
+    assert.ok(trip.vehicle);
+  });
+
+  it('the bus leaves the stop without starting the trip: gone with the first position elsewhere', async () => {
+    const t = await setup();
+    const s = t.s;
+    await s.feed(waitUntilPause(s).fixes);
+    await s.tickAt(local('07:27'));
+    assert.ok(s.engine.atStartStop(TRIP));
+    await at(s, local('07:28'), DEPOT, 20);
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+    assert.equal((await tripOf(t, ETA_MEMBER)).atStartStop, null);
+  });
+
+  it('a heartbeat (one position every 15 min while paused) keeps it, with the same since', async () => {
+    const t = await setup();
+    const s = t.s;
+    await s.feed(waitUntilPause(s).fixes);
+    await s.tickAt(local('07:35'));
+    await at(s, local('07:36', 20), NEAR_FIRST_STOP);
+    await s.tickAt(local('07:50'));
+    assert.deepEqual((await tripOf(t, ETA_MEMBER)).atStartStop, { sequence: 1, since }, 'a late departure');
+  });
+
+  it('a phone that never returns: gone 17 min after its last position, and observers are told', async () => {
+    const t = await setup();
+    const s = t.s;
+    const told: string[] = [];
+    s.observers.push({ tripsReloaded: () => undefined, tripUpdated: () => undefined, atStartStopChanged: (i) => { told.push(i.id); } });
+    await s.restart();
+    await s.feed(waitUntilPause(s).fixes);
+    assert.deepEqual(told, [TRIP], 'when it came');
+    await s.tickAt(local('07:37'));
+    assert.ok(s.engine.atStartStop(TRIP));
+    await s.tickAt(local('07:38', 5));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+    assert.equal((await tripOf(t, ETA_MEMBER)).atStartStop, null);
+    assert.deepEqual(told, [TRIP, TRIP], 'and when it went');
+    assert.equal(s.store.instance(TRIP).status, 'planned', 'never started');
+  });
+
+  it('a bus that only stopped briefly is not taken as waiting: gone after staleAfterS', async () => {
+    const { s } = await setup();
+    await s.feed(new Track(s.shape, local('07:14'), { startXY: { x: -2500, y: 0 }, intervalS: 10 }).goTo({ x: -200, y: 0 }, 25).fixes.filter((f) => f.t < local('07:20')));
+    await at(s, local('07:20'), NEAR_FIRST_STOP, 3);
+    assert.ok(s.engine.atStartStop(TRIP));
+    await s.tickAt(local('07:22', 5));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  it('a bus that moves at its last position there is not taken as waiting, however long it stood', async () => {
+    const { s } = await setup();
+    await s.feed(waitUntilPause(s).fixes);
+    await at(s, local('07:21', 10), { x: -20, y: 0 }, 20);
+    await s.tickAt(local('07:23', 15));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  it('parked before the window opened, the phone already paused: waiting from its next position on', async () => {
+    const { s } = await setup();
+    await s.feed(new Track(s.shape, local('07:07'), { startXY: NEAR_FIRST_STOP, intervalS: 10 }).dwell(300).fixes);
+    await s.tickAt(local('07:16'));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+    await at(s, local('07:27'), NEAR_FIRST_STOP);
+    await s.tickAt(local('07:35'));
+    assert.ok(s.engine.atStartStop(TRIP));
+  });
+
+  it('a stay is forgotten an hour after its last position: a later short stop there is not a pause', async () => {
+    const { s } = await setup();
+    await at(s, local('06:00'), NEAR_FIRST_STOP);
+    await s.tickAt(local('07:01'));
+    await at(s, local('07:20'), NEAR_FIRST_STOP, 3);
+    await s.tickAt(local('07:22', 5));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  it('no signal while waiting: positions that arrive later keep it', async () => {
+    const { s } = await setup();
+    const shown: boolean[] = [];
+    s.observers.push({ tripsReloaded: () => undefined, tripUpdated: () => undefined, atStartStopChanged: () => { shown.push(s.engine.atStartStop(TRIP) !== undefined); } });
+    await s.restart();
+    await s.feed(waitUntilPause(s).fixes, { latencyS: 5 * 60 });
+    assert.ok(s.engine.atStartStop(TRIP));
+    assert.deepEqual(shown, [false, true], 'observers are told once it counts');
+    await s.tickAt(local('07:30'));
+    assert.ok(s.engine.atStartStop(TRIP));
+  });
+
+  it('observers are told again only if it no longer counted meanwhile', async () => {
+    const { s } = await setup();
+    const told: string[] = [];
+    s.observers.push({ tripsReloaded: () => undefined, tripUpdated: () => undefined, atStartStopChanged: (i) => { told.push(i.id); } });
+    await s.restart();
+    await s.feed(waitUntilPause(s).fixes);
+    await at(s, local('07:36'), NEAR_FIRST_STOP);
+    assert.equal(told.length, 1, 'a position during the pause changes nothing');
+    await at(s, local('07:55'), NEAR_FIRST_STOP);
+    assert.equal(told.length, 2, 'it was gone since 07:53, no tick in between');
+  });
+
+  it('the trip given to another bus: the paused one no longer waits for it', async () => {
+    const { s } = await setup();
+    await s.feed(waitUntilPause(s).fixes);
+    s.store.rows.instances = s.store.rows.instances.map((i) => (i.id === TRIP ? { ...i, vehicleId: VEHICLE_2 } : i));
+    s.clock.set(local('07:25'));
+    await s.reload();
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  it('the trip moved to later, its window not open any more: no bus waits for it', async () => {
+    const { s } = await setup();
+    await s.feed(waitUntilPause(s).fixes);
+    s.store.rows.instances = s.store.rows.instances.map((i) => (i.id === TRIP ? { ...i, startTimeS: 9 * 3600 } : i));
+    s.clock.set(local('07:25'));
+    await s.reload();
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
+  describe('with a shift\'s phone', () => {
+    const PHONE = 'PHONE-TANAKA';
+    async function pausedOnShift(): Promise<Scenario> {
+      const { s } = await setup();
+      s.store.rows.vehicles = s.store.rows.vehicles.map((v) => ({ ...v, deviceId: null, signInRequired: true }));
+      s.store.rows.shifts.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: local('07:00'), plannedEndAt: null, vehicleActive: true });
+      await s.restart();
+      await s.feed(waitUntilPause(s).fixes.map((f) => ({ ...f, deviceId: PHONE })));
+      await s.tickAt(local('07:25'));
+      assert.ok(s.engine.atStartStop(TRIP), 'during the shift');
+      return s;
+    }
+
+    it('the crew ends the shift: the bus no longer counts as waiting', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = [];
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+      await s.tickAt(local('07:25', 30));
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('the shift moved to another bus (signed in on the wrong one): the first bus no longer counts', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, vehicleId: VEHICLE_2 }));
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('another phone takes over: it has to stand 4 minutes itself', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, deviceId: 'PHONE-SUZUKI' }));
+      await s.engine.reloadShifts();
+      await s.feed([{ t: local('07:25', 10), xy: NEAR_FIRST_STOP, speedKmh: 0, deviceId: 'PHONE-SUZUKI' }]);
+      assert.ok(s.engine.atStartStop(TRIP));
+      await s.tickAt(local('07:27', 20));
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('a new shift with the same phone after a break: the stay of the earlier shift does not count', async () => {
+      const s = await pausedOnShift();
+      const shift = s.store.rows.shifts[0];
+      assert.ok(shift);
+      s.store.rows.shifts = [];
+      await s.engine.reloadShifts();
+      await s.tickAt(local('07:25', 30));
+      s.store.rows.shifts = [{ ...shift, id: 'shift-2', startedAt: local('07:27') }];
+      await s.engine.reloadShifts();
+      await s.feed([{ t: local('07:28'), xy: NEAR_FIRST_STOP, speedKmh: 3, deviceId: PHONE }]);
+      assert.ok(s.engine.atStartStop(TRIP));
+      await s.tickAt(local('07:30', 10));
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('the shift goes on without its phone: the bus no longer counts', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, deviceId: null }));
+      await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
   });
 });

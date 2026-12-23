@@ -105,6 +105,23 @@ export interface AtStartStop {
   at: Date;
 }
 
+/** A vehicle at a first stop, with what decides how long its silence may count as a paused phone (#stillAtStart). */
+interface WaitingVehicle extends AtStartStop {
+  /** The device that sent the latest fix. */
+  deviceId: string;
+  /** At the latest fix it had stood long enough for the phone to pause (atStartStopStayS). */
+  mayPause: boolean;
+}
+
+/** Where a vehicle has stayed (within STAY_RADIUS_M) since when, by the fixes of one device. In memory only; tick() drops it (STAY_KEPT_S). */
+interface Stay {
+  since: Date;
+  /** Its latest fix. */
+  at: Date;
+  xy: XY;
+  deviceId: string;
+}
+
 /** The vehicle's phase for one position (privacy windows). */
 interface PhaseOf {
   phase: VehiclePhase;
@@ -179,7 +196,9 @@ export class Engine {
   /** The last fix kept in recent_position per vehicle (server#246). */
   readonly #positionKept = new Map<string, { at: Date; phase: string; tripInstanceId: string | null }>();
   /** Vehicles at the first stop of a trip before departure, by vehicle. */
-  readonly #atStart = new Map<string, AtStartStop>();
+  readonly #atStart = new Map<string, WaitingVehicle>();
+  /** How long each vehicle has stayed where it is, by vehicle (also before a trip's window opens). */
+  readonly #stays = new Map<string, Stay>();
   /** Open shifts (shifts.ts), from the snapshot or the more frequent shift reload. */
   #shifts: OpenShift[] = [];
   /** Shifts with a phone that ended recently (shift reload, automatic ends): their late positions (server#348). */
@@ -748,11 +767,15 @@ export class Engine {
       }));
     }
     this.#endShifts(now, jobs);
-    // "At the first stop" goes once its last fix is stale or the trip is no longer planned.
+    // "At the first stop" goes once its last fix no longer counts or the trip is no longer planned.
     for (const [vehicleId, a] of this.#atStart) {
-      if (secondsBetween(a.at, now) <= this.#t.staleAfterS && this.#trips.get(a.tripInstanceId)?.progress.status === 'planned') continue;
+      if (this.#stillAtStart(a, now)) continue;
       this.#atStart.delete(vehicleId);
       this.#notifyAtStart(a.tripInstanceId);
+    }
+    // Where a bus stood is kept only while its phone sends for it, and not long after its last fix.
+    for (const [vehicleId, stay] of this.#stays) {
+      if (secondsBetween(stay.at, now) > STAY_KEPT_S || this.vehicleForDevice(stay.deviceId)?.id !== vehicleId) this.#stays.delete(vehicleId);
     }
     const results = await Promise.allSettled(jobs);
     for (const r of results) {
@@ -960,18 +983,37 @@ export class Engine {
 
   /**
    * The vehicle waiting at the first stop of this planned trip, if one is
-   * and its last fix there is fresh (staleAfterS). Several vehicles may wait
-   * for a trip any vehicle may run: the latest fix wins.
+   * and its last fix there still counts (#stillAtStart). Several vehicles may
+   * wait for a trip any vehicle may run: the latest fix wins.
    */
   atStartStop(tripInstanceId: string): AtStartStop | undefined {
-    if (this.#trips.get(tripInstanceId)?.progress.status !== 'planned') return undefined;
     const now = this.#clock.now();
     let found: AtStartStop | undefined;
     for (const a of this.#atStart.values()) {
-      if (a.tripInstanceId !== tripInstanceId || secondsBetween(a.at, now) > this.#t.staleAfterS) continue;
+      if (a.tripInstanceId !== tripInstanceId || !this.#stillAtStart(a, now)) continue;
       if (!found || a.at > found.at) found = a;
     }
     return found;
+  }
+
+  /**
+   * Whether a vehicle last seen at a planned trip's first stop still counts
+   * as waiting there: for staleAfterS after its last fix, and for
+   * atStartStopPausedS if the silence can be the phone's stop detection
+   * (vehicle-app#197). The phone does not say that it paused, so that is
+   * taken from what is known: the bus had stood long enough for a pause at
+   * its last fix, the phone still sends for this vehicle (its shift is open
+   * and was not moved to another bus), and the trip is still due for it.
+   */
+  #stillAtStart(a: WaitingVehicle, now: Date): boolean {
+    const tr = this.#trips.get(a.tripInstanceId);
+    if (tr?.progress.status !== 'planned') return false;
+    const silentS = secondsBetween(a.at, now);
+    if (silentS <= this.#t.staleAfterS) return true;
+    if (silentS > this.#t.atStartStopPausedS || !a.mayPause) return false;
+    if (this.vehicleForDevice(a.deviceId)?.id !== a.vehicleId) return false;
+    const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
+    return (runner === null || runner === a.vehicleId) && windowOpen(tr, now, this.#t);
   }
 
   /** Observers (alerts, live API) must never fail position processing or a reload. */
@@ -1303,7 +1345,7 @@ export class Engine {
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, at);
-    this.#updateAtStart(vehicle.id, ph, at);
+    this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#noteStay(vehicle.id, xy, p));
     if (ph.phase === 'on_trip') {
       // Only a position on a trip reaches the live API (it shows it only
       // for that trip, active, on route and fresh).
@@ -1321,8 +1363,18 @@ export class Engine {
     return 'processed';
   }
 
+  /** Notes how long the vehicle has stayed where it is; true once its phone may have paused after this fix. */
+  #noteStay(vehicleId: string, xy: XY, p: PositionInput): boolean {
+    const prev = this.#stays.get(vehicleId);
+    const stay: Stay = prev?.deviceId === p.deviceId && distance(prev.xy, xy) <= STAY_RADIUS_M
+      ? { ...prev, at: p.fixTime }
+      : { since: p.fixTime, at: p.fixTime, xy, deviceId: p.deviceId };
+    this.#stays.set(vehicleId, stay);
+    return p.speedKmh < this.#t.arrivedMaxSpeedKmh && secondsBetween(stay.since, p.fixTime) >= this.#t.atStartStopStayS;
+  }
+
   /** Keeps the "at the first stop" state of a vehicle; tells observers when it starts, ends or moves to another trip. */
-  #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date): void {
+  #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date, deviceId: string, mayPause: boolean): void {
     const prev = this.#atStart.get(vehicleId);
     if (ph.phase !== 'at_start_stop' || ph.tripInstanceId === null || ph.atStopSequence === null) {
       if (!prev) return;
@@ -1331,11 +1383,14 @@ export class Engine {
       return;
     }
     const same = prev?.tripInstanceId === ph.tripInstanceId && prev.sequence === ph.atStopSequence;
-    this.#atStart.set(vehicleId, {
-      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at,
-    });
-    // A fix after a stale gap shows it again: tell listeners then too.
-    if (!same || secondsBetween(prev.at, at) > this.#t.staleAfterS) {
+    const now = this.#clock.now();
+    const counted = prev !== undefined && this.#stillAtStart(prev, now);
+    const next: WaitingVehicle = {
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
+    };
+    this.#atStart.set(vehicleId, next);
+    // A fix after a gap in which it no longer counted (or late fixes that show a long stay) shows it again: tell listeners then too.
+    if (!same || (!counted && this.#stillAtStart(next, now))) {
       if (prev && !same) this.#notifyAtStart(prev.tripInstanceId);
       this.#notifyAtStart(ph.tripInstanceId);
     }
@@ -1532,6 +1587,12 @@ interface FollowResult {
 
 /** "At the first stop" ends only this far beyond atStartStopM (m), so GPS jitter at the edge does not flip it. */
 const AT_START_EXIT_MARGIN_M = 25;
+
+/** A vehicle stays where it is while its fixes are within this distance (m) of the first one there (GPS jitter, moving up in a bay). */
+const STAY_RADIUS_M = 100;
+
+/** A stay is forgotten this long after its last fix (s): a paused phone's next position may come late, a later visit is a new stay. */
+const STAY_KEPT_S = 3600;
 
 /** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
 function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
