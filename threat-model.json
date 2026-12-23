@@ -33,6 +33,7 @@
         "bus_start_shift(user, planned, takeover), bus_submit_checklist(user, ...), bus_trips_today(user)",
         "bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)",
         "issue_vehicle_phone_id(vehicle, replace)",
+        "vehicle_trackers(operator)",
         "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
         "save_pattern_stops(…), trip_pattern.archived_at",
@@ -736,6 +737,15 @@
       "attacker_controllable": "yes",
       "component": "database",
       "caller_must_enforce": "none — owners and editors of the vehicle's operator",
+      "provenance": "documented",
+      "source": "README \"Bus phones\""
+    },
+    {
+      "entry_point": "vehicle_trackers(operator)",
+      "parameter": "operator id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners and editors of the operator",
       "provenance": "documented",
       "source": "README \"Bus phones\""
     },
