@@ -181,6 +181,12 @@ export async function runMobilityData(zipPath: string, config: ToolConfig): Prom
       '-svu',
     ], config.timeoutMs);
     try {
+      // It exits 0 however many errors a feed has. When it could not read the
+      // feed (exit 255) or a check of its own crashed, it still writes a
+      // report, which then looks clean: the reason is in system_errors.json only.
+      const crashed = parseMobilityData(await readFile(join(outDir, 'system_errors.json'), 'utf8'))[0];
+      if (crashed) return { tool: 'mobilitydata', status: 'failed', ms: r.ms, error: short(`${crashed.code}: ${crashed.sample ?? ''}`) ?? 'failed', findings: [] };
+      if (r.code !== 0) throw new Error('did not finish');
       const report = await readFile(join(outDir, 'report.json'), 'utf8');
       return { tool: 'mobilitydata', status: 'ok', ms: r.ms, findings: parseMobilityData(report) };
     } catch {
