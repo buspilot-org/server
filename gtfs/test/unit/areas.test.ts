@@ -183,6 +183,12 @@ describe('area files: build', () => {
     assert.equal((e.operators as unknown[]).length, 2);
   });
 
+  it('the catalogue names an operator\'s feed key once it is set (server#357)', () => {
+    const keys = (r: AreaOperatorRows): unknown[] => buildAreas([r]).areas[0]?.entry.operators.map((o) => o.feedKey) ?? [];
+    assert.deepEqual(keys(operator(1, 28, { feedKey: '8000020282049-loop' })), ['8000020282049-loop']);
+    assert.ok(!('feedKey' in (buildAreas([operator(1, 28)]).areas[0]?.entry.operators[0] ?? {})));
+  });
+
   it('leaves out what cannot be shown correctly', () => {
     const r = operator(1, 28);
     const id = (k: string): string => `00000001-0000-4000-8000-${k.padStart(12, '0')}`;

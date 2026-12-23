@@ -21,8 +21,9 @@ The rider app finds buses without sending the rider's position or search terms a
 ## How the app uses them
 
 1. On start (and before showing results for tomorrow), fetch the catalogue with `If-None-Match` (the ETag of the last answer). `304`: nothing changed.
-2. For each area the app keeps (the rider's choice, or all of them while there are few), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed. Never derive the area from the phone's position.
+2. For each area the app keeps (the ones the rider uses, see step 4), compare `version` with the stored one. If it differs, download `url` and replace the stored file once the download is complete and parsed.
 3. Search and plan on the stored files. Show the attribution of the operator wherever its data is shown (below).
+4. Which areas to keep: the one the rider is in, or those they pick from a list. The app works out the prefecture from the phone's position on the phone, with outlines it carries; the position is never sent, but the download tells the server which prefecture was asked for, and that is usually where the rider is. A followed stop or an opened link names a feed: find the area whose catalogue operator has that `feedKey`.
 
 An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. The engine keeps the files on disk, so this holds across an engine restart too (files from before a restart that the catalogue no longer names count as replaced at the restart).
 
@@ -44,7 +45,8 @@ An area file's address never changes its content, so it can be cached forever. A
     "validTo": "2027-03-31",                         // latest timetableEndsOn (null if none has one)
     "counts": { "operators": 29, "routes": 140, "stops": 4200, "trips": 2900 },
     "operators": [{
-      "id": "…", "name": { "ja": "明石市", "en": "Akashi City" },
+      "id": "…", "feedKey": "…",                       // stable feed key, when set; as in the area file
+      "name": { "ja": "明石市", "en": "Akashi City" },
       "realtime": false,
       "attribution": { /* as in the area file */ }
     }]
