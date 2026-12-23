@@ -57,6 +57,29 @@ alter publication buspilot_engine add table public.trip_instance (
     planned_start
   );
 
+-- Riders see the planned start, so a change of it is notified as one of the
+-- other columns the live API shows (needed while the change log is off or
+-- down). Otherwise as in 20270120100000_live_trip_instance_ids.sql.
+drop trigger notify_live_change_update on public.trip_instance;
+create trigger notify_live_change_update
+  after update on public.trip_instance
+  for each row
+  when (
+    old.status is distinct from new.status
+    or old.visible_until is distinct from new.visible_until
+    or old.vehicle_id is distinct from new.vehicle_id
+    or old.trip_id is distinct from new.trip_id
+    or old.started_at is distinct from new.started_at
+    or old.service_date is distinct from new.service_date
+    or old.ended_at is distinct from new.ended_at
+    or old.route_id is distinct from new.route_id
+    or old.pattern_id is distinct from new.pattern_id
+    or old.title is distinct from new.title
+    or old.kind is distinct from new.kind
+    or old.planned_start is distinct from new.planned_start
+  )
+  execute function private.notify_live_trip_instance();
+
 drop function public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid);
 
 -- As in 20270208100000_live_trip_pattern.sql, plus p_planned_start (see above).

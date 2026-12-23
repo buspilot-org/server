@@ -2,7 +2,7 @@
 -- pattern (server#355, 20270214100000_live_trip_planned_start.sql).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(35);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fb000000-0000-4000-8000-0000000000e1', 'editor-lps@example.test', false),
@@ -53,6 +53,9 @@ select is(
         'trip_id', 'vehicle_id', 'visible_until'],
   'and the other columns as before');
 
+select ok(pg_get_triggerdef((select oid from pg_trigger where tgname = 'notify_live_change_update' and tgrelid = 'public.trip_instance'::regclass))
+    ~ 'old\.planned_start IS DISTINCT FROM new\.planned_start', 'a changed planned start notifies the engine');
+
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "fb000000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 
@@ -61,55 +64,55 @@ select lives_ok(
   $$ select set_config('test.t', public.save_live_trip(
        p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "Extra run"}',
        p_vehicle_id => 'fb500000-0000-4000-8000-000000000001', p_pattern_id => 'fb300000-0000-4000-8000-000000000001',
-       p_planned_start => '2027-03-05T07:30:00+09:00')::text, true) $$,
+       p_planned_start => '2047-03-05T07:30:00+09:00')::text, true) $$,
   'an editor creates an extra run with a planned start');
-select is((current_setting('test.t')::jsonb #>> '{trip,planned_start}')::timestamptz, '2027-03-05T07:30:00+09:00'::timestamptz, 'it is returned');
-select is(current_setting('test.t')::jsonb #>> '{trip,service_date}', '2027-03-05', 'without a service date: the planned start''s day, in the operator''s time zone');
+select is((current_setting('test.t')::jsonb #>> '{trip,planned_start}')::timestamptz, '2047-03-05T07:30:00+09:00'::timestamptz, 'it is returned');
+select is(current_setting('test.t')::jsonb #>> '{trip,service_date}', '2047-03-05', 'without a service date: the planned start''s day, in the operator''s time zone');
 
 -- Saved again
 select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "Renamed"}', p_vehicle_id => 'fb500000-0000-4000-8000-000000000001') $$,
   'a save without p_planned_start (a client that does not know it)');
-select is(pg_temp.planned(), '2027-03-05T07:30:00+09:00'::timestamptz, 'keeps it');
+select is(pg_temp.planned(), '2047-03-05T07:30:00+09:00'::timestamptz, 'keeps it');
 select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "Renamed"}', p_vehicle_id => 'fb500000-0000-4000-8000-000000000001',
-  p_planned_start => '2027-03-05T07:40:00+09:00') $$, 'only the planned start changes');
-select is(pg_temp.planned(), '2027-03-05T07:40:00+09:00'::timestamptz, 'it is saved');
+  p_planned_start => '2047-03-05T07:40:00+09:00') $$, 'only the planned start changes');
+select is(pg_temp.planned(), '2047-03-05T07:40:00+09:00'::timestamptz, 'it is saved');
 select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "Renamed"}', p_vehicle_id => 'fb500000-0000-4000-8000-000000000001',
   p_planned_start => '-infinity') $$, '-infinity');
 select is(pg_temp.planned(), null, 'removes it');
 select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "Renamed"}', p_vehicle_id => 'fb500000-0000-4000-8000-000000000001',
-  p_planned_start => '2027-03-06T00:10:00+09:00', p_service_date => '2027-03-06') $$, 'moved to another day together with the service date');
+  p_planned_start => '2047-03-06T00:10:00+09:00', p_service_date => '2047-03-06') $$, 'moved to another day together with the service date');
 
 -- Refused
 select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_planned_start => 'infinity') $$,
   '22023', 'p_planned_start must be a time (or -infinity to remove it)', 'infinity');
-select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_planned_start => '2027-03-05T23:50:00+09:00') $$,
+select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_planned_start => '2047-03-05T23:50:00+09:00') $$,
   '22023', 'the planned start is not on the day of the trip', 'another day than the trip''s, in the operator''s time zone');
-select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_service_date => '2027-03-07') $$,
+select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_service_date => '2047-03-07') $$,
   '22023', 'the planned start is not on the day of the trip', 'the trip moved to another day without its planned start');
-select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_not_before => '2027-03-06T00:20:00+09:00') $$,
+select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_not_before => '2047-03-06T00:20:00+09:00') $$,
   '22023', 'the earliest start is after the planned start', 'an earliest start after the planned start');
-select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_not_before => '2027-03-06T00:10:00+09:00') $$,
+select lives_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_not_before => '2047-03-06T00:10:00+09:00') $$,
   'the same time is fine');
-select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_visible_until => '2027-03-06T00:10:00+09:00') $$,
+select throws_ok($$ select public.save_live_trip(p_trip_id => pg_temp.trip_id(), p_title => '{"en": "x"}', p_visible_until => '2047-03-06T00:10:00+09:00') $$,
   '22023', 'the planned start is after the time riders see the trip', 'riders no longer see the trip when it starts');
 select throws_ok(
-  $$ select public.save_live_trip(p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "x"}', p_planned_start => '2027-03-05T07:30:00+09:00') $$,
+  $$ select public.save_live_trip(p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "x"}', p_planned_start => '2047-03-05T07:30:00+09:00') $$,
   '23514', 'a planned start is for live trips on a pattern; planned stops have their own times', 'a new trip without a pattern');
 select set_config('test.plain', public.save_live_trip(p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "Plain"}', p_planned_start => '-infinity')::text, true);
 select throws_ok(
-  $$ select public.save_live_trip(p_trip_id => (current_setting('test.plain')::jsonb ->> 'id')::uuid, p_title => '{"en": "x"}', p_planned_start => '2027-03-05T07:30:00+09:00') $$,
+  $$ select public.save_live_trip(p_trip_id => (current_setting('test.plain')::jsonb ->> 'id')::uuid, p_title => '{"en": "x"}', p_planned_start => '2047-03-05T07:30:00+09:00') $$,
   '23514', 'a planned start is for live trips on a pattern; planned stops have their own times', 'a saved trip without a pattern');
-select is(pg_temp.planned(), '2027-03-06T00:10:00+09:00'::timestamptz, 'nothing of the refused saves is kept');
+select is(pg_temp.planned(), '2047-03-06T00:10:00+09:00'::timestamptz, 'nothing of the refused saves is kept');
 
 -- Drivers: their own vehicle, as before
 select set_config('request.jwt.claims', '{"sub": "fb000000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
 select lives_ok(
   $$ select public.save_live_trip(p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "D"}',
-       p_vehicle_id => 'fb500000-0000-4000-8000-000000000001', p_pattern_id => 'fb300000-0000-4000-8000-000000000001', p_planned_start => '2027-03-05T07:30:00+09:00') $$,
+       p_vehicle_id => 'fb500000-0000-4000-8000-000000000001', p_pattern_id => 'fb300000-0000-4000-8000-000000000001', p_planned_start => '2047-03-05T07:30:00+09:00') $$,
   'a driver plans an extra run for their vehicle');
 select throws_ok(
   $$ select public.save_live_trip(p_operator_id => 'fb000000-0000-4000-8000-000000000001', p_title => '{"en": "D"}',
-       p_vehicle_id => 'fb500000-0000-4000-8000-000000000002', p_pattern_id => 'fb300000-0000-4000-8000-000000000001', p_planned_start => '2027-03-05T07:30:00+09:00') $$,
+       p_vehicle_id => 'fb500000-0000-4000-8000-000000000002', p_pattern_id => 'fb300000-0000-4000-8000-000000000001', p_planned_start => '2047-03-05T07:30:00+09:00') $$,
   '42501', null, 'not for another vehicle');
 
 -- The table itself
