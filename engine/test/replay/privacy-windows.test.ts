@@ -516,7 +516,7 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
 
   it('a bus that only stopped briefly is not taken as waiting: gone after staleAfterS', async () => {
     const { s } = await setup();
-    await at(s, local('07:19', 50), { x: -200, y: 0 }, 30);
+    await s.feed(new Track(s.shape, local('07:14'), { startXY: { x: -2500, y: 0 }, intervalS: 10 }).goTo({ x: -200, y: 0 }, 25).fixes.filter((f) => f.t < local('07:20')));
     await at(s, local('07:20'), NEAR_FIRST_STOP, 3);
     assert.ok(s.engine.atStartStop(TRIP));
     await s.tickAt(local('07:22', 5));
@@ -541,10 +541,23 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
     assert.ok(s.engine.atStartStop(TRIP));
   });
 
+  it('a stay is forgotten an hour after its last position: a later short stop there is not a pause', async () => {
+    const { s } = await setup();
+    await at(s, local('06:00'), NEAR_FIRST_STOP);
+    await s.tickAt(local('07:01'));
+    await at(s, local('07:20'), NEAR_FIRST_STOP, 3);
+    await s.tickAt(local('07:22', 5));
+    assert.equal(s.engine.atStartStop(TRIP), undefined);
+  });
+
   it('no signal while waiting: positions that arrive later keep it', async () => {
     const { s } = await setup();
+    const shown: boolean[] = [];
+    s.observers.push({ tripsReloaded: () => undefined, tripUpdated: () => undefined, atStartStopChanged: () => { shown.push(s.engine.atStartStop(TRIP) !== undefined); } });
+    await s.restart();
     await s.feed(waitUntilPause(s).fixes, { latencyS: 5 * 60 });
     assert.ok(s.engine.atStartStop(TRIP));
+    assert.deepEqual(shown, [false, true], 'observers are told once it counts');
     await s.tickAt(local('07:30'));
     assert.ok(s.engine.atStartStop(TRIP));
   });
@@ -605,6 +618,16 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
       const s = await pausedOnShift();
       s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, vehicleId: VEHICLE_2 }));
       await s.engine.reloadShifts();
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
+    it('another phone takes over: it has to stand 4 minutes itself', async () => {
+      const s = await pausedOnShift();
+      s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, deviceId: 'PHONE-SUZUKI' }));
+      await s.engine.reloadShifts();
+      await s.feed([{ t: local('07:25', 10), xy: NEAR_FIRST_STOP, speedKmh: 0, deviceId: 'PHONE-SUZUKI' }]);
+      assert.ok(s.engine.atStartStop(TRIP));
+      await s.tickAt(local('07:27', 20));
       assert.equal(s.engine.atStartStop(TRIP), undefined);
     });
 

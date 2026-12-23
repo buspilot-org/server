@@ -113,9 +113,11 @@ interface WaitingVehicle extends AtStartStop {
   mayPause: boolean;
 }
 
-/** Where a vehicle has stayed (within STAY_RADIUS_M) since when, by the fixes of one device. In memory only. */
+/** Where a vehicle has stayed (within STAY_RADIUS_M) since when, by the fixes of one device. In memory only; tick() drops it (STAY_KEPT_S). */
 interface Stay {
   since: Date;
+  /** Its latest fix. */
+  at: Date;
   xy: XY;
   deviceId: string;
 }
@@ -771,6 +773,10 @@ export class Engine {
       this.#atStart.delete(vehicleId);
       this.#notifyAtStart(a.tripInstanceId);
     }
+    // Where a bus stood is kept only while its phone sends for it, and not long after its last fix.
+    for (const [vehicleId, stay] of this.#stays) {
+      if (secondsBetween(stay.at, now) > STAY_KEPT_S || this.vehicleForDevice(stay.deviceId)?.id !== vehicleId) this.#stays.delete(vehicleId);
+    }
     const results = await Promise.allSettled(jobs);
     for (const r of results) {
       if (r.status === 'rejected') this.#log.error('tick failed', { error: errorMessage(r.reason) });
@@ -1339,7 +1345,7 @@ export class Engine {
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, at);
-    this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#mayPause(vehicle.id, xy, p));
+    this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#noteStay(vehicle.id, xy, p));
     if (ph.phase === 'on_trip') {
       // Only a position on a trip reaches the live API (it shows it only
       // for that trip, active, on route and fresh).
@@ -1358,9 +1364,11 @@ export class Engine {
   }
 
   /** Notes how long the vehicle has stayed where it is; true once its phone may have paused after this fix. */
-  #mayPause(vehicleId: string, xy: XY, p: PositionInput): boolean {
+  #noteStay(vehicleId: string, xy: XY, p: PositionInput): boolean {
     const prev = this.#stays.get(vehicleId);
-    const stay = prev?.deviceId === p.deviceId && distance(prev.xy, xy) <= STAY_RADIUS_M ? prev : { since: p.fixTime, xy, deviceId: p.deviceId };
+    const stay: Stay = prev?.deviceId === p.deviceId && distance(prev.xy, xy) <= STAY_RADIUS_M
+      ? { ...prev, at: p.fixTime }
+      : { since: p.fixTime, at: p.fixTime, xy, deviceId: p.deviceId };
     this.#stays.set(vehicleId, stay);
     return p.speedKmh < this.#t.arrivedMaxSpeedKmh && secondsBetween(stay.since, p.fixTime) >= this.#t.atStartStopStayS;
   }
@@ -1375,11 +1383,14 @@ export class Engine {
       return;
     }
     const same = prev?.tripInstanceId === ph.tripInstanceId && prev.sequence === ph.atStopSequence;
-    this.#atStart.set(vehicleId, {
+    const now = this.#clock.now();
+    const counted = prev !== undefined && this.#stillAtStart(prev, now);
+    const next: WaitingVehicle = {
       tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
-    });
-    // A fix after a gap in which it no longer counted shows it again: tell listeners then too.
-    if (!same || !this.#stillAtStart(prev, at)) {
+    };
+    this.#atStart.set(vehicleId, next);
+    // A fix after a gap in which it no longer counted (or late fixes that show a long stay) shows it again: tell listeners then too.
+    if (!same || (!counted && this.#stillAtStart(next, now))) {
       if (prev && !same) this.#notifyAtStart(prev.tripInstanceId);
       this.#notifyAtStart(ph.tripInstanceId);
     }
@@ -1578,7 +1589,10 @@ interface FollowResult {
 const AT_START_EXIT_MARGIN_M = 25;
 
 /** A vehicle stays where it is while its fixes are within this distance (m) of the first one there (GPS jitter, moving up in a bay). */
-const STAY_RADIUS_M = 50;
+const STAY_RADIUS_M = 100;
+
+/** A stay is forgotten this long after its last fix (s): a paused phone's next position may come late, a later visit is a new stay. */
+const STAY_KEPT_S = 3600;
 
 /** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
 function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
