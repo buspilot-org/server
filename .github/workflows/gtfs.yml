@@ -59,3 +59,7 @@ jobs:
         run: |
           docker run --rm --network none buspilot-gtfs:check gtfs-jp --version
           docker run --rm --network none buspilot-gtfs:check java -jar /opt/gtfs-validator/gtfs-validator-cli.jar --help > /dev/null
+      - name: An exported feed passes both validators
+        run: |
+          docker run --rm --network none --volume "$PWD/gtfs/test:/app/test:ro" buspilot-gtfs:check \
+            node --test test/image/export-validators.test.ts
