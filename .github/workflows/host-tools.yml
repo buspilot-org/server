@@ -1,0 +1,72 @@
+# Once a day: is a newer cosign out than the host's (deploy/cosign.env), and
+# does the engine run the newest published image (server#375)? If not, one
+# issue says what to do; it is closed again once that is fixed. On pull
+# requests only the script's tests run.
+#
+# GitHub turns a schedule off after 60 days without activity in the
+# repository; the Actions tab then shows it as disabled.
+
+name: Host tools
+
+on:
+  schedule:
+    - cron: "23 1 * * *" # 10:23 JST
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/scripts/host-tools*"
+      - ".github/workflows/host-tools.yml"
+      - "deploy/cosign.env"
+      - "deploy/*.sh"
+
+permissions: {}
+
+concurrency:
+  group: host-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Host tools tests
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck -x -P deploy deploy/*.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.14.0
+      - run: node --test .github/scripts/host-tools.test.mjs
+      # The download, its checksum and the program itself, as on a host.
+      - name: Install cosign as on the host
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          COSIGN_DIR="$RUNNER_TEMP/bin" deploy/install-cosign.sh
+          COSIGN_DIR="$RUNNER_TEMP/bin" deploy/install-cosign.sh | grep 'already installed'
+
+  check:
+    name: cosign and engine version
+    # Not in forks: they have their own host, or none.
+    if: github.event_name != 'pull_request' && github.repository == 'buspilot-org/server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # deploy/cosign.env
+      issues: write  # opening and closing its two issues
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.14.0
+      - run: node .github/scripts/host-tools.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENGINE_URL: https://engine.buspilot.org
+          ENGINE_IMAGE: buspilot-org/buspilot-engine

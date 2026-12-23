@@ -2,6 +2,16 @@
 
 The engine runs on a single host with Docker Compose and is reachable at `https://engine.buspilot.org` through its own Cloudflare named tunnel. No port is published on the host. The repository is cloned on the host and Compose builds the image from source.
 
+**What the host needs**, and who keeps it up to date:
+
+| Tool | For | Updated by |
+|---|---|---|
+| Docker Engine with Compose v2 | everything | the package manager (Docker's repository) |
+| `flock` (util-linux), `curl`, `git` | the updater, installing, this clone | the package manager |
+| cosign v3 | checking the image's signature before each update ([Signed images](#signed-images)) | **us:** `./install-cosign.sh`, version in [`cosign.env`](cosign.env) |
+
+The workflow [Host tools](../.github/workflows/host-tools.yml) looks once a day whether a newer cosign is out and whether the engine runs the newest image, and opens an issue if not (server#375).
+
 ```text
 Crew app (OsmAnd) ───────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/positions ──▶ Supabase (session pooler)
 Rider app, public pages ─▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/live, /v1/public
@@ -17,6 +27,7 @@ Phones send their positions straight to the engine (server#41, internal concept 
 | `compose.override.example.yaml` | Host-specific additions (FCM key); copy to `compose.override.yaml` |
 | `data/cloudflared/config.example.yml` | Tunnel ingress; copy to `config.yml` |
 | `engine-update.sh`, `systemd/` | Optional automatic updates from GHCR (see [Automatic updates](#automatic-updates)) |
+| `cosign.env`, `install-cosign.sh` | cosign's version and checksums, and its install and update on the host |
 
 `.env`, `gtfs.env`, `compose.override.yaml` and everything in `data/` except the example (including the updater's state in `data/engine-update/`) are ignored by git, so `git pull` never touches them.
 
@@ -243,20 +254,18 @@ journalctl -u buspilot-engine-update -n 50 # what the timer did
 
 Every image the workflow publishes is signed keyless with [cosign](https://github.com/sigstore/cosign) (server#97): the signature names the workflow `.github/workflows/engine-image.yml` of `buspilot-org/server` on `refs/heads/main` as the signer, with a short-lived certificate from Sigstore's public authority, and is recorded in Sigstore's public transparency log. There is no key to keep or leak. Before it pulls, `engine-update.sh` runs `cosign verify` with exactly that signer, then pulls the digest cosign checked, so a tag that moves in between is never pulled unchecked. Whoever can push to the package but cannot run that workflow on `main` can no longer get an image onto the host. Rollbacks run a local image, checked when it was pulled.
 
-Install cosign v3 on the host once, **before** the `git pull` that brings this check: from then on, a run without cosign touches nothing and fails with `cosign is not installed`.
+Install cosign on the host once, **before** the `git pull` that brings this check: from then on, a run without cosign touches nothing and fails with `cosign is not installed`.
 
 ```bash
-COSIGN=v3.1.7; ARCH=$(dpkg --print-architecture)   # amd64 or arm64
-curl -fsSLo cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN}/cosign-linux-${ARCH}"
-curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN}/cosign_checksums.txt" \
-  | grep " cosign-linux-${ARCH}\$" | sed "s/cosign-linux-${ARCH}/cosign/" | sha256sum -c -
-sudo install -m 0755 cosign /usr/local/bin/cosign && rm cosign
-cosign version
+./install-cosign.sh      # the version in cosign.env, checked against the checksum there; asks sudo for the copy to /usr/local/bin
+./engine-update.sh status # last line: the installed version, and whether it is older than cosign.env
 ```
+
+To update it: when Host tools opens "A newer cosign release is out", change `cosign.env` as the issue says, then `git pull` and run `./install-cosign.sh` on the host. The image workflow signs with the same version.
 
 The check also requires that the signature came from a run in `buspilot-org/server` on `refs/heads/main`. That way, a caller in another repository can't use the same signer name, even if the workflow were made reusable one day.
 
-cosign needs to reach Sigstore's public services (`tuf-repo-cdn.sigstore.dev` and friends) besides GHCR, and keeps their trust data in `~/.sigstore` of the user the timer runs as. If they are unreachable, the check fails and the engine stays on its image until they are back. A failed check is not remembered like a failed health check: every timer run tries again and logs an error (`journalctl -u buspilot-engine-update`, and `systemctl status` shows the unit as failed). Nothing alerts you, so look after a `git pull` that changes `engine-update.sh`.
+cosign needs to reach Sigstore's public services (`tuf-repo-cdn.sigstore.dev` and friends) besides GHCR, and keeps their trust data in `~/.sigstore` of the user the timer runs as. If they are unreachable, the check fails and the engine stays on its image until they are back. A failed check is not remembered like a failed health check: every timer run tries again and logs an error (`journalctl -u buspilot-engine-update`, and `systemctl status` shows the unit as failed). If the engine is then not on the newest image some hours after it was published, Host tools opens an issue at its next daily run; it can't tell when the engine doesn't answer or was built by hand. Look yourself after a `git pull` that changes `engine-update.sh`.
 
 A signature doesn't expire: whoever can write the package could point `main` at an **older** signed build, and the host would take it (`D-IMAGE-NOT-VERIFIED`).
 
