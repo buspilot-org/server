@@ -109,7 +109,7 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 - **What is in it** is decided in the database only: `private.gtfs_export_scope()` (active, public routes of operators that work in Office). A school route can't get in, not even through a stop it shares.
 - **Days** come from `private.gtfs_export_days()`, which asks the scheduler's own function whether a calendar runs, holidays included. The feed covers yesterday (trips after midnight) to 90 days ahead.
 - **Settings** are in `gtfs_publication` (switch, licence, website, corporate number, contact), the fare is on the route: free, one flat fare, or varies (no price is published for that route).
-- **Checks**: first our own, with codes Office can put in plain words (`build.ts`, `ProblemCode`), then gtfs-jp-kit and MobilityData's validator. An error, or a tool that didn't run, means the file is not publishable.
+- **Checks**: first our own, with codes Office can put in plain words (`build.ts`, `ProblemCode`), then gtfs-jp-kit and MobilityData's validator. An error, or a tool that didn't run or crashed, means the file is not publishable. GTFS has no field for the licence, so it is returned next to the file.
 - The same timetable on the same day gives the same `contentHash`, so an unchanged file needn't be published again.
 
 `test/image/` runs both validators on an exported sample inside the image (CI does this on every pull request).

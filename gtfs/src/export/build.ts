@@ -12,10 +12,10 @@ import type { Cell } from './write-csv.ts';
 import { writeCsv } from './write-csv.ts';
 
 export type ProblemCode =
-  | 'no-website' | 'no-trips' | 'no-trips-soon' | 'holidays-missing'
+  | 'operator-no-japanese-name' | 'no-website' | 'no-trips' | 'no-trips-soon' | 'holidays-missing'
   | 'stop-no-japanese-name' | 'stop-no-reading' | 'stop-no-english-name'
   | 'route-no-japanese-name' | 'route-no-english-name' | 'route-no-fare'
-  | 'pattern-too-short' | 'pattern-time-backwards';
+  | 'trip-no-japanese-destination' | 'pattern-too-short' | 'pattern-time-backwards';
 
 export interface Problem {
   code: ProblemCode;
@@ -54,7 +54,19 @@ export function textColorOn(color: string): string {
   return 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 ? 'FFFFFF' : '000000';
 }
 
-const text = (names: Names | null, language: string): string => (names?.[language] ?? '').trim();
+/** Language tags as they are written officially (ja-hrkt → ja-Hrkt), blank texts and unknown tags left out. */
+function tidy(names: Names): Names {
+  const out: Names = {};
+  for (const [key, value] of Object.entries(names)) {
+    let tag: string | undefined;
+    try { [tag] = Intl.getCanonicalLocales(key); } catch { continue; }
+    if (tag !== undefined && value.trim() !== '') out[tag] ??= value.trim();
+  }
+  return out;
+}
+const text = (names: Names | null, language: string): string => names?.[language] ?? '';
+/** The id in the feed: the source's own where there is one. */
+const feedId = (row: { id: string; gtfsId: string | null }): string => row.gtfsId?.trim() || row.id;
 /** The name staff see: Japanese, else whatever there is. */
 const label = (names: Names): string => text(names, 'ja') || text(names, 'en') || (Object.values(names)[0] ?? '');
 /** Written with Japanese characters, so readers need a reading. */
@@ -76,13 +88,21 @@ function distances(stops: { dist: number | null }[], length: number): number[] |
   return out;
 }
 
-export function buildFeed(source: ExportSource, version: string): BuiltFeed {
+export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
+  const source: ExportSource = {
+    ...raw,
+    operator: { ...raw.operator, name: tidy(raw.operator.name) },
+    routes: raw.routes.map((r) => ({ ...r, name: tidy(r.name) })),
+    stops: raw.stops.map((s) => ({ ...s, name: tidy(s.name) })),
+    trips: raw.trips.map((t) => ({ ...t, headsign: t.headsign === null ? null : tidy(t.headsign) })),
+  };
   const problems: Problem[] = [];
   const problem = (code: ProblemCode, severity: Problem['severity'], row?: { id: string; name: string }): void => {
     problems.push({ code, severity, ...row });
   };
   const { operator, publication } = source;
   const website = publication.website ?? '';
+  if (text(operator.name, 'ja') === '') problem('operator-no-japanese-name', 'error');
   if (website === '') problem('no-website', 'error');
   if (source.holidaysTo === null || source.holidaysTo < source.to) problem('holidays-missing', 'error');
 
@@ -94,15 +114,17 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
     }
   };
 
-  // Patterns a rider can use, and the calendars that run in the feed's days.
+  // Trips on calendars that run in the feed's days, on patterns a rider can
+  // use. A timetable that isn't in the file can't block it.
+  const running = new Set(source.days.filter((d) => d.runs).map((d) => d.calendarId));
+  const inUse = new Set(source.trips.filter((t) => running.has(t.calendarId)).map((t) => t.patternId));
   const patterns = new Map<string, ExportSource['patterns'][number]>();
-  for (const p of source.patterns) {
+  for (const p of source.patterns.filter((x) => inUse.has(x.id))) {
     const row = { id: p.id, name: p.name };
     if (p.stops.length < 2) { problem('pattern-too-short', 'warning', row); continue; }
     if (p.stops.some((s, i) => s.arrival < (p.stops[i - 1]?.departure ?? 0))) problem('pattern-time-backwards', 'error', row);
     patterns.set(p.id, p);
   }
-  const running = new Set(source.days.filter((d) => d.runs).map((d) => d.calendarId));
   const trips = source.trips.filter((t) => patterns.has(t.patternId) && running.has(t.calendarId));
   const used = {
     routes: new Set(trips.map((t) => t.routeId)),
@@ -119,10 +141,10 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
   }
 
   const agencyId = publication.corporateNumber ?? operator.id;
-  const agencyName = label(operator.name);
+  const agencyName = text(operator.name, 'ja');
   translate('agency', 'agency_name', agencyId, operator.name);
 
-  const stopId = new Map(source.stops.map((s) => [s.id, s.gtfsId ?? s.id]));
+  const stopId = new Map(source.stops.map((s) => [s.id, feedId(s)]));
   const stops: Cell[][] = [];
   for (const s of source.stops.filter((r) => used.stops.has(r.id))) {
     const row = { id: s.id, name: label(s.name) };
@@ -130,16 +152,16 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
     if (ja === '') problem('stop-no-japanese-name', 'error', row);
     else if (needsReading(ja) && text(s.name, 'ja-Hrkt') === '') problem('stop-no-reading', 'error', row);
     if (text(s.name, 'en') === '') problem('stop-no-english-name', 'warning', row);
-    stops.push([s.gtfsId ?? s.id, ja, s.lat.toFixed(6), s.lon.toFixed(6), 0, s.platformCode]);
-    translate('stops', 'stop_name', s.gtfsId ?? s.id, s.name);
+    stops.push([feedId(s), ja, s.lat.toFixed(6), s.lon.toFixed(6), 0, s.platformCode]);
+    translate('stops', 'stop_name', feedId(s), s.name);
   }
 
-  const routeId = new Map(source.routes.map((r) => [r.id, r.gtfsId ?? r.id]));
+  const routeId = new Map(source.routes.map((r) => [r.id, feedId(r)]));
   const routes: Cell[][] = [];
   const fares = new Set<number>();
   const fareRules: Cell[][] = [];
   for (const r of source.routes.filter((x) => used.routes.has(x.id))) {
-    const id = r.gtfsId ?? r.id;
+    const id = feedId(r);
     const row = { id: r.id, name: label(r.name) };
     if (text(r.name, 'ja') === '') problem('route-no-japanese-name', 'error', row);
     if (text(r.name, 'en') === '') problem('route-no-english-name', 'warning', row);
@@ -159,20 +181,20 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
   const shapeId = new Map<string, string>();
   const shapeLength = new Map<string, number>();
   for (const h of source.shapes.filter((x) => used.shapes.has(x.id))) {
-    const id = h.gtfsId ?? h.id;
+    const id = feedId(h);
     shapeId.set(h.id, id);
     shapeLength.set(h.id, h.points.at(-1)?.dist ?? 0);
     h.points.forEach((p, i) => shapes.push([id, p.lat.toFixed(6), p.lon.toFixed(6), i + 1, p.dist.toFixed(1)]));
   }
 
-  const serviceId = new Map(source.calendars.map((c) => [c.id, c.gtfsId ?? c.id]));
+  const serviceId = new Map(source.calendars.map((c) => [c.id, feedId(c)]));
   const calendar: Cell[][] = [];
   for (const c of source.calendars.filter((x) => used.calendars.has(x.id))) {
     const start = c.startDate > source.from ? c.startDate : source.from;
     const end = c.endDate < source.to ? c.endDate : source.to;
     // Outside the feed's days: it runs on added days only (calendar_dates.txt).
     if (start > end) continue;
-    calendar.push([c.gtfsId ?? c.id, ...Array.from({ length: 7 }, (_, i) => (c.weekdays >> i) & 1), compact(start), compact(end)]);
+    calendar.push([feedId(c), ...Array.from({ length: 7 }, (_, i) => (c.weekdays >> i) & 1), compact(start), compact(end)]);
   }
   const calendarDates = source.days
     .filter((d) => used.calendars.has(d.calendarId) && d.regular !== d.runs)
@@ -181,7 +203,7 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
   const stopNames = new Map(source.stops.map((s) => [s.id, s.name]));
   /** Where the bus says it goes; without a text, its last stop, unless it ends where it began. */
   const destination = (t: ExportSource['trips'][number], p: ExportSource['patterns'][number]): Names | null => {
-    if (text(t.headsign, 'ja') !== '') return t.headsign;
+    if (t.headsign !== null && Object.keys(t.headsign).length > 0) return t.headsign;
     const last = p.stops.at(-1)?.stopId;
     return last === undefined || last === p.stops[0]?.stopId ? null : (stopNames.get(last) ?? null);
   };
@@ -190,9 +212,11 @@ export function buildFeed(source: ExportSource, version: string): BuiltFeed {
   for (const t of trips) {
     const p = patterns.get(t.patternId);
     if (!p) continue;
-    const id = t.gtfsId ?? t.id;
+    const id = feedId(t);
     const heading = destination(t, p);
     const headsign = text(heading, 'ja');
+    // Never another place instead: the trip goes out without a destination.
+    if (heading !== null && heading === t.headsign && headsign === '') problem('trip-no-japanese-destination', 'warning', { id: t.id, name: label(heading) });
     tripRows.push([routeId.get(t.routeId) ?? '', serviceId.get(t.calendarId) ?? '', id, headsign, p.direction, t.shapeId === null ? null : (shapeId.get(t.shapeId) ?? null)]);
     if (heading !== null && headsign !== '') translate('trips', 'trip_headsign', id, heading);
     const dist = t.shapeId === null ? null : distances(p.stops, shapeLength.get(t.shapeId) ?? 0);

@@ -37,6 +37,52 @@ describe('GTFS export: files', () => {
     ]);
   });
 
+  // Whole files, so a swapped, empty or missing column shows.
+  it('writes every column of the main files', () => {
+    const { files } = buildFeed(townSource(), 'v1');
+    const lines = (file: string): string[] => (files.get(file) ?? '').trimEnd().split('\r\n');
+    assert.deepEqual(lines('feed_info.txt'), [
+      'feed_publisher_name,feed_publisher_url,feed_lang,feed_start_date,feed_end_date,feed_version,feed_contact_email',
+      'みほん町,https://example.org/,ja,20261223,20270324,v1,bus@example.org',
+    ]);
+    assert.deepEqual(lines('agency.txt'), [
+      'agency_id,agency_name,agency_url,agency_timezone,agency_lang,agency_phone',
+      '7000012050002,みほん町,https://example.org/,Asia/Tokyo,ja,078-123-4567',
+    ]);
+    assert.deepEqual(lines('stops.txt'), [
+      'stop_id,stop_name,stop_lat,stop_lon,location_type,platform_code',
+      'stop-1,駅前,34.706700,135.195300,0,',
+      'yakuba,"役場, 本庁",34.699500,135.191500,0,1',
+      'stop-3,病院,34.689700,135.186600,0,',
+    ]);
+    assert.deepEqual(lines('routes.txt'), [
+      'route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color',
+      'route-1,7000012050002,1,循環線,3,1E6FD9,FFFFFF',
+      'route-2,7000012050002,2,病院線,3,,',
+    ]);
+    assert.deepEqual(lines('trips.txt'), [
+      'route_id,service_id,trip_id,trip_headsign,direction_id,shape_id',
+      'route-1,cal-1,trip-1,病院,0,shape-1',
+      'route-1,cal-1,trip-2,病院,0,shape-1',
+      'route-2,cal-1,trip-3,病院,,',
+    ]);
+    assert.deepEqual(lines('stop_times.txt').slice(0, 4), [
+      'trip_id,arrival_time,departure_time,stop_id,stop_sequence,shape_dist_traveled',
+      'trip-1,08:00:00,08:00:00,stop-1,1,0.0',
+      'trip-1,08:04:00,08:04:30,yakuba,2,872.0',
+      'trip-1,08:10:00,08:10:00,stop-3,3,2048.0',
+    ]);
+    assert.deepEqual(lines('shapes.txt').slice(0, 3), [
+      'shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence,shape_dist_traveled',
+      'shape-1,34.706700,135.195300,1,0.0', 'shape-1,34.699500,135.191500,2,872.0',
+    ]);
+    assert.deepEqual(lines('fare_attributes.txt').slice(0, 2), ['fare_id,price,currency_type,payment_method,transfers', 'fare-0,0,JPY,0,0']);
+    const translations = lines('translations.txt');
+    for (const row of ['agency,agency_name,en,Mihon Town,7000012050002', 'routes,route_long_name,en,Loop line,route-1', 'trips,trip_headsign,en,Hospital,trip-1', 'trips,trip_headsign,ja-Hrkt,びょういん,trip-2']) {
+      assert.ok(translations.includes(row), row);
+    }
+  });
+
   it('uses the corporate number as agency id, else the operator id', () => {
     assert.equal(first(table(townSource(), 'agency.txt')).agency_id, '7000012050002');
     const without = changed((s) => { s.publication.corporateNumber = null; });
@@ -111,6 +157,26 @@ describe('GTFS export: files', () => {
     assert.deepEqual(table(loop, 'trips.txt').map((r) => r.trip_headsign), ['病院', '', '病院']);
   });
 
+  it('never names another place when a destination has no Japanese text', () => {
+    const s = changed((x) => { first(x.trips).headsign = { en: 'Airport' }; });
+    assert.equal(first(table(s, 'trips.txt')).trip_headsign, '');
+    assert.deepEqual(codes(s), ['trip-no-japanese-destination']);
+    const blank = changed((x) => { first(x.trips).headsign = { ja: ' ' }; });
+    assert.equal(first(table(blank, 'trips.txt')).trip_headsign, '病院');
+  });
+
+  it('falls back to its own id for a blank source id', () => {
+    const s = changed((x) => { for (const row of [...x.stops, ...x.routes, ...x.trips]) row.gtfsId = ' '; });
+    assert.deepEqual(table(s, 'stops.txt').map((r) => r.stop_id), ['stop-1', 'stop-2', 'stop-3']);
+    assert.equal(table(s, 'stop_times.txt')[0]?.trip_id, 'trip-1');
+  });
+
+  it('writes language tags officially, each once, and drops unknown ones', () => {
+    const s = changed((x) => { first(x.stops).name = { ja: '駅前', 'ja-hrkt': 'えきまえ', 'ja-Hrkt': 'えきまえ', en: 'Station', 'xx-12': '?' }; });
+    assert.deepEqual(codes(s), []);
+    assert.deepEqual(table(s, 'translations.txt').filter((r) => r.record_id === 'stop-1').map((r) => r.language), ['en', 'ja-Hrkt']);
+  });
+
   it('leaves out what no exported trip uses', () => {
     const s = changed((x) => { x.trips = x.trips.filter((t) => t.routeId === 'route-2'); });
     assert.deepEqual(table(s, 'stops.txt').map((r) => r.stop_id), ['stop-1', 'stop-3']);
@@ -121,6 +187,7 @@ describe('GTFS export: files', () => {
 
 describe('GTFS export: problems', () => {
   const cases: [string, (s: ExportSource) => void, ProblemCode[]][] = [
+    ['an operator without a Japanese name', (s) => { s.operator.name = { ja: ' ', en: 'Mihon Town' }; }, ['operator-no-japanese-name']],
     ['no website', (s) => { s.publication.website = null; }, ['no-website']],
     ['holidays not filled in to the end', (s) => { s.holidaysTo = '2026-12-31'; }, ['holidays-missing']],
     ['no public trips', (s) => { s.trips = []; }, ['no-trips']],
@@ -134,6 +201,15 @@ describe('GTFS export: problems', () => {
     ['a pattern with one stop', (s) => { first(s.patterns).stops.length = 1; }, ['pattern-too-short']],
     ['times going backwards', (s) => { const p = first(s.patterns).stops[2]; if (p) p.arrival = 100; }, ['pattern-time-backwards']],
   ];
+  it('is not blocked by a timetable that is not in the file', () => {
+    const s = changed((x) => {
+      x.patterns.push({ id: 'old', name: '旧', direction: 0, stops: [
+        { sequence: 1, stopId: 'stop-1', arrival: 60, departure: 60, dist: null }, { sequence: 2, stopId: 'stop-3', arrival: 0, departure: 0, dist: null }] });
+      x.trips.push({ id: 'trip-old', gtfsId: null, patternId: 'old', routeId: 'route-1', calendarId: 'ended', shapeId: null, startTime: 0, headsign: null });
+    });
+    assert.deepEqual(codes(s), []);
+  });
+
   for (const [name, change, expected] of cases) {
     it(name, () => { assert.deepEqual(codes(changed(change)), expected); });
   }
@@ -145,29 +221,33 @@ describe('GTFS export: problems', () => {
 });
 
 describe('GTFS export: may it be published', () => {
-  const tool = (findings: Finding[], status: ToolResult['status'] = 'ok'): ToolResult => ({ tool: 'gtfs-jp-kit', status, ms: 1, findings });
   const finding = (code: string, severity: Finding['severity'], file?: string): Finding => ({ tool: 'gtfs-jp-kit', code, severity, count: 1, ...(file ? { file } : {}) });
+  /** Both tools ran; the first with these findings or status. */
+  const ran = (findings: Finding[], status: ToolResult['status'] = 'ok'): ToolResult[] =>
+    [{ tool: 'gtfs-jp-kit', status, ms: 1, findings }, { tool: 'mobilitydata', status: 'ok', ms: 1, findings: [] }];
 
-  it('only without errors and with every tool run', () => {
-    assert.equal(publishable([], [tool([finding('x', 'warning')])], false), true);
-    assert.equal(publishable([], [tool([finding('x', 'error')])], false), false);
-    assert.equal(publishable([], [tool([], 'failed')], false), false);
-    assert.equal(publishable([], [tool([], 'skipped')], false), false);
-    assert.equal(publishable([{ code: 'no-website', severity: 'error' }], [], false), false);
-    assert.equal(publishable([{ code: 'stop-no-english-name', severity: 'warning' }], [tool([])], false), true);
+  it('only without errors and with both tools run', () => {
+    assert.equal(publishable([], ran([finding('x', 'warning')]), false), true);
+    assert.equal(publishable([], ran([finding('x', 'error')]), false), false);
+    assert.equal(publishable([], ran([], 'failed'), false), false);
+    assert.equal(publishable([], ran([], 'skipped'), false), false);
+    assert.equal(publishable([], [], false), false);
+    assert.equal(publishable([], ran([]).slice(1), false), false);
+    assert.equal(publishable([{ code: 'no-website', severity: 'error' }], ran([]), false), false);
+    assert.equal(publishable([{ code: 'stop-no-english-name', severity: 'warning' }], ran([]), false), true);
   });
 
   it('without a fare file only when every fare varies', () => {
-    const missing = [tool([finding('missing-required-file', 'error', 'fare_attributes.txt')])];
+    const missing = ran([finding('missing-required-file', 'error', 'fare_attributes.txt')]);
     assert.equal(publishable([], missing, true), true);
     assert.equal(publishable([], missing, false), false);
-    assert.equal(publishable([], [tool([finding('missing-required-file', 'error', 'translations.txt')])], true), false);
+    assert.equal(publishable([], ran([finding('missing-required-file', 'error', 'translations.txt')]), true), false);
   });
 });
 
 describe('GTFS export: writers', () => {
   it('quotes CSV fields and keeps them on one line', () => {
-    assert.equal(writeCsv(['a', 'b', 'c'], [['x, y', 'say "hi"', 'two\nlines'], [null, 0, '']]), 'a,b,c\r\n"x, y","say ""hi""",two lines\r\n,0,\r\n');
+    assert.equal(writeCsv(['a', 'b', 'c'], [['x, y', 'say "hi"', 'two\nlines'], [null, 0, 'a\vb']]), 'a,b,c\r\n"x, y","say ""hi""",two lines\r\n,0,a b\r\n');
   });
 
   it('writes a zip our own reader reads, the same bytes every time', () => {

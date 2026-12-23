@@ -3,8 +3,8 @@ export type Cell = string | number | null;
 
 function cell(value: Cell): string {
   if (value === null) return '';
-  // A line break inside a name is never meant; GTFS forbids it.
-  const s = String(value).replace(/\s*[\r\n\t]+\s*/g, ' ').trim();
+  // A line break or another control character in a name is never meant; GTFS forbids line breaks.
+  const s = String(value).replace(/\s*\p{Cc}[\p{Cc}\s]*/gu, ' ').trim();
   return /[",]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 }
 

@@ -2,7 +2,7 @@
 -- change the settings, and that only public routes are ever in the scope.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(35);
+select plan(47);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fc000000-0000-4000-8000-0000000000a1', 'owner-gtfs@example.test', false),
@@ -40,15 +40,20 @@ select ('fc500000-0000-4000-8000-00000000000' || right(p.id::text, 1))::uuid, p.
             when p.operator_id::text like '%1' then 'fc400000-0000-4000-8000-000000000001'::uuid
             else 'fc400000-0000-4000-8000-000000000002'::uuid end, 28800
   from public.trip_pattern p where p.id::text like 'fc300000-%';
--- An archived pattern has no trips (trip_pattern_archive_guard).
-delete from public.trip where id = 'fc500000-0000-4000-8000-000000000004';
+-- An archived pattern normally has no trips (trip_pattern_archive_guard); the
+-- scope must leave it out all the same.
+set constraints all immediate;
+alter table public.trip_pattern disable trigger user;
 update public.trip_pattern set archived_at = now() where id = 'fc300000-0000-4000-8000-000000000004';
+set constraints all immediate;
+alter table public.trip_pattern enable trigger user;
 
 create function pg_temp.scope(n integer) returns text[] language sql as $$
   select coalesce(array_agg(right(route_id::text, 1) order by route_id), '{}')
     from private.gtfs_export_scope(('fc000000-0000-4000-8000-00000000000' || n)::uuid)
 $$;
 
+select is((select count(*)::integer from public.trip where pattern_id = 'fc300000-0000-4000-8000-000000000004'), 1, 'the archived pattern still has a trip');
 select is(pg_temp.scope(1), '{1}', 'only the public, active route with a pattern in use');
 select is(pg_temp.scope(2), '{6}', 'a school publishes only what it made public');
 select is((select array_agg(distinct calendar_id::text) from private.gtfs_export_days('fc000000-0000-4000-8000-000000000001', '2026-12-24', '2027-01-31')),
@@ -77,7 +82,9 @@ select ok(private.is_corporate_number('7000012050002'), 'a valid corporate numbe
 select ok(not private.is_corporate_number('1000012050002'), 'a wrong check digit');
 select ok(not private.is_corporate_number('700001205000'), 'too short');
 select ok(not has_table_privilege('anon', 'public.gtfs_publication', 'select'), 'anon reads no settings');
-select ok(not has_function_privilege('authenticated', 'private.gtfs_export_scope(uuid)', 'execute'), 'staff do not run the scope themselves');
+select ok(not has_function_privilege(r, f, 'execute'), r || ' may not run ' || f)
+  from unnest(array['anon', 'authenticated']) r,
+       unnest(array['private.gtfs_export_scope(uuid)', 'private.gtfs_export_days(uuid, date, date)', 'private.gtfs_publishing_on(uuid)']) f;
 
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub": "fc000000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
@@ -90,7 +97,10 @@ select throws_ok($$ update public.gtfs_publication set corporate_number = '10000
 select throws_ok($$ insert into public.gtfs_publication (operator_id) values ('fc000000-0000-4000-8000-000000000002') $$, '42501', null, 'not for another operator');
 select throws_ok($$ update public.gtfs_publication set feed_code = '0000000' $$, '42501', null, 'the feed code never changes');
 select throws_ok($$ update public.gtfs_publication set website = 'https://example.org/バス' $$, '23514', null, 'an address must be percent-encoded');
+select throws_ok($$ update public.gtfs_publication set website = 'https://"' $$, '23514', null, 'an address needs a host');
 select throws_ok($$ update public.gtfs_publication set phone = '0781234567' $$, '23514', null, 'a phone number needs hyphens');
+select throws_ok($$ update public.gtfs_publication set phone = '1-2' $$, '23514', null, 'and an area code');
+select throws_ok($$ update public.gtfs_publication set contact_email = '日本@例え.jp' $$, '23514', null, 'an email address in ASCII');
 select lives_ok($$ update public.gtfs_publication set enabled = true, phone = '078-123-4567', corporate_number = '7000012050002' $$, 'an owner switches it on');
 select set_config('request.jwt.claims', '{"sub": "fc000000-0000-4000-8000-0000000000e1", "role": "authenticated"}', true);
 update public.gtfs_publication set enabled = false;
@@ -98,9 +108,24 @@ select is((select enabled from public.gtfs_publication), true, 'an editor reads 
 select set_config('request.jwt.claims', '{"sub": "fc000000-0000-4000-8000-0000000000a2", "role": "authenticated"}', true);
 select is((select count(*)::integer from public.gtfs_publication), 0, 'another operator''s staff do not see them');
 reset role;
+-- Buspilot support under a grant works as an editor: reads, never writes.
+insert into private.support_agent (user_id) values ('fc000000-0000-4000-8000-0000000000a2');
+insert into public.support_access (operator_id, granted_at, valid_until) values
+  ('fc000000-0000-4000-8000-000000000001', now(), now() + interval '7 days');
+set local role authenticated;
+update public.gtfs_publication set enabled = false;
+select is((select enabled from public.gtfs_publication where operator_id = 'fc000000-0000-4000-8000-000000000001'), true, 'support reads the settings but changes nothing');
+reset role;
 
 select ok(private.gtfs_publishing_on('fc000000-0000-4000-8000-000000000001'), 'on: switched on, demo plan');
 select ok(not private.gtfs_publishing_on('fc000000-0000-4000-8000-000000000002'), 'off without settings');
+
+update public.operator set plan = 'free' where id = 'fc000000-0000-4000-8000-000000000001';
+update private.billing_setting set enforce_limits = true;
+select ok(not private.gtfs_publishing_on('fc000000-0000-4000-8000-000000000001'), 'off when the plan does not include it');
+update private.billing_setting set enforce_limits = false;
+update public.gtfs_publication set enabled = false;
+select ok(not private.gtfs_publishing_on('fc000000-0000-4000-8000-000000000001'), 'off when switched off');
 
 -- Fares.
 select throws_ok($$ update public.route set fare_kind = 'flat' where id = 'fc100000-0000-4000-8000-000000000001' $$, '23514', null, 'a flat fare needs an amount');

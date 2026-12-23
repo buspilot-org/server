@@ -40,3 +40,14 @@ it('and with fares that vary on every route', async () => {
   for (const r of s.routes) { r.fareKind = 'varies'; r.fareYen = null; }
   await check(s);
 });
+
+it('a file the validators cannot read is a failed check, not a clean one', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gtfs-export-test-'));
+  try {
+    const path = join(dir, 'gtfs.zip');
+    await writeFile(path, 'not a zip');
+    assert.deepEqual([(await runGtfsJpKit(path, tools)).status, (await runMobilityData(path, tools)).status], ['failed', 'failed']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -49,17 +49,17 @@ create table public.gtfs_publication (
   -- 法人番号, recommended by GTFS-JP as agency_id; without it the operator's id is used.
   corporate_number text check (private.is_corporate_number(corporate_number)),
   -- Required by GTFS (agency_url); percent-encoded, so ASCII only.
-  website text check (website ~ '^https?://[!-~]+$' and char_length(website) <= 500),
-  -- Digits with hyphens (GTFS-JP 4.0 §4.13).
-  phone text check (phone ~ '^[0-9]+(-[0-9]+)+$' and char_length(phone) <= 20),
+  website text check (website ~ '^https?://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?([/?#][A-Za-z0-9/?#@!$&''()*+,;=:%._~-]*)?$' and char_length(website) <= 500),
+  -- With the area code and hyphens (GTFS-JP 4.0 §4.13).
+  phone text check (phone ~ '^0[0-9]{1,4}-[0-9]{1,4}-[0-9]{3,4}$'),
   -- Published in the feed: an address for questions about the data.
-  contact_email text check (contact_email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' and char_length(contact_email) <= 254),
+  contact_email text check (contact_email ~ '^[A-Za-z0-9.!#$%&''*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' and char_length(contact_email) <= 254),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
 comment on table public.gtfs_publication is
-  'What an operator publishes as GTFS-JP (server#44). Staff read it; owners write it, except feed_code.';
+  'What an operator publishes as GTFS-JP (server#44). Staff read it; owners insert or update it (no upsert: operator_id cannot be updated), except feed_code.';
 
 -- Staff may not run the code generator, so the row gets its code here.
 create function private.gtfs_publication_feed_code()

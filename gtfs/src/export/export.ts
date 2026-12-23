@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type postgres from 'postgres';
 import { sha256Hex } from '../storage.ts';
-import type { Finding, ToolConfig, ToolResult } from '../validate.ts';
+import type { Finding, ToolConfig, ToolName, ToolResult } from '../validate.ts';
 import { runGtfsJpKit, runMobilityData } from '../validate.ts';
 import type { Problem } from './build.ts';
 import { buildFeed } from './build.ts';
@@ -16,7 +16,12 @@ import { readExportSource } from './source.ts';
 import { writeZip } from './write-zip.ts';
 
 export interface ExportResult {
-  /** May be published: no blocking problem or finding, and both tools ran. */
+  /** Published next to the file: GTFS has no field for it. */
+  licence: string;
+  /**
+   * The file is good: no blocking problem or finding, and both tools ran.
+   * Whether the operator wants it published is private.gtfs_publishing_on().
+   */
   ok: boolean;
   zip: Buffer;
   version: string;
@@ -25,6 +30,9 @@ export interface ExportResult {
   problems: Problem[];
   tools: ToolResult[];
 }
+
+/** Both have to pass. */
+const TOOLS: readonly ToolName[] = ['gtfs-jp-kit', 'mobilitydata'];
 
 /** Errors that say nothing is wrong with this feed. */
 function expected(f: Finding, withoutFares: boolean): boolean {
@@ -38,6 +46,7 @@ function expected(f: Finding, withoutFares: boolean): boolean {
  */
 export function publishable(problems: Problem[], tools: ToolResult[], withoutFares: boolean): boolean {
   return !problems.some((p) => p.severity === 'error')
+    && TOOLS.every((name) => tools.some((t) => t.tool === name))
     && tools.every((t) => t.status === 'ok' && !t.findings.some((f) => f.severity === 'error' && !expected(f, withoutFares)));
 }
 
@@ -65,5 +74,5 @@ export async function exportOperator(sql: postgres.Sql, operatorId: string, tool
       await rm(dir, { recursive: true, force: true });
     }
   }
-  return { ok: publishable(built.problems, results, built.withoutFares), zip, version, contentHash, problems: built.problems, tools: results };
+  return { licence: source.publication.licence, ok: publishable(built.problems, results, built.withoutFares), zip, version, contentHash, problems: built.problems, tools: results };
 }
