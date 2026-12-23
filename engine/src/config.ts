@@ -126,6 +126,13 @@ export interface Thresholds {
    * pole; stated in the live API and vehicle_state without coordinates.
    */
   atStartStopM: number;
+  /**
+   * A bus standing at the first stop whose phone then goes silent still
+   * counts as waiting there for this long after its last position (s): the
+   * phone's stop detection pauses positions on purpose. The crew app's
+   * heartbeat while paused (one position every 15 min) + staleAfterS.
+   */
+  atStartStopPausedS: number;
 
   /** ETA lower bound: the remaining distance at this speed (km/h). */
   etaMaxSpeedKmh: number;
@@ -176,6 +183,7 @@ export const defaultThresholds: Thresholds = {
   recentPositionIntervalS: 10,
   offDutyStateIntervalS: 300,
   atStartStopM: 75,
+  atStartStopPausedS: 17 * 60,
   etaMaxSpeedKmh: 60,
   etaWriteThresholdS: 30,
   maxFutureFixS: 300,

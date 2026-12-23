@@ -76,6 +76,14 @@ describe('a scheduled trip\'s first stop before departure (server#133)', () => {
     assert.deepEqual(sentTo(s, 'C').map((m) => m.payload.data.kind), ['approaching']);
   });
 
+  it('the bus waits there and its phone has paused (vehicle-app#197): still "the bus is at <stop>" at the lead time', async () => {
+    const s = await setup([['A', 1, { language: 'en' }]]);
+    await s.feed(new Track(s.shape, local('07:16'), { intervalS: 10 }).dwell(300).fixes, { tickEveryS: 30 });
+    await s.tickAt(local('07:26'));
+    await evaluateAt(s, local('07:26'));
+    assert.deepEqual(sentTo(s, 'A').map((m) => m.payload.notification.body), ['The bus is at Stop 1. It leaves at 07:31.']);
+  });
+
   it('the bus is not there at the lead time: "planned to leave in 5 min (07:31)", nothing more when it comes', async () => {
     const s = await setup([['A', 1, { language: 'ja' }], ['B', 1, { language: 'en' }]]);
     await evaluateAt(s, local('07:25', 50));
