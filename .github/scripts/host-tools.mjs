@@ -1,10 +1,11 @@
-// Daily check of what nobody else watches on the engine's host (server#375,
+// Regular check of what nobody else watches on the engine's host (server#375,
 // .github/workflows/host-tools.yml). Opens an issue when
 //   - a newer cosign release is out than deploy/cosign.env names, or
-//   - the engine does not run the newest published image, some hours after it
+//   - the engine does not run the newest published image, an hour after it
 //     came out: updates stopped (cosign missing, signature refused, timer
 //     off, health check failed), or the engine is pinned.
-// Closes its issue again once that is no longer so. Reads only public data;
+// Keeps the issue's text current and closes it once that is no longer so (for
+// cosign: once cosign.env names the latest; the host can't be asked). Reads only public data;
 // the token is used for this repository's issues.
 
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,8 @@ import { pathToFileURL } from 'node:url';
 export const COSIGN_TITLE = 'A newer cosign release is out';
 export const ENGINE_TITLE = 'The engine does not run the newest image';
 const BOT = 'github-actions[bot]';
-const GRACE_MS = 3 * 3600_000;
+// The host's timer runs every 5 minutes; an update takes at most about 15.
+const GRACE_MS = 3600_000;
 
 const VERSION = /^v(\d+)\.(\d+)\.(\d+)$/;
 
@@ -54,7 +56,7 @@ export async function checkCosign({ fetchFn, cosignEnv, github }) {
     `COSIGN_SHA256_ARM64=${sum('arm64')}`,
     '```',
     '',
-    '3. On the host, in the `deploy` folder: `git pull`, `./install-cosign.sh`, then `./engine-update.sh status`.',
+    '3. After the merge, on the host, in the `deploy` folder: `git pull`, `./install-cosign.sh`, then `./engine-update.sh status`. This issue closes by itself after the merge, whether or not this step is done.',
   ].join('\n');
 }
 
@@ -77,22 +79,26 @@ export async function mainImage(fetchFn, image) {
 
 /** Issue text when the engine runs another build than `main`, null when not, undefined when it can't be told. */
 export async function checkEngine({ fetchFn, engineUrl, image, now }) {
-  let running;
+  let proc;
   try {
     // 503 "degraded" has the same body.
     const res = await fetchFn(new URL('/healthz', engineUrl), { signal: AbortSignal.timeout(20_000) });
-    running = (await res.json()).process?.revision;
+    proc = (await res.json()).process;
   } catch {
-    running = undefined;
+    proc = undefined;
   }
-  // Not answering is the outside checks' business (checks/README.md); a build
-  // from before server#375, or one made by hand, doesn't say its commit.
-  if (typeof running !== 'string' || !/^[0-9a-f]{40}$/.test(running)) return undefined;
+  // Not answering is the outside checks' business (checks/README.md); a
+  // build made by hand says null.
+  if (typeof proc !== 'object' || proc === null || proc.revision === null) return undefined;
+  // A build from before server#375 doesn't have the field: older than any main now.
+  const running = /^[0-9a-f]{40}$/.test(proc.revision ?? '') ? proc.revision : null;
   const main = await mainImage(fetchFn, image);
-  if (running === main.revision) return null;
+  // The same commit can be built again (base image fix): an engine that
+  // started before that build doesn't run it.
+  if (running === main.revision && !(Date.parse(proc.startedAt) < main.created)) return null;
   if (now - main.created < GRACE_MS) return undefined;
   return [
-    `The engine runs \`sha-${running.slice(0, 7)}\`; the newest published image is \`sha-${main.revision.slice(0, 7)}\`, built ${new Date(main.created).toISOString()}. The host should have taken it within minutes.`,
+    `The engine runs ${running ? `\`sha-${running.slice(0, 7)}\`, started ${proc.startedAt}` : 'a build from before server#375'}; the newest published image is \`sha-${main.revision.slice(0, 7)}\`, built ${new Date(main.created).toISOString()}. The host should have taken it within minutes.`,
     '',
     'On the host, in the `deploy` folder:',
     '',
@@ -112,7 +118,11 @@ export async function report({ fetchFn, repo, github, title, body }) {
     .find((i) => i.title === title && !i.pull_request);
   const send = (url, method, data) => json(fetchFn, url, { method, headers: { ...github, 'content-type': 'application/json' }, body: JSON.stringify(data) });
   if (body !== null) {
-    if (open) return 'still open';
+    if (open) {
+      if (String(open.body).replaceAll('\r\n', '\n') === body) return 'still open';
+      await send(`${api}/${Number(open.number)}`, 'PATCH', { body });
+      return 'updated';
+    }
     await send(api, 'POST', { title, body });
     return 'opened';
   }

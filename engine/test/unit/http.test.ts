@@ -33,11 +33,11 @@ describe('HTTP API', () => {
       trips: [{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }],
     });
     let memory: 'ok' | 'high' = 'ok';
-    const app = createApp({ engine: s.engine, log: silentLogger, process: { startedAt: '2026-12-22T01:00:00.000Z', revision: null, lastExit: 'clean', uncleanEnds: 2, memory: () => memory } });
+    const app = createApp({ engine: s.engine, log: silentLogger, process: { startedAt: '2026-12-22T01:00:00.000Z', revision: 'c'.repeat(40), lastExit: 'clean', uncleanEnds: 2, memory: () => memory } });
     const proc = async (): Promise<unknown> => ((await (await app.request('/healthz')).json()) as { process: unknown }).process;
-    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', revision: null, lastExit: 'clean', uncleanEnds: 2, memory: 'ok' });
+    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', revision: 'c'.repeat(40), lastExit: 'clean', uncleanEnds: 2, memory: 'ok' });
     memory = 'high';
-    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', revision: null, lastExit: 'clean', uncleanEnds: 2, memory: 'high' });
+    assert.deepEqual(await proc(), { startedAt: '2026-12-22T01:00:00.000Z', revision: 'c'.repeat(40), lastExit: 'clean', uncleanEnds: 2, memory: 'high' });
     assert.equal((await (await app.request('/healthz')).json() as { status: string }).status, 'ok');
   });
 

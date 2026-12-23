@@ -3,7 +3,8 @@
 # (README.md, "Signed images"). engine-update.sh needs it.
 #
 #   ./install-cosign.sh           asks sudo for the last step, the copy to /usr/local/bin
-#   COSIGN_DIR=~/bin ./install-cosign.sh   another folder, without sudo if you may write there
+# COSIGN_DIR (an existing folder, absolute path) installs it elsewhere, for a
+# test; the update timer looks in /usr/local/bin, not in your own PATH.
 #
 # Checks the download against the checksum in cosign.env before installing.
 
