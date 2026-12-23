@@ -16,6 +16,7 @@
  * - never history: only the current state and the times of today's stop
  *   events.
  */
+import { addDays } from '../alerts/timetable.ts';
 import type { I18nText } from '../alerts/types.ts';
 import type { AtStartStop } from '../core/engine.ts';
 import { localDate, serviceTime } from '../core/time.ts';
@@ -298,11 +299,37 @@ export function isFuture(ctx: ViewContext, i: LiveInstanceRow): boolean {
   return i.serviceDate > localDate(ctx.now, tz);
 }
 
-/** Today's trips (operator-local service date) and active ones. */
+/** How long after its planned end a trip of yesterday's service day is still shown (ms): a late bus may still start. */
+const YESTERDAY_LATE_MS = 30 * 60_000;
+
+/**
+ * Today's trips (operator-local service date), active ones, and those of
+ * yesterday's service day still to come or cancelled until they would be
+ * over: a trip at 25:00 stays after midnight (server#373).
+ */
 function isCurrent(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
   if (status === 'active') return true;
   const tz = ctx.dir.operators.get(i.operatorId)?.timezone ?? 'Asia/Tokyo';
-  return i.serviceDate === localDate(ctx.now, tz);
+  const today = localDate(ctx.now, tz);
+  if (i.serviceDate === today) return true;
+  if ((status !== 'planned' && status !== 'cancelled') || i.serviceDate !== addDays(today, -1)) return false;
+  const end = plannedEnd(ctx, i, tz);
+  return end !== null && ctx.now.getTime() <= end + YESTERDAY_LATE_MS;
+}
+
+/** The latest planned time of the trip (ms), if it has any. */
+function plannedEnd(ctx: ViewContext, i: LiveInstanceRow, tz: string): number | null {
+  const trip = i.tripId === null ? undefined : ctx.dir.trip(i.tripId);
+  const start = trip ? serviceTime(i.serviceDate, trip.startTimeS, tz) : i.plannedStart;
+  const visits = ctx.dir.visits(i);
+  for (let n = visits.length - 1; n >= 0; n--) {
+    const v = visits[n];
+    const offset = v?.arrivalOffsetS ?? v?.departureOffsetS ?? null;
+    if (start !== null && offset !== null) return start.getTime() + offset * 1000;
+    const at = v?.plannedArrival ?? v?.plannedDeparture;
+    if (at) return at.getTime();
+  }
+  return start?.getTime() ?? null;
 }
 
 interface TripState {

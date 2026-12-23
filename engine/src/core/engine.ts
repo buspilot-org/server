@@ -33,9 +33,9 @@ import { itineraryEtas, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
-import type { DeviceRouting, EndedShift, OpenShift } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue } from './shifts.ts';
-import { localDate, secondsBetween } from './time.ts';
+import type { DeviceRouting, EndedShift, OpenShift, ShiftTrip } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
   TripStatus,
@@ -836,24 +836,22 @@ export class Engine {
 
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
     const vehicleId = shift.vehicleId;
-    const today = localDate(now, timezone);
-    let tripLeftToday = false;
+    const trips: ShiftTrip[] = [];
     for (const tr of this.#trips.values()) {
-      if (tr.progress.status !== 'planned' || tr.instance.operatorId !== shift.operatorId) continue;
+      if (tr.instance.operatorId !== shift.operatorId) continue;
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      if (tr.instance.serviceDate === today && now <= tripWindow(tr, this.#t).to) {
-        tripLeftToday = true;
-        break;
-      }
+      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, own: runner !== null });
     }
+    const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
+    const day = shiftServiceDay(shift, trips, timezone);
     return {
       now,
       lastSeenAt: this.#lastFix.get(vehicleId) ?? null,
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
-      lastTripEndedAt: this.#lastTripEnded(vehicleId, new Map()),
-      tripLeftToday,
+      lastTripEndedAt,
+      tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now)),
     };
   }
 

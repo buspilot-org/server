@@ -162,10 +162,18 @@ An open shift wins over a vehicle's own device ID. The database allows one open 
 
 **Automatic end** (`ended_how = 'automatic'`, checked every tick). Never while the vehicle runs a trip. Otherwise when:
 
-- no trip is left that day (a planned trip with this vehicle or with no vehicle set, on today's service date, whose window has not closed) and the vehicle sent no position for `operator.shift_idle_end_minutes` (default 120), counted from the shift start at the earliest (a phone may go quiet while parked between runs);
-- its last trip that day ended more than `operator.shift_end_margin_minutes` (default 30) ago and no trip is left that day;
-- the planned shift's end passed more than the margin ago and no trip is left that day;
+- no trip is left for the shift (see below) and the vehicle sent no position for `operator.shift_idle_end_minutes` (default 120), counted from the shift start at the earliest (a phone may go quiet while parked between runs);
+- its last trip ended more than `operator.shift_end_margin_minutes` (default 30) ago and no trip is left for the shift;
+- the planned shift's end passed more than the margin ago and no trip is left for the shift;
 - it has been open for 16 hours (a forgotten shift on a phone that keeps sending).
+
+A trip is left for the shift (`tripLeftForShift`, server#373) while it is planned, set for this vehicle or for none, its window has not closed, and it is one of these. Midnight alone changes nothing:
+
+- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of the vehicle's first own trip (set for it or run by it), if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`);
+- a trip of a later service day (00:10) planned to start within 3 hours (`NIGHT_PAUSE_S`) of the end of the shift's last trip (or of the shift's start). A live trip without times counts with its earliest start; one without a planned end counts for 3 hours from its start;
+- a trip of a later service day that may start before the end of the planned shift, until that end.
+
+So a night shift forgotten after its last trip doesn't wait for the morning's trips. (One started just before midnight for a trip of the new day belongs to that day and does wait for its later trips, like a day shift.) A longer pause between two service days needs a planned shift. The 16-hour limit applies also with a trip left.
 
 Shifts on inactive vehicles route no positions but still end this way. The crew leave at the same time; the decision is queued with the vehicle's positions, so a trip that starts meanwhile keeps the shift open. Privacy windows still apply during a shift: a shift allows a phone to send, not the engine to store its position.
 
@@ -224,7 +232,7 @@ Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is r
 The status endpoint answers `{ v, generatedAt, service, vehicles: [ vehicle + "shiftId" ] }`.
 
 - **Position**: the last position the engine received for the vehicle from the phone of its open shift or its fixed device ID, with the time it arrived. `received` needs both a recent arrival and a recent fix: a phone without a new GPS fix resends its last one, which reaches Buspilot but shows riders nothing new. Memory only, so `none` after an engine restart until the next position. A crew app's "test position" shows as `received` with `from: this_shift` within seconds; a bus phone that stays in the vehicle (fixed device ID) as `fixed_device`. Positions the engine drops (unknown devices, before the shift started) never count.
-- **Trip**: as the engine assigns trips ([How a position is processed](#how-a-position-is-processed), step 3): the running trip, else a due one, whatever its service day (the vehicle's own live trips, then scheduled trips set for it and its live trips with a planned start, then trips any vehicle may run, earliest first), else the next one today (operator's local date) whose window has not opened, else `none` with the reason. An untimed live trip is not named while a timed live trip of the vehicle is due (the engine starts the timed one). Known limits: a trip the database refused to this vehicle since the last reload still shows as due, and an untimed live trip is named even while the engine would start a due scheduled trip first (assigner rule 3).
+- **Trip**: as the engine assigns trips ([How a position is processed](#how-a-position-is-processed), step 3): the running trip, else a due one, whatever its service day (the vehicle's own live trips, then scheduled trips set for it and its live trips with a planned start, then trips any vehicle may run, earliest first), else the next one today (operator's local date; also one of yesterday's service day still to come, such as 25:00) whose window has not opened, else `none` with the reason. An untimed live trip is not named while a timed live trip of the vehicle is due (the engine starts the timed one). Known limits: a trip the database refused to this vehicle since the last reload still shows as due, and an untimed live trip is named even while the engine would start a due scheduled trip first (assigner rule 3).
 - **Who may check a vehicle** is wider than trip RLS on purpose: the crew of its open shift (also an assistant, or a driver not set for the vehicle) need the check for the vehicle they are on, so they see its trip's route name and time.
 - **Riders**: the trip is `visible` when its route is public, or an audience with access to it (the active route's audiences, or a live trip's own) has at least one member device. Counts only, no identities: `members` = devices with an active membership in those audiences, `followers` = devices that follow the trip: its live trip, its trip (scope trip), or a stop its route serves (scope stop, or routes including its route).
 - **Saved with the shift**: the crew app saves what its check showed with `public.record_shift_check(shift_id, result)` (migration `20261205100000_system_check.sql`, table `shift_check`, one row per shift, status codes only); Office reads it next to this endpoint.
@@ -523,12 +531,12 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 
 | Endpoint | Who | Returns |
 |---|---|---|
-| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone) and active ones: status and times of each; stops with state and ETA for trips around now (`LIVE_ROUTE_WINDOW_MINUTES`); the bus position where allowed. `?part=live`: only the trips around now; `?part=day`: every trip without stops (see [Route view parts](#route-view-parts)) |
+| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone; also planned and cancelled ones of yesterday's service day, such as 25:00, until 30 minutes after their planned end) and active ones: status and times of each; stops with state and ETA for trips around now (`LIVE_ROUTE_WINDOW_MINUTES`); the bus position where allowed. `?part=live`: only the trips around now; `?part=day`: every trip without stops (see [Route view parts](#route-view-parts)) |
 | `GET /v1/live/routes/:routeId/stream` | Members | The same as Server-Sent Events while the route or map screen is open (`?part=live` too) |
-| `GET /v1/live/trips/:tripInstanceId` | Members | One of today's, an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
+| `GET /v1/live/trips/:tripInstanceId` | Members | One of today's (as for routes, also yesterday's 25:00), an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
 | `GET /v1/live/trips/:tripInstanceId/stream` | Members | The same as Server-Sent Events |
 | `GET /v1/live/trips/:tripInstanceId/shape` | Members | The line of an Office trip's pattern, `{tripInstanceId, patternId, coordinates: [[lon, lat], …]}`, for viewers who see the pattern's route on a map (as the database's shape rule); cached 10 min with an ETag. `404` for imported trips, live trips without a pattern and patterns without a shape or skipped by the engine; `503` before the engine's first load (server#263) |
-| `GET /v1/live/stops/:stopId` | Members | Today's arrivals at a stop (home cards): the latest served visits and what comes next, at most 50 |
+| `GET /v1/live/stops/:stopId` | Members | Today's arrivals (as for routes, also yesterday's 25:00) at a stop (home cards): the latest served visits and what comes next, at most 50 |
 | `GET /v1/live/catalog-versions?operators=<id>,<id>` | Members | The catalog versions of up to 100 Office operators the viewer may see, see [Catalog versions](#catalog-versions) |
 | `GET /v1/live/centrifugo/token?routes=<id>,<id>` | Members | Tokens for up to 50 routes' channels on Centrifugo (`404` when it is off), see [Route channels](#route-channels-on-centrifugo) |
 | `GET /v1/live/stream?topics=<topic>,<topic>` | Members | One Server-Sent Events stream per app: routes, trips, operators' catalog versions, change counters for an operator's staff, an open shift's state and the viewer's own access (`me`), see [Topic stream](#topic-stream) |

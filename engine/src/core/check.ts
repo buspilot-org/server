@@ -85,9 +85,10 @@ export function tripCheck(
       due.push({ tr, rank: tr.instance.kind === 'live' && !hasTimetable(tr.instance) ? 0 : v === null ? 2 : 1 });
       continue;
     }
-    if (!isToday) continue;
-    ownToday = true;
     const from = tripWindow(tr, t).from;
+    // Yesterday's service day goes on after midnight (25:00) for the trips still to come (server#373).
+    if (!isToday && !(tr.instance.serviceDate < today && from > now)) continue;
+    ownToday = true;
     if (from > now && (!later || from < tripWindow(later, t).from)) later = tr;
   }
   // A live trip without a first planned time yields to a due timed one (assigner.ts rule 6).

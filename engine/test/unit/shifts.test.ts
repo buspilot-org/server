@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { EndedShift, OpenShift, ShiftContext } from '../../src/core/shifts.ts';
-import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue } from '../../src/core/shifts.ts';
+import type { EndedShift, OpenShift, ShiftContext, ShiftTrip } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -99,7 +99,7 @@ describe('vehicle resolution: late positions of a shift that ended (server#348)'
 describe('automatic shift end', () => {
   const s = defaultShiftSettings; // 30 min margin, 120 min idle
   const ctx = (o: Partial<ShiftContext>): ShiftContext => ({
-    now: min(60), lastSeenAt: min(59), tripRunning: false, lastTripEndedAt: null, tripLeftToday: false, ...o,
+    now: min(60), lastSeenAt: min(59), tripRunning: false, lastTripEndedAt: null, tripLeft: false, ...o,
   });
 
   it('never while a trip runs', () => {
@@ -112,7 +112,7 @@ describe('automatic shift end', () => {
   });
 
   it('not while another trip of the vehicle is left today', () => {
-    assert.equal(shiftEndDue(shift(), ctx({ now: min(200), lastSeenAt: min(199), lastTripEndedAt: min(60), tripLeftToday: true }), s), null);
+    assert.equal(shiftEndDue(shift(), ctx({ now: min(200), lastSeenAt: min(199), lastTripEndedAt: min(60), tripLeft: true }), s), null);
   });
 
   it('a trip that ended before the shift started does not count', () => {
@@ -130,7 +130,7 @@ describe('automatic shift end', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: null }), s), 'idle');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(120), lastSeenAt: min(-600) }), s), 'idle', 'a fix from before the shift');
     assert.equal(shiftEndDue(shift(), ctx({ now: min(150), lastSeenAt: min(40) }), s), null);
-    assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeftToday: true }), s), null, 'not while a trip is left (parked between runs)');
+    assert.equal(shiftEndDue(shift(), ctx({ now: min(600), lastSeenAt: min(40), tripLeft: true }), s), null, 'not while a trip is left (parked between runs)');
   });
 
   it('the operator\'s settings apply', () => {
@@ -143,5 +143,92 @@ describe('automatic shift end', () => {
     const at = min(MAX_SHIFT_S / 60);
     assert.equal(shiftEndDue(shift(), ctx({ now: at, lastSeenAt: at }), s), 'too_long');
     assert.equal(shiftEndDue(shift(), ctx({ now: at, lastSeenAt: at, tripRunning: true }), s), null);
+  });
+});
+
+describe('trips left for a shift (server#373)', () => {
+  const TZ = 'Asia/Tokyo';
+  // Times are JST; "1T01:00" is 1 December, "30T20:00" 30 November 2026.
+  const jst = (s: string): Date => new Date(`2026-${s.startsWith('30') ? '11' : '12'}-${s.slice(0, s.indexOf('T')).padStart(2, '0')}T${s.slice(s.indexOf('T') + 1)}:00+09:00`);
+  const D30 = '2026-11-30';
+  const D1 = '2026-12-01';
+  const trip = (day: string, start: string, o: Partial<ShiftTrip['instance']> & { endedAt?: string; own?: boolean } = {}): ShiftTrip => {
+    const startAt = jst(start);
+    const { endedAt, own = true, ...instance } = o;
+    return {
+      instance: { serviceDate: day, startAt, timedStart: true, timedEnd: true, notBefore: null, ...instance },
+      window: { from: new Date(startAt.getTime() - 15 * 60_000), to: new Date(startAt.getTime() + (instance.timedEnd === false ? 24 : 1) * 3_600_000) },
+      status: endedAt === undefined ? 'planned' : 'completed', endedAt: endedAt === undefined ? null : jst(endedAt), own,
+    };
+  };
+  /** Whether a trip is left at `now` for a shift from `from`, as the engine asks. */
+  const left = (from: string, trips: ShiftTrip[], now: string, plannedEnd?: string): boolean => {
+    const s = { id: 's', operatorId: 'op', vehicleId: 'v', deviceId: 'p', startedAt: jst(from), plannedEndAt: plannedEnd === undefined ? null : jst(plannedEnd) };
+    const ended = trips.flatMap((t) => (t.endedAt ? [t.endedAt.getTime()] : []));
+    const last = ended.length === 0 ? null : new Date(Math.max(...ended));
+    const day = shiftServiceDay(s, trips, TZ);
+    return trips.some((t) => tripLeftForShift(s, t, day, last, jst(now)));
+  };
+
+  it('any trip of the shift\'s service day, also after midnight, until its window closes', () => {
+    assert.equal(left('30T06:00', [trip(D30, '30T18:00')], '30T09:00'), true);
+    assert.equal(left('30T20:00', [trip(D30, '1T01:00')], '1T00:50'), true);
+    assert.equal(left('30T20:00', [trip(D30, '1T01:00')], '1T02:01'), false);
+  });
+
+  it('a trip of the next service day only after a short pause since the last trip', () => {
+    const last = trip(D30, '30T22:50', { endedAt: '30T23:01' });
+    assert.equal(left('30T20:00', [last, trip(D1, '1T00:10')], '30T23:40'), true);
+    assert.equal(left('30T20:00', [last, trip(D1, '1T02:01')], '1T00:10'), true);
+    assert.equal(left('30T20:00', [last, trip(D1, '1T02:02')], '1T00:10'), false);
+    assert.equal(left('30T20:00', [last, trip(D1, '1T07:00')], '1T05:30'), false, 'also when the time comes near');
+  });
+
+  it('a chain of early trips nobody drives does not hold a forgotten shift', () => {
+    const trips = [trip(D30, '1T01:00', { endedAt: '1T01:11' }), trip(D1, '1T03:30'), trip(D1, '1T05:15'), trip(D1, '1T07:00')];
+    assert.equal(left('30T20:00', trips, '1T04:29'), true, 'the 03:30 may still be meant');
+    assert.equal(left('30T20:00', trips, '1T04:31'), false);
+  });
+
+  it('a shift started after midnight for a 25:00 trip belongs to the day before', () => {
+    const done = trip(D30, '1T01:00', { endedAt: '1T01:11' });
+    assert.equal(left('1T00:40', [trip(D30, '1T01:00'), trip(D1, '1T07:30')], '1T00:45'), true);
+    assert.equal(left('1T00:40', [done, trip(D1, '1T07:30'), trip(D1, '1T15:00')], '1T01:41'), false);
+  });
+
+  it('a shift started just before midnight for a 00:10 trip belongs to the next day', () => {
+    const trips = [trip(D1, '1T00:10', { endedAt: '1T00:21' }), trip(D1, '1T03:30'), trip(D1, '1T09:00')];
+    assert.equal(left('30T23:50', trips, '1T00:51'), true);
+    assert.equal(left('30T23:50', trips, '1T06:00'), true);
+  });
+
+  it('a trip any vehicle may run does not decide the service day', () => {
+    // Forgotten from 21:15: an unassigned 00:10 must not make the next day's own trips hold it.
+    const any = trip(D1, '1T00:10', { own: false });
+    assert.equal(left('30T21:15', [any, trip(D1, '1T07:30'), trip(D1, '1T15:00')], '30T23:15'), true, 'it may still run the 00:10 itself');
+    assert.equal(left('30T21:15', [any, trip(D1, '1T07:30'), trip(D1, '1T15:00')], '1T01:15'), false);
+    // In use from 23:55: an unassigned 23:40 of the old day must not cut off the own 04:00.
+    const own = [trip(D1, '1T00:30', { endedAt: '1T00:41' }), trip(D1, '1T04:00')];
+    assert.equal(left('30T23:55', [trip(D30, '30T23:40', { own: false }), ...own], '1T01:11'), true);
+  });
+
+  it('another driver\'s night trip before the shift does not make it a night shift', () => {
+    const trips = [trip(D30, '1T01:00', { endedAt: '1T01:11' }), trip(D1, '1T05:00', { endedAt: '1T05:20' }), trip(D1, '1T15:00')];
+    assert.equal(left('1T01:20', trips, '1T12:00'), true, 'the date it started on: 15:00 is left');
+  });
+
+  it('the planned shift goes on: its trips of the next service day count until it ends', () => {
+    const last = trip(D30, '30T21:00', { endedAt: '30T21:30' });
+    assert.equal(left('30T20:00', [last, trip(D1, '1T06:00')], '1T00:10', '1T08:00'), true);
+    assert.equal(left('30T20:00', [last, trip(D1, '1T06:00')], '1T01:10', '1T01:00'), false, 'after the planned end');
+  });
+
+  it('a live trip of the next service day without times: only with an earliest start, and not all day', () => {
+    const last = trip(D30, '30T23:50', { endedAt: '1T00:01' });
+    const live = { timedStart: false, timedEnd: false };
+    assert.equal(left('30T20:00', [last, trip(D1, '1T00:00', live)], '1T00:31'), false);
+    const from = trip(D1, '1T01:15', { ...live, notBefore: jst('1T01:15') });
+    assert.equal(left('30T20:00', [last, from], '1T01:10'), true);
+    assert.equal(left('30T20:00', [last, from], '1T04:16'), false);
   });
 });

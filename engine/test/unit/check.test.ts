@@ -106,6 +106,14 @@ describe('system check: trip', () => {
     assert.equal(r.status, 'due');
   });
 
+  it('a trip of yesterday\'s service day still to come after midnight (25:00) is later; one that is over is not', () => {
+    const at = (hhmm: string): Date => new Date(`2026-11-24T${hhmm}:00+09:00`);
+    const night = trip('NIGHT', { serviceDate: '2026-11-23', startAt: at('01:00'), endAt: at('01:30') });
+    assert.equal(tripCheck([night], vehicle, at('00:10'), TZ, t).status, 'later');
+    assert.equal(tripCheck([night], vehicle, at('00:50'), TZ, t).status, 'due');
+    assert.deepEqual(tripCheck([night], vehicle, at('02:30'), TZ, t), { status: 'none', reason: 'no_trip_today' });
+  });
+
   it('the service date is the operator\'s local date', () => {
     // 2026-11-24 23:30 UTC is 2026-11-25 08:30 JST.
     const tr = trip('A', { serviceDate: '2026-11-25', startAt: new Date('2026-11-25T00:00:00Z'), endAt: new Date('2026-11-25T00:30:00Z') });
