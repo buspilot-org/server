@@ -25,6 +25,8 @@ export interface Problem {
   id?: string;
   /** Its name as staff know it. */
   name?: string;
+  /** How many trips have it, where one problem stands for several (the id is the first). */
+  trips?: number;
 }
 
 export interface BuiltFeed {
@@ -203,13 +205,13 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
 
   const stopNames = new Map(source.stops.map((s) => [s.id, s.name]));
   /** Where the bus says it goes; without a text, its last stop, unless it ends where it began. */
-  /** Destinations without Japanese text already reported, each once. */
-  const unnamed = new Set<string>();
   const destination = (t: ExportSource['trips'][number], p: ExportSource['patterns'][number]): Names | null => {
     if (t.headsign !== null) return t.headsign;
     const last = p.stops.at(-1)?.stopId;
     return last === undefined || last === p.stops[0]?.stopId ? null : (stopNames.get(last) ?? null);
   };
+  /** Destinations without Japanese text, each reported once with its number of trips. */
+  const unnamed = new Map<string, Problem>();
   const tripRows: Cell[][] = [];
   const stopTimes: Cell[][] = [];
   for (const t of trips) {
@@ -219,9 +221,11 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     const heading = destination(t, p);
     const headsign = text(heading, 'ja');
     // Never another place instead: the trip goes out without a destination.
-    if (heading !== null && heading === t.headsign && headsign === '' && !unnamed.has(label(heading))) {
-      unnamed.add(label(heading));
-      problem('trip-no-japanese-destination', 'warning', { id: t.id, name: label(heading) });
+    if (heading !== null && heading === t.headsign && headsign === '') {
+      const name = label(heading);
+      const known = unnamed.get(name);
+      if (known) known.trips = (known.trips ?? 1) + 1;
+      else unnamed.set(name, { code: 'trip-no-japanese-destination', severity: 'warning', id: t.id, name, trips: 1 });
     }
     tripRows.push([routeId.get(t.routeId) ?? '', serviceId.get(t.calendarId) ?? '', id, headsign, p.direction, t.shapeId === null ? null : (shapeId.get(t.shapeId) ?? null)]);
     if (heading !== null && headsign !== '') translate('trips', 'trip_headsign', id, heading);
@@ -240,6 +244,7 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     [[agencyId, agencyName, website, operator.timezone, 'ja', publication.phone]]);
   add('stops.txt', ['stop_id', 'stop_name', 'stop_lat', 'stop_lon', 'location_type', 'platform_code'], stops);
   add('routes.txt', ['route_id', 'agency_id', 'route_short_name', 'route_long_name', 'route_type', 'route_color', 'route_text_color'], routes);
+  problems.push(...unnamed.values());
   add('trips.txt', ['route_id', 'service_id', 'trip_id', 'trip_headsign', 'direction_id', 'shape_id'], tripRows);
   add('stop_times.txt', ['trip_id', 'arrival_time', 'departure_time', 'stop_id', 'stop_sequence', 'shape_dist_traveled'], stopTimes);
   if (calendar.length > 0) {

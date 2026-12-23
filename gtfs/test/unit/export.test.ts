@@ -162,7 +162,7 @@ describe('GTFS export: files', () => {
     assert.equal(first(table(s, 'trips.txt')).trip_headsign, '');
     assert.deepEqual(buildFeed(s, 'v1').problems.map((p) => `${p.code}:${p.severity}`), ['trip-no-japanese-destination:warning']);
     const often = changed((x) => { for (const t of x.trips) t.headsign = { en: 'Airport' }; });
-    assert.deepEqual(codes(often), ['trip-no-japanese-destination'], 'once per destination');
+    assert.deepEqual(buildFeed(often, 'v1').problems, [{ code: 'trip-no-japanese-destination', severity: 'warning', id: 'trip-1', name: 'Airport', trips: 3 }]);
     const unknown = changed((x) => { first(x.trips).headsign = { 'xx-12': 'Airport' }; });
     assert.equal(first(table(unknown, 'trips.txt')).trip_headsign, '');
     assert.deepEqual(codes(unknown), ['trip-no-japanese-destination']);

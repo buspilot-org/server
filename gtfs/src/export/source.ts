@@ -26,8 +26,10 @@ export interface ExportSource {
   trips: { id: string; gtfsId: string | null; patternId: string; routeId: string; calendarId: string; shapeId: string | null; startTime: number; headsign: Names | null }[];
 }
 
-/** How long a feed is valid from the day it is built. */
-// Also in public.gtfs_export_preview(), which shows staff what is in the file.
+/**
+ * How long a feed is valid from the day it is built. Also in
+ * public.gtfs_export_preview(), which shows staff what is in the file.
+ */
 export const FEED_DAYS = 90;
 
 /**
