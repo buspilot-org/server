@@ -123,6 +123,30 @@ describe('live views', () => {
     assert.equal(tripOnlyView(at('01:51'), { uid: MEMBER }, 'night'), null);
   });
 
+  it('yesterday\'s 25:00 trip cancelled by staff stays as cancelled for as long; a completed one is gone', () => {
+    const view = (status: 'cancelled' | 'completed', hhmm: string) => {
+      const s = snapshot({
+        trips: [{ id: 't', patternId: 'p', startTimeS: 25 * 3600, headsign: null, vehicleId: null }],
+        instances: [instance('night', { serviceDate: '2026-11-26', status, startedAt: null, stopEvents: [] })],
+      });
+      return routeView({ ...ctx(s, undefined), now: new Date(`2026-11-27T${hhmm}:00+09:00`) }, { uid: MEMBER }, 'r')?.trips.map((t) => t.status);
+    };
+    assert.deepEqual(view('cancelled', '00:05'), ['cancelled']);
+    assert.deepEqual(view('cancelled', '01:51'), []);
+    assert.deepEqual(view('completed', '00:05'), []);
+  });
+
+  it('a live trip of yesterday\'s service day whose last stop has no time counts from its latest known time', () => {
+    const at = (hhmm: string): Date => new Date(`2026-11-27T${hhmm}:00+09:00`);
+    const live = instance('live', {
+      kind: 'live', tripId: null, patternId: null, serviceDate: '2026-11-26', status: 'planned', startedAt: null, stopEvents: [],
+      plannedStops: [{ sequence: 1, stopId: 's1', plannedArrival: null, plannedDeparture: at('01:00') }, { sequence: 2, stopId: 's2', plannedArrival: null, plannedDeparture: null }],
+    });
+    const trips = (now: Date) => routeView({ ...ctx(snapshot({ instances: [live] }), undefined), now }, { uid: MAPPER }, 'r')?.trips.length;
+    assert.equal(trips(at('00:05')), 1);
+    assert.equal(trips(at('01:31')), 0);
+  });
+
   it('a stop lists the visits around now, at most MAX_STOP_VISITS', () => {
     const many = Array.from({ length: 80 }, (_, i) => instance(`ti-${String(i).padStart(2, '0')}`, {
       status: 'planned',

@@ -169,11 +169,11 @@ An open shift wins over a vehicle's own device ID. The database allows one open 
 
 A trip is left for the shift (`tripLeftForShift`, server#373) while it is planned, set for this vehicle or for none, its window has not closed, and it is one of these. Midnight alone changes nothing:
 
-- a trip of the service day the shift started on or the one before, whatever the pause before it, also after midnight (25:00);
-- a trip of a later service day (00:10) that is planned to start within 2 hours (`NEXT_DAY_TRIP_WITHIN_S`);
+- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of its first trip, if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`);
+- a trip of a later service day (00:10) planned to start within 3 hours (`NIGHT_PAUSE_S`) of the end of the shift's last trip (or of the shift's start). A live trip without times counts with its earliest start, for 3 hours from then;
 - a trip of a later service day that may start before the end of the planned shift, until that end.
 
-So a forgotten shift doesn't wait for the next morning's first trip. A longer pause than that between two service days needs a planned shift.
+So a forgotten night shift doesn't wait for the morning's trips. A longer pause between two service days needs a planned shift. The 16-hour limit applies also with a trip left.
 
 Shifts on inactive vehicles route no positions but still end this way. The crew leave at the same time; the decision is queued with the vehicle's positions, so a trip that starts meanwhile keeps the shift open. Privacy windows still apply during a shift: a shift allows a phone to send, not the engine to store its position.
 
@@ -531,9 +531,9 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 
 | Endpoint | Who | Returns |
 |---|---|---|
-| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone; also planned ones of yesterday's service day after midnight, such as 25:00, until 30 minutes after their planned end) and active ones: status and times of each; stops with state and ETA for trips around now (`LIVE_ROUTE_WINDOW_MINUTES`); the bus position where allowed. `?part=live`: only the trips around now; `?part=day`: every trip without stops (see [Route view parts](#route-view-parts)) |
+| `GET /v1/live/routes/:routeId` | Members | The route with today's trips (operator time zone; also planned and cancelled ones of yesterday's service day, such as 25:00, until 30 minutes after their planned end) and active ones: status and times of each; stops with state and ETA for trips around now (`LIVE_ROUTE_WINDOW_MINUTES`); the bus position where allowed. `?part=live`: only the trips around now; `?part=day`: every trip without stops (see [Route view parts](#route-view-parts)) |
 | `GET /v1/live/routes/:routeId/stream` | Members | The same as Server-Sent Events while the route or map screen is open (`?part=live` too) |
-| `GET /v1/live/trips/:tripInstanceId` | Members | One of today's, an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
+| `GET /v1/live/trips/:tripInstanceId` | Members | One of today's (as for routes, also yesterday's 25:00), an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
 | `GET /v1/live/trips/:tripInstanceId/stream` | Members | The same as Server-Sent Events |
 | `GET /v1/live/trips/:tripInstanceId/shape` | Members | The line of an Office trip's pattern, `{tripInstanceId, patternId, coordinates: [[lon, lat], …]}`, for viewers who see the pattern's route on a map (as the database's shape rule); cached 10 min with an ETag. `404` for imported trips, live trips without a pattern and patterns without a shape or skipped by the engine; `503` before the engine's first load (server#263) |
 | `GET /v1/live/stops/:stopId` | Members | Today's arrivals at a stop (home cards): the latest served visits and what comes next, at most 50 |

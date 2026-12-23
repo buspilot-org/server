@@ -26,7 +26,7 @@
  *   keeps sending).
  */
 import { localDate } from './time.ts';
-import type { TripInstance, Vehicle } from './types.ts';
+import type { TripInstance, TripStatus, Vehicle } from './types.ts';
 
 export interface OpenShift {
   id: string;
@@ -87,11 +87,11 @@ export interface ShiftSettings {
 export const MAX_SHIFT_S = 16 * 3600;
 
 /**
- * How soon a trip of a later service day must start to count as the shift's
- * next one (s): the pause of a night shift, not the night before the
- * morning's first trip.
+ * The longest pause of a night shift between two service days (s): from its
+ * last trip's end (or its start) to its next trip. The night before the
+ * morning's first trip is longer.
  */
-export const NEXT_DAY_TRIP_WITHIN_S = 2 * 3600;
+export const NIGHT_PAUSE_S = 3 * 3600;
 
 export const defaultShiftSettings: ShiftSettings = { endMarginS: 30 * 60, idleEndS: 120 * 60 };
 
@@ -176,23 +176,60 @@ export interface ShiftContext {
   tripLeft: boolean;
 }
 
+/** A trip the shift's vehicle ran or may run, for the rules below. */
+export interface ShiftTrip {
+  instance: Pick<TripInstance, 'serviceDate' | 'startAt' | 'timedStart' | 'timedEnd' | 'notBefore'>;
+  /** When it may run (assigner.ts, tripWindow). */
+  window: { from: Date; to: Date };
+  status: TripStatus;
+  endedAt: Date | null;
+}
+
+/** When the trip should start, if staff planned it: its first time, or a live trip's earliest start. */
+function plannedStart(i: ShiftTrip['instance']): Date | null {
+  return i.timedStart || i.notBefore !== null ? i.startAt : null;
+}
+
+/**
+ * The service day a shift belongs to (server#373): that of its first trip,
+ * if one is planned within NIGHT_PAUSE_S of the shift's start, else the date
+ * it started on. So a shift started at 00:40 for a trip at 25:00 belongs to
+ * the day before, one started at 23:50 for a trip at 00:10 to the next day.
+ */
+export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, timezone: string): string {
+  const latest = shift.startedAt.getTime() + NIGHT_PAUSE_S * 1000;
+  let first: { at: number; day: string } | undefined;
+  for (const t of trips) {
+    const at = plannedStart(t.instance)?.getTime();
+    if (at === undefined || at > latest) continue;
+    // Over (or cancelled) before this shift.
+    if (t.window.to < shift.startedAt || (t.endedAt !== null && t.endedAt < shift.startedAt)) continue;
+    if (!first || at < first.at) first = { at, day: t.instance.serviceDate };
+  }
+  return first?.day ?? localDate(shift.startedAt, timezone);
+}
+
 /**
  * Whether a planned trip is still to come for the shift, while its window
- * (assigner.ts, tripWindow) has not closed. Midnight alone changes nothing
- * (server#373):
- * - trips of the day the shift started, whatever the pause before them,
- *   also those after midnight (25:00), and of the service day before;
- * - trips of a later service day (00:10) only if they are planned to start
- *   within NEXT_DAY_TRIP_WITHIN_S, or while the planned shift they belong to
- *   goes on. So a forgotten shift doesn't wait for the morning's first trip.
+ * has not closed. Midnight alone changes nothing (server#373):
+ * - trips of the shift's service day (`day`, shiftServiceDay) or before,
+ *   whatever the pause before them, also those after midnight (25:00);
+ * - trips of a later service day (00:10) planned to start within
+ *   NIGHT_PAUSE_S of the shift's last trip (or its start), or that may start
+ *   before the planned shift's end, until that end. So a forgotten shift
+ *   doesn't wait for the morning's first trip.
  */
-export function tripLeftForShift(
-  shift: OpenShift, trip: Pick<TripInstance, 'serviceDate' | 'startAt' | 'timedStart'>, window: { from: Date; to: Date }, now: Date, timezone: string,
-): boolean {
-  if (now > window.to) return false;
-  if (trip.serviceDate <= localDate(shift.startedAt, timezone)) return true;
-  if (shift.plannedEndAt !== null && now < shift.plannedEndAt && window.from < shift.plannedEndAt) return true;
-  return trip.timedStart && trip.startAt.getTime() - now.getTime() <= NEXT_DAY_TRIP_WITHIN_S * 1000;
+export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string, lastTripEndedAt: Date | null, now: Date): boolean {
+  if (trip.status !== 'planned' || now > trip.window.to) return false;
+  if (trip.instance.serviceDate <= day) return true;
+  if (shift.plannedEndAt !== null && now < shift.plannedEndAt && trip.window.from < shift.plannedEndAt) return true;
+  const start = plannedStart(trip.instance);
+  if (start === null) return false;
+  const pauseMs = NIGHT_PAUSE_S * 1000;
+  // Without a planned end its window lasts the whole day: it is not waited for that long.
+  if (!trip.instance.timedEnd && now.getTime() > start.getTime() + pauseMs) return false;
+  const since = Math.max(shift.startedAt.getTime(), lastTripEndedAt?.getTime() ?? 0);
+  return start.getTime() - since <= pauseMs;
 }
 
 /** Why the shift should end now, or null to keep it open. */
