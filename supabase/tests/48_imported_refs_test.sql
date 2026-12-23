@@ -142,7 +142,7 @@ select results_eq(
   'an Office code keeps its id and has no ref');
 reset role;
 
-select ok(not has_function_privilege('anon', 'public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean)', 'execute'),
+select ok(not has_function_privilege('anon', 'public.follow_stop_ref(text, public.follow_scope, text[], text, public.follow_schedule, smallint, date, public.alert_trigger, integer, boolean, uuid, uuid)', 'execute'),
   'anon cannot follow by ref');
 select ok(not has_function_privilege('anon', 'public.join_public_route_ref(text)', 'execute'), 'nor join by ref');
 
