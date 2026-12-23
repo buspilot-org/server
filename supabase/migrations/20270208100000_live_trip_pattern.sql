@@ -6,10 +6,13 @@
 --
 -- - New trip: it follows this pattern of the operator, and its route is the
 --   pattern's (p_route_id may be left out, or must match). Refused: another
---   operator's pattern, an archived one (pattern_in_use_guard), one with
---   fewer than two stops, and planned stops together with a pattern.
--- - Saved trip: the pattern stays. null leaves it as it is, so callers that
---   do not know the argument keep working; another pattern is refused.
+--   operator's pattern, an archived one (pattern_in_use_guard), planned
+--   stops together with a pattern, and what the engine would never follow:
+--   a pattern without a shape or with fewer than two stops, or on a route
+--   that is not active.
+-- - Saved trip: the pattern and its route stay. null leaves them as they
+--   are, so callers that do not know the argument keep working; another
+--   pattern or route is refused.
 --
 -- Such a trip has no planned times; staff say when it may start with
 -- p_not_before. Rights are unchanged: owners and editors, drivers of the
@@ -47,6 +50,8 @@ declare
   v_id uuid;
   v_operator_id uuid;
   v_pattern_route uuid;
+  v_pattern_shape uuid;
+  v_route_active boolean;
 begin
   if (select auth.uid()) is null then
     raise exception 'not signed in' using errcode = 'insufficient_privilege';
@@ -106,8 +111,9 @@ begin
     v_operator_id := p_operator_id;
     if p_pattern_id is not null then
       -- An archived pattern is refused by the insert (pattern_in_use_guard).
-      select p.route_id into v_pattern_route
+      select p.route_id, p.shape_id, r.active into v_pattern_route, v_pattern_shape, v_route_active
         from public.trip_pattern p
+        join public.route r on r.id = p.route_id
        where p.id = p_pattern_id and p.operator_id = v_operator_id;
       if not found then
         raise exception 'the pattern is not a pattern of this operator' using errcode = 'foreign_key_violation';
@@ -118,6 +124,13 @@ begin
       end if;
       if (select count(*) from public.pattern_stop ps where ps.pattern_id = p_pattern_id) < 2 then
         raise exception 'the pattern needs at least two stops' using errcode = 'invalid_parameter_value';
+      end if;
+      -- The engine follows the bus along the shape and skips the pattern without one.
+      if v_pattern_shape is null then
+        raise exception 'the pattern has no shape' using errcode = 'invalid_parameter_value';
+      end if;
+      if not v_route_active then
+        raise exception 'the route of the pattern is not active' using errcode = 'invalid_parameter_value';
       end if;
     end if;
     -- Made here and inserted without RETURNING: the select policy would not
@@ -171,9 +184,12 @@ begin
     if p_pattern_id is not null and p_pattern_id is distinct from v_trip.pattern_id then
       raise exception 'the pattern of a live trip cannot change; make a new trip' using errcode = 'check_violation';
     end if;
-    if v_trip.pattern_id is not null and v_trip.route_id is distinct from p_route_id then
-      raise exception 'this live trip follows a pattern; its route comes from the pattern'
-        using errcode = 'check_violation';
+    if v_trip.pattern_id is not null then
+      if p_route_id is not null and p_route_id is distinct from v_trip.route_id then
+        raise exception 'this live trip follows a pattern; its route comes from the pattern'
+          using errcode = 'check_violation';
+      end if;
+      p_route_id := v_trip.route_id;
     end if;
     v_id := p_trip_id;
     v_operator_id := v_trip.operator_id;
