@@ -185,10 +185,10 @@ async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner =
     id: string; operator_id: string; kind: 'scheduled' | 'live'; trip_id: string | null; pattern_id: string | null;
     route_id: string | null; service_date: string; status: TripStatus; vehicle_id: string | null;
     visible_until: Date | null; title: I18nText | null; started_at: Date | null; ended_at: Date | null;
-    off_route_since: Date | null; shown: boolean;
+    planned_start: Date | null; off_route_since: Date | null; shown: boolean;
   }[]>`
     select ti.id, ti.operator_id, ti.kind, ti.trip_id, ti.pattern_id, ti.route_id, ti.service_date::text as service_date,
-           ti.status, ti.vehicle_id, ti.visible_until, ti.title, ti.started_at, ti.ended_at, ti.off_route_since,
+           ti.status, ti.vehicle_id, ti.visible_until, ti.title, ti.planned_start, ti.started_at, ti.ended_at, ti.off_route_since,
            (ti.status = 'active' or ti.service_date >= (now() at time zone o.timezone)::date) as shown
       from public.trip_instance ti
       join public.operator o on o.id = ti.operator_id
@@ -225,7 +225,7 @@ async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner =
   return instances.map((r) => ({
     id: r.id, operatorId: i(r.operator_id), kind: i(r.kind), tripId: r.trip_id, patternId: i(r.pattern_id), routeId: i(r.route_id),
     serviceDate: i(r.service_date), status: i(r.status), vehicleId: i(r.vehicle_id), visibleUntil: r.visible_until, title: r.title,
-    startedAt: r.started_at, endedAt: r.ended_at, offRouteSince: r.off_route_since,
+    plannedStart: r.planned_start, startedAt: r.started_at, endedAt: r.ended_at, offRouteSince: r.off_route_since,
     stopEvents: eventsBy.get(r.id) ?? [],
     plannedStops: (plannedBy.get(r.id) ?? []).sort((a, b) => a.sequence - b.sequence),
   }));

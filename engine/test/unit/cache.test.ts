@@ -57,7 +57,7 @@ describe('live trips in the cache', () => {
     id, operatorId: 'o', serviceDate: '2026-11-24', kind: 'live', tripId: null, patternId: null, routeId: null, startTimeS: null,
     vehicleId: 'v', defaultVehicleId: null, status: 'planned', startedBy: 'driver', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: { en: 'Tour' },
-    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null,
+    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null, plannedStart: null,
     plannedStops: planned.map((p, i) => ({ sequence: i + 1, lon: p.lon, lat: p.lat, plannedArrival: p.arr, plannedDeparture: p.dep })),
   });
 
@@ -105,6 +105,18 @@ describe('live trips in the cache', () => {
     assert.equal(n.notBefore?.toISOString(), noon.toISOString());
     assert.equal(c.get('early')?.instance.startAt.toISOString(), '2026-11-23T20:00:00.000Z', 'when it was saved, the later one');
   });
+
+  it('a live trip on a pattern: timed by its planned start and the pattern, without one from when it was saved (server#355)', () => {
+    const r = rows([{ x: 0, y: 0 }, { x: 1000, y: 0 }], [{ at: { x: 0, y: 0 }, offset: 0 }, { at: { x: 1000, y: 0 }, offset: 120 }]);
+    const start = new Date('2026-11-23T22:30:00Z');
+    r.instances.push({ ...live('planned', []), patternId: 'p', plannedStart: start }, { ...live('open', []), patternId: 'p' });
+    const c = buildCache(r).instances;
+    const p = c.get('planned')?.instance;
+    assert.ok(p);
+    assert.deepEqual([p.timedStart, p.timedEnd, p.startAt, p.endAt], [true, true, start, new Date(start.getTime() + 120_000)]);
+    const o = c.get('open')?.instance;
+    assert.deepEqual([o?.timedStart, o?.timedEnd, o?.startAt.toISOString()], [false, false, '2026-11-23T20:00:00.000Z']);
+  });
 });
 
 describe('trips that have not started share their progress (server#323)', () => {
@@ -112,7 +124,7 @@ describe('trips that have not started share their progress (server#323)', () => 
     id, operatorId: 'o', serviceDate: '2026-11-24', kind: 'scheduled', tripId: `t-${id}`, patternId: 'p', routeId: 'r', startTimeS: 8 * 3600,
     vehicleId: null, defaultVehicleId: 'v', status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents: [], title: null,
-    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null, plannedStops: [], ...over,
+    visibleUntil: null, createdAt: new Date('2026-11-23T20:00:00Z'), notBefore: null, plannedStart: null, plannedStops: [], ...over,
   });
   const built = (...instances: SnapshotRows['instances']): Map<string, ReturnType<typeof progressFromRow>> => {
     const r = rows([{ x: 0, y: 0 }, { x: 1000, y: 0 }], [{ at: { x: 0, y: 0 }, offset: 0 }, { at: { x: 500, y: 0 }, offset: 60 }, { at: { x: 1000, y: 0 }, offset: 120 }]);

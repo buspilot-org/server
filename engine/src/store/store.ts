@@ -121,6 +121,8 @@ export interface InstanceRow {
   visibleUntil: Date | null;
   createdAt: Date;
   notBefore: Date | null;
+  /** Live trips on a pattern: `trip_instance.planned_start` (server#355); null: none. */
+  plannedStart: Date | null;
   plannedStops: readonly PlannedStopRow[];
 }
 

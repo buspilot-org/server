@@ -380,6 +380,8 @@ export interface LiveTripDef {
   createdAt?: Date;
   /** trip_instance.not_before (server#121). */
   notBefore?: Date;
+  /** trip_instance.planned_start, with onPattern (server#355). */
+  plannedStart?: Date;
   routeId?: string | null;
 }
 
@@ -493,7 +495,7 @@ export class Scenario {
       }),
       instances: def.trips.map((t) => ({
         id: t.id, operatorId: OPERATOR, serviceDate: t.serviceDate, kind: 'scheduled' as const, tripId: `trip-${t.id}`, patternId: PATTERN,
-        routeId: ROUTE, title: null, visibleUntil: null, createdAt: new Date(0), notBefore: null, plannedStops: [],
+        routeId: ROUTE, title: null, visibleUntil: null, createdAt: new Date(0), notBefore: null, plannedStart: null, plannedStops: [],
         startTimeS: hhmm(t.start), vehicleId: null, defaultVehicleId: t.vehicleId === undefined ? VEHICLE : t.vehicleId,
         status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null, lastConfirmedStopSequence: null,
         offRouteSince: null, startedAt: null, endedAt: null, run: 0,
@@ -568,7 +570,7 @@ export class Scenario {
       progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0,
       stopEvents: stops.map((p) => ({ sequence: p.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null })),
       title: def.title ?? { ja: 'アウェー戦', en: 'Away game' }, visibleUntil: def.visibleUntil ?? null, createdAt: def.createdAt ?? new Date(0),
-      notBefore: def.notBefore ?? null,
+      notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null,
       plannedStops: stops.map((p) => {
         const ll = this.plane.toLonLat(p.at);
         return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null };

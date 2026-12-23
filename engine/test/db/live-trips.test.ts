@@ -108,6 +108,7 @@ describe('live trips against the seeded database', () => {
     const onPattern = rows.instances.find((i) => i.id === L_PATTERN);
     assert.equal(onPattern?.patternId, PATTERN);
     assert.equal(onPattern.stopEvents.length, 0);
+    assert.equal(onPattern.plannedStart, null);
 
     const cache = buildCache(rows);
     const inst = cache.instances.get(L_TOUR)?.instance;
@@ -117,6 +118,22 @@ describe('live trips against the seeded database', () => {
     assert.equal(inst.timedEnd, true);
     assert.equal(inst.startAt.toISOString(), '2027-03-05T00:00:00.000Z');
     assert.equal(cache.instances.get(L_PATTERN)?.instance.pattern?.id, PATTERN);
+  });
+
+  it('loads the planned start of a live trip on a pattern, for the engine and the live API (server#355)', async () => {
+    await sql`update public.trip_instance set planned_start = ${START} where id = ${L_PATTERN}`;
+    try {
+      const inst = buildCache(await store.loadSnapshot(START)).instances.get(L_PATTERN)?.instance;
+      assert.equal(inst?.startAt.toISOString(), START.toISOString());
+      assert.equal(inst.timedStart, true);
+      // Subscribed trips are in the live part whatever their date (tour above), this one while it is active.
+      await sql`update public.trip_instance set status = 'active', started_at = ${START} where id = ${L_PATTERN}`;
+      const rows = await store.loadLiveInstances([L_PATTERN]);
+      assert.equal(rows[0]?.plannedStart?.toISOString(), START.toISOString());
+    } finally {
+      await sql`update public.trip_instance set planned_start = null, status = 'planned', started_at = null where id = ${L_PATTERN}`;
+      await sql`delete from public.stop_event where trip_instance_id = ${L_PATTERN}`;
+    }
   });
 
   it('loads subscriptions to a planned stop for devices that may see the trip (its audiences)', async () => {

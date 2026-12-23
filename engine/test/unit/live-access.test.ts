@@ -18,7 +18,7 @@ const TOURIST = 'tourist';
 function instance(over: Partial<LiveInstanceRow> & { id: string }): LiveInstanceRow {
   return {
     operatorId: OP, kind: 'scheduled', tripId: null, patternId: null, routeId: null, serviceDate: '2026-11-27', status: 'planned',
-    vehicleId: null, visibleUntil: null, title: null, startedAt: null, endedAt: null, offRouteSince: null, stopEvents: [], plannedStops: [],
+    vehicleId: null, visibleUntil: null, title: null, plannedStart: null, startedAt: null, endedAt: null, offRouteSince: null, stopEvents: [], plannedStops: [],
     ...over,
   };
 }

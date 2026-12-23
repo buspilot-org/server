@@ -60,7 +60,7 @@ from (values
   ('f3000000-0000-4000-8000-000000000005', 1, 'f2000000-0000-4000-8000-000000000002')
 ) as p (id, seq, stop);
 
-select ok(not has_function_privilege('anon', 'public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid)', 'execute'),
+select ok(not has_function_privilege('anon', 'public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid, timestamptz)', 'execute'),
   'anon may not run it');
 select is((select count(*)::integer from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'save_live_trip'), 1,
   'the old signature is gone');

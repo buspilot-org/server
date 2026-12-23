@@ -28,7 +28,7 @@ function tripRow(r: InstanceRow): Record<string, unknown> {
     id: r.id, operator_id: r.operatorId, service_date: r.serviceDate, kind: r.kind, trip_id: r.tripId, pattern_id: r.kind === 'live' ? r.patternId : null,
     route_id: r.routeId, vehicle_id: r.vehicleId, status: r.status, started_by: r.startedBy, progress_m: r.progressM, progress_at: r.progressAt,
     last_confirmed_stop_sequence: r.lastConfirmedStopSequence, off_route_since: r.offRouteSince, title: r.title, visible_until: r.visibleUntil,
-    started_at: r.startedAt, ended_at: r.endedAt, created_at: r.createdAt, not_before: r.notBefore, run: r.run,
+    started_at: r.startedAt, ended_at: r.endedAt, created_at: r.createdAt, not_before: r.notBefore, planned_start: r.plannedStart, run: r.run,
   };
 }
 
@@ -136,6 +136,18 @@ describe('engine cache: change log', () => {
     assert.equal(s.engine.trips.get('T1')?.progress.status, 'cancelled', 'not undone by the older snapshot');
     assert.equal(s.engine.instanceRow('T1')?.status, 'cancelled');
     assert.deepEqual(s.sender.kinds(), ['cancelled@5'], 'one alert');
+  });
+
+  it('a planned start saved for a live trip counts at once, without a cache reload (server#355)', async () => {
+    const s = await Scenario.create(exampleRoute(T1));
+    s.addLiveTrip({ id: 'X', serviceDate: '2026-11-24', onPattern: true });
+    await s.reload();
+    assert.equal(s.engine.trips.get('X')?.instance.timedStart, false);
+    const plannedStart = new Date(s.tripStart('T1').getTime() + 15 * 60_000);
+    replica(s).apply([update(s.store.instance('X'), { plannedStart })]);
+    const inst = s.engine.trips.get('X')?.instance;
+    assert.equal(inst?.timedStart, true);
+    assert.deepEqual(inst.startAt, plannedStart);
   });
 
   it('truncating trip_instance asks for a new sync', () => {

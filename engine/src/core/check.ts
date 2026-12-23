@@ -10,6 +10,7 @@ import type { Thresholds } from '../config.ts';
 import { activeTrip, tripWindow, windowOpen } from './assigner.ts';
 import { localDate } from './time.ts';
 import type { TripRuntime, Vehicle } from './types.ts';
+import { hasTimetable } from './types.ts';
 
 /** The last position the engine received for a vehicle (since it started). */
 export interface Received {
@@ -49,7 +50,7 @@ function mayRun(tr: TripRuntime, vehicle: Vehicle): boolean {
 /**
  * The trip the engine follows now or will match next for this vehicle:
  * the running trip; else a due one (window open, whatever its service day: the vehicle's own live
- * trips first, then scheduled trips set for it, then trips any vehicle may
+ * trips first, then scheduled trips set for it and its live trips with a planned start, then trips any vehicle may
  * run, earliest first, as the engine ranks them); else the next one today
  * (operator's local date) whose window has not opened yet; else none, with
  * a reason.
@@ -81,7 +82,7 @@ export function tripCheck(
     // one of yesterday's service day running past midnight.
     if (windowOpen(tr, now, t)) {
       const v = tripVehicle(tr);
-      due.push({ tr, rank: tr.instance.kind === 'live' ? 0 : v === null ? 2 : 1 });
+      due.push({ tr, rank: tr.instance.kind === 'live' && !hasTimetable(tr.instance) ? 0 : v === null ? 2 : 1 });
       continue;
     }
     if (!isToday) continue;

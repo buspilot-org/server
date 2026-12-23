@@ -49,7 +49,7 @@ import type {
   VehicleStateWrite,
   Writes,
 } from './types.ts';
-import { isEmpty, phaseHasPosition } from './types.ts';
+import { hasTimetable, isEmpty, phaseHasPosition } from './types.ts';
 import { MIN_DEVICE_ID_LENGTH } from '../osmand.ts';
 
 export interface Clock {
@@ -901,8 +901,9 @@ export class Engine {
 
   /**
    * Planned trips this vehicle may start now (window open): its own live
-   * trips, then scheduled trips set for it, then scheduled trips any vehicle
-   * may run; earliest first within each.
+   * trips, then scheduled trips set for it (and its live trips with a planned
+   * start on a pattern), then scheduled trips any vehicle may run; earliest
+   * first within each.
    */
   #dueTrips(vehicle: Vehicle, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime[] {
     const ranked: { tr: TripRuntime; rank: number }[] = [];
@@ -913,7 +914,7 @@ export class Engine {
       let rank: number;
       if (tr.instance.kind === 'live') {
         if (p.vehicleId !== vehicle.id) continue;
-        rank = 0;
+        rank = hasTimetable(tr.instance) ? 1 : 0;
       } else {
         const v = p.vehicleId ?? tr.scheduledVehicleId;
         if (v !== null && v !== vehicle.id) continue;
@@ -1414,13 +1415,15 @@ export class Engine {
       if (ev.streak) streaks.set(cand.instance.id, ev.streak);
       if (ev.startM !== null) options.push({ trip: cand, startM: ev.startM, streak: ev.streak });
     }
-    // Live trips: the earliest due (candidates come sorted); scheduled: the best fit to the schedule.
-    return options[0]?.trip.instance.kind === 'live' ? options[0] : chooseStart(options, at);
+    // Trips on a schedule: the nearest planned time; other live trips: the earliest due (candidates come sorted).
+    const first = options[0];
+    return first && !hasTimetable(first.trip.instance) ? first : chooseStart(options, at);
   }
 
   /**
    * Starts a trip for a vehicle without a running one (assigner.ts):
-   * a due live trip of the vehicle first, else a scheduled trip. A live
+   * a due live trip of the vehicle first, else a trip on a schedule (a
+   * scheduled one, or a live one with a planned start). A live
    * trip on a pattern starts like a scheduled trip (on the first part of
    * the route, moving); one with planned stops or neither starts at once
    * (staff planned it for this vehicle; its stops are only reached in order).

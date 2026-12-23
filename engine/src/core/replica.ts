@@ -156,6 +156,7 @@ export class EngineReplica {
           title: r.title === undefined ? cached.title : (r.title ?? null) as InstanceRow['title'],
           visibleUntil: d(r.visible_until),
           notBefore: d(r.not_before),
+          plannedStart: d(r.planned_start),
         } : {}),
       });
       return;

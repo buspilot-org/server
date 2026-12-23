@@ -22,7 +22,7 @@ const UIDS = [null, 'member', 'map-member', 'tourist', 'editor', 'driver', 'nobo
 function instance(over: Partial<LiveInstanceRow> & { id: string }): LiveInstanceRow {
   return {
     operatorId: OP, kind: 'scheduled', tripId: null, patternId: null, routeId: null, serviceDate: '2026-11-27', status: 'planned',
-    vehicleId: null, visibleUntil: null, title: null, startedAt: null, endedAt: null, offRouteSince: null, stopEvents: [], plannedStops: [],
+    vehicleId: null, visibleUntil: null, title: null, plannedStart: null, startedAt: null, endedAt: null, offRouteSince: null, stopEvents: [], plannedStops: [],
     ...over,
   };
 }
@@ -163,7 +163,7 @@ function replica(): { r: LiveReplica; applied: Applied[] } {
 const tripRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: 'ti-1', operator_id: OP, service_date: '2026-11-27', kind: 'scheduled', trip_id: 't-1', pattern_id: 'p-1', route_id: 'r-1',
   vehicle_id: null, status: 'planned', started_by: 'schedule', progress_m: 0, progress_at: null, last_confirmed_stop_sequence: null,
-  off_route_since: null, title: null, visible_until: null, started_at: null, ended_at: null, created_at: NOW, not_before: null, run: 0,
+  off_route_since: null, title: null, visible_until: null, started_at: null, ended_at: null, created_at: NOW, not_before: null, planned_start: null, run: 0,
   ...over,
 });
 
@@ -215,6 +215,17 @@ describe('change log: the replica applies row changes', () => {
     r.apply([{ op: 'insert', table: 'trip_instance', row: tripRow({ kind: 'live', title: { en: 'Tour' } }) }]);
     r.apply([{ op: 'update', table: 'trip_instance', row: tripRow({ kind: 'live', title: undefined, status: 'active' }) }]);
     assert.deepEqual(applied.at(-1)?.opts.delta?.upserts[0]?.title, { en: 'Tour' });
+  });
+
+  it('a planned start set, moved or removed is taken over (server#355)', () => {
+    const { r, applied } = replica();
+    const live = { kind: 'live', trip_id: null };
+    r.apply([{ op: 'insert', table: 'trip_instance', row: tripRow(live) }]);
+    assert.equal(applied.at(-1)?.opts.delta?.upserts[0]?.plannedStart, null);
+    r.apply([{ op: 'update', table: 'trip_instance', row: tripRow({ ...live, planned_start: NOW }) }]);
+    assert.deepEqual(applied.at(-1)?.opts.delta?.upserts[0]?.plannedStart, NOW);
+    r.apply([{ op: 'update', table: 'trip_instance', row: tripRow(live) }]);
+    assert.equal(applied.at(-1)?.opts.delta?.upserts[0]?.plannedStart, null);
   });
 
   it('an instance that leaves the window, and a deleted one, are removed', () => {

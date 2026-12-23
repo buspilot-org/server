@@ -123,6 +123,8 @@ export interface LiveInstanceRow {
   vehicleId: string | null;
   visibleUntil: Date | null;
   title: I18nText | null;
+  /** Live trips on a pattern: when the trip should start (server#355); its stops' times follow from the pattern. */
+  plannedStart: Date | null;
   startedAt: Date | null;
   endedAt: Date | null;
   offRouteSince: Date | null;

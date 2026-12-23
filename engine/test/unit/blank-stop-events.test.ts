@@ -20,7 +20,7 @@ function row(stopEvents: InstanceRow['stopEvents']): InstanceRow {
     id: 'i', operatorId: 'op', serviceDate: '2026-11-24', kind: 'scheduled', tripId: 't', patternId: 'p', routeId: 'r',
     startTimeS: 0, vehicleId: null, defaultVehicleId: null, status: 'planned', startedBy: 'schedule', progressM: 0, progressAt: null,
     lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0, stopEvents, title: null, visibleUntil: null,
-    createdAt: START, notBefore: null, plannedStops: [],
+    createdAt: START, notBefore: null, plannedStart: null, plannedStops: [],
   };
 }
 
