@@ -5,7 +5,7 @@
 -- engine/test/db/support-mail.test.ts.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(42);
+select plan(43);
 
 -- Nothing else may be claimed below.
 delete from private.support_mail;
@@ -111,7 +111,11 @@ delete from private.support_mail;
 -- Ran out
 -- =============================================================================
 
-update public.support_access set granted_at = now() - interval '7 days', valid_until = now() - interval '1 minute'
+update public.support_access set granted_at = now() - interval '7 days', valid_until = now() - interval '10 seconds'
+ where operator_id = 'e1980000-0000-4000-8000-000000000001' and ended_at is null;
+select private.queue_expired_support_mails();
+select is(pg_temp.queued(), '', 'ran out seconds ago: a renewal may still be on its way');
+update public.support_access set valid_until = now() - interval '1 minute'
  where operator_id = 'e1980000-0000-4000-8000-000000000001' and ended_at is null;
 select private.queue_expired_support_mails();
 select is(pg_temp.queued(), 'a1:expired a2:expired', 'ran out: every owner once');
@@ -120,8 +124,10 @@ update private.support_mail set state = 'sent';
 select private.queue_expired_support_mails();
 select is((select count(*) from private.support_mail), 2::bigint, 'and never again, also after it was sent');
 
--- Ran out, not noticed yet, then granted again: both, in this order.
+-- Ran out just now, not noticed yet, then granted again: both, in this order.
 delete from private.support_mail;
+update public.support_access set valid_until = now() - interval '1 second'
+ where operator_id = 'e1980000-0000-4000-8000-000000000001' and ended_at is null;
 update public.support_access set granted_at = granted_at - interval '2 days', ended_at = ended_at - interval '1 day'
  where operator_id = 'e1980000-0000-4000-8000-000000000001' and ended_at is not null;
 set local role authenticated;

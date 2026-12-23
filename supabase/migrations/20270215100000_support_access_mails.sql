@@ -8,8 +8,9 @@
 -- * started: an owner let support in. extended / changed: a new grant
 --   replaced an open one and ends later / earlier; one mail, not "ended" plus
 --   "started". ended: ended early. expired: ran out at valid_until.
--- * Triggers on support_access queue the first four, so a change by the team
---   with direct SQL is told too. Grants that ran out are queued when the
+-- * Triggers on support_access queue the first four, so a grant the
+--   team starts or ends with direct SQL is told too (one that only moves
+--   valid_until is not). Grants that ran out are queued when the
 --   engine looks for mail (queue_expired_support_mails), so nothing piles up
 --   where no engine sends mail, and no job runs every minute for it.
 -- * Never twice: a row goes from queued to sending before the send and back
@@ -75,7 +76,10 @@ as $$
 $$;
 
 -- Grants that ran out in the last 3 days (of one operator, or all) and
--- nobody was told about.
+-- nobody was told about. For all operators only a minute later: a renewal
+-- that started just before the end may not be committed yet, and then the
+-- grant was replaced and did not run out. A new grant asks for its own
+-- operator, holding the lock of grant_support_access.
 create function private.queue_expired_support_mails(p_operator_id uuid default null)
 returns void
 language sql
@@ -85,7 +89,7 @@ set search_path = ''
 as $$
   select private.queue_support_mail(a.id, a.operator_id, 'expired', a.valid_until)
     from public.support_access a
-   where a.valid_until <= now()
+   where a.valid_until <= now() - case when p_operator_id is null then interval '1 minute' else interval '0' end
      and a.valid_until > now() - interval '3 days'
      and (a.ended_at is null or a.ended_at >= a.valid_until)
      and (p_operator_id is null or a.operator_id = p_operator_id)

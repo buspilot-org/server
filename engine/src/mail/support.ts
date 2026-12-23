@@ -68,13 +68,13 @@ export class SupportMailer {
     while (!this.#stopping) {
       const mail = await this.#store.claimSupportMail();
       if (mail === null) break;
-      // A mail server that is down or refuses the login: the others wait for the next run.
-      if (await this.#deliver(mail) === 'retry') break;
+      // A mail server that is down, stalls or refuses the login: the others wait for the next run.
+      if (await this.#deliver(mail) === 'wait') break;
     }
     this.metrics.lastRunAt = this.#clock.now().toISOString();
   }
 
-  async #deliver(mail: SupportMail): Promise<'done' | 'retry'> {
+  async #deliver(mail: SupportMail): Promise<'done' | 'wait'> {
     const fields = { mailId: mail.id, kind: mail.kind, attempt: mail.attempts };
     let result;
     try {
@@ -95,17 +95,17 @@ export class SupportMailer {
         await this.#store.requeueSupportMail(mail.id, wait);
         this.metrics.retried++;
         this.#log.warn('support access mail not sent, tried again later', { ...fields, code: result.code, retryInS: wait });
-        return 'retry';
+        return 'wait';
       }
       const state = result.outcome === 'unknown' ? 'unknown' : 'failed';
       await this.#store.finishSupportMail(mail.id, state);
       this.metrics[state]++;
       this.#log.error(state === 'unknown' ? 'support access mail: outcome unknown, not sent again' : 'support access mail not sent, given up', { ...fields, code: result.code });
-      return result.outcome === 'retry' ? 'retry' : 'done';
+      return result.outcome === 'failed' ? 'done' : 'wait';
     } catch (err) {
       // Stays in "sending" in the database: never sent again.
       this.#log.warn('storing a support access mail result failed', { ...fields, outcome: result.outcome, error: errorMessage(err) });
-      return 'retry';
+      return 'wait';
     }
   }
 }

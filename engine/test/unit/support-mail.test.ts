@@ -26,7 +26,7 @@ function mail(over: Partial<SupportMail> = {}): SupportMail {
 describe('support access mails: text', () => {
   it('started: who, which operator, until when, what support may do, how to end it', () => {
     const { subject, text } = supportMailText(mail(), `${OFFICE}/`);
-    assert.equal(subject, 'Buspilotの担当者に編集を任せました / The Buspilot team can now edit: Kitano Demo School');
+    assert.equal(subject, 'Buspilotの担当者が編集できるようになりました / The Buspilot team can now edit: Kitano Demo School');
     for (const part of [
       '山田 花子さんが、「北野デモ国際学校」の設定の編集をBuspilotの担当者に任せました。', '期限: 2026年12月30日(水) 17:28（日本標準時）',
       '担当者ができないこと: スタッフの招待や削除', '「今すぐ終える」', '同じ画面で確認できます',
@@ -54,9 +54,12 @@ describe('support access mails: text', () => {
 
   it('without a known person, operator name or Office address; one language only', () => {
     const { subject, text } = supportMailText(mail({ actor: null, operatorName: {} }), null);
-    assert.equal(subject, 'Buspilotの担当者に編集を任せました / The Buspilot team can now edit');
-    assert.match(text, /^オーナーが、設定の編集を/);
-    assert.match(text, /An owner has let the Buspilot team edit the settings\./);
+    assert.equal(subject, 'Buspilotの担当者が編集できるようになりました / The Buspilot team can now edit');
+    assert.match(text, /^設定を、Buspilotの担当者が編集できるようになりました。/);
+    assert.match(text, /^The Buspilot team can now edit the settings\.$/m);
+    for (const kind of KINDS) {
+      assert.ok(!/オーナーが|An owner/.test(supportMailText(mail({ kind, actor: null }), OFFICE).text), `${kind}: does not say an owner did it`);
+    }
     assert.ok(!/undefined|null|「」/.test(text));
     assert.match(supportMailText(mail({ operatorName: { en: 'Two' } }), null).text, /「Two」の設定/);
   });
@@ -173,6 +176,9 @@ describe('support access mails: sending', () => {
     store.add('1', '2', '3');
     sender.next = [{ outcome: 'unknown', code: 'ETIMEDOUT CONN' }, new Error('to owner2@example.org'), { outcome: 'failed', code: 'EENVELOPE 550 RCPT TO' }];
     await mailer.run();
+    assert.equal(sender.sent.length, 1, 'an unknown outcome ends the run: the server may be stalling');
+    await mailer.run();
+    await mailer.run();
     assert.deepEqual(store.states, ['unknown', 'unknown', 'failed']);
     store.add('4');
     store.failFinish = true;
@@ -188,6 +194,7 @@ describe('support access mails: sending', () => {
     const { store, sender, mailer, lines } = setup();
     store.add('1', '2', '3');
     sender.next = [{ outcome: 'sent' }, new Error('refused owner2@example.org'), { outcome: 'retry', code: 'EAUTH 535 AUTH PLAIN' }];
+    await mailer.run();
     await mailer.run();
     assert.equal(lines.length, 3);
     assert.ok(!/@|山田|北野|Kitano/.test(lines.join('\n')), lines.join('\n'));

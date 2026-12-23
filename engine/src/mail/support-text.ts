@@ -45,35 +45,26 @@ export function supportMailText(m: TextInput, officeUrl: string | null): { subje
   const ended = when(m.endedAt ?? m.validUntil, m.timezone);
   const office = officeUrl ? `${officeUrl.replace(/\/+$/, '')}/support` : null;
 
-  const byJa = actor ? `${actor}さんが` : 'オーナーが';
-  const byEn = actor ?? 'An owner';
   const of = { ja: ja ? `「${ja}」の` : '', en: en ? ` of ${en}` : '' };
+  // Without a known person the text doesn't say who: it may have been nobody at the operator.
+  const by = (ja1: string, en1: string, ja0: string, en0: string): [string, string] => (actor ? [`${actor}さんが、${ja1}`, `${actor} ${en1}`] : [ja0, en0]);
+  const said = {
+    started: by(`${of.ja}設定の編集をBuspilotの担当者に任せました。`, `has let the Buspilot team edit the settings${of.en}.`,
+      `${of.ja}設定を、Buspilotの担当者が編集できるようになりました。`, `The Buspilot team can now edit the settings${of.en}.`),
+    extended: by(`${of.ja}設定の編集をBuspilotの担当者に任せる期間を延ばしました。`, `has extended the time the Buspilot team can edit the settings${of.en}.`,
+      `${of.ja}設定をBuspilotの担当者が編集できる期間が延びました。`, `The Buspilot team can edit the settings${of.en} for longer.`),
+    changed: by(`${of.ja}設定の編集をBuspilotの担当者に任せる期間を変えました。`, `has changed how long the Buspilot team can edit the settings${of.en}.`,
+      `${of.ja}設定をBuspilotの担当者が編集できる期間が変わりました。`, `The time the Buspilot team can edit the settings${of.en} has changed.`),
+    ended: by(`Buspilotの担当者による${of.ja}設定の編集を終えました。担当者はもう編集できません。`, `has ended the Buspilot team’s editing of the settings${of.en}. The team can no longer edit.`,
+      `Buspilotの担当者による${of.ja}設定の編集が終わりました。担当者はもう編集できません。`, `The Buspilot team’s editing of the settings${of.en} has ended. The team can no longer edit.`),
+    expired: [`Buspilotの担当者に${of.ja}設定の編集を任せる期間が終わりました。担当者はもう編集できません。`, `The time the Buspilot team could edit the settings${of.en} has run out. The team can no longer edit.`],
+  }[m.kind];
   const head = {
-    started: {
-      subject: ['Buspilotの担当者に編集を任せました', 'The Buspilot team can now edit'],
-      ja: [`${byJa}、${of.ja}設定の編集をBuspilotの担当者に任せました。`, `期限: ${until.ja}`],
-      en: [`${byEn} has let the Buspilot team edit the settings${of.en}.`, `Until: ${until.en}`],
-    },
-    extended: {
-      subject: ['Buspilotの担当者に編集を任せる期間を延ばしました', 'The Buspilot team can edit for longer'],
-      ja: [`${byJa}、${of.ja}設定の編集をBuspilotの担当者に任せる期間を延ばしました。`, `新しい期限: ${until.ja}`],
-      en: [`${byEn} has extended the time the Buspilot team can edit the settings${of.en}.`, `Extended until: ${until.en}`],
-    },
-    changed: {
-      subject: ['Buspilotの担当者に編集を任せる期間を変えました', 'New end date for the Buspilot team’s editing'],
-      ja: [`${byJa}、${of.ja}設定の編集をBuspilotの担当者に任せる期間を変えました。`, `新しい期限: ${until.ja}`],
-      en: [`${byEn} has changed how long the Buspilot team can edit the settings${of.en}.`, `New end: ${until.en}`],
-    },
-    ended: {
-      subject: ['Buspilotの担当者による編集を終えました', 'The Buspilot team can no longer edit'],
-      ja: [`${byJa}、Buspilotの担当者による${of.ja}設定の編集を終えました。担当者はもう編集できません。`, `終えた日時: ${ended.ja}`],
-      en: [`${byEn} has ended the Buspilot team’s editing of the settings${of.en}. The team can no longer edit.`, `Ended: ${ended.en}`],
-    },
-    expired: {
-      subject: ['Buspilotの担当者に編集を任せる期間が終わりました', 'The Buspilot team can no longer edit'],
-      ja: [`Buspilotの担当者に${of.ja}設定の編集を任せる期間が終わりました。担当者はもう編集できません。`, `終わった日時: ${until.ja}`],
-      en: [`The time the Buspilot team could edit the settings${of.en} has run out. The team can no longer edit.`, `Ended: ${until.en}`],
-    },
+    started: { subject: ['Buspilotの担当者が編集できるようになりました', 'The Buspilot team can now edit'], ja: `期限: ${until.ja}`, en: `Until: ${until.en}` },
+    extended: { subject: ['Buspilotの担当者が編集できる期間が延びました', 'The Buspilot team can edit for longer'], ja: `新しい期限: ${until.ja}`, en: `Extended until: ${until.en}` },
+    changed: { subject: ['Buspilotの担当者が編集できる期間が変わりました', 'New end date for the Buspilot team’s editing'], ja: `新しい期限: ${until.ja}`, en: `New end: ${until.en}` },
+    ended: { subject: ['Buspilotの担当者は編集できなくなりました', 'The Buspilot team can no longer edit'], ja: `終えた日時: ${ended.ja}`, en: `Ended: ${ended.en}` },
+    expired: { subject: ['Buspilotの担当者が編集できる期間が終わりました', 'The Buspilot team can no longer edit'], ja: `終わった日時: ${until.ja}`, en: `Ended: ${until.en}` },
   }[m.kind];
 
   const open = m.kind === 'started' || m.kind === 'extended' || m.kind === 'changed';
@@ -109,9 +100,9 @@ export function supportMailText(m: TextInput, officeUrl: string | null): { subje
     };
 
   const text = [
-    ...head.ja, '', ...body.ja,
+    said[0], head.ja, '', ...body.ja,
     '', '----', '',
-    ...head.en, '', ...body.en,
+    said[1], head.en, '', ...body.en,
     '', '--',
     `このメールは、${ja ? `「${ja}」` : '事業者'}のオーナー全員（このメールは${m.email}宛て）に自動送信しています。このメールは送信専用です。`,
     `Buspilot sent this email automatically to every owner${of.en} (this one to ${m.email}). This address does not receive replies.`,

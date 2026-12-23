@@ -89,10 +89,10 @@ describe('support access mails against the database', () => {
     await asOwner('end');
     await mailer(a).run();
     assert.deepEqual(sender.take(), ['one: The Buspilot team can no longer edit: Mail test', 'two: The Buspilot team can no longer edit: Mail test']);
-    await sql`insert into public.support_access (operator_id, granted_at, valid_until) values (${OPERATOR}, now() - interval '1 minute', now() + interval '1 second')`;
+    await sql`insert into public.support_access (operator_id, granted_at, valid_until) values (${OPERATOR}, now() - interval '1 hour', now() + interval '1 day')`;
     await mailer(a).run();
     assert.equal(sender.take().length, 2, 'started');
-    await new Promise((r) => setTimeout(r, 1100));
+    await sql`update public.support_access set valid_until = now() - interval '2 minutes' where operator_id = ${OPERATOR} and ended_at is null`;
     await Promise.all([mailer(a).run(), mailer(b).run()]);
     await mailer(a).run();
     assert.deepEqual(sender.take(), ['one: The Buspilot team can no longer edit: Mail test', 'two: The Buspilot team can no longer edit: Mail test']);

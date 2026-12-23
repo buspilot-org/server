@@ -4,12 +4,14 @@
  * other port: STARTTLS, required.
  *
  * It drives nodemailer's connection itself instead of its transport, to know
- * whether a failure came before the mail was handed over. A mail must never
- * go out twice, so only a send the server certainly did not take is retried:
- * one that failed before the hand-over, or that the server refused with a
- * 4xx or 5xx answer. When the connection breaks or times out in between, the
- * outcome is unknown.
+ * whether a failure came before the text of the mail was handed over. A mail
+ * must never go out twice, so only a send the server certainly did not take
+ * is retried: one that failed before the server asked for the text (up to
+ * and including its answer to DATA), or that it refused with a 4xx or 5xx
+ * answer. When the connection breaks or times out after that, the outcome is
+ * unknown.
  */
+import { Readable } from 'node:stream';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { MailMessage, MailResult, MailSender } from './types.ts';
@@ -24,7 +26,7 @@ export interface SmtpConfig {
 }
 
 export interface SmtpTimeouts {
-  /** Connecting, and waiting for the greeting (ms, each). */
+  /** Name lookup, connecting, the greeting and STARTTLS together (ms). */
   connectMs: number;
   /** No answer from the server for this long (ms). */
   idleMs: number;
@@ -32,7 +34,7 @@ export interface SmtpTimeouts {
   totalMs: number;
 }
 
-export const defaultSmtpTimeouts: SmtpTimeouts = { connectMs: 3000, idleMs: 5000, totalMs: 8000 };
+export const defaultSmtpTimeouts: SmtpTimeouts = { connectMs: 5000, idleMs: 5000, totalMs: 8000 };
 
 /** Codes only: the message and the server's answer can hold the address. */
 function errorCode(err: unknown): { code: string; response: number | null; command: string } {
@@ -58,7 +60,7 @@ export class SmtpSender implements MailSender {
     let message: Buffer;
     let envelope: { from: string | false; to: string[] };
     try {
-      const node = new MailComposer({ from: this.#cfg.from, to: [mail.to], subject: mail.subject, text: mail.text }).compile();
+      const node = new MailComposer({ from: this.#cfg.from, to: [mail.to], subject: mail.subject, text: mail.text, headers: { 'Auto-Submitted': 'auto-generated' } }).compile();
       envelope = node.getEnvelope();
       message = await node.build();
     } catch (err) {
@@ -93,28 +95,33 @@ export class SmtpSender implements MailSender {
       };
       const fail = (err: unknown): void => {
         const { code, response, command } = errorCode(err);
-        if (!handedOver) {
-          settle({ outcome: 'retry', code });
-        } else if (response !== null) {
-          // 5xx about this recipient or this message won't change; anything else may (sender, limits).
-          settle({ outcome: response >= 500 && (command === 'RCPT TO' || command === 'DATA') ? 'failed' : 'retry', code });
-        } else if ((err as { code?: unknown } | null)?.code === 'EENVELOPE') {
+        if (response !== null) {
+          // This recipient refused for good won't change; anything else may (login, sender, limits).
+          settle({ outcome: response >= 500 && command === 'RCPT TO' ? 'failed' : 'retry', code });
+        } else if (command === 'API' && (err as { code?: unknown }).code === 'EENVELOPE') {
           settle({ outcome: 'failed', code }); // refused before anything was sent
         } else {
-          settle({ outcome: 'unknown', code });
+          settle({ outcome: handedOver ? 'unknown' : 'retry', code });
         }
       };
       const timer = setTimeout(() => { fail({ code: 'DEADLINE' }); }, this.#timeouts.totalMs);
       connection.on('error', fail); // stays: later errors of a closed connection are ignored
-      connection.on('end', () => { fail({ code: 'CLOSED' }); });
+      // Later: nodemailer closes the connection before it reports a 421 answer.
+      connection.on('end', () => { setImmediate(() => { fail({ code: 'CLOSED' }); }); });
       connection.connect((connectError?: unknown) => {
         if (done) return;
         if (connectError) { fail(connectError); return; }
         connection.login({ user, pass: password }, (loginError?: unknown) => {
           if (done) return;
           if (loginError) { fail(loginError); return; }
-          handedOver = true;
-          connection.send(envelope, message, (sendError?: unknown) => {
+          // nodemailer pipes the text once the server has accepted DATA.
+          const body = Readable.from([message]);
+          const pipe = body.pipe.bind(body);
+          body.pipe = (destination, options) => {
+            handedOver = true;
+            return pipe(destination, options);
+          };
+          connection.send(envelope, body, (sendError?: unknown) => {
             if (sendError) fail(sendError);
             else settle({ outcome: 'sent' });
           });

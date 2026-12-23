@@ -18,6 +18,7 @@ const MAIL = { to: 'owner@example.org', subject: '担当者に編集を任せま
 
 interface Behaviour {
   startTls?: boolean;
+  pipelining?: boolean;
   /** Answers instead of the usual ones; 'drop' closes, 'hang' stays silent. */
   greeting?: string;
   auth?: string;
@@ -41,14 +42,15 @@ async function withServer(behaviour: Behaviour, use: (port: number, seen: { comm
     const answer = (custom: string | undefined, usual: string): void => {
       const line = custom ?? usual;
       if (line === 'drop') socket.destroy();
-      else if (line !== 'hang') socket.write(`${line}\r\n`);
+      else if (line === 'hang') socket.removeAllListeners('data').resume(); // answers nothing any more
+      else socket.write(`${line}\r\n`);
     };
     socket.on('error', () => undefined);
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8');
       for (;;) {
         const end = buffer.indexOf(inData ? '\r\n.\r\n' : '\r\n');
-        if (end < 0) return;
+        if (end < 0 || socket.listenerCount('data') === 0) return;
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + (inData ? 5 : 2));
         if (inData) {
@@ -59,7 +61,7 @@ async function withServer(behaviour: Behaviour, use: (port: number, seen: { comm
         }
         const command = line.split(' ')[0]?.toUpperCase() ?? '';
         seen.commands.push(line.startsWith('AUTH') ? 'AUTH' : line);
-        if (command === 'EHLO') socket.write(`250-stub\r\n${!secure && behaviour.startTls !== false ? '250-STARTTLS\r\n' : ''}250 AUTH PLAIN LOGIN\r\n`);
+        if (command === 'EHLO') socket.write(`250-stub\r\n${behaviour.pipelining ? '250-PIPELINING\r\n' : ''}${!secure && behaviour.startTls !== false ? '250-STARTTLS\r\n' : ''}250 AUTH PLAIN LOGIN\r\n`);
         else if (command === 'STARTTLS' && behaviour.startTls === false) socket.write('502 not here\r\n');
         else if (command === 'STARTTLS') {
           socket.removeListener('data', onData);
@@ -109,6 +111,7 @@ describe('SMTP sender', () => {
       assert.deepEqual(seen.commands.filter((c) => c.startsWith('RCPT')), ['RCPT TO:<owner@example.org>']);
       assert.equal(seen.messages.length, 1);
       assert.match(seen.messages[0] ?? '', /^Subject: =\?UTF-8\?/m);
+      assert.match(seen.messages[0] ?? '', /^Auto-Submitted: auto-generated/m);
     });
   });
 
@@ -116,26 +119,36 @@ describe('SMTP sender', () => {
     let closed = 0;
     await withServer({}, (port) => { closed = port; return Promise.resolve(); });
     assert.equal((await sender(closed).send(MAIL)).outcome, 'retry', 'nothing listening');
-    const cases: [string, Behaviour][] = [
-      ['no STARTTLS', { startTls: false }], ['busy greeting', { greeting: '421 busy' }], ['silent greeting', { greeting: 'hang' }],
-      ['login refused', { auth: '535 no' }], ['closed at login', { auth: 'drop' }], ['sender refused', { from: '550 sender not allowed' }],
-      ['recipient later', { rcpt: '451 later' }], ['refused after the message', { body: '451 later' }],
+    // With the code, so a case can't pass because of another failure.
+    const cases: [string, Behaviour, RegExp][] = [
+      ['no STARTTLS', { startTls: false }, /^ETLS/], ['busy greeting', { greeting: '421 busy' }, / 421 /], ['silent greeting', { greeting: 'hang' }, /^ETIMEDOUT/],
+      ['login refused', { auth: '535 no' }, /^EAUTH 535/], ['closed at login', { auth: 'drop' }, /^(ECONNECTION|ESOCKET|CLOSED)/], ['sender refused', { from: '550 sender not allowed' }, / 550 MAIL FROM$/],
+      ['recipient later', { rcpt: '451 later' }, / 451 RCPT TO$/], ['refused after the text', { body: '451 later' }, / 451 DATA$/], ['quota', { body: '554 quota' }, / 554 DATA$/],
+      // Stalled or closed before the server asked for the text: it has nothing to deliver.
+      ...(['from', 'rcpt', 'data'] as const).flatMap((step): [string, Behaviour, RegExp][] => [
+        [`${step} silent`, { [step]: 'hang' }, /^ETIMEDOUT/], [`${step} closed`, { [step]: 'drop' }, /^(ECONNECTION|ESOCKET|CLOSED)/], [`${step} 421`, { [step]: '421 too many' }, / 421/],
+      ]),
     ];
-    for (const [name, behaviour] of cases) {
-      await withServer(behaviour, async (port, seen) => {
-        const res = await sender(port, { connectMs: 300 }).send(MAIL);
-        assert.equal(res.outcome, 'retry', `${name}: ${JSON.stringify(res)}`);
-        assert.equal(seen.plainAuth, false, name);
-      });
-    }
+    await Promise.all(cases.flatMap(([name, behaviour, code]) => [false, true].map((pipelining) => withServer({ ...behaviour, pipelining }, async (port, seen) => {
+      const res = await sender(port, { connectMs: name === 'silent greeting' ? 300 : 5000 }).send(MAIL);
+      assert.equal(res.outcome, 'retry', `${name}: ${JSON.stringify(res)}`);
+      assert.match('code' in res ? res.code : '', code, name);
+      assert.equal(seen.plainAuth, false, name);
+    }))));
   });
 
-  it('gives up on a recipient or message refused for good, with codes only', async () => {
-    for (const behaviour of [{ rcpt: '550 no such user owner@example.org' }, { body: '554 owner@example.org rejected' }]) {
-      await withServer(behaviour, async (port) => {
-        const res = await sender(port).send(MAIL);
-        assert.equal(res.outcome, 'failed');
-        assert.ok(!JSON.stringify(res).includes('@'), JSON.stringify(res));
+  it('does not log in to a server whose certificate it does not trust', async () => {
+    await withServer({}, async (port, seen) => {
+      const untrusting = new SmtpSender({ host: '127.0.0.1', port, user: 'mailer', password: 'test-only', from: 'noreply@example.org' });
+      assert.equal((await untrusting.send(MAIL)).outcome, 'retry');
+      assert.ok(!seen.commands.includes('AUTH'));
+    });
+  });
+
+  it('gives up on a recipient refused for good, with codes only', async () => {
+    for (const pipelining of [false, true]) {
+      await withServer({ rcpt: '550 no such user owner@example.org', pipelining }, async (port) => {
+        assert.deepEqual(await sender(port).send(MAIL), { outcome: 'failed', code: 'EENVELOPE 550 RCPT TO' });
       });
     }
     await withServer({}, async (port, seen) => {

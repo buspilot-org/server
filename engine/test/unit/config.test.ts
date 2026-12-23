@@ -62,7 +62,7 @@ describe('config', () => {
     assert.equal(c.officeUrl, 'https://office.example.org');
     assert.equal(errorMessage(new Error('login mail-pass-0123 refused')), 'login [redacted] refused');
     for (const [env, reason] of [
-      [{ ...all, SMTP_PASSWORD: '' }, /^missing: SMTP_PASSWORD$/], [{ ...all, SMTP_PORT: 'smtps' }, /SMTP_PORT/], [{ ...all, OFFICE_URL: 'office.example.org' }, /OFFICE_URL/],
+      [{ ...all, SMTP_PASSWORD: '' }, /^missing: SMTP_PASSWORD$/], [{ ...all, SMTP_PORT: 'smtps' }, /SMTP_PORT/], [{ ...all, MAIL_FROM: 'Buspilot' }, /MAIL_FROM/], [{ ...all, MAIL_FROM: 'a@example.org, b@example.org' }, /MAIL_FROM/], [{ ...all, OFFICE_URL: 'office.example.org' }, /OFFICE_URL/],
     ] as const) {
       const off = loadConfig(env);
       assert.equal(off.mail, null);
