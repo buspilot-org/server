@@ -169,11 +169,11 @@ An open shift wins over a vehicle's own device ID. The database allows one open 
 
 A trip is left for the shift (`tripLeftForShift`, server#373) while it is planned, set for this vehicle or for none, its window has not closed, and it is one of these. Midnight alone changes nothing:
 
-- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of its first trip, if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`);
-- a trip of a later service day (00:10) planned to start within 3 hours (`NIGHT_PAUSE_S`) of the end of the shift's last trip (or of the shift's start). A live trip without times counts with its earliest start, for 3 hours from then;
+- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of the vehicle's first own trip (set for it or run by it), if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`);
+- a trip of a later service day (00:10) planned to start within 3 hours (`NIGHT_PAUSE_S`) of the end of the shift's last trip (or of the shift's start). A live trip without times counts with its earliest start; one without a planned end counts for 3 hours from its start;
 - a trip of a later service day that may start before the end of the planned shift, until that end.
 
-So a forgotten night shift doesn't wait for the morning's trips. A longer pause between two service days needs a planned shift. The 16-hour limit applies also with a trip left.
+So a night shift forgotten after its last trip doesn't wait for the morning's trips. (One started just before midnight for a trip of the new day belongs to that day and does wait for its later trips, like a day shift.) A longer pause between two service days needs a planned shift. The 16-hour limit applies also with a trip left.
 
 Shifts on inactive vehicles route no positions but still end this way. The crew leave at the same time; the decision is queued with the vehicle's positions, so a trip that starts meanwhile keeps the shift open. Privacy windows still apply during a shift: a shift allows a phone to send, not the engine to store its position.
 
@@ -536,7 +536,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
 | `GET /v1/live/trips/:tripInstanceId` | Members | One of today's (as for routes, also yesterday's 25:00), an active or a future trip, e.g. a live trip without a route (a tour) for its audiences; older trips answer `404` (no history) |
 | `GET /v1/live/trips/:tripInstanceId/stream` | Members | The same as Server-Sent Events |
 | `GET /v1/live/trips/:tripInstanceId/shape` | Members | The line of an Office trip's pattern, `{tripInstanceId, patternId, coordinates: [[lon, lat], …]}`, for viewers who see the pattern's route on a map (as the database's shape rule); cached 10 min with an ETag. `404` for imported trips, live trips without a pattern and patterns without a shape or skipped by the engine; `503` before the engine's first load (server#263) |
-| `GET /v1/live/stops/:stopId` | Members | Today's arrivals at a stop (home cards): the latest served visits and what comes next, at most 50 |
+| `GET /v1/live/stops/:stopId` | Members | Today's arrivals (as for routes, also yesterday's 25:00) at a stop (home cards): the latest served visits and what comes next, at most 50 |
 | `GET /v1/live/catalog-versions?operators=<id>,<id>` | Members | The catalog versions of up to 100 Office operators the viewer may see, see [Catalog versions](#catalog-versions) |
 | `GET /v1/live/centrifugo/token?routes=<id>,<id>` | Members | Tokens for up to 50 routes' channels on Centrifugo (`404` when it is off), see [Route channels](#route-channels-on-centrifugo) |
 | `GET /v1/live/stream?topics=<topic>,<topic>` | Members | One Server-Sent Events stream per app: routes, trips, operators' catalog versions, change counters for an operator's staff, an open shift's state and the viewer's own access (`me`), see [Topic stream](#topic-stream) |

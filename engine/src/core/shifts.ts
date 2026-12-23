@@ -183,6 +183,8 @@ export interface ShiftTrip {
   window: { from: Date; to: Date };
   status: TripStatus;
   endedAt: Date | null;
+  /** Set for the shift's vehicle or run by it; false: any vehicle may run it. */
+  own: boolean;
 }
 
 /** When the trip should start, if staff planned it: its first time, or a live trip's earliest start. */
@@ -191,8 +193,8 @@ function plannedStart(i: ShiftTrip['instance']): Date | null {
 }
 
 /**
- * The service day a shift belongs to (server#373): that of its first trip,
- * if one is planned within NIGHT_PAUSE_S of the shift's start, else the date
+ * The service day a shift belongs to (server#373): that of its vehicle's
+ * first own trip (not one any vehicle may run: another bus may), if one is planned within NIGHT_PAUSE_S of the shift's start, else the date
  * it started on. So a shift started at 00:40 for a trip at 25:00 belongs to
  * the day before, one started at 23:50 for a trip at 00:10 to the next day.
  */
@@ -200,6 +202,7 @@ export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, ti
   const latest = shift.startedAt.getTime() + NIGHT_PAUSE_S * 1000;
   let first: { at: number; day: string } | undefined;
   for (const t of trips) {
+    if (!t.own) continue;
     const at = plannedStart(t.instance)?.getTime();
     if (at === undefined || at > latest) continue;
     // Over (or cancelled) before this shift.

@@ -842,7 +842,7 @@ export class Engine {
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt });
+      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, own: runner !== null });
     }
     const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
     const day = shiftServiceDay(shift, trips, timezone);

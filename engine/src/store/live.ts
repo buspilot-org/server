@@ -178,7 +178,8 @@ function idsInTripsPart(tx: Tx, ids: readonly string[]): postgres.Fragment {
  * with their planned stops and stop events. Stop events only of instances
  * the live views can show (views.ts isCurrent, isFuture): active ones and
  * those of the operator's today or later (a planned trip of yesterday's
- * service day still to come has none yet). Finished trips of earlier days
+ * service day still to come has none yet; for one cancelled on the way the
+ * engine's own state has them). Finished trips of earlier days
  * are in the part for the access rules, not for their events (server#241).
  */
 async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner = interner()): Promise<LiveInstanceRow[]> {

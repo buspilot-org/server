@@ -152,13 +152,13 @@ describe('trips left for a shift (server#373)', () => {
   const jst = (s: string): Date => new Date(`2026-${s.startsWith('30') ? '11' : '12'}-${s.slice(0, s.indexOf('T')).padStart(2, '0')}T${s.slice(s.indexOf('T') + 1)}:00+09:00`);
   const D30 = '2026-11-30';
   const D1 = '2026-12-01';
-  const trip = (day: string, start: string, o: Partial<ShiftTrip['instance']> & { endedAt?: string } = {}): ShiftTrip => {
+  const trip = (day: string, start: string, o: Partial<ShiftTrip['instance']> & { endedAt?: string; own?: boolean } = {}): ShiftTrip => {
     const startAt = jst(start);
-    const { endedAt, ...instance } = o;
+    const { endedAt, own = true, ...instance } = o;
     return {
       instance: { serviceDate: day, startAt, timedStart: true, timedEnd: true, notBefore: null, ...instance },
       window: { from: new Date(startAt.getTime() - 15 * 60_000), to: new Date(startAt.getTime() + (instance.timedEnd === false ? 24 : 1) * 3_600_000) },
-      status: endedAt === undefined ? 'planned' : 'completed', endedAt: endedAt === undefined ? null : jst(endedAt),
+      status: endedAt === undefined ? 'planned' : 'completed', endedAt: endedAt === undefined ? null : jst(endedAt), own,
     };
   };
   /** Whether a trip is left at `now` for a shift from `from`, as the engine asks. */
@@ -200,6 +200,16 @@ describe('trips left for a shift (server#373)', () => {
     const trips = [trip(D1, '1T00:10', { endedAt: '1T00:21' }), trip(D1, '1T03:30'), trip(D1, '1T09:00')];
     assert.equal(left('30T23:50', trips, '1T00:51'), true);
     assert.equal(left('30T23:50', trips, '1T06:00'), true);
+  });
+
+  it('a trip any vehicle may run does not decide the service day', () => {
+    // Forgotten from 21:15: an unassigned 00:10 must not make the next day's own trips hold it.
+    const any = trip(D1, '1T00:10', { own: false });
+    assert.equal(left('30T21:15', [any, trip(D1, '1T07:30'), trip(D1, '1T15:00')], '30T23:15'), true, 'it may still run the 00:10 itself');
+    assert.equal(left('30T21:15', [any, trip(D1, '1T07:30'), trip(D1, '1T15:00')], '1T01:15'), false);
+    // In use from 23:55: an unassigned 23:40 of the old day must not cut off the own 04:00.
+    const own = [trip(D1, '1T00:30', { endedAt: '1T00:41' }), trip(D1, '1T04:00')];
+    assert.equal(left('30T23:55', [trip(D30, '30T23:40', { own: false }), ...own], '1T01:11'), true);
   });
 
   it('another driver\'s night trip before the shift does not make it a night shift', () => {
