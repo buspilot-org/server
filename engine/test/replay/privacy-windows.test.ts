@@ -631,6 +631,21 @@ describe('a long wait at the first stop: the phone pauses its positions (vehicle
       assert.equal(s.engine.atStartStop(TRIP), undefined);
     });
 
+    it('a new shift with the same phone after a break: the stay of the earlier shift does not count', async () => {
+      const s = await pausedOnShift();
+      const shift = s.store.rows.shifts[0];
+      assert.ok(shift);
+      s.store.rows.shifts = [];
+      await s.engine.reloadShifts();
+      await s.tickAt(local('07:25', 30));
+      s.store.rows.shifts = [{ ...shift, id: 'shift-2', startedAt: local('07:27') }];
+      await s.engine.reloadShifts();
+      await s.feed([{ t: local('07:28'), xy: NEAR_FIRST_STOP, speedKmh: 3, deviceId: PHONE }]);
+      assert.ok(s.engine.atStartStop(TRIP));
+      await s.tickAt(local('07:30', 10));
+      assert.equal(s.engine.atStartStop(TRIP), undefined);
+    });
+
     it('the shift goes on without its phone: the bus no longer counts', async () => {
       const s = await pausedOnShift();
       s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, deviceId: null }));
