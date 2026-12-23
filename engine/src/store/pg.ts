@@ -17,6 +17,7 @@
  */
 import postgres from 'postgres';
 import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S } from '../core/shifts.ts';
 import { offDutyState } from '../core/types.ts';
@@ -42,7 +43,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, SupportMailStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -879,6 +880,32 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Li
     await this.sql`
       update public.post_delivery set result = 'queued', not_before = ${notBefore}
        where post_id = ${postId} and device_id = ${deviceId} and result = 'pending'`;
+  }
+
+  /** Emails to owners about support access (server#198, migration 20270215100000_support_access_mails.sql). */
+  async queueExpiredSupportMails(): Promise<void> {
+    await this.sql`select private.queue_expired_support_mails()`;
+  }
+
+  async claimSupportMail(): Promise<SupportMail | null> {
+    const [r] = await this.sql<{
+      id: string; kind: SupportMailKind; attempts: number; email: string; operator_name: I18nText; timezone: string;
+      actor: string | null; granted_at: Date; valid_until: Date; ended_at: Date | null;
+    }[]>`
+      select id::text as id, kind, attempts, email, operator_name, timezone, actor, granted_at, valid_until, ended_at
+        from private.claim_support_mail()`;
+    return r === undefined ? null : {
+      id: r.id, kind: r.kind, attempts: r.attempts, email: r.email, operatorName: r.operator_name, timezone: r.timezone,
+      actor: r.actor, grantedAt: r.granted_at, validUntil: r.valid_until, endedAt: r.ended_at,
+    };
+  }
+
+  async finishSupportMail(id: string, state: 'sent' | 'failed' | 'unknown'): Promise<void> {
+    await this.sql`select private.finish_support_mail(${id}::bigint, ${state})`;
+  }
+
+  async requeueSupportMail(id: string, afterS: number): Promise<void> {
+    await this.sql`select private.finish_support_mail(${id}::bigint, 'queued', make_interval(secs => ${afterS}::double precision))`;
   }
 
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */

@@ -43,7 +43,9 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `FCM_SERVICE_ACCOUNT_JSON` | – | The same key as JSON in the variable (e.g. from a secret store); set one of the two |
 | `FCM_PROJECT_ID` | key's `project_id` | Firebase project (`buspilot-84a51`) |
 | `FCM_TARGET` | `fid` | What `device.push_token` holds: `fid` (Firebase Installation ID, as the rider app registers it) or `token` (legacy registration token) |
-| `ALERTS_DRY_RUN` | `0` | `1`: arrival alerts are claimed and logged, **not sent**, with or without FCM; news pushes and retention warnings are off. See [Dry run](#dry-run-without-push-server15). Off by default, also without FCM |
+| `ALERTS_DRY_RUN` | `0` | `1`: arrival alerts are claimed and logged, **not sent**, with or without FCM; news pushes, retention warnings and emails are off. See [Dry run](#dry-run-without-push-server15). Off by default, also without FCM |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | – | Mail server for the [emails about support access](#emails-about-support-access-server198), with the names and values the Edge Functions use. All five or none (off). Port `465`: TLS from the start; any other port: STARTTLS, required. An incomplete or wrong setting switches mail off with a warning at start; the engine runs on. Off with `ALERTS_DRY_RUN` |
+| `OFFICE_URL` | – | Buspilot Office's address, shown in those emails |
 | `ALERT_DELAY_MINUTES` | `10` | "Running late" alert threshold; `0` turns it off |
 | `SUBSCRIPTION_RELOAD_SECONDS` | `60` | Reload of subscriptions, push targets and access while the [change log](#change-log) is down or off; while it is live, changes reload them within seconds (server#243) and the timer only checks whether `SUBSCRIPTION_FALLBACK_RELOAD_SECONDS` has passed |
 | `SUBSCRIPTION_FALLBACK_RELOAD_SECONDS` | `1800` | While the change log is live: subscriptions are read whole only this often, as a safety net |
@@ -370,7 +372,7 @@ INFO alert dry run, not sent {"alertId":"…","tripInstanceId":"…","kind":"app
 - Each alert is claimed once, as with push, and stored with result `dry_run` and no `sent_at`; follow notices are claimed (`pushed_at`) and logged (`follow notice dry run, not sent`).
 - Follows of devices without a push target are included (their target is empty), so a rider app that cannot register for push still gets "its" alerts in the log. Follow notices are not: they stay with devices that have a push target, as without a dry run, so those of other devices are not used up.
 - It is obvious that nothing is sent: a warning at start (`ALERTS_DRY_RUN: … NOT SENT`), `alerts.mode: "dry_run"` and the `dryRun` count in `/healthz` (`sent` stays 0), and `push: "dry_run"` in the system check (Office shows push as not working).
-- News pushes and retention warnings are off in a dry run (they would be used up the same way).
+- News pushes, retention warnings and emails about support access are off in a dry run (they would be used up the same way).
 - Never set it on an engine that shares its database with an engine that sends real alerts: a dry-run engine uses up the alerts it claims, and riders get none for them. For the same reason it is off by default, also without FCM.
 
 ### Timetable alerts for routes without realtime (server#94)
@@ -499,6 +501,19 @@ Title and body are the post's own text in the device's language (`ja` or `en` as
 7. Follows (server#73, rider-app#53): create follows with `rpc/follow_stop` (see the server README), list them from `subscription` (with `subscription_route`), and show `follow_notice` rows (read `kind`, `reason`, `stop_name`, `route_ids`; set `read_at`, or delete them). Handle `data.type = follow_notice` pushes: open the notice.
 8. Retention (server#99, rider-app#69): a `data.type = retention_warning` push needs no handling beyond opening the app (starting the app touches `device.last_seen_at`, which keeps everything); ignoring the type is fine.
 9. News (server#136): create the Android channel `news` ("News" / 「お知らせ」); on a `data.type = post` push, open the news list (all operators) scrolled to `data.post_id`. App versions without this show the notification in the background (Android: default channel) and ignore the tap's data.
+
+### Emails about support access (server#198)
+
+When an owner lets Buspilot support edit, renews or ends it, or when it runs out, every owner of the operator gets an email: Japanese first, then English, with the time in the operator's time zone (code `src/mail/`, migration `20270215100000_support_access_mails.sql`). It needs the `SMTP_*` settings, `MAIL_FROM` and preferably `OFFICE_URL`; without them the engine logs `emails about support access are off` and nothing else changes. The database makes no outbound calls (no pg_net).
+
+Triggers on `support_access` queue one row per owner in `private.support_mail` (`started`, `extended` or `changed` when a new grant replaced an open one, `ended`). Every 30 s the engine also queues `expired` for grants that ran out (at least a minute ago, in case a renewal is just being saved), and sends what is due, one after another.
+
+- **Never twice.** A row is claimed (`private.claim_support_mail`) before its send, so several engines and restarts send it once. It is tried again only when the mail server certainly did not take it: after 1, 5 and 15 minutes, 1, 3, 6, 12 and 12 hours, nine attempts in all. If the connection breaks after the server asked for the text and before it confirmed it, or the engine is killed during a send, nobody knows whether it went out: it is not sent again. Office's banner shows the state in any case.
+- **In order.** A person's later mail about an operator waits for the earlier one.
+- **Not too late.** Nothing goes out more than 3 days after the event, so setting up mail later doesn't send old news.
+- **Addresses** are read when a row is claimed, only for people who are still owners. They are neither in the table nor in the logs (row IDs, kinds and SMTP codes only). Rows are deleted after 7 days (`buspilot-purge-support-mails`, daily).
+
+The host must be allowed to connect to the mail server's port; some hosting providers block outgoing mail ports. A blocked port shows as `support access mail not sent, tried again later` with a connection code.
 
 ## Live API
 
@@ -863,6 +878,7 @@ npm run test:db   # integration test against the local Supabase database
 - `test/unit/live-scans.test.ts`: sheet scan counting per sheet and local day, unknown sheets, limits, retry after a failed save; `test/db/public-links.test.ts`: generated slugs and the slug history in the live snapshot, scan counts adding up in `print_sheet_scan`; pgTAP `23_public_links_test.sql`: slugs, history, `resolve_public_link`, `join_public_route`, printed sheets and RLS; `test/db/public-links.test.ts` and pgTAP `24_public_codes_test.sql`: short codes created when a route or stop becomes public, kept through renames and private spells, `resolve_public_code`, revoking, sheets with codes, tombstones.
 - `test/unit/`: also the alert due logic (every rule above), push texts, the FCM sender (OAuth JWT, error mapping) and dispatcher retries; `test/unit/follows.test.ts`: follows per trip (each scope, each schedule, a loop with one target per pass, a skipped stop, a new timetable with other sequences, the re-check before sending).
 - `test/unit/news.test.ts`, `test/db/news.test.ts`, pgTAP `38_news_push_test.sql`: news pushes (server#136): the message (language, shortening, TTL), sent once across runs, two engines and a restart, retries, invalid targets, expiry, shutdown; in the database: recipients as the app lists the post (checked against RLS as each device), taken once, not again after edits, old and scheduled posts, the queue, RLS and retention.
+- `test/unit/support-mail.test.ts`, `test/unit/smtp.test.ts` (needs `openssl`), `test/db/support-mail.test.ts`, pgTAP `76_support_access_mails_test.sql`: emails about support access (server#198): the texts, what is queued for whom, sent once with two engines, retries, unknown outcomes, no addresses in logs; the SMTP sender against a stand-in server on this machine. No test sends a real email.
 - `test/unit/timetable-file.test.ts`: the timetable file sync (switch, a build failing size, sha256, schema or key checks, restart from the last good file) and the alert timetables of followed stops.
 - `test/unit/live-imported.test.ts`: imported operators in the live directory and access rules from the timetable file (operators and routes, stops, trips and patterns, links and earlier slugs, short codes with revoked ones and tombstones, visibility, a claimed operator, no file); `test/db/live-office-only.test.ts`: the live snapshot has Office operators only, a claimed operator's rows, tombstones of a deleted operator.
 - `test/unit/timetable.test.ts`, `test/replay/timetable-alerts.test.ts`, `test/db/timetable-alerts.test.ts`, pgTAP `32_timetable_alerts_test.sql`: timetable alerts (server#94): service days (weekdays, added and removed dates, holidays), triggers (minutes, stops, the first stop, stops sharing a minute), schedule, scope, routes and mute, loops, a trip after midnight, sent once across evaluations, reloads, a restart and two engines, a timetable change before the send, a trip with a trip instance left to live alerts, the followed stop's trips and calendars from a timetable file written by the gtfs service's writer, and the delivery keys in the database (live alerts not repeating a timetable alert and the other way round, a deleted trip).
