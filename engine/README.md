@@ -279,7 +279,7 @@ One-off trips that staff or a driver save with `save_live_trip()` (`trip_instanc
 
 | The live trip has | Followed by | Stop events | Alerts |
 |---|---|---|---|
-| a pattern (`pattern_id`) | the shape, as a scheduled trip: route matcher, stop state machine, ETA v1 (steps 4–6 above) | created by the engine when the trip starts (one per pattern stop) | subscribers of the pattern's stops |
+| a pattern (`pattern_id`, `save_live_trip(p_pattern_id)`) | the shape, as a scheduled trip: route matcher, stop state machine, ETA v1 (steps 4–6 above) | created by the engine when the trip starts (one per pattern stop) | subscribers of the pattern's stops |
 | planned stops (`trip_instance_stop`), no pattern | the planned stops in order (below) | created with the planned stops (database trigger) | followers of its planned stops (`subscription.trip_instance_id`, scope `live_trip`) |
 | neither | position only (live map, `vehicle_state` linked to the trip) | none | none |
 

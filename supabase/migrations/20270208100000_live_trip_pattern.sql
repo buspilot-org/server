@@ -1,0 +1,358 @@
+-- Live trips that follow a route (server#354).
+--
+-- The engine follows a live trip that has a pattern along the pattern's
+-- shape and stops, as a scheduled trip (engine/README.md, "Live trips"), but
+-- save_live_trip could not create one. It gets p_pattern_id:
+--
+-- - New trip: it follows this pattern of the operator, and its route is the
+--   pattern's (p_route_id may be left out, or must match). Refused: another
+--   operator's pattern, an archived one (pattern_in_use_guard), one with
+--   fewer than two stops, and planned stops together with a pattern.
+-- - Saved trip: the pattern stays. null leaves it as it is, so callers that
+--   do not know the argument keep working; another pattern is refused.
+--
+-- Such a trip has no planned times; staff say when it may start with
+-- p_not_before. Rights are unchanged: owners and editors, drivers of the
+-- vehicle. The old signature is dropped (PostgREST calls by name, so
+-- existing calls keep working).
+
+drop function public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz);
+
+-- As in 20261220100000_live_trip_not_before.sql, plus p_pattern_id (see
+-- above). Arguments otherwise as documented there and in
+-- 20261127110000_save_live_trip.sql.
+create function public.save_live_trip(
+  p_trip_id uuid default null,
+  p_operator_id uuid default null,
+  p_title jsonb default null,
+  p_vehicle_id uuid default null,
+  p_route_id uuid default null,
+  p_visible_until timestamptz default null,
+  p_service_date date default null,
+  p_stops jsonb default null,
+  p_audiences jsonb default null,
+  p_not_before timestamptz default null,
+  p_pattern_id uuid default null
+)
+returns jsonb
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $$
+declare
+  -- The staff view's row type, so `select v.* into v_trip` below matches it
+  -- whatever the order of the view's columns.
+  v_trip public.staff_trip_instance;
+  v_id uuid;
+  v_operator_id uuid;
+  v_pattern_route uuid;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'not signed in' using errcode = 'insufficient_privilege';
+  end if;
+  if p_title is null then
+    raise exception 'a live trip needs a title' using errcode = 'not_null_violation';
+  end if;
+
+  -- Input lists: arrays of objects with the required keys, no duplicates.
+  if p_stops is not null then
+    if jsonb_typeof(p_stops) <> 'array' then
+      raise exception 'p_stops must be a JSON array' using errcode = 'invalid_parameter_value';
+    end if;
+    if exists (
+      select 1 from jsonb_to_recordset(p_stops) as x(stop_id uuid, stop_sequence integer)
+       where x.stop_id is null or x.stop_sequence is null
+    ) then
+      raise exception 'every planned stop needs stop_id and stop_sequence' using errcode = 'invalid_parameter_value';
+    end if;
+    if exists (
+      select 1 from jsonb_to_recordset(p_stops) as x(stop_sequence integer)
+       group by x.stop_sequence having count(*) > 1
+    ) then
+      raise exception 'stop_sequence must be unique within the trip' using errcode = 'invalid_parameter_value';
+    end if;
+  end if;
+  if p_audiences is not null then
+    if jsonb_typeof(p_audiences) <> 'array' then
+      raise exception 'p_audiences must be a JSON array' using errcode = 'invalid_parameter_value';
+    end if;
+    if exists (
+      select 1 from jsonb_to_recordset(p_audiences) as a(audience_id uuid)
+       where a.audience_id is null
+    ) then
+      raise exception 'every audience needs audience_id' using errcode = 'invalid_parameter_value';
+    end if;
+    if exists (
+      select 1 from jsonb_to_recordset(p_audiences) as a(audience_id uuid)
+       group by a.audience_id having count(*) > 1
+    ) then
+      raise exception 'each audience may be given once' using errcode = 'invalid_parameter_value';
+    end if;
+  end if;
+
+  if p_pattern_id is not null and jsonb_array_length(coalesce(p_stops, '[]'::jsonb)) > 0 then
+    raise exception 'planned stops are for live trips without a pattern' using errcode = 'check_violation';
+  end if;
+
+  if p_not_before = 'infinity'::timestamptz then
+    raise exception 'p_not_before must be a time (or -infinity to remove it)' using errcode = 'invalid_parameter_value';
+  end if;
+
+  if p_trip_id is null then
+    if p_operator_id is null then
+      raise exception 'p_operator_id is required for a new trip' using errcode = 'not_null_violation';
+    end if;
+    v_operator_id := p_operator_id;
+    if p_pattern_id is not null then
+      -- An archived pattern is refused by the insert (pattern_in_use_guard).
+      select p.route_id into v_pattern_route
+        from public.trip_pattern p
+       where p.id = p_pattern_id and p.operator_id = v_operator_id;
+      if not found then
+        raise exception 'the pattern is not a pattern of this operator' using errcode = 'foreign_key_violation';
+      end if;
+      if p_route_id is not null and p_route_id <> v_pattern_route then
+        raise exception 'this live trip follows a pattern; its route comes from the pattern'
+          using errcode = 'check_violation';
+      end if;
+      if (select count(*) from public.pattern_stop ps where ps.pattern_id = p_pattern_id) < 2 then
+        raise exception 'the pattern needs at least two stops' using errcode = 'invalid_parameter_value';
+      end if;
+    end if;
+    -- Made here and inserted without RETURNING: the select policy would not
+    -- see the new row within the same statement.
+    v_id := gen_random_uuid();
+    -- RLS ("staff start trips") checks the caller against operator and
+    -- vehicle.
+    insert into public.trip_instance (
+      id, operator_id, service_date, kind, started_by, title, vehicle_id, pattern_id, route_id, visible_until, not_before
+    ) values (
+      v_id,
+      v_operator_id,
+      coalesce(
+        p_service_date,
+        (select (now() at time zone o.timezone)::date from public.operator o where o.id = v_operator_id),
+        current_date
+      ),
+      'live',
+      'driver',
+      p_title,
+      p_vehicle_id,
+      p_pattern_id,
+      coalesce(v_pattern_route, p_route_id),
+      p_visible_until,
+      nullif(p_not_before, '-infinity'::timestamptz)
+    );
+  else
+    -- Locks the trip against a concurrent save. Only rows the caller may
+    -- update are found (RLS "staff update trips"; riders and other drivers
+    -- find nothing). The lock names no column: the API roles cannot select
+    -- trip_instance.vehicle_id (server#87); the row is then read from the
+    -- staff view, which shows it to the same staff.
+    perform 1
+      from public.trip_instance ti
+     where ti.id = p_trip_id
+       for update;
+    if found then
+      select v.* into v_trip
+        from public.staff_trip_instance v
+       where v.id = p_trip_id;
+    end if;
+    if v_trip.id is null or not private.staff_trip_access(v_trip.operator_id, v_trip.vehicle_id, v_trip.trip_id) then
+      raise exception 'live trip not found or not allowed' using errcode = 'insufficient_privilege';
+    end if;
+    if v_trip.kind <> 'live' then
+      raise exception 'only live trips are saved with save_live_trip' using errcode = 'check_violation';
+    end if;
+    if p_operator_id is not null and p_operator_id <> v_trip.operator_id then
+      raise exception 'the trip belongs to another operator' using errcode = 'invalid_parameter_value';
+    end if;
+    if p_pattern_id is not null and p_pattern_id is distinct from v_trip.pattern_id then
+      raise exception 'the pattern of a live trip cannot change; make a new trip' using errcode = 'check_violation';
+    end if;
+    if v_trip.pattern_id is not null and v_trip.route_id is distinct from p_route_id then
+      raise exception 'this live trip follows a pattern; its route comes from the pattern'
+        using errcode = 'check_violation';
+    end if;
+    v_id := p_trip_id;
+    v_operator_id := v_trip.operator_id;
+  end if;
+
+  -- 1. Audiences added or changed (before anything can take access away).
+  -- Statement triggers on these tables (follower re-check over all
+  -- subscriptions, engine notification) fire even when no row changes, so
+  -- statements with nothing to do are skipped here and below.
+  if p_audiences is not null then
+    if exists (
+      select 1 from jsonb_to_recordset(p_audiences) as a(audience_id uuid)
+       where not exists (
+         select 1 from public.trip_instance_audience tia
+          where tia.trip_instance_id = v_id and tia.audience_id = a.audience_id
+       )
+    ) then
+      insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id, can_see_map)
+      select v_operator_id, v_id, a.audience_id, coalesce(a.can_see_map, false)
+        from jsonb_to_recordset(p_audiences) as a(audience_id uuid, can_see_map boolean)
+       where not exists (
+         select 1 from public.trip_instance_audience tia
+          where tia.trip_instance_id = v_id and tia.audience_id = a.audience_id
+       );
+    end if;
+    if exists (
+      select 1
+        from public.trip_instance_audience tia
+        join jsonb_to_recordset(p_audiences) as a(audience_id uuid, can_see_map boolean)
+          on a.audience_id = tia.audience_id
+       where tia.trip_instance_id = v_id
+         and tia.can_see_map is distinct from coalesce(a.can_see_map, false)
+    ) then
+      update public.trip_instance_audience tia
+         set can_see_map = coalesce(a.can_see_map, false)
+        from jsonb_to_recordset(p_audiences) as a(audience_id uuid, can_see_map boolean)
+       where tia.trip_instance_id = v_id
+         and tia.audience_id = a.audience_id
+         and tia.can_see_map is distinct from coalesce(a.can_see_map, false);
+    end if;
+  end if;
+
+  -- 2. Planned stops.
+  if p_stops is not null then
+    -- The stop FK is deferred (checked at commit); check here for a clear,
+    -- immediate error.
+    if exists (
+      select 1 from jsonb_to_recordset(p_stops) as x(stop_id uuid)
+       where not exists (
+         select 1 from public.stop s where s.id = x.stop_id and s.operator_id = v_operator_id
+       )
+    ) then
+      raise exception 'planned stop is not a stop of this operator' using errcode = 'foreign_key_violation';
+    end if;
+
+    -- Removed, or given another stop: delete (their followers go by cascade,
+    -- their stop events with them; refused once the bus reached the stop).
+    delete from public.trip_instance_stop tis
+     where tis.trip_instance_id = v_id
+       and not exists (
+         select 1 from jsonb_to_recordset(p_stops) as x(stop_id uuid, stop_sequence integer)
+          where x.stop_sequence = tis.stop_sequence and x.stop_id = tis.stop_id
+       );
+
+    insert into public.trip_instance_stop (
+      operator_id, trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure
+    )
+    select v_operator_id, v_id, x.stop_sequence, x.stop_id, x.planned_arrival, x.planned_departure
+      from jsonb_to_recordset(p_stops)
+        as x(stop_id uuid, stop_sequence integer, planned_arrival timestamptz, planned_departure timestamptz)
+     where not exists (
+       select 1 from public.trip_instance_stop tis
+        where tis.trip_instance_id = v_id and tis.stop_sequence = x.stop_sequence
+     );
+
+    update public.trip_instance_stop tis
+       set planned_arrival = x.planned_arrival,
+           planned_departure = x.planned_departure
+      from jsonb_to_recordset(p_stops)
+        as x(stop_id uuid, stop_sequence integer, planned_arrival timestamptz, planned_departure timestamptz)
+     where tis.trip_instance_id = v_id
+       and tis.stop_sequence = x.stop_sequence
+       and (tis.planned_arrival is distinct from x.planned_arrival
+            or tis.planned_departure is distinct from x.planned_departure);
+  end if;
+
+  -- 3. The trip. The route on its own statement and only when it changes:
+  -- that update re-checks every live-trip follower (statement trigger).
+  if p_trip_id is not null then
+    -- Compared with the locked row read above, not in the WHERE clause:
+    -- that would need select on vehicle_id.
+    if (v_trip.title, v_trip.vehicle_id, v_trip.visible_until, v_trip.service_date, v_trip.not_before)
+       is distinct from (
+         p_title, p_vehicle_id, p_visible_until, coalesce(p_service_date, v_trip.service_date),
+         case when p_not_before is null then v_trip.not_before else nullif(p_not_before, '-infinity'::timestamptz) end
+       ) then
+      update public.trip_instance ti
+         set title = p_title,
+             vehicle_id = p_vehicle_id,
+             visible_until = p_visible_until,
+             service_date = coalesce(p_service_date, v_trip.service_date),
+             not_before = case when p_not_before is null then v_trip.not_before
+                               else nullif(p_not_before, '-infinity'::timestamptz) end
+       where ti.id = v_id;
+    end if;
+    if v_trip.route_id is distinct from p_route_id then
+      update public.trip_instance ti set route_id = p_route_id where ti.id = v_id;
+    end if;
+  end if;
+
+  -- 3b. The earliest start must leave the trip a window: not after its last
+  -- planned stop's time, or without one the end of its service day, nor
+  -- after visible_until (as the engine's window, engine/README.md "Live
+  -- trips"). Judged on the saved result, so a save that moves the stops
+  -- before a kept earliest start is refused too.
+  if exists (
+    select 1
+      from public.trip_instance ti
+      join public.operator o on o.id = ti.operator_id
+     where ti.id = v_id
+       and ti.not_before is not null
+       and ti.not_before > least(
+             coalesce(
+               (select coalesce(tis.planned_arrival, tis.planned_departure)
+                  from public.trip_instance_stop tis
+                 where tis.trip_instance_id = ti.id
+                 order by tis.stop_sequence desc
+                 limit 1),
+               ((ti.service_date + 1)::timestamp at time zone o.timezone)
+             ),
+             ti.visible_until
+           )
+  ) then
+    raise exception 'the earliest start is after the end of the trip' using errcode = 'invalid_parameter_value';
+  end if;
+
+  -- 4. Audiences removed: riders who lose the trip with them lose their
+  -- subscriptions to it (statement trigger), the others keep them.
+  if p_audiences is not null and exists (
+    select 1 from public.trip_instance_audience tia
+     where tia.trip_instance_id = v_id
+       and tia.audience_id not in (
+         select a.audience_id from jsonb_to_recordset(p_audiences) as a(audience_id uuid)
+       )
+  ) then
+    delete from public.trip_instance_audience tia
+     where tia.trip_instance_id = v_id
+       and tia.audience_id not in (
+         select a.audience_id from jsonb_to_recordset(p_audiences) as a(audience_id uuid)
+       );
+  end if;
+
+  return jsonb_build_object(
+    'id', v_id,
+    'trip', (select to_jsonb(v) from public.staff_trip_instance v where v.id = v_id),
+    'stops', coalesce((
+      select jsonb_agg(
+               jsonb_build_object(
+                 'stop_sequence', tis.stop_sequence,
+                 'stop_id', tis.stop_id,
+                 'planned_arrival', tis.planned_arrival,
+                 'planned_departure', tis.planned_departure
+               ) order by tis.stop_sequence)
+        from public.trip_instance_stop tis
+       where tis.trip_instance_id = v_id
+    ), '[]'::jsonb),
+    'audiences', coalesce((
+      select jsonb_agg(
+               jsonb_build_object('audience_id', tia.audience_id, 'can_see_map', tia.can_see_map)
+               order by tia.audience_id)
+        from public.trip_instance_audience tia
+       where tia.trip_instance_id = v_id
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+comment on function public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid) is
+  'Creates or updates a live trip with its planned stops, audiences and earliest start in one transaction (caller''s rights: editors, drivers of the vehicle). p_not_before: null keeps it, -infinity removes it. p_pattern_id: a new trip follows this pattern (then no planned stops; its route is the pattern''s). Returns the saved trip, stops and audiences.';
+
+revoke execute on function public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid) from public, anon;
+grant execute on function public.save_live_trip(uuid, uuid, jsonb, uuid, uuid, timestamptz, date, jsonb, jsonb, timestamptz, uuid) to authenticated;

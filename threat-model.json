@@ -750,10 +750,10 @@
     },
     {
       "entry_point": "save_live_trip(…)",
-      "parameter": "trip, vehicle, route, stops, audiences",
+      "parameter": "trip, vehicle, route, pattern, stops, audiences",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — owners, editors, drivers of the vehicle; stops and audiences of the same operator",
+      "caller_must_enforce": "none — owners, editors, drivers of the vehicle; pattern, stops and audiences of the same operator",
       "provenance": "documented",
       "source": "README \"Live trips\""
     },
