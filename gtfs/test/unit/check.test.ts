@@ -11,7 +11,7 @@ import { parseSources } from '../../src/config.ts';
 import type { RepoFeed, RepoFile } from '../../src/gtfsdatajp.ts';
 import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
-import { msUntilHourJst } from '../../src/main.ts';
+import { BUSY_RETRY_MS, msUntilHourJst, msUntilNextCheck } from '../../src/main.ts';
 import { FsStorage } from '../../src/storage.ts';
 import { MemoryStore } from '../memory-store.ts';
 import { buildZip, minimalFeed } from '../zipbuilder.ts';
@@ -91,15 +91,35 @@ describe('daily check', () => {
     const files = [file('a', 'one', 'uid-1'), file('b', 'two', 'uid-2')];
     repo.files = files;
     for (const f of files) repo.zips.set(f.fileUrl, minimalFeed());
-    const abort = new AbortController();
+    let lost = false;
     const download = repo.download.bind(repo);
     // Lost while the first feed is fetched.
-    repo.download = (url) => { abort.abort(new ImportLockLost('test')); return download(url); };
+    repo.download = (url) => { lost = true; return download(url); };
+    const lock = { confirm: () => (lost ? Promise.reject(new ImportLockLost('test')) : Promise.resolve()) };
     let marked = 0;
     store.markGone = () => { marked++; return Promise.resolve([]); };
-    await assert.rejects(runCheck({ ...deps, lock: abort }, sources), ImportLockLost);
+    await assert.rejects(runCheck({ ...deps, lock }, sources), ImportLockLost);
     assert.deepEqual(repo.downloads, [files[0]?.fileUrl]);
     assert.equal(marked, 0);
+  });
+
+  it('marks nothing gone without the import lock (server#400)', async () => {
+    setup();
+    repo.files = [file('a', 'one', 'uid-1')];
+    repo.zips.set(repo.files[0]?.fileUrl ?? '', minimalFeed());
+    let marked = 0;
+    store.markGone = () => { marked++; return Promise.resolve([]); };
+    let asked = 0;
+    // Held for the one feed, gone afterwards.
+    const lock = { confirm: () => (++asked === 1 ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+    await assert.rejects(runCheck({ ...deps, lock }, sources), ImportLockLost);
+    assert.deepEqual([asked, marked], [2, 0]);
+  });
+
+  it('a check another import got in the way of is tried again soon, any other the next day (server#400)', () => {
+    const now = new Date('2026-12-24T19:05:00Z'); // 04:05 JST
+    assert.equal(msUntilNextCheck('busy', 4, now), BUSY_RETRY_MS);
+    for (const outcome of ['ok', 'failed'] as const) assert.equal(msUntilNextCheck(outcome, 4, now), 23 * 3600_000 + 55 * 60_000);
   });
 
   it('fetches a new current file once, then nothing while it is unchanged', async () => {

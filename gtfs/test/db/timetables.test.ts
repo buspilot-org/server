@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from '../../src/sqlite.ts';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -128,7 +128,7 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
 
     const m = await readManifest(storage);
     assert.ok(m);
-    assert.equal(m.file, `timetables/builds/${summary.build ?? ''}.sqlite`);
+    assert.equal(m.file, `timetables/builds/${summary.build ?? ''}-${m.sha256.slice(0, 16)}.sqlite`);
     assert.deepEqual(m.feeds.map((f) => [f.key, f.prefId]), [[KEYS.one, 16], [KEYS.two, 16]]);
     assert.deepEqual(m.previous, []);
 
@@ -334,15 +334,15 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     const lost = new ImportLockLost('test');
     const deleted: string[] = [];
     const watched = Object.assign(Object.create(storage) as FsStorage, { delete: (key: string) => { deleted.push(key); return storage.delete(key); } });
-    const held = { signal: new AbortController().signal, confirm: () => Promise.resolve() };
-    const gone = { signal: new AbortController().signal, confirm: () => Promise.reject(lost) };
+    const held = { confirm: () => Promise.resolve() };
+    const gone = { confirm: () => Promise.reject(lost) };
     const deps = { sql, storage: watched, log: silentLogger, workDir: dir, onlySources: Object.values(sources) };
     const later = () => new Date(clock.getTime() + 2 * KEEP_BUILDS_MS);
-    // Asked for right before the manifest: a run that lost the lock while it built stops there.
+    // Lost while it built: not even the build is uploaded.
+    const builds = async () => (await readdir(join(dir, 'bucket', 'timetables', 'builds'))).sort();
+    const filesBefore = await builds();
     await assert.rejects(buildTimetables({ ...deps, now: later, lock: gone }), ImportLockLost);
-    // Known to be gone: it doesn't even build.
-    await assert.rejects(buildTimetables({ ...deps, now: later, lock: { ...held, signal: AbortSignal.abort(lost) } }), ImportLockLost);
-    assert.deepEqual(await readManifest(storage), before);
+    assert.deepEqual([await readManifest(storage), await builds()], [before, filesBefore]);
     // Nothing new to publish, but old builds due for deletion: kept as well.
     await sql`update public.gtfs_source set feed_name = ${src?.feed_name ?? ''} where id = ${sources.one ?? ''}`;
     assert.ok((before?.previous.length ?? 0) > 0);
@@ -352,6 +352,24 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.equal((await buildTimetables({ ...deps, now: later, lock: held })).build, null);
     assert.ok(deleted.length > 0);
     assert.deepEqual((await readManifest(storage))?.previous, []);
+  });
+
+  it('the same build made twice never overwrites the first file (server#400)', async () => {
+    const m = await readManifest(storage);
+    assert.ok(m);
+    const body = await storage.get(m.file);
+    // As a run that started before this build was published: it sees no manifest and makes the same build again, later.
+    const blind = Object.assign(Object.create(storage) as FsStorage, {
+      get: (key: string) => (key === 'timetables/manifest.json' ? Promise.resolve(null) : storage.get(key)),
+    });
+    clock = new Date(clock.getTime() + 60_000);
+    let asked = 0;
+    // It loses the lock during the upload: stopped right after it.
+    const lock = { confirm: () => (++asked === 1 ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+    await assert.rejects(buildTimetables({ sql, storage: blind, log: silentLogger, workDir: dir, now, onlySources: Object.values(sources), lock }), ImportLockLost);
+    assert.equal(asked, 2);
+    assert.deepEqual(await readManifest(storage), m);
+    assert.ok(body && (await storage.get(m.file))?.equals(body));
   });
 
   it('keeps the current build when a feed file fails', async () => {

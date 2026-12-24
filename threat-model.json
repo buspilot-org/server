@@ -2061,7 +2061,7 @@
       "property": "P-IMPORT-ONE-AT-A-TIME",
       "violation_symptom": "bad-data-accepted",
       "severity_tier": "correctness",
-      "conditions": "imports that use the same database, none from before server#400; a run that loses its lock finishes at most the feed it is at",
+      "conditions": "imports that use the same database, none from before server#400; a run that loses its lock finishes at most the feed or the step it is at",
       "provenance": "documented",
       "source": "gtfs/README.md \"One import at a time\""
     },

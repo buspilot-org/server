@@ -90,7 +90,7 @@ export interface TimetableDeps {
   /** Where files are written while they are built (GTFS_WORK_DIR). */
   workDir: string;
   now?: () => Date;
-  /** The run's import lock (server#400): without it, no follow is ended, no build deleted and no manifest written. */
+  /** The run's import lock (server#400): asked for before each feed file, before the build is uploaded, before follows end, before old builds are deleted and before the manifest is written. */
   lock?: HeldLock;
   /** Only these feeds (gtfs_source ids), for tests against a shared database. */
   onlySources?: string[];
@@ -155,7 +155,6 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   try {
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
     for (const f of feeds) {
-      deps.lock?.signal.throwIfAborted();
       const name = `${f.organization_id}/${f.feed_id}`;
       if (f.feed_key === null) {
         summary.withoutKey++;
@@ -165,6 +164,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       summary.feeds++;
       let record = f.timetable_file;
       if (record?.schema !== SCHEMA_VERSION) {
+        await deps.lock?.confirm();
         try {
           record = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
@@ -202,6 +202,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
         // Recorded but gone or changed in the bucket: build it again (its sha, and so the build id, may change).
         log.warn(got ? 'timetable file changed in the bucket: built again' : 'timetable file missing in the bucket: built again',
           { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
+        await deps.lock?.confirm();
         try {
           f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
@@ -219,9 +220,11 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const builtAt = now().toISOString();
     const mergedPath = join(work, 'merged.sqlite');
     mergeFeedFiles(mergedPath, local, { build, built_at: builtAt, schema: String(SCHEMA_VERSION), feeds: String(ready.length) }, extras);
-    const file = checkKey(`timetables/builds/${build}.sqlite`);
     const sha = await sha256File(mergedPath);
+    // The content's hash too: the same build made twice differs (built_at), and must never overwrite the file a manifest names.
+    const file = checkKey(`timetables/builds/${build}-${sha.slice(0, 16)}.sqlite`);
     const mergedBytes = (await stat(mergedPath)).size;
+    await deps.lock?.confirm();
     await deps.storage.putFile(file, mergedPath, sha);
     const areas = await publishAreas({ path: mergedPath, access: 'open', storage: deps.storage, log });
     // Also without any restricted feed: the empty catalogue replaces an earlier one.

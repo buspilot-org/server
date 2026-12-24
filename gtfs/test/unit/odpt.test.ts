@@ -7,6 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import type { CheckSummary } from '../../src/check.ts';
 import type { OdptFeed } from '../../src/config.ts';
 import { parseSources } from '../../src/config.ts';
+import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { OdptDeps } from '../../src/odpt.ts';
 import { OdptClient, pickDates, resourceDates, runOdptCheck, versionUid, odptRepoFile } from '../../src/odpt.ts';
@@ -177,6 +178,19 @@ describe('ODPT daily check (server#161)', () => {
   }
   const summary = (): CheckSummary => ({ feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] });
   const base = 'https://api-public.odpt.org/api/v4/files/odpt/Kan_etsuTransportation/AllLines.zip?date=';
+
+  it('stops at the next feed once the import lock is gone, and marks nothing gone (server#400)', async () => {
+    const t = setup('2026-12-20T00:00:00Z');
+    let marked = 0;
+    t.deps.store.markGone = () => { marked++; return Promise.resolve([]); };
+    for (const held of [1, 2]) {
+      let asked = 0;
+      const lock = { confirm: () => (++asked <= held ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+      const summary = { feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] };
+      await assert.rejects(runOdptCheck({ ...t.deps, lock }, [dated, fixed], summary), ImportLockLost);
+      assert.deepEqual([summary.feeds, marked], [held, 0]);
+    }
+  });
 
   it('fetches the current and the next dated file once, then nothing until a new date', async () => {
     const t = setup('2026-12-06T03:00:00Z');

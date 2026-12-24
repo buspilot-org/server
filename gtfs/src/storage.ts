@@ -12,7 +12,7 @@
  *
  * Timetable files (server#172, timetables.ts) are under `timetables/`: per
  * feed `timetables/feeds/<feed key>/<sha256 prefix>.sqlite`, merged builds
- * `timetables/builds/<build>.sqlite`, and `timetables/manifest.json`, the
+ * `timetables/builds/<build>-<sha256 prefix>.sqlite`, and `timetables/manifest.json`, the
  * only object there that is replaced.
  *
  * Our operators' own feeds (server#44, export/publish.ts) are

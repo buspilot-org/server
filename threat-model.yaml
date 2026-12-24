@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:4d5f781e15995cd0e24df030133f08d085c28117cc6187eb95c40c2f26bb7cde
+prose_version: threat-model.md@sha256:58286fb7b8d51df9d72b35d65e6d219823db0452e98fd4b53c84de7ffb5485a1
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -4881,7 +4881,7 @@ properties_claimed:
   - gtfs-daily-job
   kind: integrity
   conditions: imports that use the same database, none from before server#400; a run that loses its lock finishes at most the
-    feed it is at
+    feed or the step it is at
   tier: correctness-only
   violation_symptoms:
   - bad-data-accepted

@@ -17,8 +17,8 @@
  * questions, so it doesn't hold back vacuum.
  *
  * A run whose lock is gone (the connection broke) must stop: another one may
- * have started. `signal` says so at the next feed, `confirm` asks the database
- * right before something other runs would overwrite.
+ * have started. So a run asks (`confirm`) before each feed and right before it
+ * writes something other runs would overwrite.
  */
 import postgres from 'postgres';
 import type { Logger } from './log.ts';
@@ -26,9 +26,13 @@ import { errorMessage } from './log.ts';
 
 const LOCK_NAME = 'gtfs_import';
 const BEAT_MS = 30_000;
-/** A question without an answer for this long: the network or the database is gone, well before SILENT_MS. */
-const ANSWER_S = 30;
-/** Longer than anything that keeps the process from asking (reading a large feed, merging all of Japan). */
+/**
+ * A question without an answer for this long counts as a lost lock, so a run
+ * cut off from the database stops before SILENT_MS frees the lock for others.
+ * A process too busy to read the answer for this long stops too; the longest
+ * work in one piece, merging all of Japan, takes seconds.
+ */
+const ANSWER_S = 60;
 const SILENT_MS = 5 * 60_000;
 
 export class ImportLockLost extends Error {
@@ -47,8 +51,6 @@ export interface ImportLockOptions {
 
 /** What a run needs to know about its lock. */
 export interface HeldLock {
-  /** Aborted (with an ImportLockLost) once the lock is known to be gone. */
-  readonly signal: AbortSignal;
   /** Asks the database; throws an ImportLockLost unless this run still has the lock. */
   confirm(): Promise<void>;
 }
@@ -101,6 +103,7 @@ export class ImportLock implements HeldLock {
     return null;
   }
 
+  /** Aborted (with an ImportLockLost) once the lock is known to be gone. */
   get signal(): AbortSignal {
     return this.#abort.signal;
   }

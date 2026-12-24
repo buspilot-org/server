@@ -39,13 +39,12 @@ describe('import lock (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     select pid from pg_locks where locktype = 'advisory' and granted and objsubid = 1
        and ((classid::bigint << 32) | objid::bigint) = hashtextextended(${NAME}, 0)`).map((r) => r.pid);
 
-  async function untilFree(ms: number): Promise<number> {
+  async function untilFree(ms: number): Promise<void> {
     const start = Date.now();
     while ((await holders()).length > 0) {
       assert.ok(Date.now() - start < ms, `still locked after ${String(ms)} ms`);
       await sleep(50);
     }
-    return Date.now() - start;
   }
 
   before(() => { admin = postgres(databaseUrl ?? '', { max: 1, onnotice: () => undefined }); });
@@ -79,6 +78,17 @@ describe('import lock (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
     assert.equal(ran, true);
   });
 
+  it('an import whose work fails or ends after the lock was lost is to be tried again', async () => {
+    const lose = async () => { for (const pid of await holders()) await admin`select pg_terminate_backend(${pid})`; };
+    // As after a database restart: the work's own query fails first, and nobody has asked for the lock.
+    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); throw new Error('connection closed'); }, NAME), 'busy');
+    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); return true; }, NAME), 'busy');
+  });
+
+  it('so is one that could not ask for the lock', async () => {
+    assert.equal(await asOnlyImport('postgresql://postgres:wrong@127.0.0.1:1/postgres', silentLogger, () => Promise.resolve(true), NAME), 'busy');
+  });
+
   it('an import that fails gives it back', async () => {
     assert.equal(await asOnlyImport(runUrl, silentLogger, () => Promise.reject(new Error('no')), NAME), 'failed');
     assert.deepEqual(await holders(), []);
@@ -97,20 +107,21 @@ describe('import lock (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
   });
 
   it('a run that went silent without closing its connection loses it after a while, and notices', async () => {
-    const silent = await take({ beatMs: 60_000, silentMs: 1000 });
+    const start = Date.now();
+    const silent = await take({ beatMs: 60_000, silentMs: 3000 });
     assert.ok(silent);
     assert.equal(await take(), null);
-    const ms = await untilFree(5000);
-    assert.ok(ms > 500, `free after ${String(ms)} ms`);
+    await untilFree(10_000);
+    assert.ok(Date.now() - start >= 3000, `free after ${String(Date.now() - start)} ms`);
     assert.ok(await take());
     await assert.rejects(silent.confirm(), ImportLockLost);
     assert.equal(silent.signal.aborted, true);
   });
 
   it('a long run keeps it by asking', async () => {
-    const lock = await take({ beatMs: 200, silentMs: 1000 });
+    const lock = await take({ beatMs: 200, silentMs: 2000 });
     assert.ok(lock);
-    await sleep(2500);
+    await sleep(4000);
     await lock.confirm();
     assert.equal(await take(), null);
   });

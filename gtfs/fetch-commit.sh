@@ -25,4 +25,5 @@ git -C "$folder" -c advice.detachedHead=false checkout --quiet "$commit"
 got=$(git -C "$folder" rev-parse --verify HEAD)
 [ "$got" = "$commit" ] || { echo "got commit $got instead of $commit" >&2; exit 1; }
 git -C "$folder" fsck --full --strict >/dev/null
-[ -z "$(git -C "$folder" status --porcelain)" ] || { echo "the files differ from commit $commit" >&2; exit 1; }
+changes=$(git -C "$folder" status --porcelain)
+[ -z "$changes" ] || { echo "the files differ from commit $commit" >&2; exit 1; }

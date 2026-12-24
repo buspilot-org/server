@@ -24,7 +24,7 @@ import { Publisher } from './export/publisher.ts';
 import { publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
 import type { HeldLock } from './lock.ts';
-import { ImportLock, ImportLockLost } from './lock.ts';
+import { ImportLock } from './lock.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
 import { buildTimetables } from './timetables.ts';
@@ -38,7 +38,7 @@ function storageFor(config: Config): Storage {
   return config.storage.kind === 's3' ? new S3Storage(config.storage.s3) : new FsStorage(config.storage.dir);
 }
 
-/** busy: another import has the lock, or this one lost it; worth another try soon. */
+/** busy: another import has the lock, this one lost it, or the database could not be asked for it; worth another try soon. */
 export type Outcome = 'ok' | 'failed' | 'busy';
 
 /**
@@ -54,14 +54,19 @@ export async function asOnlyImport(databaseUrl: string, log: Logger, work: (lock
       return 'busy';
     }
     const ok = await work(lock);
-    if (lock.signal.aborted) return 'busy';
-    return ok ? 'ok' : 'failed';
+    // Whatever the work says: without the lock to the end, it may be incomplete or mixed with another run's.
+    return (await stillHeld(lock)) ? (ok ? 'ok' : 'failed') : 'busy';
   } catch (err) {
     log.error('import failed', { error: errorMessage(err) });
-    return err instanceof ImportLockLost ? 'busy' : 'failed';
+    // After a database restart the work often fails before anyone has asked for the lock.
+    return lock && (await stillHeld(lock)) ? 'failed' : 'busy';
   } finally {
     await lock?.release();
   }
+}
+
+function stillHeld(lock: HeldLock): Promise<boolean> {
+  return lock.confirm().then(() => true, () => false);
 }
 
 async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<Outcome> {
@@ -115,7 +120,12 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
 }
 
 /** After a check that found another import running (or lost its lock to one). */
-const BUSY_RETRY_MS = 10 * 60_000;
+export const BUSY_RETRY_MS = 10 * 60_000;
+
+/** Another import in the way must not cost the day's check. */
+export function msUntilNextCheck(outcome: Outcome, dailyHourJst: number, now: Date = new Date()): number {
+  return outcome === 'busy' ? BUSY_RETRY_MS : msUntilHourJst(dailyHourJst, now);
+}
 
 /** The feeds move on to a new day before the first buses, away from the daily check. */
 const PUBLISH_HOUR_JST = 2;
@@ -206,8 +216,7 @@ async function main(): Promise<void> {
   const schedule = (ms = msUntilHourJst(config.dailyHourJst)): void => {
     log.info('next check', { in_minutes: Math.round(ms / 60000) });
     timer = setTimeout(() => {
-      // Another import in the way must not cost the day's check.
-      void checkOnce(config, log).then((outcome) => { if (!stopping) schedule(outcome === 'busy' ? BUSY_RETRY_MS : undefined); });
+      void checkOnce(config, log).then((outcome) => { if (!stopping) schedule(msUntilNextCheck(outcome, config.dailyHourJst)); });
     }, ms);
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the
