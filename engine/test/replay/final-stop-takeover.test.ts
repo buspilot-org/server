@@ -240,6 +240,19 @@ describe('taking over a bus parked at its final stop (server#436)', () => {
     });
   });
 
+  it('a trip saved before server#440, its progress time moved on by the new driver\'s phone: the arrival counts', async () => {
+    const s = await setup([T1], { signIn: false });
+    const at = plus(await satoParks(s, 'T1'), 1);
+    await startOnBus2(s, at);
+    await s.feed(by(parts(s, 'T1').leaving, TANAKA, 3));
+    const endedAt = endOf(s, 'T1');
+    assert.equal(s.state('T1', FINAL_STOP), 'departed');
+    s.store.instance('T1').progressAt = plus(at, 0.5);
+    await s.restart();
+    await s.engine.reloadShifts();
+    await staysOpen(s, endedAt);
+  });
+
   it('taken over halfway and never seen at the final stop: still the new driver\'s trip after a restart', async () => {
     const s = await setup([T1]);
     const { toMiddle } = parts(s, 'T1');

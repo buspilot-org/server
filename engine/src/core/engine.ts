@@ -333,7 +333,8 @@ export class Engine {
     // The newest fix already processed per vehicle, for deduplication after a
     // restart: vehicle_state is throttled, so an active trip's progress_at
     // (also a processed fix) can be newer. Up to vehicleStateIntervalS (30 s)
-    // of fixes that changed nothing written (no progress, no stop event) can
+    // of fixes that changed nothing written (no progress, no stop event), or
+    // that came after the bus reached the final stop (server#440), can
     // still be processed again after a restart; that changes nothing either
     // (forward-only writes, exactly-once alert claims).
     const processed = new Map<string, Date>();
@@ -512,8 +513,9 @@ export class Engine {
     const p = progressFromRow(row, instance);
     const last = instance.pattern?.stops.at(-1);
     if (last === undefined || p.startedAt === null || p.progressAt === null || p.progressM < last.distM - this.#t.arrivedRadiusM) return p;
-    const known = p.reachedFinalStopAt;
-    return { ...p, reachedFinalStop: true, reachedFinalStopAt: known !== null && known < p.progressAt ? known : p.progressAt };
+    // The earlier of the two: before server#440 progress_at moved on with every position.
+    const arrivedAt = p.stops.at(-1)?.arrivedAt ?? null;
+    return { ...p, reachedFinalStop: true, reachedFinalStopAt: arrivedAt !== null && arrivedAt < p.progressAt ? arrivedAt : p.progressAt };
   }
 
   /**
