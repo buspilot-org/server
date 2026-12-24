@@ -170,6 +170,106 @@ describe('taking over a bus parked at its final stop (server#436)', () => {
     await staysOpen(s, at);
   });
 
+  describe('the bus was last seen still rolling into the final stop, then the engine restarts (server#440)', () => {
+    /** Sato's phone sends nothing more from 25 m before the final stop, faster than an arrival; Tanaka's shift starts a minute later. */
+    async function rolledIn(s: Scenario, o: { restartFirst?: boolean } = {}): Promise<Date> {
+      const { toMiddle, toEnd } = parts(s, 'T1');
+      const near = toEnd.findIndex((f) => f.xy.x > 3970);
+      await s.feed(by([...toMiddle, ...toEnd.slice(0, near + 1)], SATO));
+      assert.equal(s.state('T1', FINAL_STOP), 'upcoming');
+      const at = plus(toEnd[near]?.t ?? new Date(NaN), 1);
+      if (o.restartFirst === true) await restart(s);
+      await startOnBus2(s, at);
+      return at;
+    }
+    const restart = async (s: Scenario): Promise<void> => {
+      await s.restart();
+      await s.engine.reloadShifts();
+    };
+    const parkedAt = (x: number, t: Date): Fix => ({ t, xy: { x, y: 0 }, speedKmh: 0, deviceId: TANAKA });
+
+    for (const x of [3990, 3955]) {
+      it(`the new driver's phone sends from ${4000 - x} m before it, and the trip completes before the restart`, async () => {
+        const s = await setup([T1]);
+        const at = await rolledIn(s);
+        await s.feed([parkedAt(x, plus(at, 0.2)), parkedAt(x, plus(at, 0.3))]);
+        await s.tickAt(plus(at, 0.5));
+        endOf(s, 'T1');
+        await restart(s);
+        await staysOpen(s, at);
+      });
+    }
+
+    it('restarted while the trip is active: it completes at the next tick', async () => {
+      const s = await setup([T1]);
+      const at = await rolledIn(s, { restartFirst: true });
+      await s.tickAt(plus(at, 0.5));
+      assert.deepEqual(endOf(s, 'T1'), plus(at, 0.5));
+      await staysOpen(s, at);
+    });
+
+    it('restarted while the trip is active, and the new driver drives off', async () => {
+      const s = await setup([T1], { signIn: false });
+      const at = await rolledIn(s, { restartFirst: true });
+      await s.feed([parkedAt(3990, plus(at, 0.2)), ...by(parts(s, 'T1').leaving, TANAKA, 3)]);
+      const endedAt = endOf(s, 'T1');
+      await restart(s);
+      await staysOpen(s, endedAt);
+    });
+
+    it('the new driver drives off without a position from the parked bus', async () => {
+      const s = await setup([T1], { signIn: false });
+      await rolledIn(s);
+      await s.feed(by(parts(s, 'T1').leaving, TANAKA, 3));
+      const endedAt = endOf(s, 'T1');
+      await restart(s);
+      await staysOpen(s, endedAt);
+    });
+
+    it('a night trip of the driver before does not make it a night shift', async () => {
+      const s = await setup([
+        { id: 'T1', serviceDate: D30, start: '25:00' }, { id: 'T2', serviceDate: D1, start: '03:30' }, { id: 'T3', serviceDate: D1, start: '15:00' },
+      ]);
+      const at = await rolledIn(s);
+      await s.feed([parkedAt(3990, plus(at, 0.2))]);
+      await s.tickAt(plus(at, 0.5));
+      await restart(s);
+      await s.feed(by(exampleRun(s, 'T2').fixes, TANAKA));
+      await s.tickAt(plus(endOf(s, 'T2'), 31));
+      assert.deepEqual(s.store.endedShifts, []);
+    });
+  });
+
+  it('a trip saved before server#440, its progress time moved on by the new driver\'s phone: the arrival counts', async () => {
+    const s = await setup([T1], { signIn: false });
+    const at = plus(await satoParks(s, 'T1'), 1);
+    await startOnBus2(s, at);
+    await s.feed(by(parts(s, 'T1').leaving, TANAKA, 3));
+    const endedAt = endOf(s, 'T1');
+    assert.equal(s.state('T1', FINAL_STOP), 'departed');
+    s.store.instance('T1').progressAt = plus(at, 0.5);
+    await s.restart();
+    await s.engine.reloadShifts();
+    await staysOpen(s, endedAt);
+  });
+
+  it('taken over halfway and never seen at the final stop: still the new driver\'s trip after a restart', async () => {
+    const s = await setup([T1]);
+    const { toMiddle } = parts(s, 'T1');
+    await s.feed(by(toMiddle, SATO));
+    const at = plus(toMiddle.at(-1)?.t ?? new Date(NaN), 0.05);
+    await startOnBus2(s, at);
+    // The window closes with the bus still on the way.
+    let t = at;
+    while (s.store.instance('T1').status === 'active') await s.tickAt((t = plus(t, 1)));
+    const endedAt = endOf(s, 'T1');
+    await s.restart();
+    await s.engine.reloadShifts();
+    // It sends again, so that only its last trip can end the shift.
+    await s.feed([{ t: plus(endedAt, 29), xy: { x: 4000, y: 5000 }, speedKmh: 0, deviceId: TANAKA }]);
+    await endsAfterMargin(s, 'tanaka', endedAt);
+  });
+
   it('the wrong bus for a moment: the trip still waits for its driver to leave the final stop', async () => {
     const s = await setup([T1]);
     const parked = await satoParks(s, 'T1');

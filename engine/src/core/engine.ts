@@ -333,7 +333,8 @@ export class Engine {
     // The newest fix already processed per vehicle, for deduplication after a
     // restart: vehicle_state is throttled, so an active trip's progress_at
     // (also a processed fix) can be newer. Up to vehicleStateIntervalS (30 s)
-    // of fixes that changed nothing written (no progress, no stop event) can
+    // of fixes that changed nothing written (no progress, no stop event), or
+    // that came after the bus reached the final stop (server#440), can
     // still be processed again after a restart; that changes nothing either
     // (forward-only writes, exactly-once alert claims).
     const processed = new Map<string, Date>();
@@ -503,6 +504,21 @@ export class Engine {
   }
 
   /**
+   * A trip's progress from its row (cache.ts), with when the bus reached the
+   * final stop: progress_at, once its progress is there (tripWrite). The
+   * stop's own times may be later, and from the next driver's phone: an
+   * arrival needs a slow position (server#440).
+   */
+  #progressFromRow(row: InstanceRow, instance: TripInstance): TripProgress {
+    const p = progressFromRow(row, instance);
+    const last = instance.pattern?.stops.at(-1);
+    if (last === undefined || p.startedAt === null || p.progressAt === null || p.progressM < last.distM - this.#t.arrivedRadiusM) return p;
+    // The earlier of the two: before server#440 progress_at moved on with every position.
+    const arrivedAt = p.stops.at(-1)?.arrivedAt ?? null;
+    return { ...p, reachedFinalStop: true, reachedFinalStopAt: arrivedAt !== null && arrivedAt < p.progressAt ? arrivedAt : p.progressAt };
+  }
+
+  /**
    * Merges one instance's database row with its runtime state, for a reload
    * and for the change log (server#283):
    * - a trip not yet started in memory takes its database row as it is;
@@ -514,7 +530,7 @@ export class Engine {
     const scheduledVehicleId = row.vehicleId ?? row.defaultVehicleId;
     const existing = this.#trips.get(instance.id);
     if (!existing) {
-      const progress = progressFromRow(row, instance);
+      const progress = this.#progressFromRow(row, instance);
       // After a restart: the last fix of the vehicle, not only the last accepted one.
       const vehicleFix = progress.vehicleId === null ? undefined : this.#lastFix.get(progress.vehicleId);
       if (progress.status === 'active' && vehicleFix && (!progress.lastFixAt || vehicleFix > progress.lastFixAt)) progress.lastFixAt = vehicleFix;
@@ -533,7 +549,7 @@ export class Engine {
     existing.scheduledVehicleId = scheduledVehicleId;
     const mem = existing.progress;
     if (this.#trustRow.delete(instance.id)) {
-      existing.progress = progressFromRow(row, instance);
+      existing.progress = this.#progressFromRow(row, instance);
       this.#released.delete(instance.id);
       this.#endedSeen.delete(instance.id);
       return;
@@ -555,12 +571,12 @@ export class Engine {
     } else if (mem.status === 'active' && row.run > mem.run) {
       // Released (and maybe started again) elsewhere, e.g. by another
       // engine: this run is over, the database's is the trip (server#9).
-      existing.progress = progressFromRow(row, instance);
+      existing.progress = this.#progressFromRow(row, instance);
       this.#log.warn('trip run taken over from the database', { tripInstanceId: instance.id, run: row.run });
     } else if (mem.status === 'planned' || mem.status === 'cancelled') {
       // Take the row only if it changed, so a trip start being written
       // right now is not discarded by a stale copy.
-      if (row.status !== mem.status || row.vehicleId !== mem.vehicleId) existing.progress = progressFromRow(row, instance);
+      if (row.status !== mem.status || row.vehicleId !== mem.vehicleId) existing.progress = this.#progressFromRow(row, instance);
       else existing.progress = alignStops(mem, row, instance, before);
     } else if (mem.status === 'active' && (row.status === 'cancelled' || row.status === 'completed')) {
       existing.progress = { ...existing.progress, status: row.status, endedAt: row.endedAt ?? existing.progress.endedAt };
@@ -573,12 +589,12 @@ export class Engine {
       // start being written right now: memory is newer.)
       // The database disagrees about who runs the trip (a staff assignment
       // or driver start elsewhere, or a lost race): the database wins.
-      existing.progress = progressFromRow(row, instance);
+      existing.progress = this.#progressFromRow(row, instance);
       this.#log.warn('trip taken over from the database', { tripInstanceId: instance.id, status: row.status });
     } else if (mem.status === 'active' && instance.kind === 'live' && row.vehicleId === null && row.status === 'active') {
       // Staff took the vehicle off a running live trip (save_live_trip
       // with "any vehicle"): the trip is released; the vehicle is free.
-      existing.progress = progressFromRow(row, instance);
+      existing.progress = this.#progressFromRow(row, instance);
       this.#log.warn('live trip released by staff', { tripInstanceId: instance.id });
     } else if (mem.status === 'active') {
       // A live trip's planned stops can change while it runs.
@@ -1158,7 +1174,7 @@ export class Engine {
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, reachedEndAt: this.#reachedEndAt(tr, tr.progress), own: runner !== null });
+      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, reachedEndAt: reachedEndAt(tr.progress), own: runner !== null });
     }
     // The pause before the next trip counts from the bus's last trip, whoever ran it.
     const busTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
@@ -1251,17 +1267,6 @@ export class Engine {
     return ranked.map((x) => x.tr);
   }
 
-  /**
-   * When the trip reached its end (stops.ts, reachedEndAt). After a restart a
-   * bus last seen still rolling into its final stop has no arrival there: its
-   * stored progress tells.
-   */
-  #reachedEndAt(tr: TripRuntime, p: TripProgress): Date | null {
-    const at = reachedEndAt(p);
-    const last = tr.instance.pattern?.stops.at(-1);
-    return at ?? (last !== undefined && p.progressM >= last.distM - this.#t.arrivedRadiusM ? p.progressAt : null);
-  }
-
   /** When the vehicle's last trip ended, as far as memory knows; with `since`, without trips over before it (tripOverBefore). */
   #lastTripEnded(vehicleId: string, updates: ReadonlyMap<TripRuntime, PendingUpdate>, since?: Date): Date | null {
     let last: Date | null = null;
@@ -1269,7 +1274,7 @@ export class Engine {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.vehicleId !== vehicleId || p.startedAt === null || p.endedAt === null) continue;
       if (p.status !== 'completed' && p.status !== 'cancelled') continue;
-      if (since && tripOverBefore({ endedAt: p.endedAt, reachedEndAt: this.#reachedEndAt(tr, p) }, since)) continue;
+      if (since && tripOverBefore({ endedAt: p.endedAt, reachedEndAt: reachedEndAt(p) }, since)) continue;
       if (!last || p.endedAt > last) last = p.endedAt;
     }
     return last;
@@ -2007,7 +2012,8 @@ function tripWrite(tr: TripRuntime, p: TripProgress): TripWrite {
     vehicleId: p.vehicleId,
     startedBy: p.startedBy,
     progressM: p.progressM,
-    progressAt: p.progressAt,
+    // Once at the final stop, when it got there: kept for a restart (#progressFromRow).
+    progressAt: p.reachedFinalStopAt ?? p.progressAt,
     lastConfirmedStopSequence: p.lastConfirmedStopSequence,
     offRouteSince: p.offRouteSince,
     startedAt: p.startedAt,
