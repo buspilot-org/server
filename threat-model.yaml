@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:58eae29824fe241404b62485c17049ed5da923291494decf8b101acfd7631dfe
+prose_version: threat-model.md@sha256:7791fa01c1b92b1faf56b09f5a1046cafad94e01c612b6422710d2698c48a986
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 466
+  documented: 469
   maintainer: 80
   inferred: 0
   assumption: 0
@@ -550,7 +550,10 @@ entry_points:
     control_kinds:
     - serialized-state
     - rate
-    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in, so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
+    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed
+      out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per
+      user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in,
+      so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
     provenance:
       kind: documented
       source: engine/README.md "Area files", "Feeds only for signed-in clients"
@@ -1238,15 +1241,17 @@ entry_points:
 - component: gtfs-service
   id: feed CSV files
   parameters:
-  - name: ids, names, times, coordinates, agency_id
+  - name: ids, names, times, coordinates, agency_id, fares, boarding rules, stop headsigns
     attacker_controllable: true
     control_kinds:
     - data
     caller_must_enforce: none — P-FEED-CONTAINED; a faulty record is repaired or dropped, a file that is wrong as a whole
-      is not imported; that the content is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)
+      is not imported; the feed gets no flat fare unless every ride costs the same whole number of yen, at most 1,000,000
+      (gtfs/src/fares.ts:11), and the fare files can be read; a boarding rule that is not a GTFS value counts as regular boarding
+      (gtfs/src/stop-times.ts:27); that the content is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)
     provenance:
       kind: documented
-      source: gtfs/README.md "Import"
+      source: gtfs/README.md "Import"; gtfs/src/fares.ts header; gtfs/src/stop-times.ts comments
 - component: gtfs-service
   id: validators' reports
   parameters:
@@ -1858,7 +1863,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
-  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:169);
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:204);
     anything else dropped with 200; speed and accuracy have no upper bound
   property_id: P-POSITION-SENDER-BOUND
   provenance:
@@ -3507,6 +3512,14 @@ build_flags:
   provenance:
     kind: documented
     source: 'README "Self-service sign-up": "demo by default; the hosted service sets free when billing starts"'
+- name: private.billing_setting.enforce_limits
+  default: off (every operator gets everything)
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: README "Plans and entitlements"
 - name: max_accounts_per_day, max_accounts_per_client_per_day, max_operators_per_day
   default: 100, 5, 20 per rolling 24 hours
   security_relevant: true
@@ -4144,7 +4157,8 @@ properties_claimed:
   components:
   - gtfs-service
   kind: correctness
-  conditions: 'ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0 (open) or ODPT Basic License (restricted: signed-in clients only)'
+  conditions: 'ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0 (open) or ODPT Basic License (restricted: signed-in
+    clients only)'
   tier: correctness-only
   violation_symptoms:
   - wrong-output
@@ -4609,8 +4623,9 @@ properties_disclaimed:
   components:
   - gtfs-service
   - engine-live
-  statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop
-    in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written'
+  statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a wrong
+    fare or boarding rule, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth,
+    and shows names as written'
   conditions: 'gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are
     dropped by more than a fifth is not imported. Basis: maintainer ruling'
   tier: correctness-only
@@ -4706,6 +4721,18 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-PLAN-LIMITS-NOT-ACCESS-RULES
+  components:
+  - database
+  statement: 'plan limits as a protection of data: the trip history limit hides older trip_track and stop_event rows from
+    people who may read them otherwise, and only while limits are enforced; staff can get round it, and trip_instance, the
+    shift log, the alert log and boarding checks stay readable as far back as they are kept'
+  conditions: 'database; who may read a row at all is P-TENANT-RLS and does not depend on the plan. Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270221100000_plan_history_days.sql header; README "Plans and entitlements"
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
