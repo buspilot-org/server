@@ -28,7 +28,7 @@ import { buildListedAreas } from './listed-build.ts';
 const gzip = promisify(gzipCb);
 const RETRY_MS = 5000;
 const MAX_BEHIND_MS = 60_000;
-/** A read that never answers (a dead connection); the database gives up after 30 s itself. */
+/** A read that never answers (a dead connection); the database ends a slow one before that (store/listed.ts). */
 const LOAD_TIMEOUT_MS = 45_000;
 
 export interface ListedAreasDeps {

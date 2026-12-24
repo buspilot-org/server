@@ -631,7 +631,8 @@ export class LiveHub implements TripObserver {
     const loaded = await this.#store.loadLiveSnapshot(['versions']);
     this.#versions = new Map((loaded.catalogVersions ?? []).map((v) => [v.operatorId, { timetable: v.timetable, places: v.places, posts: v.posts }]));
     this.#partLoadedAt.set('versions', startedAt);
-    if (!this.#queued.has('versions')) this.#versionsBehindSince = null;
+    // What is queued by now came during this load at the earliest.
+    this.#versionsBehindSince = this.#queued.has('versions') ? startedAt : null;
     this.metrics.versionReloads++;
     for (const l of this.#versionListeners) {
       try {
@@ -718,9 +719,18 @@ export class LiveHub implements TripObserver {
     // Before the first directory, the first load reads it anyway; a reload
     // now (and of the engine's timetables) would load the same parts again
     // (server#324).
-    if (this.#dir === null) return;
     const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
+    if (this.#dir === null) {
+      // But not the versions, once they are loaded and only the rest failed:
+      // the listed area files are served by them (server#113).
+      if ((part === undefined || part === 'versions') && this.#partLoadedAt.has('versions')) {
+        this.#queued.add('versions');
+        this.#versionsBehindSince ??= this.#clock.now();
+        this.#arm();
+      }
+      return;
+    }
     if ((part && this.#skip(part)) || (table === 'trip_instance' && this.#skip('trips'))) {
       // The change log has it (server#283).
     } else if (table === 'trip_instance' && id !== null) {

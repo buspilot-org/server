@@ -91,6 +91,41 @@ describe('live API: catalog versions (server#253)', () => {
     await t.hub.close();
   });
 
+  it('one change after the other: behind only since the last good load began (server#113)', async () => {
+    const t = await setup();
+    const load = t.live.loadLiveSnapshot.bind(t.live);
+    let loads = 0;
+    // Every load takes 20 s, and another change comes during each but the last.
+    t.live.loadLiveSnapshot = async (parts) => {
+      const r = await load(parts);
+      t.s.clock.set(new Date(t.s.clock.now().getTime() + 20_000));
+      if (++loads < 5) t.live.notify('catalog_version');
+      return r;
+    };
+    const behind: number[] = [];
+    t.hub.onVersionsChange(() => { behind.push(t.s.clock.now().getTime() - (t.hub.versionsBehindSince ?? t.s.clock.now()).getTime()); });
+    t.live.notify('catalog_version');
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(behind, [20_000, 20_000, 20_000, 20_000, 0]);
+    await t.hub.close();
+  });
+
+  it('a change while only the rest of the first load failed is not lost (server#113)', async () => {
+    const t = await setup();
+    const hub = new LiveHub({ store: t.live, clock: t.s.clock, log: silentLogger, trips: () => t.s.engine.trips, staleAfterS: 60, debounceMs: 0, minReloadIntervalMs: 0 });
+    t.live.failPart = 'schedule';
+    await assert.rejects(hub.reload());
+    await hub.listen();
+    assert.equal(hub.versionsBehindSince, null);
+    t.live.extras.catalogVersions = [{ operatorId: OPERATOR, timetable: 3, places: 1, posts: 7 }];
+    t.live.notify('catalog_version');
+    assert.ok(hub.versionsBehindSince);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(hub.versionsBehindSince, null);
+    await hub.close();
+    await t.hub.close();
+  });
+
   it('answers 304 while nothing changed, 200 with a new ETag after a change', async () => {
     const t = await setup();
     const tag = (await t.get(PATH)).headers.get('etag');

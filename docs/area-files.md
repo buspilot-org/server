@@ -65,7 +65,7 @@ What is different from the open files:
 - **A withdrawn route is gone within seconds.** The engine builds these files itself, in memory, as soon as an operator's data changes (the catalog versions, `engine/README.md`), and serves only the current version: a replaced one answers `404` at once, with `no-store`. Answers are `Cache-Control: public, no-cache` with an `ETag`: a copy may be kept, but must be checked before it is used. Never add an edge cache rule for this path that ignores that. `503` while the engine can't tell what is listed: when a change it knows of could not be read for a minute, or after a long outage.
 - The topic `search` of the topic stream sends the catalogue's version (its `ETag`) on connect and when it changes. An app with an open stream then fetches the catalogue again; others do so when they start or search. An area that is no longer in the catalogue: delete the stored file.
 
-An operator's own published GTFS-JP file (server#44) is not imported back, so it can't bring an unlisted operator into search; how it is recognised: `gtfs/README.md`, "Our own files".
+An operator's own published GTFS-JP file (server#44) is recognised and not imported back, so it doesn't bring an unlisted operator into search (how, and the cases it can't tell apart: `gtfs/README.md`, "Our own files").
 
 ## Catalogue
 
