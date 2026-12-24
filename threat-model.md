@@ -82,6 +82,9 @@
   The Engine's emails to owners about support access (buspilot-org/server#198)
   were added with their pull request: a new outbound connection and the mail
   login on the host.
+  The public API (buspilot-org/server#450) was added on 2026-12-25 before any
+  of it was built: as requirements (`API-…`) at the end of §1.16, not as
+  properties.
   The repository has no release tags, so the model is bound to the commit. A
   report against a later commit is triaged against the model as it stood at
   that commit.
@@ -134,7 +137,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 588 documented / 79 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 588 documented / 83 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, shared phones, staff cards, drivers without an email address, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (closed), 5 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 24 of 32 close, each licensed by a **documented** or **maintainer** claim; the other 8 are the `VALID` ones. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -355,6 +358,11 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   "the engine's former Traccar route is gone")*.
 - **Things not built** *(documented, engine/README.md "Not yet")*: the
   vehicle events endpoint, Realtime broadcast, staff alerts.
+- **The public API** (buspilot-org/server#451 to #456: API keys, reading
+  trips, notices, webhooks): decided, not built. What it must fulfil is
+  written down in advance at the end of §1.16. This entry closes no report: one
+  about code that exists, also code merged for the public API before this
+  model names it, is triaged by the other sections, else `MODEL-GAP`.
 - **Parts of GTFS that are not built**: GTFS-RT in either direction
   (buspilot-org/server#45), and feeds behind an ODPT key
   (buspilot-org/server#216). The service refuses to start with a listed
@@ -1901,8 +1909,97 @@ Revise the model when any of these happens:
   check, or the checks Worker given a route.
 - A change to the image workflow, its triggers or permissions, the GHCR
   package's visibility or access, or the host's updater; signed images.
+- Every step of the public API (buspilot-org/server#451 to #456): its pull
+  request turns the requirements below that it fulfils into properties,
+  limits, inputs and outputs of this model, and removes them from the list.
 - The first release tag (bind the model to it).
 - A report that cannot be routed to exactly one §1.17 disposition.
+
+### The public API: requirements before it is built
+
+An operator's own systems will read what its buses do today and send notices
+to riders, with a key that an owner makes; later, webhooks will tell those
+systems about events. This part was written before the code
+(buspilot-org/server#450), so that each step can be checked against it. The
+main decisions are the maintainer's *(maintainer, 2026-12)*; the numbers are
+starting values and may change when a step is built. The rows say what each
+step **must** do. None of them describes the server as it is, and none closes a
+report; the column "What stays possible" is no disclaimer of §1.12 yet.
+
+What is new compared with the rest of this model:
+
+- **A credential without a person.** A key belongs to an operator and works
+  until it ends, also after its maker has left. Everybody who has its text is
+  the same caller to the server.
+- **A reader outside Buspilot.** What a key reads goes to a system that this
+  project cannot see, and perhaps to another company.
+- **A writer without a person.** A program can write to every rider of an
+  operator, as often as it likes and at night.
+- **An outbound connection to an address a customer chose.** Today the Engine
+  connects only to addresses that are fixed in the code or that the operator of
+  the deployment set.
+
+New actors: the **holder of a key** (the operator's own system, another
+company it gave the key to, or whoever found it), untrusted beyond the key's
+permissions and routes; an **owner who sets up a webhook**, untrusted as to
+where the address leads; the **receiver of webhooks**, untrusted in everything
+it answers; and **anyone on the internet**, who can send messages to that
+receiver in Buspilot's name and requests without a valid key to the API.
+
+**Keys**
+
+| ID | What can go wrong | Requirement | What stays possible | Step |
+| --- | --- | --- | --- | --- |
+| `API-KEY-LEAK` | a key ends up in a repository, a log, a web page or a chat | the secret has at least 160 random bits and starts with `bpk_`, so that secret scanners find it; it is shown once and stored only as a SHA-256 hash, which no app can read; it is accepted only in the `Authorization` header, never in the address; the Engine never logs it; there are no CORS headers, so a web page cannot use one from a browser; owners see the last day a key was used and the number of its requests per day; an owner ends it, and it is refused as `API-KEY-AFTER-END` says | until it is ended, whoever has it does what the key may do, from anywhere: it is not tied to an address; a leaked key that is replaced and not ended at once goes on working for its last 7 days; what was read stays known, and what was sent was sent | server#451, #452 |
+| `API-KEY-SHARED` | a key is given to another company, or one key to several | a key is for one operator, never across operators; it has only the permissions that an owner ticked (`trips:read` unless more is chosen) and covers all routes or chosen ones; when the last chosen route is deleted, it covers none, never all; a route added later is covered only by a key for all routes; anything outside is `404`, the same as something that does not exist | the server cannot see who uses a key or where the data goes from there; one key in two hands cannot be told apart or ended for one of them: one key for each recipient | server#451, #452 |
+| `API-KEY-AFTER-END` | a key goes on working after its end, after it was replaced, or after the plan ended | the end is compared with the clock on every request, not only when a change is notified; a key that was ended, or replaced and past its last days, is `401`; without the plan switch `public_api` every key of the operator is `403` and is kept; a function that writes checks key, end and plan again in its own transaction, so a write is refused at once; when the Engine's list of keys is older than a limit, it answers `503` instead of trusting it | reading: normally a few seconds between the change and the Engine's list, but up to that age limit when the Engine cannot reload (for rider access today 5 minutes); a plan exception that runs out by date is noticed only at the next reload; a notice that is already out stays until its end or until staff withdraw it | server#451, #452, #454 |
+| `API-KEY-MAKER` | somebody other than an owner makes, widens or replaces a key; a stolen owner session makes one that outlives it | only a real owner of the operator makes, changes, replaces or ends a key: not an editor, a driver, a bus screen, a rider or Buspilot support, also not while a support grant is open; a key can do none of this itself; every owner gets an email when a key is made or replaced, when it gets any further permission or more routes, and before it ends *(maintainer, 2026-12)*; an owner sets the end of the new key when replacing one, it is not copied *(maintainer, 2026-12)*; owners see who made it; at most 10 active keys per operator | an email can be lost (at most once); without mail set up nobody is told; a key made with a stolen session works until an owner notices it; a longer end date or a new name shows only in the log; an owner who leaves may have kept a copy: replace the keys they made, and end the old ones at once | server#451 |
+| `API-KEY-GUESS` | somebody guesses keys, or learns from an answer that one existed | at least 160 random bits; unknown, ended and expired keys get the same `401`; attempts with a wrong key or none are limited per client address, and this limit never refuses a valid key, since one company may use several customers' keys from one address, one of them ended | without `LIVE_CLIENT_IP_HEADER` (§1.6) there is no limit per address, and many addresses get round it; guessing 160 random bits stays hopeless | server#451, #452 |
+| `API-KEY-LOG` | the log of what keys did becomes a store of personal data, or is missing when it is needed | owners, not support or editors, see for one year each write (key, time, notice), each change to a key (who, when, what kind of change) and the number of requests per key and day; no contents and no client addresses; no app and no key can change it | it does not say who used the key, nor what was read | server#451, #454 |
+
+**Reading**
+
+| ID | What can go wrong | Requirement | What stays possible | Step |
+| --- | --- | --- | --- | --- |
+| `API-READ-RULES` | the API decides like Office and so shows a key what only staff may see | the API has its own check, from the key's operator, permissions and routes; it never uses the rights of staff; an unknown thing, one of another operator and one the key does not cover are all `404`; only the operator's own data, never timetables imported from others | — | server#452, #453 |
+| `API-READ-POSITION` | the position of a bus or the place of a stop on a route that shows riders only arrival times leaves the server | position and stop coordinates only with `positions:read`, and only on a route that is `public`, or `invited_map` with at least one audience that may see the map (the operator's default where the route has no setting); a position only during a running trip, on the route and fresh, as in `P-POSITION-ONLY-ACTIVE-TRIP`, never of a parked bus, and never earlier ones | names of stops and arrival times are shown on every covered route: a stop named after a family says where it lives, and whoever knows the stops knows from the arrivals about where the bus is; on a route with several audiences the key shows the position although one of them may not see the map; whoever asks all day can keep a history of their own | server#453 |
+| `API-READ-NOTICES` | a key reads what was not meant for it | never a draft or a scheduled notice that is not the key's own, whether a person or another key wrote it; never a notice to an audience; a late message from the crew only if its trip is shown to the key; notices to all members only with a key for all routes; never the name of the person who wrote a notice | — | server#454 |
+| `API-READ-GROUP-TRIPS` | trips that only one group may see show up | trips for an audience only are left out; a live trip on a route is shown only as long as riders of the route see it | — | server#453 |
+| `API-READ-PEOPLE` | drivers or riders can be recognised | nothing about the crew; a vehicle only with `vehicles:read`, inside a trip, with no list of vehicles; its ID is one made for the API (random, or calculated with a secret), not the one in the database *(maintainer, 2026-12)*, because the changing vehicle ID of the public GTFS-Realtime feed can be worked out from that one, and a key would then open every public trip of the bus, also after its end; nothing about riders, members or follows; the number of phones a push went to only for the key's own notices, and below 5 only as "fewer than 5" | the API's vehicle ID is stable, so with `vehicles:read` one bus can be followed for weeks; a public trip that is in the API and in the public feed shows which ID the bus has in the feed that day, and so its other public trips of the day; whoever has a duty roster knows the driver of a trip, also without that permission; a vehicle's name is free text, and where it is also painted on the bus it links to anything | server#453, #454 |
+
+**Notices**
+
+| ID | What can go wrong | Requirement | What stays possible | Step |
+| --- | --- | --- | --- | --- |
+| `API-NOTICE-FLOOD` | a faulty or misused system writes to many riders | writing needs its own permission: `notices:draft` only prepares, and a person releases it in Office; `notices:publish` is given by an owner and told to all owners; limits per operator for all its keys together (30 notices an hour, 100 a day, 10 with a push an hour), checked in the database in the transaction that writes, so that they hold after a restart and for parallel requests; changes to a notice are limited too; a cancellation needs an end; a push goes out once per notice, not again when it is changed | within those limits a key with `notices:publish` can send false notices to every rider of its routes, and to all members if it covers all routes; false cancellations and delays of a public route can also go into the operator's GTFS-Realtime alerts, and so to route search services; one faulty key can use up the limits for the operator's other keys, but not for Office; ending the key does not withdraw its notices, staff do that | server#454 |
+| `API-NOTICE-REPEAT` | a lost connection or a retry sends the same notice twice | creating needs an `Idempotency-Key`, remembered for 24 hours per operator and key, also across a replaced key; the same one with other content is refused | after 24 hours the same request makes a new notice | server#454 |
+| `API-NOTICE-OWN` | a key changes what a person or another system wrote, or changes a draft after a person read it | a key changes and withdraws only its own notices (a new key takes over those of the one it replaces), and only with the permissions and routes it has now: no key can touch a notice on a route it no longer covers; a key with only `notices:draft` cannot touch one that riders already see, and once a person has edited, scheduled or released a draft, it can neither change nor withdraw it; a release puts out exactly the version that the person saw (text, target, end, push), checked in the transaction that releases it | a key with `notices:publish` can change its own notice again after a person edited it | server#454, office#209 |
+| `API-NOTICE-TEXT` | the text attacks whoever shows it | the same size limits as for notices from Office; text is stored as it is and clients escape it (`R-ESCAPE-STAFF-TEXT`) | the text is not checked: it can be false or an insult, or carry a link or a phone number of a swindler, and riders see the operator as its sender | server#454 |
+
+**Webhooks**
+
+| ID | What can go wrong | Requirement | What stays possible | Step |
+| --- | --- | --- | --- | --- |
+| `API-HOOK-INTERNAL` | an address leads into the internal network (the host's other containers, the machine itself, a cloud's metadata service) | HTTPS only, with a checked certificate; no private, loopback, link-local or otherwise internal address, in IPv4, in IPv6 or in an IPv6 form that contains an IPv4 address; checked on the address actually connected to, at the moment of connecting, so that a name cannot lead elsewhere after the check; no redirects; the answer is read only up to a small size and never shown, only its status; an internal address and a name that does not exist give the owner the same message; a self-hoster allows single hosts by a setting of the deployment, not of an operator; which ports are allowed, how the deployment's own public addresses are treated, and whether the sender runs as a process of its own that cannot reach the internal services, are decided when it is built | every receiver sees the network address the messages come from, which the tunnel hides today; the difference between "no answer" and a status tells an owner whether a public address answers, as any client could find out | server#456 |
+| `API-HOOK-REDIRECTED` | whoever has a leaked key sends the operator's data to an address of their own | only an owner sets up an address, in Office; no request of the API adds or changes one; every owner gets an email about a new address | an owner can name an address that is not theirs | server#456, office#210 |
+| `API-HOOK-FORGED` | somebody sends the receiver false messages, or repeats a real one | signed as Standard Webhooks describes, over message ID, time and content; the secret is kept encrypted with a key that only the Engine has, is never logged, and can be changed with two signatures for a while; a message has the same ID each time it is sent | a receiver that checks neither signature, time nor ID believes anybody; messages can come twice or in another order | server#456 |
+| `API-HOOK-CONTENT` | a message says more than the key may read | the key's permissions and routes and the rules for reading, all checked when the message is sent, not when it was queued; never a position; nothing after the key or the plan ended | what was sent stays with the receiver; a message for every stop tells about where the bus is, also on a route that shows only arrival times | server#456 |
+| `API-HOOK-LOAD` | a slow, broken or attacked receiver holds up the Engine, or the Engine floods a third party | 15 seconds at most, few at a time, so that one receiver cannot hold up the others; a small number of addresses per operator; a fixed number of repeats; off after 3 days without a success, with an email to the owners; the queue is cleaned up | an address of somebody who did not ask for it gets every event with its repeats (six messages) until it is switched off, and without an end if it answers with success | server#456 |
+
+**Load**
+
+| ID | What can go wrong | Requirement | What stays possible | Step |
+| --- | --- | --- | --- | --- |
+| `API-LOAD` | requests to the API delay positions or arrival alerts, which run in the same process | off by default; answers come from memory, and checking a key does not ask the database; request limits per key (60 a minute) and for wrong or missing keys per client address, and one ceiling for all keys together; a limit on the size of a request; what is counted per request (use of a key) is written in batches; a load test with many keys, with positions and alerts running, before the first customer | the request limits are in memory and start again after a restart (`D-RATE-LIMITS`); nothing reserves processor time for positions; one busy customer can use up the shared ceiling (`D-SHARED-CAPACITY`) | server#452, #455 |
+| `API-HOST` | the public host name opens the Engine's internal addresses, or an update opens the API on a self-hosted server | on the API's host name everything but the public API is `404`; the API has a path of its own and is off until it is switched on | — | server#452 |
+
+What the operator will have to do, once it is built: make one key for each
+recipient, with the fewest permissions and routes that do the job; keep keys
+on servers, never in a web page or an app; end a key that leaked at once,
+without the 7 days, and look through the keys when an owner leaves or an
+integrator changes; name vehicles without a driver's name or a licence plate
+before giving `vehicles:read`; and check the signature, time and ID of every
+webhook message.
 
 ## 1.17 Triage dispositions
 
