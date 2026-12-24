@@ -32,11 +32,11 @@ import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, latestArrivals, undecidedStops, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
-import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
+import { allStopsFinal, lastConfirmedStop, reachedEndAt, updateStops } from './stops.ts';
 import type { LateTrip } from './late.ts';
 import { advanceLateTrip, lateTripOf, SHIFT_END_WRITE_S, startLateTrip } from './late.ts';
 import type { DeviceRouting, EndedShift, LeftBus, OpenShift, ShiftTrip } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, hadVehicleSince, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, hadVehicleSince, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift, tripOverBefore } from './shifts.ts';
 import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -1120,11 +1120,12 @@ export class Engine {
 
   /**
    * A trip of a bus that needs a sign-in, at its final stop, whose drive has
-   * ended: no shift of the bus that was open when it reached the final stop
-   * is open any more (the crew ended the drive there, or the engine ended
-   * the shift). The phone of that drive stopped sharing, so the bus will
+   * ended: no shift that had the bus when it reached the final stop still
+   * has it (the crew ended the drive there or changed to another bus, or the
+   * engine ended the shift). The phone of that drive stopped sharing, so the bus will
    * never be seen leaving the final stop (server#235). Positions of a new
-   * drive started right after do not keep it open. Buses without sign-in
+   * drive started right after, or of a shift that came with "Change bus"
+   * (server#436), do not keep it open. Buses without sign-in
    * complete when they leave it, as before.
    */
   #driveEndedAtFinalStop(tr: TripRuntime): boolean {
@@ -1132,7 +1133,7 @@ export class Engine {
     if (!p.reachedFinalStop || p.vehicleId === null || p.reachedFinalStopAt === null) return false;
     if (this.#cache?.vehicles.get(p.vehicleId)?.signInRequired !== true) return false;
     const reachedAt = p.reachedFinalStopAt.getTime();
-    return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && s.startedAt.getTime() <= reachedAt);
+    return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && hadVehicleSince(s, this.#leftBuses).getTime() <= reachedAt);
   }
 
   /** The vehicle's phone is sending what it kept without signal, and has not come to the end of the trip's window yet. */
@@ -1157,9 +1158,10 @@ export class Engine {
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, own: runner !== null });
+      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, reachedEndAt: this.#reachedEndAt(tr, tr.progress), own: runner !== null });
     }
-    const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
+    // The pause before the next trip counts from the bus's last trip, whoever ran it.
+    const busTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
     const vehicleSince = hadVehicleSince(shift, this.#leftBuses);
     const day = shiftServiceDay(shift, trips, timezone, vehicleSince);
     return {
@@ -1174,8 +1176,8 @@ export class Engine {
       otherPhoneSends: this.#shared.has(vehicleId) && this.#shifts.some((s) => s.vehicleId === vehicleId && s.id !== shift.id
         && (this.#receivedByShift.get(s.id)?.receivedAt ?? this.#startedAt) > (this.#receivedByShift.get(shift.id)?.receivedAt ?? this.#startedAt)),
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
-      lastTripEndedAt,
-      tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now, vehicleSince)),
+      lastTripEndedAt: this.#lastTripEnded(vehicleId, new Map(), vehicleSince),
+      tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, busTripEndedAt, now, vehicleSince)),
     };
   }
 
@@ -1249,13 +1251,25 @@ export class Engine {
     return ranked.map((x) => x.tr);
   }
 
-  /** When the vehicle's last trip ended, as far as memory knows. */
-  #lastTripEnded(vehicleId: string, updates: ReadonlyMap<TripRuntime, PendingUpdate>): Date | null {
+  /**
+   * When the trip reached its end (stops.ts, reachedEndAt). After a restart a
+   * bus last seen still rolling into its final stop has no arrival there: its
+   * stored progress tells.
+   */
+  #reachedEndAt(tr: TripRuntime, p: TripProgress): Date | null {
+    const at = reachedEndAt(p);
+    const last = tr.instance.pattern?.stops.at(-1);
+    return at ?? (last !== undefined && p.progressM >= last.distM - this.#t.arrivedRadiusM ? p.progressAt : null);
+  }
+
+  /** When the vehicle's last trip ended, as far as memory knows; with `since`, without trips over before it (tripOverBefore). */
+  #lastTripEnded(vehicleId: string, updates: ReadonlyMap<TripRuntime, PendingUpdate>, since?: Date): Date | null {
     let last: Date | null = null;
     for (const tr of this.#trips.values()) {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.vehicleId !== vehicleId || p.startedAt === null || p.endedAt === null) continue;
       if (p.status !== 'completed' && p.status !== 'cancelled') continue;
+      if (since && tripOverBefore({ endedAt: p.endedAt, reachedEndAt: this.#reachedEndAt(tr, p) }, since)) continue;
       if (!last || p.endedAt > last) last = p.endedAt;
     }
     return last;

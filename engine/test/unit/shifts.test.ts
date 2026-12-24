@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { EndedShift, LeftBus, OpenShift, ShiftContext, ShiftTrip } from '../../src/core/shifts.ts';
-import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, hadVehicleSince, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, hadVehicleSince, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift, tripOverBefore } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -305,6 +305,17 @@ describe('since when a shift has had its bus (server#428)', () => {
   });
 });
 
+it('a trip is over before a shift had the bus: ended, or at its final stop although it ended later (server#436)', () => {
+  const over = (reached: number | null, ended: number | null) =>
+    tripOverBefore({ reachedEndAt: reached === null ? null : min(reached), endedAt: ended === null ? null : min(ended) }, min(60));
+  assert.equal(over(null, 59), true);
+  assert.equal(over(null, 60), false);
+  assert.equal(over(59, 61), true, 'parked at the final stop, completed later');
+  assert.equal(over(59, null), true, 'parked at the final stop, still active');
+  assert.equal(over(60, 61), false, 'taken over before the final stop');
+  assert.equal(over(null, null), false, 'on its way');
+});
+
 describe('trips left for a shift (server#373)', () => {
   const TZ = 'Asia/Tokyo';
   // Times are JST; "1T01:00" is 1 December, "30T20:00" 30 November 2026.
@@ -317,7 +328,7 @@ describe('trips left for a shift (server#373)', () => {
     return {
       instance: { serviceDate: day, startAt, timedStart: true, timedEnd: true, notBefore: null, ...instance },
       window: { from: new Date(startAt.getTime() - 15 * 60_000), to: new Date(startAt.getTime() + (instance.timedEnd === false ? 24 : 1) * 3_600_000) },
-      status: endedAt === undefined ? 'planned' : 'completed', endedAt: endedAt === undefined ? null : jst(endedAt), own,
+      status: endedAt === undefined ? 'planned' : 'completed', endedAt: endedAt === undefined ? null : jst(endedAt), reachedEndAt: null, own,
     };
   };
   /** Whether a trip is left at `now` for a shift from `from`, as the engine asks. */
