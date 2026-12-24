@@ -24,6 +24,7 @@ import type { AreaFileBody } from '../../src/areas/build.ts';
 import { areaKeys } from '../../src/areas/publish.ts';
 import postgres from 'postgres';
 import { PgImporter } from '../../src/importer.ts';
+import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 import type { FeedFileRecord } from '../../src/timetables.ts';
@@ -323,6 +324,34 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.equal((await toyama()).operators.length, 2);
     const replaced = (await readManifest(storage))?.previous.find((p) => p.build === m.build);
     assert.ok(replaced?.areas?.includes(file.key), 'its restricted file is deleted with its build');
+  });
+
+  it('publishes nothing, ends no follow and deletes nothing without the import lock (server#400)', async () => {
+    const before = await readManifest(storage);
+    const [src] = await sql<{ feed_name: string }[]>`select feed_name from public.gtfs_source where id = ${sources.one ?? ''}`;
+    // Something new to publish, and old builds to delete.
+    await sql`update public.gtfs_source set feed_name = 'renamed' where id = ${sources.one ?? ''}`;
+    const lost = new ImportLockLost('test');
+    const deleted: string[] = [];
+    const watched = Object.assign(Object.create(storage) as FsStorage, { delete: (key: string) => { deleted.push(key); return storage.delete(key); } });
+    const held = { signal: new AbortController().signal, confirm: () => Promise.resolve() };
+    const gone = { signal: new AbortController().signal, confirm: () => Promise.reject(lost) };
+    const deps = { sql, storage: watched, log: silentLogger, workDir: dir, onlySources: Object.values(sources) };
+    const later = () => new Date(clock.getTime() + 2 * KEEP_BUILDS_MS);
+    // Asked for right before the manifest: a run that lost the lock while it built stops there.
+    await assert.rejects(buildTimetables({ ...deps, now: later, lock: gone }), ImportLockLost);
+    // Known to be gone: it doesn't even build.
+    await assert.rejects(buildTimetables({ ...deps, now: later, lock: { ...held, signal: AbortSignal.abort(lost) } }), ImportLockLost);
+    assert.deepEqual(await readManifest(storage), before);
+    // Nothing new to publish, but old builds due for deletion: kept as well.
+    await sql`update public.gtfs_source set feed_name = ${src?.feed_name ?? ''} where id = ${sources.one ?? ''}`;
+    assert.ok((before?.previous.length ?? 0) > 0);
+    assert.equal((await buildTimetables({ ...deps, now: later, lock: gone })).build, null);
+    assert.deepEqual([await readManifest(storage), deleted], [before, []]);
+    // With the lock, the same run does it.
+    assert.equal((await buildTimetables({ ...deps, now: later, lock: held })).build, null);
+    assert.ok(deleted.length > 0);
+    assert.deepEqual((await readManifest(storage))?.previous, []);
   });
 
   it('keeps the current build when a feed file fails', async () => {

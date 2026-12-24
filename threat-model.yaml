@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:82dd28492af685bac586e811da5fed361dce1dc0776f83893f1e633f5801f2e3
+prose_version: threat-model.md@sha256:4d5f781e15995cd0e24df030133f08d085c28117cc6187eb95c40c2f26bb7cde
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2700,12 +2700,13 @@ contract_dimensions:
     source: gtfs/README.md "Import"; gtfs/src/follows.ts header
 - component: gtfs-service
   dimension: concurrency-reentrancy
-  status: disclaimed
-  conditions: two imports at the same time are not locked against each other
-  property_id: D-IMPORT-RUNS-NOT-LOCKED
+  status: claimed
+  conditions: one import at a time, by a lock in the database that ends with the run's connection; a second one changes
+    nothing
+  property_id: P-IMPORT-ONE-AT-A-TIME
   provenance:
     kind: documented
-    source: 'gtfs/README.md "Timetable files": "Runs are not locked against each other"'
+    source: gtfs/README.md "One import at a time"
 - component: gtfs-service
   dimension: resource-complexity
   status: claimed
@@ -2838,12 +2839,12 @@ contract_dimensions:
     source: gtfs/README.md "Running on GitHub Actions"
 - component: gtfs-daily-job
   dimension: concurrency-reentrancy
-  status: disclaimed
-  conditions: the workflow runs one at a time, but nothing keeps it from overlapping a run on the host
-  property_id: D-IMPORT-RUNS-NOT-LOCKED
+  status: claimed
+  conditions: the workflow runs one at a time, and takes the same lock as a run on the host
+  property_id: P-IMPORT-ONE-AT-A-TIME
   provenance:
     kind: documented
-    source: 'gtfs/README.md "Running on GitHub Actions": "A host run and the workflow must never overlap"'
+    source: 'gtfs/README.md "Running on GitHub Actions": "the second one changes nothing and fails"'
 - component: gtfs-daily-job
   dimension: resource-complexity
   status: not-applicable
@@ -4874,6 +4875,19 @@ properties_claimed:
   provenance:
     kind: documented
     source: 'engine/README.md "Timetable file": "A build that fails a check is not used; the current one stays"; "Area files"'
+- id: P-IMPORT-ONE-AT-A-TIME
+  components:
+  - gtfs-service
+  - gtfs-daily-job
+  kind: integrity
+  conditions: imports that use the same database, none from before server#400; a run that loses its lock finishes at most the
+    feed it is at
+  tier: correctness-only
+  violation_symptoms:
+  - bad-data-accepted
+  provenance:
+    kind: documented
+    source: gtfs/README.md "One import at a time"
 - id: P-AREA-FILES-PUBLIC-DATA
   components:
   - gtfs-service
@@ -5431,18 +5445,6 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
-- id: D-IMPORT-RUNS-NOT-LOCKED
-  components:
-  - gtfs-service
-  - gtfs-daily-job
-  statement: 'safety when two imports run at once (the host''s run, the daily job, apply by hand): both build, and the later
-    manifest wins'
-  conditions: 'gtfs-service, gtfs-daily-job; the workflow itself runs one at a time (R-GTFS-ONE-RUN). Basis: stated'
-  tier: correctness-only
-  false_friend: false
-  provenance:
-    kind: documented
-    source: 'gtfs/README.md "Timetable files": "Runs are not locked against each other"'
 - id: D-IMPORTED-CHANGE-NEXT-BUILD
   components:
   - engine-live
@@ -5557,13 +5559,14 @@ downstream_responsibilities:
     source: gtfs/README.md "Running on GitHub Actions"
 - id: R-GTFS-ONE-RUN
   component: gtfs-service
-  statement: 'run the import in one place at a time: the host''s run or the daily job, never both (the host may go on with
-    publish only), and no apply by hand while one of them runs.'
+  statement: 'switch the import on in one place: the host''s run or the daily job, not both (the host may go on with publish
+    only), since the second one at a time fails; let all imports that write to one bucket use the same database, and run no
+    gtfs service from before server#400 beside a newer one: it does not know the lock.'
   enforces:
-  - D-IMPORT-RUNS-NOT-LOCKED
+  - P-IMPORT-ONE-AT-A-TIME
   provenance:
     kind: documented
-    source: gtfs/README.md "Running on GitHub Actions", "Timetable files"
+    source: gtfs/README.md "Running on GitHub Actions", "One import at a time"
 - id: R-GTFS-BUCKETS
   component: gtfs-service
   statement: keep the gtfs service's bucket private (no public access, no custom domain); give the service a token that can

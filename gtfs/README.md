@@ -86,7 +86,7 @@ Step 2 of server#159 ([`src/timetables.ts`](src/timetables.ts), server#172): aft
 
 Builds are written in `GTFS_WORK_DIR` (default the system temp folder; in the image a folder that Compose puts on a volume, not the tmpfs, which would count against the container's memory): it needs room for all feed files and the merged one. Files go to and come from the bucket streamed (`putFile`, `getToFile`): one PUT with its length, never whole in memory.
 
-Measured before schema 6 added fares and stop headsigns, so files are a little larger now. Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, the merged build 11.4 MB (3.7 MB gzipped), all built from scratch in under 2 s, against 24 MB for the same rows in Postgres. Measured locally on all of Japan (server#160, the files of 2026-12-06, without validators): 529 feeds, 95,626 stops, 84,519 trips, 703,099 pattern stops; feed files 194 MB in all, the merged build 124 MB, area files 6.2 MB gzipped (40 prefectures, largest 0.75 MB); building every feed file took 15 s, merging 3 s, the area files 2.6 s. Runs are not locked against each other: don't run `apply` while the daily check runs (both build, and the later manifest wins).
+Measured before schema 6 added fares and stop headsigns, so files are a little larger now. Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, the merged build 11.4 MB (3.7 MB gzipped), all built from scratch in under 2 s, against 24 MB for the same rows in Postgres. Measured locally on all of Japan (server#160, the files of 2026-12-06, without validators): 529 feeds, 95,626 stops, 84,519 trips, 703,099 pattern stops; feed files 194 MB in all, the merged build 124 MB, area files 6.2 MB gzipped (40 prefectures, largest 0.75 MB); building every feed file took 15 s, merging 3 s, the area files 2.6 s.
 
 **Tables** ([`src/sqlite.ts`](src/sqlite.ts), schema version in `PRAGMA user_version`, now 7: server#173 added `feed.timezone` (2), `stop.slug` (3) and the Postgres values of the merged file (4); 5 builds every file again without Postgres ids (server#175); `stop.slug` is the stop's Postgres slug when its feed file was built, which imports never change; 6 added `feed.flat_fare` (server#111) and `pickup_type`, `drop_off_type` and `headsign` of `pattern_stop` (server#114); 7 added `feed.access` (server#217)). The engine reads only 7 ([engine/README.md](../engine/README.md), "Deploying a new file schema"). Rows point at each other by integer ids valid only in their file; a row's stable id is `feed.key || ':' || gtfs_id` (server#171). Names and headsigns are JSON objects by language tag. `feed.operator_pg_id` is the operator's Postgres id; `pg_id` columns are null since server#175 (kept so the readers still handle older files); columns marked "merged file only" are filled in from Postgres when files are merged (null or empty in a per-feed file); `code` is the active public code as of the build. `pg_id` of routes, stops, patterns and trips is indexed.
 
@@ -104,6 +104,15 @@ Measured before schema 6 added fares and stop headsigns, so files are a little l
 | `slug_history` | merged file only: `kind` (`route`/`stop`), `target` (its id), `slug` (an earlier one) | `slug` |
 | `public_code` | merged file only: `code`, `kind` (`route`/`stop`), `feed`, `target` (its id; null for a tombstone of a deleted route or stop), `revoked` (0/1) | `code` |
 | `build` | key/value: `build`, `built_at`, `schema`, `feeds` (merged file) | |
+
+### One import at a time
+
+The daily run, `check` and `apply` hold a lock from start to end (server#400, [`src/lock.ts`](src/lock.ts)). A second import, also on another machine, finds it taken: it logs `another import is running: nothing done, nothing changed` and changes nothing. `check` and `apply` then exit with code 1; `run` tries again every 10 minutes until the day's check is done. `publish` needs no lock: each operator's feed has a claim of its own ("Export").
+
+- **Where:** an advisory lock in the database, held by a transaction that stays open on a connection of its own. So it covers all runs that use the same database, needs no table, and works over a direct connection and through the pooler in session or transaction mode (`run` itself still needs session mode or a direct connection, for its notifications).
+- **After a crash** it is free as soon as the connection closes. If the machine loses its power or network, the connection may stay open: then the database frees the lock after 5 minutes without a sign of life.
+- **If a run loses its lock** (its connection broke, or the database restarted), it stops at the next feed and logs `import lock lost: stopping`. It asks the database again right before it ends follows, deletes old builds or writes the manifest, so it can't overwrite another run's result. (Only a loss in the moment between that question and the write is not noticed.) `run` tries again after 10 minutes; every step can be repeated.
+- **Versions from before server#400** don't know the lock: don't run one beside a newer one.
 
 ## Export (publishing GTFS-JP)
 
@@ -176,7 +185,7 @@ The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead 
 To switch it on:
 
 1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
-2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. To keep building the operators' own feeds, leave it on with the command `node src/main.ts publish` in `compose.override.yaml` instead: that part doesn't run on GitHub. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
+2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. To keep building the operators' own feeds, leave it on with the command `node src/main.ts publish` in `compose.override.yaml` instead: that part doesn't run on GitHub. If both do run at the same time, the second one changes nothing and fails (["One import at a time"](#one-import-at-a-time)), so leave only one of them on.
 3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables), and switch on the missed-run check (`CHECK_GTFS_DAILY`, [checks/README.md](../checks/README.md)). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
 
 To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again.
@@ -209,4 +218,4 @@ After switching to it, the service removes the files under `exports/` and builds
 
 ## Image
 
-[`Dockerfile`](Dockerfile): Node (same release as the engine), gtfs-jp-kit installed from a pinned commit without PyPI, and MobilityData's validator jar from a pinned release checked by sha256, with a Java runtime. The service runs as `node` on a read-only file system and writes only to `/tmp`.
+[`Dockerfile`](Dockerfile): Node (same release as the engine), gtfs-jp-kit installed from a pinned commit without PyPI (fetched with git, which checks the content against the commit's hash: [`fetch-commit.sh`](fetch-commit.sh)), and MobilityData's validator jar from a pinned release checked by sha256, with a Java runtime. The service runs as `node` on a read-only file system and writes only to `/tmp`.

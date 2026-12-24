@@ -9,6 +9,7 @@ import { runCheck } from '../../src/check.ts';
 import type { SourceList } from '../../src/config.ts';
 import { parseSources } from '../../src/config.ts';
 import type { RepoFeed, RepoFile } from '../../src/gtfsdatajp.ts';
+import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
 import { msUntilHourJst } from '../../src/main.ts';
 import { FsStorage } from '../../src/storage.ts';
@@ -84,6 +85,22 @@ describe('daily check', () => {
       },
     };
   }
+
+  it('stops at the next feed once the import lock is gone, and marks nothing gone (server#400)', async () => {
+    setup();
+    const files = [file('a', 'one', 'uid-1'), file('b', 'two', 'uid-2')];
+    repo.files = files;
+    for (const f of files) repo.zips.set(f.fileUrl, minimalFeed());
+    const abort = new AbortController();
+    const download = repo.download.bind(repo);
+    // Lost while the first feed is fetched.
+    repo.download = (url) => { abort.abort(new ImportLockLost('test')); return download(url); };
+    let marked = 0;
+    store.markGone = () => { marked++; return Promise.resolve([]); };
+    await assert.rejects(runCheck({ ...deps, lock: abort }, sources), ImportLockLost);
+    assert.deepEqual(repo.downloads, [files[0]?.fileUrl]);
+    assert.equal(marked, 0);
+  });
 
   it('fetches a new current file once, then nothing while it is unchanged', async () => {
     setup();

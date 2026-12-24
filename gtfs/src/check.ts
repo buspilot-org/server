@@ -17,6 +17,7 @@ import type { Importer } from './importer.ts';
 import type { Inspection } from './inspect.ts';
 import { inspectZipInWorker } from './inspect.ts';
 import type { GtfsDataJp, RepoFeed, RepoFile } from './gtfsdatajp.ts';
+import type { HeldLock } from './lock.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import type { Storage } from './storage.ts';
@@ -36,6 +37,8 @@ export interface CheckDeps {
   inspect?: (zip: Buffer) => Promise<Inspection>;
   /** Puts versions into the schedule tables (part 2); without it, versions are only recorded. */
   importer?: Importer;
+  /** The run's import lock (server#400): the run stops at the next feed once it is gone. */
+  lock?: Pick<HeldLock, 'signal'>;
 }
 
 /** What every source's check needs (the repository client differs). */
@@ -257,6 +260,7 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
   const byKey = new Map(feeds.map((f) => [`${f.organizationId}/${f.feedId}`, f]));
   const prefs = only?.prefId !== undefined ? [only.prefId] : sources.prefectures;
   for (const pref of prefs) {
+    deps.lock?.signal.throwIfAborted();
     let files: RepoFile[];
     try {
       files = await deps.repo.listFiles(pref);
@@ -272,10 +276,12 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
       if (feed?.discontinued) continue; // listed but discontinued: treated as gone below
       listed.push({ organizationId: file.organizationId, feedId: file.feedId });
       if (only?.feed !== undefined && only.feed !== key) continue;
+      deps.lock?.signal.throwIfAborted();
       summary.feeds++;
       await checkFeed(deps, sources, file, feed, summary, settled);
     }
     if (only?.feed !== undefined || !feedsKnown) continue;
+    deps.lock?.signal.throwIfAborted();
     // A feed is gone when the repository stops listing it. But an empty or
     // much shorter listing is more likely a problem of the (beta) API than
     // half the feeds of a prefecture vanishing in one day: then nothing is
@@ -296,6 +302,7 @@ export async function runCheck(deps: CheckDeps, sources: SourceList, only?: { pr
   // timetable that is due: our copy is enough.
   if (deps.importer && only?.feed === undefined) {
     for (const p of await deps.store.pendingSources(sources.provider)) {
+      deps.lock?.signal.throwIfAborted();
       await settle(deps, p.id, p.key, null, settled);
     }
   }

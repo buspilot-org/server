@@ -38,6 +38,7 @@ import type { FeedAccess } from './access.ts';
 import { extrasKey } from './extras.ts';
 import { endRefFollows } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';
+import type { HeldLock } from './lock.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import { mergeFeedFiles } from './merge.ts';
@@ -89,6 +90,8 @@ export interface TimetableDeps {
   /** Where files are written while they are built (GTFS_WORK_DIR). */
   workDir: string;
   now?: () => Date;
+  /** The run's import lock (server#400): without it, no follow is ended, no build deleted and no manifest written. */
+  lock?: HeldLock;
   /** Only these feeds (gtfs_source ids), for tests against a shared database. */
   onlySources?: string[];
 }
@@ -152,6 +155,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   try {
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
     for (const f of feeds) {
+      deps.lock?.signal.throwIfAborted();
       const name = `${f.organization_id}/${f.feed_id}`;
       if (f.feed_key === null) {
         summary.withoutKey++;
@@ -222,6 +226,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const areas = await publishAreas({ path: mergedPath, access: 'open', storage: deps.storage, log });
     // Also without any restricted feed: the empty catalogue replaces an earlier one.
     const restrictedAreas = await publishAreas({ path: mergedPath, access: 'restricted', storage: deps.storage, log });
+    await deps.lock?.confirm();
     // Before the manifest: riders never see a build whose follows are still to end. If writing the
     // manifest fails, the next run publishes the same build (the follows are already ended).
     await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
@@ -232,7 +237,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       restrictedAreas,
       previous: replacedBuilds(manifest, file, builtAt),
     };
-    await writeManifest(deps.storage, next);
+    await writeManifest(deps, next);
     summary.build = build;
     const db = new DatabaseSync(mergedPath, { readOnly: true });
     let counts: Record<string, number>;
@@ -252,8 +257,8 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
 /**
  * Removes work folders of runs that ended without cleaning up (a crash, a
  * stop): the work folder is a volume since server#160, not a tmpfs that a
- * restart empties. Only those older than a day, so a run going on now (runs
- * aren't locked) keeps its folder.
+ * restart empties. Only those older than a day, so a run going on now
+ * (a build in a test, or one that lost its lock) keeps its folder.
  */
 export async function dropStaleWork(workDir: string, now: Date, log: Logger): Promise<void> {
   let names: string[];
@@ -339,9 +344,11 @@ export async function readManifest(storage: Storage): Promise<Manifest | null> {
   return m?.v === 1 ? (m as Manifest) : null;
 }
 
-async function writeManifest(storage: Storage, m: Manifest): Promise<void> {
+/** Overwrites what an earlier run wrote, so only a run that still has the import lock may. */
+async function writeManifest(deps: TimetableDeps, m: Manifest): Promise<void> {
+  await deps.lock?.confirm();
   const body = Buffer.from(`${JSON.stringify(m, null, 2)}\n`);
-  await storage.put(MANIFEST_KEY, body, sha256Hex(body));
+  await deps.storage.put(MANIFEST_KEY, body, sha256Hex(body));
 }
 
 /** Deletes builds replaced more than KEEP_BUILDS_MS ago, and forgets them. */
@@ -357,6 +364,7 @@ async function dropOldBuilds(deps: TimetableDeps, m: Manifest, now: Date): Promi
 async function dropOld(deps: TimetableDeps, m: Manifest, now: Date): Promise<void> {
   const old = m.previous.filter((p) => now.getTime() - Date.parse(p.replacedAt) > KEEP_BUILDS_MS && p.file !== m.file);
   if (old.length === 0) return;
+  await deps.lock?.confirm();
   const kept = m.previous.filter((p) => !old.includes(p));
   // Area files are content-addressed: one the current or a kept build still names stays.
   const named = new Set([...areaKeys(m.areas), ...areaKeys(m.restrictedAreas), ...kept.flatMap((p) => p.areas ?? [])]);
@@ -366,6 +374,6 @@ async function dropOld(deps: TimetableDeps, m: Manifest, now: Date): Promise<voi
       if (!named.has(key)) await deps.storage.delete(key);
     }
   }
-  await writeManifest(deps.storage, { ...m, previous: kept });
+  await writeManifest(deps, { ...m, previous: kept });
   deps.log.info('old timetable builds deleted', { count: old.length });
 }

@@ -23,6 +23,8 @@ import postgres from 'postgres';
 import { Publisher } from './export/publisher.ts';
 import { publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
+import type { HeldLock } from './lock.ts';
+import { ImportLock, ImportLockLost } from './lock.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
 import { buildTimetables } from './timetables.ts';
@@ -36,7 +38,37 @@ function storageFor(config: Config): Storage {
   return config.storage.kind === 's3' ? new S3Storage(config.storage.s3) : new FsStorage(config.storage.dir);
 }
 
-async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<boolean> {
+/** busy: another import has the lock, or this one lost it; worth another try soon. */
+export type Outcome = 'ok' | 'failed' | 'busy';
+
+/**
+ * Runs `work` as the only import, across machines (lock.ts). If another one is
+ * running, nothing is done and nothing changed.
+ */
+export async function asOnlyImport(databaseUrl: string, log: Logger, work: (lock: HeldLock) => Promise<boolean>, lockName?: string): Promise<Outcome> {
+  let lock: ImportLock | null = null;
+  try {
+    lock = await ImportLock.take(databaseUrl, log, lockName === undefined ? {} : { name: lockName });
+    if (!lock) {
+      log.warn('another import is running: nothing done, nothing changed');
+      return 'busy';
+    }
+    const ok = await work(lock);
+    if (lock.signal.aborted) return 'busy';
+    return ok ? 'ok' : 'failed';
+  } catch (err) {
+    log.error('import failed', { error: errorMessage(err) });
+    return err instanceof ImportLockLost ? 'busy' : 'failed';
+  } finally {
+    await lock?.release();
+  }
+}
+
+async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<Outcome> {
+  return asOnlyImport(config.databaseUrl, log, (lock) => check(config, log, lock, only));
+}
+
+async function check(config: Config, log: Logger, lock: HeldLock, only?: { prefId?: number; feed?: string }): Promise<boolean> {
   const store = new PgSourceStore(config.databaseUrl);
   const storage = storageFor(config);
   try {
@@ -46,6 +78,7 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
       tools: config.tools,
       log,
       importer: new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)),
+      lock,
     };
     const summary = await runCheck({
       ...base,
@@ -54,20 +87,17 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
     // The second source, after the first (server#161).
     await runOdptCheck({ ...base, odpt: new OdptClient({ pauseMs: config.pauseMs }) }, config.sources.odpt, summary, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
-    const timetables = await timetablesOnce(config, store, storage, log);
+    const timetables = await timetablesOnce(config, store, storage, log, lock);
     return summary.failed === 0 && timetables;
-  } catch (err) {
-    log.error('check failed', { error: errorMessage(err) });
-    return false;
   } finally {
     await store.close();
   }
 }
 
 /** Timetable files after a run (server#172); false if a feed's file failed or the build did. */
-async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger): Promise<boolean> {
+async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger, lock: HeldLock): Promise<boolean> {
   try {
-    const t = await alone(() => buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir }));
+    const t = await alone(() => buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir, lock }));
     log.info('timetable files done', { ...t });
     return t.feedFilesFailed === 0;
   } catch (err) {
@@ -83,6 +113,9 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
   if (next.getTime() <= now.getTime()) next.setUTCDate(next.getUTCDate() + 1);
   return next.getTime() - now.getTime();
 }
+
+/** After a check that found another import running (or lost its lock to one). */
+const BUSY_RETRY_MS = 10 * 60_000;
 
 /** The feeds move on to a new day before the first buses, away from the daily check. */
 const PUBLISH_HOUR_JST = 2;
@@ -132,25 +165,28 @@ async function main(): Promise<void> {
       only.prefId = pref;
     }
     if (values.feed !== undefined) only.feed = values.feed;
-    process.exitCode = (await checkOnce(config, log, only)) ? 0 : 1;
+    process.exitCode = (await checkOnce(config, log, only)) === 'ok' ? 0 : 1;
     return;
   }
   if (command === 'apply') {
     const [org, feed] = (values.feed ?? '').split('/');
     if (!org || !feed) throw new Error('apply needs --feed <organization_id>/<feed_id>');
-    const store = new PgSourceStore(config.databaseUrl);
-    try {
-      const rows = await store.sql<{ id: string }[]>`
-        select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
-      const [src] = rows;
-      if (!src) throw new Error(`no feed ${org}/${feed}`);
-      if (rows.length > 1) throw new Error(`${org}/${feed} is a feed of more than one source`);
-      const storage = storageFor(config);
-      await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
-      if (!(await timetablesOnce(config, store, storage, log))) process.exitCode = 1;
-    } finally {
-      await store.close();
-    }
+    const outcome = await asOnlyImport(config.databaseUrl, log, async (lock) => {
+      const store = new PgSourceStore(config.databaseUrl);
+      try {
+        const rows = await store.sql<{ id: string }[]>`
+          select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
+        const [src] = rows;
+        if (!src) throw new Error(`no feed ${org}/${feed}`);
+        if (rows.length > 1) throw new Error(`${org}/${feed} is a feed of more than one source`);
+        const storage = storageFor(config);
+        await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
+        return await timetablesOnce(config, store, storage, log, lock);
+      } finally {
+        await store.close();
+      }
+    });
+    if (outcome !== 'ok') process.exitCode = 1;
     return;
   }
   if (command === 'publish' && values.once) {
@@ -167,11 +203,11 @@ async function main(): Promise<void> {
 
   let timer: NodeJS.Timeout | undefined;
   let stopping = false;
-  const schedule = (): void => {
-    const ms = msUntilHourJst(config.dailyHourJst);
+  const schedule = (ms = msUntilHourJst(config.dailyHourJst)): void => {
     log.info('next check', { in_minutes: Math.round(ms / 60000) });
     timer = setTimeout(() => {
-      void checkOnce(config, log).finally(() => { if (!stopping) schedule(); });
+      // Another import in the way must not cost the day's check.
+      void checkOnce(config, log).then((outcome) => { if (!stopping) schedule(outcome === 'busy' ? BUSY_RETRY_MS : undefined); });
     }, ms);
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the
