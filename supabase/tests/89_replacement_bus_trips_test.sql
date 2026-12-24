@@ -3,7 +3,7 @@
 -- seed.sql: trips 801 and 802, both usually with Bus 1 (701).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(22);
+select plan(24);
 
 create function pg_temp.d(n integer) returns uuid language sql immutable as
   $$ select ('d0000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid $$;
@@ -63,12 +63,15 @@ select is(pg_temp.bus(pg_temp.ti(801)), null, 'back on the usual bus: nothing sp
 select is((select count(*)::int from public.planned_shift_trip where plan_vehicle_id is not null), 0, '… and nothing to take back');
 
 update public.planned_shift set vehicle_id = pg_temp.v(2) where id = pg_temp.v(1);
+update public.trip_instance set vehicle_id = pg_temp.v(3) where id = pg_temp.v(82);
 update public.planned_shift set vehicle_id = null where id = pg_temp.v(1);
 select is(pg_temp.bus(pg_temp.ti(801)), null, 'no bus planned any more: the usual one');
 select isnt(pg_temp.bus(pg_temp.v(81)), null, 'a live trip keeps its bus');
 
 update public.planned_shift set vehicle_id = pg_temp.v(2) where id = pg_temp.v(1);
 select is(pg_temp.bus(pg_temp.ti(801)), pg_temp.v(2), 'a bus for a shift that had none: its timetable trips come along');
+select is(pg_temp.bus(pg_temp.v(81)), pg_temp.v(2), '… and the live trip that was on the bus before');
+select is(pg_temp.bus(pg_temp.v(82)), pg_temp.v(3), '… not the one on another bus');
 select is(pg_temp.bus(pg_temp.v(83)), null, '… a trip on no bus still runs on any');
 create temporary table x as select pg_temp.ti(801) as id;
 grant select on x to authenticated;

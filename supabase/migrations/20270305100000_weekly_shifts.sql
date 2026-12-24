@@ -337,6 +337,18 @@ begin
   -- The job and a save in Office at the same moment: one after the other.
   perform pg_advisory_xact_lock(hashtextextended('weekly_shift:' || p_operator_id::text, 0));
 
+  -- All shifts this may touch, in the order of their IDs. A person changing
+  -- one right now goes first, or waits: a new bus then also takes along the
+  -- trips linked here. Starting a shift does not wait.
+  perform 1
+     from public.planned_shift ps
+    where ps.operator_id = p_operator_id
+      and ps.service_date >= v_today - 1
+      and (ps.weekly_shift_id is not null
+           or exists (select 1 from public.planned_shift_timetable_trip tt where tt.planned_shift_id = ps.id))
+    order by ps.id
+      for no key update;
+
   -- From yesterday: a shift from 24:30 on belongs to the day before.
   select coalesce(array_agg(d), '{}') into v_days
     from private.weekly_shift_days(p_operator_id, v_today - 1, v_today + 13) d;
@@ -418,19 +430,6 @@ begin
          join public.planned_shift_trip pst on pst.trip_instance_id = ti.id
         where ti.service_date = ps.service_date and ti.trip_id = x.trip_id)
   on conflict do nothing;
-
-  -- Before trips get the bus of their shift: a person changing that bus
-  -- right now goes first, or waits and then takes these trips along.
-  perform 1
-     from public.planned_shift ps
-    where ps.operator_id = p_operator_id
-      and ps.service_date >= v_today - 1
-      and (exists (select 1 from public.planned_shift_trip pst where pst.planned_shift_id = ps.id and ps.weekly_shift_id is not null)
-           or exists (select 1 from public.planned_shift_timetable_trip tt
-                        join public.trip_instance ti on ti.service_date = ps.service_date and ti.trip_id = tt.trip_id
-                       where tt.planned_shift_id = ps.id))
-    order by ps.id
-      for no key update;
 
   -- The day's trip instances exist: link them, also for shifts a person
   -- changed. Two weekly shifts with the same trip: the older one gets it.
@@ -653,6 +652,9 @@ begin
   end if;
   -- Before any row, as the job and a save do.
   perform pg_advisory_xact_lock(hashtextextended('weekly_shift:' || v_operator::text, 0));
+  -- The days first, as a person deleting one does (the note that it stays
+  -- away then needs the weekly shift). Someone may be starting work on one now.
+  perform 1 from public.planned_shift ps where ps.weekly_shift_id = p_id order by ps.id for update;
   perform 1 from public.weekly_shift w where w.id = p_id and w.updated_at = p_updated_at for update;
   if not found then
     raise exception 'the weekly shift was changed meanwhile' using errcode = 'BP409';
@@ -662,8 +664,6 @@ begin
     from public.planned_shift ps
     join public.operator o on o.id = ps.operator_id
    where ps.weekly_shift_id = p_id and ps.changed_by_hand and ps.service_date >= (now() at time zone o.timezone)::date;
-  -- Locked first, then looked at: someone may be starting work on one now.
-  perform 1 from public.planned_shift ps where ps.weekly_shift_id = p_id order by ps.id for update;
   delete from public.planned_shift ps where ps.weekly_shift_id = p_id and private.follows_weekly_plan(ps, now());
   delete from public.weekly_shift w where w.id = p_id;
   return jsonb_build_object('kept_days', v_kept);

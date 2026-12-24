@@ -13,14 +13,18 @@
 -- whichever bus comes. planned_shift_trip.plan_vehicle_id remembers the bus
 -- the plan gave a trip, so a timetable trip taken out of the plan gets its
 -- usual bus back, unless a person has given it yet another one meanwhile.
+-- When a shift loses its bus ("decide later"), a live trip keeps the old one,
+-- which is remembered the same way: the next bus takes that trip along too.
 
 alter table public.planned_shift_trip add column plan_vehicle_id uuid;
 
 comment on column public.planned_shift_trip.plan_vehicle_id is
-  'The bus the plan gave this timetable trip instead of its usual one; taken back when the trip leaves the plan while it still has that bus. Only a memory, so no foreign key. Set by the server only.';
+  'The bus the plan gave this timetable trip instead of its usual one; taken back when the trip leaves the plan while it still has that bus. For a live trip: the bus the shift had before it lost it. Only a memory, so no foreign key. Set by the server only.';
 
 -- The apps name the trips; which bus the plan sets is not theirs to say. A
--- trip moves to another shift by deleting and adding it, so its bus follows.
+-- trip moves to another shift by deleting and adding it: deleting gives back
+-- its usual bus. A trip added by hand keeps its bus; Office warns when that is
+-- not the bus of the shift.
 revoke insert, update on public.planned_shift_trip from authenticated;
 grant insert (operator_id, planned_shift_id, trip_instance_id) on public.planned_shift_trip to authenticated;
 
@@ -46,8 +50,12 @@ begin
       from public.planned_shift_trip pst
      where pst.planned_shift_id = new.id
        and ti.id = pst.trip_instance_id and ti.status = 'planned'
+       and ti.kind = 'scheduled'
        and ti.vehicle_id = pst.plan_vehicle_id;
-    update public.planned_shift_trip set plan_vehicle_id = null where planned_shift_id = new.id and plan_vehicle_id is not null;
+    update public.planned_shift_trip pst
+       set plan_vehicle_id = case when ti.kind = 'live' and ti.vehicle_id = old.vehicle_id then old.vehicle_id end
+      from public.trip_instance ti
+     where pst.planned_shift_id = new.id and ti.id = pst.trip_instance_id;
     return null;
   end if;
 
@@ -61,8 +69,9 @@ begin
      where pst.planned_shift_id = new.id
        and ti.id = x.id
        and ti.status = 'planned'
-       and case when old.vehicle_id is null then ti.vehicle_id is null and usual.vehicle_id is not null
-                else coalesce(ti.vehicle_id, usual.vehicle_id) = old.vehicle_id end
+       and case when old.vehicle_id is not null then coalesce(ti.vehicle_id, usual.vehicle_id) = old.vehicle_id
+                when ti.kind = 'live' then ti.vehicle_id = pst.plan_vehicle_id
+                else ti.vehicle_id is null and usual.vehicle_id is not null end
     returning ti.id, ti.kind, ti.vehicle_id
   )
   update public.planned_shift_trip pst
