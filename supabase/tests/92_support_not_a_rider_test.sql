@@ -5,7 +5,7 @@
 -- with a map. f1: support. f2: support and an editor of X. c1: a rider.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(29);
 
 create function pg_temp.i(p text) returns uuid language sql immutable as $$ select ('e9200000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.as_user(p text) returns void language plpgsql as $$
@@ -101,8 +101,13 @@ select throws_ok($$ insert into public.subscription_route (operator_id, subscrip
 
 -- Memberships end with the staff role, and when an account joins the list.
 reset role;
+select set_config('request.jwt.claims', '', true);
+update public.route set visibility = null where id = pg_temp.i('21');
+insert into public.device (id) values (pg_temp.i('a1'));
+insert into public.subscription (operator_id, device_id, stop_id) values (pg_temp.i('01'), pg_temp.i('a1'), pg_temp.i('31'));
 delete from public.staff_role where user_id = pg_temp.i('a2');
 select is((select count(*) from public.membership where device_id = pg_temp.i('f2')), 1::bigint, 'somebody else leaving the staff changes nothing');
+select is((select count(*) from public.subscription where device_id = pg_temp.i('a1')), 1::bigint, 'nor for what an owner follows without a membership');
 delete from public.staff_role where user_id = pg_temp.i('f2');
 select is((select count(*) from public.membership where device_id = pg_temp.i('f2')), 0::bigint, 'a support account that leaves the staff is no member any more');
 select is((select count(*) from public.membership where device_id = pg_temp.i('c1')), 1::bigint, 'the rider still is');
@@ -113,6 +118,10 @@ select is((select count(*) from public.membership where device_id = pg_temp.i('c
 delete from private.support_agent where user_id = pg_temp.i('c1');
 insert into public.membership (operator_id, device_id, audience_id, revoked_at) values (pg_temp.i('01'), pg_temp.i('c1'), pg_temp.i('71'), now());
 select lives_ok($$ insert into private.support_agent (user_id) values (pg_temp.i('c1')) $$, 'back on the list');
+delete from private.support_agent where user_id = pg_temp.i('c1');
+insert into public.membership (operator_id, device_id, audience_id) values (pg_temp.i('01'), pg_temp.i('c1'), pg_temp.i('71'));
+update private.support_agent set user_id = pg_temp.i('c1') where user_id = pg_temp.i('f2');
+select is((select count(*) from public.membership where device_id = pg_temp.i('c1') and revoked_at is null), 0::bigint, 'also when an entry of the list changes to it');
 insert into public.membership (operator_id, device_id, audience_id, revoked_at) values (pg_temp.i('01'), pg_temp.i('c1'), pg_temp.i('71'), now());
 select throws_ok($$ update public.membership set revoked_at = null where device_id = pg_temp.i('c1') $$,
   '42501', 'Buspilot support cannot join or follow as a rider', 'a revoked membership is not given back');

@@ -45,27 +45,49 @@ create trigger support_rider_guard before insert on public.subscription_route
   for each row execute function private.support_rider_guard();
 
 -- The memberships of a support account end when it is put on the support
--- list, and when it leaves the staff of the operator.
-create function private.end_support_memberships()
+-- list, and when it leaves the staff of the operator. Only a delete that has
+-- something to delete: also an empty one makes drop_inaccessible_subscriptions
+-- check the follows of everybody.
+create function private.end_support_memberships(p_account uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_ids uuid[];
+begin
+  if not exists (select 1 from private.support_agent sa where sa.user_id = p_account) then
+    return;
+  end if;
+  select array_agg(m.id) into v_ids
+    from public.membership m
+   where m.device_id = p_account
+     and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = p_account);
+  if v_ids is not null then
+    delete from public.membership m where m.id = any (v_ids);
+  end if;
+end;
+$$;
+revoke execute on function private.end_support_memberships(uuid) from public;
+
+create function private.support_memberships_on_change()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  delete from public.membership m
-   using private.support_agent sa
-   where sa.user_id = case when tg_op = 'INSERT' then new.user_id else old.user_id end
-     and m.device_id = sa.user_id
-     and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id);
+  -- The account that is on the list now, or the one that left the staff.
+  perform private.end_support_memberships(case when tg_table_name = 'support_agent' then new.user_id else old.user_id end);
   return null;
 end;
 $$;
-revoke execute on function private.end_support_memberships() from public;
-create trigger end_support_memberships after insert on private.support_agent
-  for each row execute function private.end_support_memberships();
+revoke execute on function private.support_memberships_on_change() from public;
+create trigger end_support_memberships after insert or update of user_id on private.support_agent
+  for each row execute function private.support_memberships_on_change();
 create trigger end_support_memberships after delete or update of operator_id, user_id on public.staff_role
-  for each row execute function private.end_support_memberships();
+  for each row execute function private.support_memberships_on_change();
 
 -- The same once for the accounts on the list now, and what they followed
 -- while an operator had let them in. Follows first: ending a membership also
@@ -77,7 +99,4 @@ delete from public.subscription s
    and exists (select 1 from public.support_access a
                 where a.operator_id = s.operator_id
                   and s.created_at between a.granted_at and coalesce(a.ended_at, a.valid_until));
-delete from public.membership m
- using private.support_agent sa
- where sa.user_id = m.device_id
-   and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id);
+select private.end_support_memberships(sa.user_id) from private.support_agent sa;
