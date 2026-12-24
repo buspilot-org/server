@@ -10,6 +10,11 @@
 //                           and sign in
 //   pin, new_pin            change the PIN; ends the card's other sessions
 //
+// Changing the PIN: phone, card and PIN allow it, the token only names the
+// session to keep (server#444). Without a token, or with one that Auth clearly
+// refuses (not valid, expired, signed out), all of the card's sessions end.
+// When Auth gives no clear answer, the request is refused as busy first.
+//
 // The database checks everything and counts wrong tries (card_sign_in). Then
 // the session is opened with a sign-in link that is used here and never sent,
 // recorded as a card session after a second check (record_card_session), and
@@ -32,9 +37,12 @@
 //   422 { error: "pin_too_easy" }       nothing was used up or counted
 //   429 { error: "waiting", retry_after }   seconds; also as Retry-After
 //   500 { error: "failed" }
-//   503 { error: "busy" }               right PIN or start code, but no session:
-//                                       try again. After a start code the new PIN
-//                                       is already set, so with { pin }
+//   503 { error: "busy" }               try again. Signing in: right PIN or start
+//                                       code, but no session; after a start code
+//                                       the new PIN is already set, so with
+//                                       { pin }. Changing the PIN: the token could
+//                                       not be checked; nothing was changed or
+//                                       counted
 //
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
@@ -94,7 +102,10 @@ export interface Deps {
   refresh(refreshToken: string): Promise<Session>;
   /** public.end_card_session. */
   end(sessionId: string): Promise<void>;
-  /** The session id of a valid access token, checked with Auth, or null. */
+  /**
+   * The session id of a valid access token, checked with Auth; null when Auth
+   * refuses the token (tokenRefused). Throws when Auth gives no clear answer.
+   */
   sessionOf(accessToken: string): Promise<string | null>;
   log(message: string, details?: Record<string, unknown>): void;
   now?(): number;
@@ -147,6 +158,19 @@ export function readToken(token: string): { sessionId: string; userId: string; e
   return { sessionId: claims.session_id, userId: claims.sub, exp: claims.exp };
 }
 
+/**
+ * Whether Auth's error is its verdict on the token itself. Everything else (no
+ * connection, a gateway's page, a server error, a rate limit, a wrong key)
+ * says nothing about the token.
+ */
+export function tokenRefused(error: { name?: string; code?: string }): boolean {
+  // auth-js turns session_not_found into this error, without a code.
+  if (error.name === "AuthSessionMissingError") return true;
+  return ["bad_jwt", "session_not_found", "session_expired", "user_not_found", "user_banned"].includes(
+    error.code ?? "",
+  );
+}
+
 const REFUSALS: Record<string, number> = {
   phone_not_registered: 403,
   card_not_valid: 403,
@@ -173,9 +197,19 @@ export async function handleCardSignIn(req: Request, deps: Deps): Promise<Respon
   const parsed = parseRequest(body);
   if (!parsed) return json(400, { error: "invalid_request" });
 
+  let keep: string | null = null;
+  if (parsed.pin && parsed.newPin) {
+    try {
+      keep = await ownSession(req, deps);
+    } catch (err) {
+      // Going on would end the session of the phone that asks.
+      log(err, deps, "own session");
+      return json(503, { error: "busy" });
+    }
+  }
+
   let checked: Checked;
   try {
-    const keep = parsed.pin && parsed.newPin ? await ownSession(req, deps) : null;
     checked = await deps.check(parsed, keep);
   } catch (err) {
     log(err, deps, "check");

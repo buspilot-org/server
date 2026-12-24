@@ -2,7 +2,7 @@
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set by the Edge runtime
 // (locally and hosted); nothing else is needed.
 import { createClient } from "@supabase/supabase-js";
-import { DepError, type Deps, handleCardSignIn, readToken, type Session } from "./handler.ts";
+import { DepError, type Deps, handleCardSignIn, readToken, type Session, tokenRefused } from "./handler.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -10,6 +10,14 @@ if (!url || !serviceKey) throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE
 
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 const admin = createClient(url, serviceKey, options);
+
+// For the check of a caller's token: a client that stops waiting for Auth
+// before the phone gives up on this function (Crew: 30 seconds).
+const CHECK_TIMEOUT_MS = 10_000;
+const checker = createClient(url, serviceKey, {
+  ...options,
+  global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }) },
+});
 
 type AuthResult = {
   data: { session: Session | null };
@@ -87,8 +95,10 @@ const deps: Deps = {
   },
 
   async sessionOf(accessToken) {
-    const { data, error } = await admin.auth.getUser(accessToken);
-    return error || !data.user ? null : readToken(accessToken).sessionId;
+    const { data, error } = await checker.auth.getUser(accessToken);
+    if (error && tokenRefused(error)) return null;
+    if (error || !data.user) throw new DepError(error?.message ?? "no user", error?.code, error?.status);
+    return readToken(accessToken).sessionId;
   },
 
   log(message, details) {
