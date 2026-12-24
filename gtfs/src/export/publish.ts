@@ -124,7 +124,7 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
     try {
       if (!row.gone) {
         // The old file, the new one or none is there, and all may be seen: stored anew by the next build.
-        const settled = await sql`update public.gtfs_feed set storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
+        const settled = await sql`update public.gtfs_feed set status = 'pending', storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
         if (settled.count > 0 && row.operator !== null) rebuild.push(row.operator);
       } else if (await remove(deps, row) && row.on && row.operator !== null) {
         rebuild.push(row.operator);

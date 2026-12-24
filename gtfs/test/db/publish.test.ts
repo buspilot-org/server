@@ -282,11 +282,13 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
   it('an unanswered upload with nothing private in it leaves no gap', async () => {
     await sql`update public.route set color = '112233' where id = ${id(1, 1)}`;
     const lost = broken({ put: async (...args) => { await deps.storage.put(...args); throw new Error('timeout'); } });
+    await sql`update public.gtfs_feed set status = 'blocked' where feed_code = ${code}`;
     await assert.rejects(publishOperator(lost, OP), /timeout/);
     assert.deepEqual(await remove(), { rebuild: [], failed: false });
     assert.ok(await stored());
     await later();
     assert.deepEqual(await remove(), { rebuild: [OP], failed: false }, 'and is stored anew');
+    assert.deepEqual(await unbuiltOperators(sql), [OP]);
     assert.ok(await stored());
     assert.equal(await publish(), 'published');
   });
