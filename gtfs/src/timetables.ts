@@ -119,6 +119,8 @@ interface ActiveFeed {
   storage_key: string | null;
   timetable_file: FeedFileRecord | null;
   attribution: Record<string, unknown>;
+  /** Live data addresses (vehicle_position_url, trip_update_url, alert_url, update_interval); {} without. */
+  realtime: Record<string, unknown>;
 }
 
 const hex16 = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -129,7 +131,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   // The feeds riders see: listed, imported, with an active version.
   const feeds = await sql<ActiveFeed[]>`
     select s.id as source_id, s.organization_id, s.feed_id, s.feed_name, s.pref_id, s.access, s.operator_id, s.feed_key,
-           v.id as version_id, v.file_uid, v.storage_key, v.timetable_file,
+           v.id as version_id, v.file_uid, v.storage_key, v.timetable_file, s.realtime,
            jsonb_build_object(
              'publisher_name', s.organization_name, 'publisher_url', s.organization_url,
              'feed_name', s.feed_name, 'feed_page_url', s.feed_page_url,
@@ -185,7 +187,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const extras = await readPgExtras(sql, operatorIds);
     const buildId = (): string => hex16(JSON.stringify([
       SCHEMA_VERSION,
-      ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, access: f.access, attribution: f.attribution })),
+      ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, access: f.access, attribution: f.attribution, realtime: f.realtime })),
       extrasKey(extras),
       AREA_FORMAT, AREA_BUILD,
     ]));
@@ -196,7 +198,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     }
 
     const started = Date.now();
-    const local: { path: string; attribution: unknown; access: FeedAccess; prefId: number | null }[] = [];
+    const local: { path: string; attribution: unknown; access: FeedAccess; realtime: Record<string, unknown>; prefId: number | null }[] = [];
     for (const [i, f] of ready.entries()) {
       const path = join(work, `feed-${String(i)}.sqlite`);
       let got = await deps.storage.getToFile(f.timetable_file.key, path);
@@ -216,7 +218,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
           return summary;
         }
       }
-      local.push({ path, attribution: f.attribution, access: f.access, prefId: f.pref_id });
+      local.push({ path, attribution: f.attribution, access: f.access, realtime: f.realtime, prefId: f.pref_id });
     }
     const build = buildId();
     const builtAt = now().toISOString();

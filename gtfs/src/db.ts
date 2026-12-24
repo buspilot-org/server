@@ -92,7 +92,8 @@ export class PgSourceStore implements SourceStore {
         licence_id = excluded.licence_id,
         licence_url = excluded.licence_url,
         access = excluded.access,
-        realtime = excluded.realtime,
+        -- While GET /feeds fails or does not list the feed, the known addresses stay: they are in the timetable file (server#47).
+        realtime = case when ${feed !== undefined} then excluded.realtime else s.realtime end,
         excluded_reason = excluded.excluded_reason,
         status = case
           when excluded.excluded_reason is not null then 'excluded'::public.gtfs_source_status

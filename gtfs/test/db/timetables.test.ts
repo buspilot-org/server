@@ -247,6 +247,23 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.equal((await toyama()).operators.length, 2);
   });
 
+  it('hands the publisher\'s live data addresses to the engine, and builds again when they change (server#47)', async () => {
+    const realtime = { trip_update_url: 'https://rt.example/tu.pb', vehicle_position_url: 'https://rt.example/vp.pb' };
+    await sql`update public.gtfs_source set realtime = ${sql.json(realtime)} where id = ${sources.one ?? ''}`;
+    const summary = await build();
+    assert.ok(summary.build);
+    assert.equal(summary.feedFilesBuilt, 0, 'no feed file is built again for it');
+    const db = await openBuild();
+    try {
+      const rows = db.prepare('select key, realtime from feed order by key').all() as { key: string; realtime: string | null }[];
+      assert.deepEqual(rows.map((r) => [r.key, r.realtime === null ? null : JSON.parse(r.realtime) as unknown]), [[KEYS.one, realtime], [KEYS.two, null]]);
+    } finally {
+      db.close();
+    }
+    assert.equal(JSON.stringify(await toyama()).includes('rt.example'), false, 'the addresses are not public');
+    assert.equal((await build()).build, null);
+  });
+
   it('builds again when a public code changes, and builds a feed file gone from the bucket again', async () => {
     const before = await readManifest(storage);
     const one = await fileOf('one');

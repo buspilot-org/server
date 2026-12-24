@@ -42,10 +42,16 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
   let downloads = 0;
   let nextUid = 'uid-current';
   let listed = true;
+  let feedListOk = true;
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', base);
     const p = url.pathname;
     if (p === '/v2/feeds') {
+      if (!feedListOk) {
+        res.statusCode = 503;
+        res.end();
+        return;
+      }
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ code: 200, body: [
         { organization_id: 'test-town', feed_id: 'loop', feed_pref_id: 28, feed_is_discontinued: false, real_time: { vehicle_position_url: 'https://example.org/vp', trip_update_url: '', alert_url: '' } },
@@ -132,6 +138,18 @@ describe('daily check (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
         from public.gtfs_source_version v join public.gtfs_source s on s.id = v.source_id where s.organization_id = 'test-town'`;
     assert.deepEqual(versions.map((r) => ({ ...r })), [{ file_uid: 'uid-current', rid: 'current', status: 'received', starts_on: '2026-12-01', storage_key: 'gtfs-data.jp/test-town/loop/uid-current.zip', feed_version: 'v1' }]);
     assert.deepEqual(await storage.get('gtfs-data.jp/test-town/loop/uid-current.zip'), current);
+  });
+
+  it('keeps the realtime addresses on a day the feed list fails (server#47)', async () => {
+    feedListOk = false;
+    try {
+      const s = await runCheck(deps(), sources);
+      assert.equal(s.failed, 0);
+    } finally {
+      feedListOk = true;
+    }
+    const [src] = await store.sql<{ realtime: Record<string, string> }[]>`select realtime from public.gtfs_source where organization_id = 'test-town'`;
+    assert.deepEqual(src?.realtime, { vehicle_position_url: 'https://example.org/vp' });
   });
 
   it('downloads nothing while nothing changed, and a next timetable once', async () => {
