@@ -16,6 +16,7 @@
  * - never history: only the current state and the times of today's stop
  *   events.
  */
+import { anyOrderPlannedEnd } from '../core/types.ts';
 import { addDays } from '../alerts/timetable.ts';
 import type { I18nText } from '../alerts/types.ts';
 import type { AtStartStop } from '../core/engine.ts';
@@ -122,6 +123,12 @@ export interface StopVisitView {
   arrivedAt: string | null;
   departedAt: string | null;
   passedAt: string | null;
+  /**
+   * Only on the last stops of a live trip that the bus serves in any order
+   * (server#120). `scheduledArrival` is then only where the stop stands in
+   * the plan, and `eta` is null until the bus is on its way to it.
+   */
+  anyOrder?: true;
 }
 
 export interface VehicleView {
@@ -223,6 +230,8 @@ export interface StopArrivalView {
   arrivedAt: string | null;
   departedAt: string | null;
   passedAt: string | null;
+  /** As StopVisitView.anyOrder. */
+  anyOrder?: true;
   tracked: boolean;
   stale: boolean;
   offRoute: boolean;
@@ -327,7 +336,7 @@ function plannedEnd(ctx: ViewContext, i: LiveInstanceRow, tz: string): number | 
     const offset = v?.arrivalOffsetS ?? v?.departureOffsetS ?? null;
     if (start !== null && offset !== null) return start.getTime() + offset * 1000;
     const at = v?.plannedArrival ?? v?.plannedDeparture;
-    if (at) return at.getTime();
+    if (at) return (v?.anyOrder ? anyOrderPlannedEnd(visits.filter((x) => x.anyOrder)) ?? at : at).getTime();
   }
   return start?.getTime() ?? null;
 }
@@ -407,11 +416,17 @@ function visitsOf(ctx: ViewContext, i: LiveInstanceRow, st: TripState): Visit[] 
   });
 }
 
+/** The latest planned time of the stops in any order: none is late before it. */
+function anyOrderEnd(visits: Visit[]): Date | null {
+  return anyOrderPlannedEnd(visits.flatMap((x) => (x.v.anyOrder ? x.v : [])));
+}
+
 function delayOf(st: TripState, visits: Visit[]): number | null {
   if (st.status !== 'active') return null;
   const next = visits.find((x) => (x.state === 'upcoming' || x.state === 'approaching') && x.eta !== null && x.scheduledArrival !== null);
   if (!next?.eta || !next.scheduledArrival) return null;
-  return Math.round((next.eta.getTime() - next.scheduledArrival.getTime()) / 1000);
+  const planned = (next.v.anyOrder ? anyOrderEnd(visits) : null) ?? next.scheduledArrival;
+  return Math.round((next.eta.getTime() - planned.getTime()) / 1000);
 }
 
 /** The bus at a planned trip's first stop, if the trip and the vehicle the database has for it agree. */
@@ -460,6 +475,7 @@ export function tripView(
       arrivedAt: iso(x.arrivedAt),
       departedAt: iso(x.departedAt),
       passedAt: iso(x.passedAt),
+      ...(x.v.anyOrder ? { anyOrder: true as const } : {}),
     });
   }
   return {
@@ -471,7 +487,7 @@ export function tripView(
     access: accessName(level),
     headsign: headsignOf(ctx, i),
     scheduledStart: iso(st.scheduledStart ?? visits[0]?.scheduledArrival ?? null),
-    scheduledEnd: iso(last?.scheduledArrival ?? null),
+    scheduledEnd: iso(last?.v.anyOrder && last.scheduledArrival ? anyOrderEnd(visits) : last?.scheduledArrival ?? null),
     startedAt: iso(st.startedAt),
     endedAt: iso(st.endedAt),
     tracked: st.tracked,
@@ -666,6 +682,7 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
         arrivedAt: iso(x.arrivedAt),
         departedAt: iso(x.departedAt),
         passedAt: iso(x.passedAt),
+        ...(x.v.anyOrder ? { anyOrder: true as const } : {}),
         tracked: st.tracked,
         stale: st.stale,
         offRoute: st.offRoute,

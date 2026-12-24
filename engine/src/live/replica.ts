@@ -338,7 +338,7 @@ export class LiveReplica {
       next.set(id, { ...inst, stopEvents });
     } else {
       const plannedStops = inst.plannedStops.filter((p) => p.sequence !== seq);
-      if (c.op !== 'delete') plannedStops.push({ sequence: seq, stopId: s(r.stop_id), plannedArrival: d(r.planned_arrival), plannedDeparture: d(r.planned_departure) });
+      if (c.op !== 'delete') plannedStops.push({ sequence: seq, stopId: s(r.stop_id), plannedArrival: d(r.planned_arrival), plannedDeparture: d(r.planned_departure), anyOrder: r.any_order === true });
       next.set(id, { ...inst, plannedStops: plannedStops.sort((a, b) => a.sequence - b.sequence) });
     }
   }

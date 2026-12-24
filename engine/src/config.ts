@@ -96,6 +96,10 @@ export interface Thresholds {
   itinerarySkipDwellS: number;
   /** …and not earlier than this before its planned time (s). */
   itinerarySkipEarlyS: number;
+  /** Stops in any order: one of several still open is arrived at once the bus has been near it this long (s): driving past, or a short red light, is no stop. */
+  itineraryAnyOrderDwellS: number;
+  /** Stops in any order: the bus is on its way to the nearest open one when it is this much nearer to it than to the others, and than it was at the last stop (ratio of straight-line distances). */
+  itineraryAnyOrderLeadRatio: number;
   /** ETA without planned times: straight-line distance × this factor (roads are not straight)… */
   itineraryDetourFactor: number;
   /** …at this speed (km/h). */
@@ -184,6 +188,8 @@ export const defaultThresholds: Thresholds = {
   itinerarySkipStops: 2,
   itinerarySkipDwellS: 180,
   itinerarySkipEarlyS: 3600,
+  itineraryAnyOrderDwellS: 30,
+  itineraryAnyOrderLeadRatio: 0.5,
   itineraryDetourFactor: 1.3,
   itinerarySpeedKmh: 30,
   staleAfterS: 120,
