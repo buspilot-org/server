@@ -55,6 +55,13 @@ describe('reading a publisher\'s GTFS-Realtime feed', () => {
     });
   });
 
+  it('leaves out a time of 0: the publisher does not know', () => {
+    const feed = readFeed(write({
+      header: { ...header, timestamp: 0 }, entity: [{ id: '1', tripUpdate: { trip: { tripId: 'T' }, timestamp: 0 } }, { id: '2', vehicle: { timestamp: 0 } }],
+    }));
+    assert.deepEqual([feed.header.timestamp, feed.entity[0]?.tripUpdate?.timestamp, feed.entity[1]?.vehicle?.timestamp], [undefined, undefined, undefined]);
+  });
+
   it('reads an empty feed (no bus is running)', () => {
     assert.deepEqual(readFeed(write({ header, entity: [] })), { header, entity: [] });
   });
