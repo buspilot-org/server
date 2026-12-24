@@ -9,7 +9,7 @@ import type postgres from 'postgres';
 import { sha256Hex } from '../storage.ts';
 import type { Finding, ToolConfig, ToolName, ToolResult } from '../validate.ts';
 import { runGtfsJpKit, runMobilityData } from '../validate.ts';
-import type { Problem } from './build.ts';
+import type { Problem, RealtimeIndex } from './build.ts';
 import { buildFeed } from './build.ts';
 import { readExportSource } from './source.ts';
 import { writeZip } from './write-zip.ts';
@@ -37,6 +37,8 @@ export interface ExportResult {
   to: string;
   /** The routes in the file. */
   routeIds: string[];
+  /** The ids in the file, for the engine's realtime feeds. */
+  realtime: RealtimeIndex;
 }
 
 /** Both have to pass. */
@@ -94,5 +96,6 @@ export async function exportOperator(sql: postgres.Sql, operatorId: string, tool
     from: source.from,
     to: source.to,
     routeIds: built.routeIds,
+    realtime: built.realtime,
   };
 }

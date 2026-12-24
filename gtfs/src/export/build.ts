@@ -9,7 +9,7 @@
  */
 import type { ExportSource, Names } from './source.ts';
 import type { Cell } from './write-csv.ts';
-import { writeCsv } from './write-csv.ts';
+import { cellText, writeCsv } from './write-csv.ts';
 
 export type ProblemCode =
   | 'operator-no-japanese-name' | 'no-website' | 'no-trips' | 'no-trips-soon' | 'holidays-missing'
@@ -29,6 +29,24 @@ export interface Problem {
   trips?: number;
 }
 
+/**
+ * What the engine needs to write GTFS-Realtime for this file (server#45): the
+ * ids in it by the ids of the rows. Saved with the stored file, because the
+ * timetable in the database may be newer than that. Read by the engine; a
+ * change that it can't read needs a new `v`.
+ */
+export interface RealtimeIndex {
+  v: 1;
+  /** Route: route_id. */
+  routes: Record<string, string>;
+  /** Pattern: stop_sequence, stop_id and the stop's row, in order. */
+  patterns: Record<string, [number, string, string][]>;
+  /** Calendar: the days it runs in the file (yyyy-mm-dd). */
+  calendars: Record<string, string[]>;
+  /** Trip: trip_id, then the rows of its route, pattern and calendar. */
+  trips: Record<string, [string, string, string, string]>;
+}
+
 export interface BuiltFeed {
   files: Map<string, string>;
   problems: Problem[];
@@ -36,6 +54,7 @@ export interface BuiltFeed {
   withoutFares: boolean;
   /** The routes in the file: those with a trip that runs in its days. */
   routeIds: string[];
+  realtime: RealtimeIndex;
 }
 
 const WEEK = 7;
@@ -71,7 +90,7 @@ function tidy(names: Names): Names {
 const isBlank = (names: Names): boolean => Object.values(names).every((v) => v.trim() === '');
 const text = (names: Names | null, language: string): string => names?.[language] ?? '';
 /** The id in the feed: the source's own where there is one. */
-const feedId = (row: { id: string; gtfsId: string | null }): string => row.gtfsId?.trim() || row.id;
+const feedId = (row: { id: string; gtfsId: string | null }): string => cellText(row.gtfsId ?? '') || row.id;
 /** The name staff see: Japanese, else whatever there is. */
 const label = (names: Names): string => text(names, 'ja') || text(names, 'en') || (Object.values(names)[0] ?? '');
 /** Written with Japanese characters, so readers need a reading. */
@@ -261,5 +280,12 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     add('fare_rules.txt', ['fare_id', 'route_id'], fareRules);
   }
   add('translations.txt', ['table_name', 'field_name', 'language', 'translation', 'record_id'], translations);
-  return { files, problems, withoutFares: fares.size === 0, routeIds: [...used.routes] };
+  const realtime: RealtimeIndex = { v: 1, routes: {}, patterns: {}, calendars: {}, trips: {} };
+  for (const t of trips) {
+    realtime.trips[t.id] = [feedId(t), t.routeId, t.patternId, t.calendarId];
+    realtime.routes[t.routeId] ??= routeId.get(t.routeId) ?? '';
+    realtime.patterns[t.patternId] ??= (patterns.get(t.patternId)?.stops ?? []).map((s) => [s.sequence, stopId.get(s.stopId) ?? '', s.stopId]);
+  }
+  for (const d of source.days) if (d.runs && used.calendars.has(d.calendarId)) (realtime.calendars[d.calendarId] ??= []).push(d.day);
+  return { files, problems, withoutFares: fares.size === 0, routeIds: [...used.routes], realtime };
 }

@@ -36,7 +36,7 @@ import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
 import type { LateTrip } from './late.ts';
 import { advanceLateTrip, lateTripOf, SHIFT_END_WRITE_S, startLateTrip } from './late.ts';
 import type { DeviceRouting, EndedShift, LeftBus, OpenShift, ShiftTrip } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, hadVehicleSince, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
 import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -1160,9 +1160,11 @@ export class Engine {
       trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, own: runner !== null });
     }
     const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
-    const day = shiftServiceDay(shift, trips, timezone);
+    const vehicleSince = hadVehicleSince(shift, this.#leftBuses);
+    const day = shiftServiceDay(shift, trips, timezone, vehicleSince);
     return {
       now,
+      vehicleSince,
       // On a shared bus each shift counts by its own phone.
       lastSeenAt: this.#shared.has(vehicleId)
         // When it was heard, not what it said: it may be sending positions of hours ago.
@@ -1173,7 +1175,7 @@ export class Engine {
         && (this.#receivedByShift.get(s.id)?.receivedAt ?? this.#startedAt) > (this.#receivedByShift.get(shift.id)?.receivedAt ?? this.#startedAt)),
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
       lastTripEndedAt,
-      tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now)),
+      tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now, vehicleSince)),
     };
   }
 

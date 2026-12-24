@@ -123,8 +123,8 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
   await Promise.all(rows.map(async (row) => {
     try {
       if (!row.gone) {
-        // The old file, the new one or none is there, and all may be seen: stored anew by the next build.
-        const settled = await sql`update public.gtfs_feed set status = 'pending', storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
+        // The old file, the new one or none is there, and all may be seen: stored anew by the next build. Nobody knows whose ids it has.
+        const settled = await sql`update public.gtfs_feed set status = 'pending', storage_claim = null, storage_since = null, content_hash = null, realtime = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
         if (settled.count > 0 && row.operator !== null) rebuild.push(row.operator);
       } else if (await remove(deps, row) && row.on && row.operator !== null) {
         rebuild.push(row.operator);
@@ -153,7 +153,7 @@ async function remove(deps: PublishDeps, { code, key, on, since, open, row }: Wi
   } else {
     await sql`
       update public.gtfs_feed set status = 'pending', version = null, published_at = null, licence = null, starts_on = null,
-             ends_on = null, size_bytes = null, sha256 = null
+             ends_on = null, size_bytes = null, sha256 = null, realtime = null
              ${open ? sql`, storage_since = ${since}` : sql`, storage_key = null, route_ids = '{}', storage_claim = null, storage_since = null`}
        where feed_code = ${code} and storage_claim = ${mine}`;
   }
@@ -192,8 +192,11 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
   const result = await exportOperator(sql, operatorId, tools, deps.now?.() ?? new Date(), state.status === 'ok' ? state.hash : null);
   if (!result) return 'off';
 
+  const realtime = sql.json(result.realtime);
   if (result.unchanged) {
     await sql`update public.gtfs_feed set checked_at = now(), licence = ${result.licence} where feed_code = ${code}`;
+    // Still the same file (another process may have stored one since), so this build's index is its index too.
+    await sql`update public.gtfs_feed set realtime = ${realtime} where feed_code = ${code} and content_hash = ${result.contentHash} and realtime is distinct from ${realtime}`;
     log.debug('feed unchanged', { feed: code });
     return 'unchanged';
   }
@@ -260,7 +263,7 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
        set status = 'ok', checked_at = now(), problems = ${report.problems}, findings = ${report.findings},
            version = ${result.version}, published_at = now(), licence = ${result.licence}, starts_on = ${result.from}, ends_on = ${result.to},
            size_bytes = ${result.zip.length}, sha256 = ${sha256}, content_hash = ${result.contentHash}, route_ids = ${result.routeIds}::uuid[],
-           storage_claim = null, storage_since = null
+           realtime = ${realtime}, storage_claim = null, storage_since = null
      where feed_code = ${code} and storage_claim = ${mine}`;
   if (confirmed.count === 0) {
     await reclaim('-infinity');
