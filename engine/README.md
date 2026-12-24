@@ -36,7 +36,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `TIMETABLES_DATA_DIR` | system temp folder (the image: `/var/lib/buspilot/timetables`) | Where the current file is kept across restarts (Compose: a volume). Outside the image set a folder that outlasts a reboot, or the file is downloaded again after each one |
 | `TIMETABLES_SYNC_SECONDS` | `300` | How often the manifest is checked |
 | `SHIFT_RELOAD_SECONDS` | `300` | Safety-net reload of open shifts (which phone tracks for which vehicle); shift, crew, planned end and vehicle changes arrive by LISTEN (server#249). While LISTEN is not set up, or after a failed shift reload, it is tried again after 30 s |
-| `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow (idempotent) |
+| `SCHEDULER_INTERVAL_SECONDS` | `3600` | Creates trip instances for today and tomorrow, then fills the planned shifts of the weekly plans two weeks ahead (idempotent) |
 | `TICK_SECONDS` | `30` | Completes active trips whose window has closed; clears stored coordinates once a vehicle's windows have closed |
 | `LOG_LEVEL` | `info` | JSON lines on stdout |
 | `FCM_SERVICE_ACCOUNT_FILE` | – | Path to the Firebase service account key (JSON) for push. Without it (or `FCM_SERVICE_ACCOUNT_JSON`), alerts and news pushes are off (`ALERTS_DRY_RUN=1` logs alerts instead) |

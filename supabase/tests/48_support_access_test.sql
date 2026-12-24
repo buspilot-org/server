@@ -189,8 +189,9 @@ select is((select count(*) from public.support_change where action = 'update'), 
 
 -- Every table with operator data logs support's writes, unless it is one
 -- of the engine's or riders' tables, written only by triggers
--- (catalog_version, catalog_change, server#253) or only by the gtfs service
--- (gtfs_feed, server#44) (a new table must choose).
+-- (catalog_version, catalog_change, server#253), only by the gtfs service
+-- (gtfs_feed, server#44) or only by the job that fills the weekly plan
+-- (planned_shift_timetable_trip, server#429) (a new table must choose).
 select is(
   (select array_agg(c.relname::text order by c.relname)
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -198,7 +199,8 @@ select is(
       and (c.relname = 'operator'
            or exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'operator_id' and not a.attisdropped))
       and not exists (select 1 from pg_trigger tg where tg.tgrelid = c.oid and tg.tgname = 'z_support_change')),
-  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'follow_notice', 'gtfs_feed', 'recent_position', 'stop_event',
+  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'follow_notice', 'gtfs_feed',
+        'planned_shift_timetable_trip', 'recent_position', 'stop_event',
         'subscription', 'subscription_route', 'support_access', 'support_change', 'trip_track', 'vehicle_event', 'vehicle_state'],
   'every other table with operator data logs support''s writes');
 

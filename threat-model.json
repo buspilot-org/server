@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 637,
+    "documented": 638,
     "inferred": 0
   },
   "components": [
@@ -49,6 +49,7 @@
         "vehicle_trackers(operator)",
         "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
+        "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
         "save_pattern_stops(…), trip_pattern.archived_at",
         "publish_post_now(post)",
         "revoke_public_code(code)",
@@ -1104,6 +1105,15 @@
       "caller_must_enforce": "none — owners, editors, drivers of the vehicle; pattern, stops and audiences of the same operator",
       "provenance": "documented",
       "source": "README \"Live trips\""
+    },
+    {
+      "entry_point": "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
+      "parameter": "weekdays, times, person, vehicle, trips, dates, note",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners and editors of the operator, else 42501 (deleting: the same BP409 for an unknown id); person, vehicle and trips of the same operator (foreign keys); at most 1000 per operator and 200 trips each; the tables are read-only for the apps",
+      "provenance": "documented",
+      "source": "README \"Weekly plan\"; supabase/migrations/20270305100000_weekly_shifts.sql header"
     },
     {
       "entry_point": "save_pattern_stops(…), trip_pattern.archived_at",
