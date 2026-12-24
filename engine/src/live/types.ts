@@ -111,6 +111,8 @@ export interface PlannedStopRow {
   stopId: string;
   plannedArrival: Date | null;
   plannedDeparture: Date | null;
+  /** `any_order` (server#120): one of the last stops, served in any order. */
+  anyOrder?: boolean;
 }
 
 export interface LiveInstanceRow {

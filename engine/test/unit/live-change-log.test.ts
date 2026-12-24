@@ -217,6 +217,17 @@ describe('change log: the replica applies row changes', () => {
     assert.deepEqual(applied.at(-1)?.opts.delta?.upserts[0]?.title, { en: 'Tour' });
   });
 
+  it('a planned stop marked as "any order" is taken over (server#120)', () => {
+    const { r, applied } = replica();
+    const trip = tripRow({ kind: 'live', trip_id: null });
+    r.apply([{ op: 'insert', table: 'trip_instance', row: trip }]);
+    const row = { trip_instance_id: trip.id, stop_sequence: 1, stop_id: 's-tour', planned_arrival: null, planned_departure: null };
+    r.apply([{ op: 'update', table: 'trip_instance_stop', row: { ...row, any_order: true } }]);
+    assert.equal(applied.at(-1)?.opts.delta?.upserts[0]?.plannedStops[0]?.anyOrder, true);
+    r.apply([{ op: 'update', table: 'trip_instance_stop', row: { ...row, any_order: false } }]);
+    assert.equal(applied.at(-1)?.opts.delta?.upserts[0]?.plannedStops[0]?.anyOrder, false);
+  });
+
   it('a planned start set, moved or removed is taken over (server#355)', () => {
     const { r, applied } = replica();
     const live = { kind: 'live', trip_id: null };

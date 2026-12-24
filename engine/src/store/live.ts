@@ -208,8 +208,8 @@ async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner =
        where trip_instance_id = any(${shownIds}::uuid[])
          -- Blank rows (planned trips) read like missing ones (views.ts); skipping them saves most of the rows (server#239).
          and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
-    tx<{ trip_instance_id: string; stop_sequence: number; stop_id: string; planned_arrival: Date | null; planned_departure: Date | null }[]>`
-      select trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure
+    tx<{ trip_instance_id: string; stop_sequence: number; stop_id: string; planned_arrival: Date | null; planned_departure: Date | null; any_order: boolean }[]>`
+      select trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure, any_order
         from public.trip_instance_stop where trip_instance_id = any(${ids}::uuid[])`,
   ]);
   const eventsBy = new Map<string, LiveInstanceRow['stopEvents']>();
@@ -221,7 +221,7 @@ async function loadInstances(tx: Tx, selection: postgres.Fragment, i: Interner =
   const plannedBy = new Map<string, LiveInstanceRow['plannedStops']>();
   for (const p of planned) {
     const list = plannedBy.get(p.trip_instance_id) ?? [];
-    list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
+    list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure, anyOrder: p.any_order });
     plannedBy.set(p.trip_instance_id, list);
   }
   return instances.map((r) => ({

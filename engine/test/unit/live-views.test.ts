@@ -71,6 +71,30 @@ describe('live views', () => {
     assert.equal(trip.headsign?.en, 'School');
   });
 
+  it('stops in any order (server#120): marked, no delay before the latest planned time of them all', () => {
+    const min = (n: number) => new Date(NOW.getTime() + n * 60_000);
+    const planned = (sequence: number, at: number, anyOrder: boolean) => ({ sequence, stopId: `s${sequence}`, plannedArrival: min(at), plannedDeparture: null, anyOrder });
+    const live = (eta: Date) => snapshot({
+      instances: [instance('L', {
+        kind: 'live', tripId: null, patternId: null, title: { en: 'Away game' },
+        plannedStops: [planned(1, 0, false), planned(2, 30, true), planned(3, 20, true)],
+        // The bus goes to stop 3 first.
+        stopEvents: [
+          { sequence: 1, state: 'departed', arrivedAt: NOW, departedAt: NOW, passedAt: null, eta: null },
+          { sequence: 3, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta },
+        ],
+      })],
+    });
+    const trip = routeView(ctx(live(min(25)), undefined), { uid: MAPPER }, 'r')?.trips[0];
+    assert.deepEqual(trip?.stops?.map((x) => x.anyOrder), [undefined, true, true]);
+    assert.deepEqual(trip.stops.map((x) => x.eta), [null, null, min(25).toISOString()]);
+    assert.equal(trip.scheduledEnd, min(30).toISOString());
+    assert.equal(trip.delayS, -300);
+    const late = stopView(ctx(live(min(34)), undefined), { uid: MAPPER }, 's3')?.arrivals[0];
+    assert.equal(late?.anyOrder, true);
+    assert.equal(late.delayS, 240);
+  });
+
   it('arrival-time member: the trip view shows only the followed stop\'s location, the route view none (server#311)', () => {
     const c = ctx(snapshot(), undefined);
     assert.deepEqual(tripOnlyView(c, { uid: MEMBER }, 'ti')?.trip.stops.map((x) => x.stop?.location !== null), [false, false, true]);

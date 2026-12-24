@@ -82,6 +82,33 @@ export interface ItineraryStop {
 /** The planned stops of a live trip without a pattern, sorted by sequence (a tour itinerary). */
 export interface Itinerary {
   stops: readonly ItineraryStop[];
+  /** Index of the first of the last stops the bus serves in any order (server#120); undefined: all in order. */
+  anyOrderFrom?: number;
+}
+
+/**
+ * Where the stops in any order begin (`trip_instance_stop.any_order`): the
+ * marked stops at the end of the plan, at least two, never the first stop.
+ * Marks anywhere else count for nothing. Undefined: all stops in order.
+ */
+export function anyOrderStart(stops: readonly { anyOrder?: boolean }[]): number | undefined {
+  let from = stops.length;
+  while (from > 1 && stops[from - 1]?.anyOrder === true) from--;
+  return stops.length - from >= 2 ? from : undefined;
+}
+
+/**
+ * When the bus should have served all stops in any order: the latest of
+ * their planned times. Which of them comes when is open, so none is late
+ * before that.
+ */
+export function anyOrderPlannedEnd(stops: readonly { plannedArrival: Date | null; plannedDeparture: Date | null }[]): Date | null {
+  let latest: Date | null = null;
+  for (const s of stops) {
+    const at = s.plannedArrival ?? s.plannedDeparture;
+    if (at !== null && (latest === null || at > latest)) latest = at;
+  }
+  return latest;
 }
 
 /**
@@ -341,7 +368,8 @@ export interface StopEventWrite {
 export interface EtaWrite {
   tripInstanceId: string;
   sequence: number;
-  eta: Date;
+  /** null: no longer known (a stop in any order the bus turned away from). */
+  eta: Date | null;
 }
 
 /** Everything one position (or one tick) changes; written in one transaction. */

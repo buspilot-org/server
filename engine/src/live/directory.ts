@@ -10,6 +10,7 @@
  * now (`importedOperatorIds`): one claimed since the file was built counts
  * as Office, one deleted since is gone.
  */
+import { anyOrderStart } from '../core/types.ts';
 import type { ImportedLookup, ImportedScope, RouteShape } from '../timetables/directory.ts';
 import type { AccessGroup } from './access.ts';
 import { AccessIndex } from './access.ts';
@@ -34,6 +35,8 @@ export interface PlannedVisit {
   /** Planned instants (live trips with planned stops), or null. */
   plannedArrival: Date | null;
   plannedDeparture: Date | null;
+  /** One of the last stops of a live trip, served in any order (server#120). */
+  anyOrder?: true;
 }
 
 /** A route or stop found by its public link. */
@@ -362,13 +365,15 @@ export class Directory {
         plannedDeparture: null,
       }));
     }
-    return i.plannedStops.map((p) => ({
+    const from = anyOrderStart(i.plannedStops) ?? i.plannedStops.length;
+    return i.plannedStops.map((p, n) => ({
       sequence: p.sequence,
       stopId: p.stopId,
       arrivalOffsetS: null,
       departureOffsetS: null,
       plannedArrival: p.plannedArrival,
       plannedDeparture: p.plannedDeparture,
+      ...(n >= from ? { anyOrder: true as const } : {}),
     }));
   }
 }

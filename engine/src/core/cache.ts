@@ -10,6 +10,7 @@ import type { InstanceRow, ShiftRow, SnapshotRows } from '../store/store.ts';
 import type { OpenShift } from './shifts.ts';
 import { dateInterner } from '../store/intern.ts';
 import { serviceDayStart, serviceTime } from './time.ts';
+import { anyOrderPlannedEnd, anyOrderStart } from './types.ts';
 import type { Itinerary, ItineraryStop, Operator, Pattern, PatternStop, RecentFix, StopProgress, TripInstance, TripProgress, Vehicle } from './types.ts';
 
 /** A stop without dist_along_shape is matched to a pass of the shape within this distance (m)… */
@@ -198,6 +199,8 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
   const last = stops[stops.length - 1];
   let firstTime = first?.plannedDeparture ?? first?.plannedArrival ?? null;
   let lastTime = last?.plannedArrival ?? last?.plannedDeparture ?? null;
+  // Stops in any order: which one is served last is not known, so the latest of their times.
+  if (itinerary?.anyOrderFrom !== undefined) lastTime = anyOrderPlannedEnd(stops.slice(itinerary.anyOrderFrom));
   if (pattern !== null && r.plannedStart !== null) {
     firstTime = r.plannedStart;
     lastTime = patternEnd(pattern, r.plannedStart);
@@ -222,13 +225,15 @@ function patternEnd(pattern: Pattern, start: Date): Date {
 function buildItinerary(r: InstanceRow, op: Operator): Itinerary {
   let distM = 0;
   let prev: XY | null = null;
-  const stops: ItineraryStop[] = [...r.plannedStops].sort((a, b) => a.sequence - b.sequence).map((p) => {
+  const planned = [...r.plannedStops].sort((a, b) => a.sequence - b.sequence);
+  const anyOrderFrom = anyOrderStart(planned);
+  const stops: ItineraryStop[] = planned.map((p) => {
     const point = op.plane.toXY({ lon: p.lon, lat: p.lat });
     if (prev !== null) distM += distance(prev, point);
     prev = point;
     return { sequence: p.sequence, stopId: p.stopId, point, lon: p.lon, lat: p.lat, plannedArrival: p.plannedArrival, plannedDeparture: p.plannedDeparture, distM };
   });
-  return { stops };
+  return anyOrderFrom === undefined ? { stops } : { stops, anyOrderFrom };
 }
 
 /** The stops of a trip instance in order (pattern or planned stops; none for a position-only live trip). */

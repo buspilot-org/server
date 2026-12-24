@@ -29,7 +29,7 @@ import type { PositionCheck, Received, TripCheck } from './check.ts';
 import { positionCheck, tripCheck } from './check.ts';
 import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow } from './cache.ts';
 import { computeEtas, expectedProgressAt } from './eta.ts';
-import { itineraryEtas, updateItinerary } from './itinerary.ts';
+import { itineraryEtas, latestArrivals, undecidedStops, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
@@ -1072,6 +1072,7 @@ export class Engine {
     const writes: Writes = { vehicleId: vehicle.id, release: null, vehicleState: null, trip: null, stopEvents: [], etas: [] };
     const logs: LogLine[] = [];
     let etas: ReadonlyMap<number, Date> = new Map();
+    let latest: ReadonlyMap<number, Date> | undefined;
 
     // 1. Trip assignment.
     let trip = activeTrip(this.#trips.values(), vehicle.id);
@@ -1150,6 +1151,7 @@ export class Engine {
           : { progress, changes: [], etas: new Map<number, Date>(), logs: [] };
       progress = r.progress;
       etas = r.etas;
+      latest = r.latest;
       logs.push(...r.logs);
       // One write per change, in order (a replayed dwell can arrive and
       // depart a stop within one fix).
@@ -1171,7 +1173,12 @@ export class Engine {
       } else {
         progress.stops = progress.stops.map((s) => {
           const eta = etas.get(s.sequence);
-          if (eta === undefined) return s;
+          if (eta === undefined) {
+            // The bus turned away from a stop in any order: its time is open again.
+            if (s.eta === null || r.undecided?.includes(s.sequence) !== true) return s;
+            writes.etas.push({ tripInstanceId: trip.instance.id, sequence: s.sequence, eta: null });
+            return { ...s, eta: null };
+          }
           if (s.eta !== null && Math.abs(secondsBetween(s.eta, eta)) < t.etaWriteThresholdS) return s;
           writes.etas.push({ tripInstanceId: trip.instance.id, sequence: s.sequence, eta });
           return { ...s, eta };
@@ -1338,7 +1345,10 @@ export class Engine {
       if ((tr === trip || tr === released) && tr.progress === u.next) {
         const progress = tr.progress;
         const tripEtas = tr === released ? new Map<number, Date>() : etas;
-        this.#notify((o) => { o.tripUpdated({ instance: tr.instance, progress, etas: tripEtas, fixAt: at }); });
+        const tripLatest = tr === released ? undefined : latest;
+        this.#notify((o) => {
+          o.tripUpdated({ instance: tr.instance, progress, etas: tripEtas, fixAt: at, ...(tripLatest === undefined ? {} : { latest: tripLatest }) });
+        });
       }
     }
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
@@ -1567,7 +1577,11 @@ export class Engine {
       lastConfirmedStopSequence: lastConfirmedStop(r.stops),
     };
     const etas = allStopsFinal(r.stops) ? new Map<number, Date>() : itineraryEtas(itin, r.stops, xy, at, this.#t);
-    return { progress, changes: r.changes, etas, logs: [] };
+    if (itin.anyOrderFrom === undefined) return { progress, changes: r.changes, etas, logs: [] };
+    return {
+      progress, changes: r.changes, etas, logs: [],
+      undecided: undecidedStops(itin, r.stops, this.#t), latest: latestArrivals(itin, r.stops, xy, at, this.#t),
+    };
   }
 }
 
@@ -1584,6 +1598,10 @@ interface FollowResult {
   changes: StopChange[];
   etas: ReadonlyMap<number, Date>;
   logs: LogLine[];
+  /** Stops in any order still open, their order not decided: those without an ETA in `etas` have none. */
+  undecided?: readonly number[];
+  /** Until when the bus is at each of them (latestArrivals). */
+  latest?: ReadonlyMap<number, Date>;
 }
 
 /** "At the first stop" ends only this far beyond atStartStopM (m), so GPS jitter at the edge does not flip it. */

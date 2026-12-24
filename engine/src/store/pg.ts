@@ -299,12 +299,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
            and not (state = 'upcoming' and eta is null and arrived_at is null and departed_at is null and passed_at is null)`,
       sql<{
         trip_instance_id: string; stop_sequence: number; stop_id: string; lon: number; lat: number;
-        planned_arrival: Date | null; planned_departure: Date | null;
+        planned_arrival: Date | null; planned_departure: Date | null; any_order: boolean;
       }[]>`
         select tis.trip_instance_id, tis.stop_sequence, tis.stop_id,
                extensions.st_x(s.location::extensions.geometry) as lon,
                extensions.st_y(s.location::extensions.geometry) as lat,
-               tis.planned_arrival, tis.planned_departure
+               tis.planned_arrival, tis.planned_departure, tis.any_order
           from public.trip_instance_stop tis
           join public.stop s on s.id = tis.stop_id
          where tis.trip_instance_id = any(${ids}::uuid[])`,
@@ -320,7 +320,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
     const plannedByInstance = new Map<string, PlannedStopRow[]>();
     for (const p of planned) {
       const list = plannedByInstance.get(p.trip_instance_id) ?? [];
-      list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure });
+      list.push({ sequence: p.stop_sequence, stopId: i(p.stop_id), lon: p.lon, lat: p.lat, plannedArrival: p.planned_arrival, plannedDeparture: p.planned_departure, anyOrder: p.any_order });
       plannedByInstance.set(p.trip_instance_id, list);
     }
 
@@ -461,11 +461,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
             and (excluded.state <> 'passed' or public.stop_event.arrived_at is null)
             and (excluded.state <> 'departed' or coalesce(public.stop_event.arrived_at, excluded.arrived_at) is not null)`);
       }
-      const byTrip = new Map<string, { seqs: number[]; etas: string[] }>();
+      const byTrip = new Map<string, { seqs: number[]; etas: (string | null)[] }>();
       for (const e of w.etas) {
         const entry = byTrip.get(e.tripInstanceId) ?? { seqs: [], etas: [] };
         entry.seqs.push(e.sequence);
-        entry.etas.push(e.eta.toISOString());
+        entry.etas.push(e.eta?.toISOString() ?? null);
         byTrip.set(e.tripInstanceId, entry);
       }
       for (const [tripInstanceId, { seqs, etas }] of byTrip) {

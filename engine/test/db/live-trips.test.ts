@@ -120,6 +120,29 @@ describe('live trips against the seeded database', () => {
     assert.equal(cache.instances.get(L_PATTERN)?.instance.pattern?.id, PATTERN);
   });
 
+  it('loads stops in any order for the engine and the live API, and takes back an arrival time (server#120)', async () => {
+    const eta = async () => (await sql<{ eta: Date | null }[]>`
+      select eta from public.stop_event where trip_instance_id = ${L_TOUR} and stop_sequence = 30`)[0]?.eta ?? null;
+    await sql`update public.trip_instance_stop set any_order = true where trip_instance_id = ${L_TOUR} and stop_sequence >= 20`;
+    await sql`update public.trip_instance set vehicle_id = ${VEHICLE} where id = ${L_TOUR}`;
+    try {
+      const inst = buildCache(await store.loadSnapshot(START)).instances.get(L_TOUR)?.instance;
+      assert.equal(inst?.itinerary?.anyOrderFrom, 1);
+      const [live] = await store.loadLiveInstances([L_TOUR]);
+      assert.deepEqual(live?.plannedStops.map((p) => p.anyOrder), [false, true, true]);
+      const write = (at: Date | null) => store.persist({
+        vehicleId: VEHICLE, release: null, vehicleState: null, trip: null, stopEvents: [], etas: [{ tripInstanceId: L_TOUR, sequence: 30, eta: at }],
+      });
+      await write(START);
+      assert.equal((await eta())?.getTime(), START.getTime());
+      await write(null);
+      assert.equal(await eta(), null);
+    } finally {
+      await sql`update public.trip_instance_stop set any_order = false where trip_instance_id = ${L_TOUR}`;
+      await sql`update public.trip_instance set vehicle_id = null where id = ${L_TOUR}`;
+    }
+  });
+
   it('loads the planned start of a live trip on a pattern, for the engine and the live API (server#355)', async () => {
     await sql`update public.trip_instance set planned_start = ${START} where id = ${L_PATTERN}`;
     try {

@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds } from '../../src/config.ts';
 import type { ItineraryResult, ItineraryState } from '../../src/core/itinerary.ts';
-import { itineraryEtas, updateItinerary } from '../../src/core/itinerary.ts';
+import { itineraryEtas, latestArrivals, undecidedStops, updateItinerary } from '../../src/core/itinerary.ts';
 import type { Itinerary, ItineraryStop, StopProgress } from '../../src/core/types.ts';
+import { anyOrderStart } from '../../src/core/types.ts';
 import { distance, type XY } from '../../src/geo/plane.ts';
 
 const t = defaultThresholds;
@@ -327,5 +328,87 @@ describe('itinerary: order-aware stops without a shape', () => {
     assert.equal(etas.get(2)?.toISOString(), new Date(r.time.getTime() + 15 * 60_000).toISOString());
     // The bus then waits for the planned departure at 12:00.
     assert.equal(etas.get(3)?.toISOString(), at(195).toISOString());
+  });
+});
+
+describe('itinerary: the last stops in any order (server#120)', () => {
+  const START = { x: 0, y: 0 };
+  const EAST = { x: 5000, y: 0 };
+  const NORTH = { x: 5000, y: 3000 };
+  const WEST = { x: 1000, y: 3000 };
+  const plan: Itinerary = {
+    ...itinerary([{ sequence: 1, at: START }, { sequence: 2, at: EAST }, { sequence: 3, at: NORTH }, { sequence: 4, at: WEST }]),
+    anyOrderFrom: 1,
+  };
+
+  it('three stops in the reverse of the plan: each arrived and departed once, none passed', () => {
+    const r = new Run(plan, at(0), START);
+    r.stand(20).drive(WEST, 30).stand(60).drive(NORTH, 30).stand(60).drive(EAST, 30).stand(60).drive({ x: 8000, y: 0 }, 30);
+    assert.deepEqual(r.log, ['1:arrived', '1:departed', '4:arrived', '4:departed', '3:arrived', '3:departed', '2:arrived', '2:departed']);
+  });
+
+  it('a red light shorter than itineraryAnyOrderDwellS next to a stop is no arrival, a stay of that length is, from its beginning', () => {
+    const r = new Run(plan, at(0), START);
+    r.stand(20).drive({ x: 4950, y: 0 }, 30).stand(10).drive({ x: 5000, y: 1000 }, 30);
+    assert.equal(r.stateOf(2), 'upcoming');
+    r.drive(NORTH, 30);
+    const from = r.time;
+    r.stand(40);
+    assert.equal(r.stateOf(3), 'arrived');
+    const arrivedAt = r.state.stops.find((s) => s.sequence === 3)?.arrivedAt;
+    assert.ok(arrivedAt && arrivedAt.getTime() - from.getTime() <= 10_000);
+  });
+
+  it('a short stay seen only from its first and a later moving fix near the stop counts too', () => {
+    const r = new Run(plan, at(0), START);
+    r.stand(20).drive(EAST, 30).fix(EAST, 0).fix({ x: 5000, y: 50 }, 20, 40);
+    assert.equal(r.stateOf(2), 'arrived');
+  });
+
+  it('the stops before them stay in order: near one of the last stops first does nothing', () => {
+    const ordered: Itinerary = { ...plan, anyOrderFrom: 2 };
+    const r = new Run(ordered, at(0), START);
+    r.stand(20).drive(NORTH, 30).stand(60);
+    assert.deepEqual(r.log, ['1:arrived', '1:departed']);
+    // Standing there long enough skips the stop before, as without the mark; the other one stays open.
+    r.stand(180);
+    assert.deepEqual(r.log.slice(2), ['2:passed', '3:arrived']);
+    assert.equal(r.stateOf(4), 'upcoming');
+  });
+
+  it('the last open one is a next stop like any other: driven past, it is passed', () => {
+    const r = new Run({ ...plan, anyOrderFrom: 2 }, at(0), START);
+    r.stand(20).drive(EAST, 30).stand(20).drive(WEST, 30).stand(60).drive(NORTH, 40).drive({ x: 9000, y: 3000 }, 40);
+    assert.deepEqual(r.log.slice(4), ['4:arrived', '4:departed', '3:passed']);
+  });
+
+  it('undecided while two or more are open; the latest arrival counts the others first', () => {
+    const r = new Run(plan, at(0), START);
+    r.stand(20);
+    assert.deepEqual(undecidedStops(plan, r.state.stops, t), [2, 3, 4]);
+    assert.equal(itineraryEtas(plan, r.state.stops, r.pos, r.time, t).size, 0);
+    r.drive(WEST, 30).stand(60).drive(NORTH, 30).stand(60);
+    assert.deepEqual(undecidedStops(plan, r.state.stops, t), []);
+    assert.deepEqual([...itineraryEtas(plan, r.state.stops, r.pos, r.time, t).keys()], [2]);
+    assert.equal(latestArrivals(plan, r.state.stops, r.pos, r.time, t).size, 0);
+
+    const two: Itinerary = { ...plan, anyOrderFrom: 2 };
+    const q = new Run(two, at(0), START).stand(20).drive(EAST, 30).stand(30);
+    const latest = latestArrivals(two, q.state.stops, q.pos, q.time, t);
+    const s = (seq: number): number => ((latest.get(seq)?.getTime() ?? 0) - q.time.getTime()) / 1000;
+    // East → west (5 km) → north (4 km), and east → north (3 km) → west (4 km); × 1.3 at 30 km/h.
+    assert.equal(Math.round(s(3)), Math.round((9000 * 1.3) / (30 / 3.6)));
+    assert.equal(Math.round(s(4)), Math.round((7000 * 1.3) / (30 / 3.6)));
+  });
+
+  it('marks count only at the end of the plan, for two stops or more, never for the first stop', () => {
+    const from = (marks: string) => anyOrderStart(Array.from({ length: marks.length }, (_, i) => ({ anyOrder: marks[i] === 'x' })));
+    assert.equal(from('--xx'), 2);
+    assert.equal(from('x-xx'), 2);
+    assert.equal(from('xxx'), 1);
+    assert.equal(from('---x'), undefined);
+    assert.equal(from('-xx-'), undefined);
+    assert.equal(from('----'), undefined);
+    assert.equal(from(''), undefined);
   });
 });

@@ -373,7 +373,7 @@ export interface LiveTripDef {
   vehicleId?: string | null;
   /** On the test pattern (no planned stops then). */
   onPattern?: boolean;
-  stops?: { sequence: number; at: XY; plannedArrival?: Date | null; plannedDeparture?: Date | null; stopId?: string }[];
+  stops?: { sequence: number; at: XY; plannedArrival?: Date | null; plannedDeparture?: Date | null; stopId?: string; anyOrder?: boolean }[];
   title?: I18nText;
   visibleUntil?: Date | null;
   /** When it was saved. Default: the start of the Unix epoch (long before). */
@@ -573,7 +573,7 @@ export class Scenario {
       notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null,
       plannedStops: stops.map((p) => {
         const ll = this.plane.toLonLat(p.at);
-        return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null };
+        return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null, anyOrder: p.anyOrder ?? false };
       }),
     });
   }

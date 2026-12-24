@@ -149,6 +149,8 @@ export interface TripUpdate {
   progress: TripProgress;
   /** ETAs computed for this position (stops still ahead); empty while off route. */
   etas: ReadonlyMap<number, Date>;
+  /** Stops in any order whose order is open: until when the bus is at each, whichever order it takes. */
+  latest?: ReadonlyMap<number, Date>;
   /** Fix time of the position. */
   fixAt: Date;
 }

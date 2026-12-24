@@ -58,7 +58,7 @@ import { NO_GATE, type LoadGate } from '../core/load-gate.ts';
 import type { Clock } from '../core/engine.ts';
 import { addSeconds } from '../core/time.ts';
 import type { StopProgress, TripInstance, TripProgress, TripRuntime } from '../core/types.ts';
-import { hasTimetable, isFinalStopState } from '../core/types.ts';
+import { anyOrderPlannedEnd, hasTimetable, isFinalStopState } from '../core/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
@@ -365,6 +365,8 @@ export class AlertDispatcher implements TripObserver {
       const now = this.#clock.now();
       if (targets.length === 0 || hidden(u.instance, now)) return;
       const sequences = stopSequences(u.instance);
+      const from = u.instance.itinerary?.anyOrderFrom;
+      const anyOrder = from === undefined ? undefined : sequences.slice(from);
       for (const { sub, sequence } of targets) {
         // The first stop counts to the departure and says 出発 only when the plan
         // has one (a live trip on a pattern without a planned start has no times:
@@ -378,6 +380,8 @@ export class AlertDispatcher implements TripObserver {
           tripStatus: u.progress.status,
           stops: u.progress.stops,
           etas: u.etas,
+          ...(anyOrder === undefined ? {} : { anyOrder }),
+          ...(u.latest === undefined ? {} : { latest: u.latest }),
           scheduledArrival: scheduledArrival(u.instance, sequence),
           scheduledDeparture: departure,
           offRoute: u.progress.offRouteSince !== null,
@@ -855,13 +859,19 @@ export function scheduledDeparture(instance: TripInstance, sequence: number): Da
  * When the bus should be at a stop by the plan: scheduled trips and live
  * trips with a planned start from the schedule, other live trips from the
  * planned arrival (falling back to the planned departure). A live trip on a
- * pattern without a planned start has no plan: null.
+ * pattern without a planned start has no plan: null. Stops in any order: the
+ * latest planned time of them all, since none is late before that.
  */
 export function scheduledArrival(instance: TripInstance, sequence: number): Date | null {
   if (hasTimetable(instance)) {
     const ps = instance.pattern?.stops.find((p) => p.sequence === sequence);
     return ps === undefined ? null : addSeconds(instance.startAt, ps.arrivalOffsetS);
   }
-  const planned = instance.itinerary?.stops.find((p) => p.sequence === sequence);
+  const itinerary = instance.itinerary;
+  if (itinerary?.anyOrderFrom !== undefined) {
+    const anyOrder = itinerary.stops.slice(itinerary.anyOrderFrom);
+    if (anyOrder.some((p) => p.sequence === sequence)) return anyOrderPlannedEnd(anyOrder);
+  }
+  const planned = itinerary?.stops.find((p) => p.sequence === sequence);
   return planned?.plannedArrival ?? planned?.plannedDeparture ?? null;
 }
