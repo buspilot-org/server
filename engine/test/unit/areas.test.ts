@@ -154,6 +154,20 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.throws(() => parseManifestAreas({ v: 1, catalogue: changed.catalogue, files: [{ ...file, key: '../x' }] }, 'open'), /bad timetable key/);
   });
 
+  it('stops an area file or a catalogue that is larger than the manifest says (server#398)', async () => {
+    const f = folders();
+    const errors: string[] = [];
+    const log = { ...silentLogger, error: (_msg: string, fields?: Record<string, unknown>) => { errors.push(String(fields?.error)); } };
+    const files = new AreaFiles({ source: new FsSource(f.bucket), dataDir: f.data, log });
+    await files.sync(publish(f.bucket, { 'jp-28': 'one' }));
+    const etag = files.catalogue()?.etag;
+    const m = publish(f.bucket, { 'jp-28': 'two' });
+    assert.equal(await files.sync({ ...m, files: m.files.map((x) => ({ ...x, bytes: x.bytes - 1 })) }), false);
+    assert.equal(await files.sync({ ...m, catalogue: { ...m.catalogue, bytes: m.catalogue.bytes - 1 } }), false);
+    assert.deepEqual(errors.map((e) => /^(timetables\/areas\/[a-z]+).*: larger than the \d+ bytes the manifest names/.exec(e)?.[1]), ['timetables/areas/jp', 'timetables/areas/catalogue']);
+    assert.equal(files.catalogue()?.etag, etag, 'the last catalogue keeps answering');
+  });
+
   it('downloads only new files; a replaced file answers for KEEP_REPLACED_MS, then it is deleted', async () => {
     let now = 1_000_000;
     const f = folders();

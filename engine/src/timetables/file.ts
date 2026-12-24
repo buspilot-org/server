@@ -159,7 +159,7 @@ export class TimetableFile {
         return false;
       }
       const m = JSON.parse(raw.toString('utf8')) as Partial<ManifestHead>;
-      if (m.v !== 1 || typeof m.build !== 'string' || !BUILD.test(m.build) || typeof m.file !== 'string' || typeof m.sha256 !== 'string') {
+      if (m.v !== 1 || typeof m.build !== 'string' || !BUILD.test(m.build) || typeof m.file !== 'string' || typeof m.bytes !== 'number' || typeof m.sha256 !== 'string') {
         throw new Error('manifest not readable');
       }
       // Synced after the build, also when it is kept: the area files have their own format version.
@@ -175,7 +175,7 @@ export class TimetableFile {
       let db: DatabaseSync;
       let bytes: number;
       try {
-        const written = await this.#source.download(key, tmp);
+        const written = await this.#source.download(key, tmp, m.bytes);
         if (!written) throw new Error(`build ${m.build} named in the manifest is missing`);
         if (written.bytes !== m.bytes || written.sha256 !== m.sha256) throw new Error(`build ${m.build}: size or sha256 does not match the manifest`);
         bytes = written.bytes;
