@@ -258,7 +258,7 @@ export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>)
 /**
  * Since when the shift has had its vehicle, for its trips there (server#428):
  * as onVehicleSince, but a shift that came back after SHORT_STAY_S or less on
- * other buses never left it (as in leftBusAt).
+ * other buses, all of them together, never left it.
  */
 export function hadVehicleSince(s: Pick<OpenShift, 'id' | 'vehicleId' | 'startedAt' | 'vehicleSince'>, left: readonly LeftBus[]): Date {
   let since = onVehicleSince(s);

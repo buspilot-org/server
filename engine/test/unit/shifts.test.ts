@@ -288,7 +288,7 @@ describe('since when a shift has had its bus (server#428)', () => {
   it('its start, or the last change', () => {
     assert.equal(had([], null), T0.getTime());
     assert.equal(had([stay('bus-2', 0, 60)], 60), min(60).getTime());
-    assert.equal(had([stay('bus-2', 0, 60), stay('bus-1', 0, 60, 'shift-2')], 60), min(60).getTime(), 'another shift\'s stay');
+    assert.equal(had([stay('bus-1', 0, 60, 'shift-2'), stay('bus-2', 0, 60)], 60), min(60).getTime(), 'another shift\'s stay');
   });
 
   it('back after the wrong bus for a moment: it never left', () => {
