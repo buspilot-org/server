@@ -1,0 +1,64 @@
+-- A support account (20270108100000_support_access.sql) helps an operator as
+-- an editor. As it never drives, it is never a rider there either:
+--
+-- - It holds no membership of an audience, neither through an invite code nor
+--   through an editor's change to a membership.
+-- - It follows nothing at an operator that has let it in, because what it may
+--   see there comes from the support access.
+--
+-- Somebody of the team who is on the operator's staff, or who rides with an
+-- account of their own that is not a support account, is not affected.
+
+create function private.support_rider_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_account uuid;
+begin
+  if tg_table_name = 'membership' then
+    v_account := (to_jsonb(new) ->> 'device_id')::uuid;
+  elsif private.support_access_open(new.operator_id) then
+    -- Follows are written by the rider's own account. The jobs that keep
+    -- follows in step with the timetable have none.
+    v_account := (select auth.uid());
+  end if;
+  if v_account is not null
+     and exists (select 1 from private.support_agent sa where sa.user_id = v_account)
+     and not exists (select 1 from public.staff_role sr where sr.operator_id = new.operator_id and sr.user_id = v_account) then
+    raise exception 'Buspilot support cannot join or follow as a rider' using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end;
+$$;
+revoke execute on function private.support_rider_guard() from public;
+
+-- Revoking a membership is always possible.
+create trigger support_rider_guard before insert or update of device_id, operator_id, audience_id, revoked_at
+  on public.membership for each row when (new.revoked_at is null)
+  execute function private.support_rider_guard();
+create trigger support_rider_guard before insert on public.subscription
+  for each row execute function private.support_rider_guard();
+create trigger support_rider_guard before insert on public.subscription_route
+  for each row execute function private.support_rider_guard();
+
+-- What support accounts joined or followed while an operator had let them in,
+-- or joined with a code they made, ends now. Follows first: ending a
+-- membership also ends the follows that need it, with a notice to the rider.
+delete from public.subscription s
+ using private.support_agent sa
+ where sa.user_id = s.device_id
+   and not exists (select 1 from public.staff_role sr where sr.operator_id = s.operator_id and sr.user_id = s.device_id)
+   and exists (select 1 from public.support_access a
+                where a.operator_id = s.operator_id
+                  and s.created_at between a.granted_at and coalesce(a.ended_at, a.valid_until));
+delete from public.membership m
+ using private.support_agent sa
+ where sa.user_id = m.device_id
+   and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id)
+   and (exists (select 1 from public.support_access a
+                 where a.operator_id = m.operator_id
+                   and m.joined_at between a.granted_at and coalesce(a.ended_at, a.valid_until))
+        or exists (select 1 from public.invite_code c where c.id = m.invite_code_id and c.created_by = m.device_id));
