@@ -32,7 +32,9 @@
 //   422 { error: "pin_too_easy" }       nothing was used up or counted
 //   429 { error: "waiting", retry_after }   seconds; also as Retry-After
 //   500 { error: "failed" }
-//   503 { error: "busy" }               right PIN, but no session: try again
+//   503 { error: "busy" }               right PIN or start code, but no session:
+//                                       try again. After a start code the new PIN
+//                                       is already set, so with { pin }
 //
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
@@ -211,7 +213,7 @@ async function openSession(checked: Passed, deps: Deps): Promise<Response> {
     step = "refresh";
     const session = await deps.refresh(first.refresh_token);
     const { exp, sessionId: refreshed } = readToken(session.access_token);
-    // Longer: the access token hook is not on, and nothing would end the session.
+    // Longer: the access token hook is not on, and nothing would stop its tokens in time.
     if (refreshed !== sessionId || exp > (deps.now ?? Date.now)() / 1000 + MAX_TOKEN_S) {
       throw new Error("the access token hook did not limit the token");
     }

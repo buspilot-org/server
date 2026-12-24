@@ -13,6 +13,10 @@
 --   4. Supabase Auth: a refresh, so that the token it returns has gone
 --      through the access token hook as a card session.
 --
+-- If the function dies between 2 and 3, Auth keeps a normal session whose tokens
+-- nobody has. If it dies after 3, the log says signed_in and the card session
+-- stays until its end, with nobody using it.
+--
 -- Wrong tries are returned, never raised: an error would undo the count.
 -- Order of locks as in 20270226100000_staff_cards.sql.
 

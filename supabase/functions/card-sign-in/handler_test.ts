@@ -122,6 +122,18 @@ Deno.test("no token when anything fails after the PIN, and the session ends", as
   }
 });
 
+Deno.test("a start code signs in too, and says busy when Auth fails", async () => {
+  const body = { ...base, start_code: "123456", new_pin: "4711" };
+  const f = fakeDeps();
+  assertEquals((await handleCardSignIn(post(body), f.deps)).status, 200);
+  assertEquals([f.request()?.startCode, f.request()?.newPin, f.request()?.pin], ["123456", "4711", undefined]);
+  const busy = fakeDeps({ signIn: new DepError("x") });
+  assertEquals((await handleCardSignIn(post(body), busy.deps)).status, 503);
+  // Then the PIN is set: sent again as it was, the request is a 409.
+  const again = fakeDeps({ check: { status: "pin_needed" } });
+  assertEquals((await handleCardSignIn(post(body), again.deps)).status, 409);
+});
+
 Deno.test("changing the PIN keeps the session it is changed from", async () => {
   const f = fakeDeps({ check: { status: "changed" } });
   const body = { ...base, pin: "4711", new_pin: "8261" };

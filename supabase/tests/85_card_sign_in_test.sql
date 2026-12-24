@@ -1,12 +1,12 @@
 -- Signing in with a staff card (20270227100000_card_sign_in.sql, server#392):
 -- PINs, start codes, wrong tries, recording the session, changing the PIN and
--- the access token hook. Parallel tries were tested against a running stack.
+-- the access token hook. Parallel tries: supabase/scripts/card-sign-in-parallel.py.
 --
 -- Fixture: operator A with editor E and driver D (card C), operator O with
 -- its own phone; phones P (A) and Q (O), made by hand.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(79);
+select plan(86);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8500000-0000-4000-8000-0000000000e1', 'e-pin@example.test', false),
@@ -127,6 +127,34 @@ select ok(pg_temp.token(pg_temp.sid(99)) = jsonb_build_object('claims', jsonb_bu
 select ok(public.custom_access_token_hook('{"user_id": "b8500000-0000-4000-8000-0000000000d1", "claims": {"exp": 7}}') = '{"claims": {"exp": 7}}'
   and public.custom_access_token_hook('{"user_id": "b8500000-0000-4000-8000-0000000000d1", "claims": {"exp": 7, "session_id": "x"}}') = '{"claims": {"exp": 7, "session_id": "x"}}',
   'also without a session id');
+
+-- Every other kind of session, with the session id that Auth sends.
+create function pg_temp.passes(p_user uuid, p_method text, p_anonymous boolean default false) returns boolean language sql as $$
+  select public.custom_access_token_hook(e) = jsonb_build_object('claims', e -> 'claims')
+    from (select jsonb_build_object('user_id', p_user, 'authentication_method', 'token_refresh', 'claims',
+      jsonb_build_object('session_id', pg_temp.sid(98), 'exp', extract(epoch from now())::bigint + 3600, 'is_anonymous', p_anonymous,
+        'amr', jsonb_build_array(jsonb_build_object('method', p_method, 'timestamp', 1)))) as e) x
+$$;
+insert into auth.users (id, email, is_anonymous) values
+  ('b8500000-0000-4000-8000-0000000000a1', null, true),
+  ('b8500000-0000-4000-8000-0000000000b1', 'bus-pin@example.test', false),
+  ('b8500000-0000-4000-8000-0000000000c1', 'review-pin@example.test', false);
+insert into public.vehicle (id, operator_id, name) values
+  ('d8500000-0000-4000-8000-000000000001', 'a8500000-0000-4000-8000-000000000001', '{"en": "Bus"}');
+select public.attach_bus_screen('b8500000-0000-4000-8000-0000000000b1', 'd8500000-0000-4000-8000-000000000001', 'b8500000-0000-4000-8000-0000000000e1');
+insert into public.staff_role (operator_id, user_id, role) values
+  ('a8500000-0000-4000-8000-000000000001', 'b8500000-0000-4000-8000-0000000000c1', 'driver');
+insert into private.review_account (user_id, operator_id) values
+  ('b8500000-0000-4000-8000-0000000000c1', 'a8500000-0000-4000-8000-000000000001');
+select ok(pg_temp.passes('b8500000-0000-4000-8000-0000000000e1', 'otp'), 'email code: unchanged');
+select ok(pg_temp.passes('b8500000-0000-4000-8000-0000000000e1', 'passkey'), 'passkey: unchanged');
+select ok(pg_temp.passes('b8500000-0000-4000-8000-0000000000a1', 'anonymous', true), 'rider: unchanged');
+select ok(exists (select 1 from private.bus_account where user_id = 'b8500000-0000-4000-8000-0000000000b1')
+  and pg_temp.passes('b8500000-0000-4000-8000-0000000000b1', 'otp'), 'bus screen: unchanged');
+select ok(pg_temp.passes('b8500000-0000-4000-8000-0000000000c1', 'password'), 'app review: unchanged');
+select ok(not pg_temp.passes('b8500000-0000-4000-8000-0000000000c1', 'otp') and not pg_temp.passes('b8500000-0000-4000-8000-0000000000e1', 'password'),
+  'app review by email code and staff by password: still refused');
+select ok(not pg_temp.passes('b8500000-0000-4000-8000-0000000000a1', 'anonymous', false), 'an anonymous session of an account with an address: still refused');
 
 -- Each thing the hook looks at, changed behind the triggers' back.
 savepoint s;
