@@ -197,3 +197,15 @@ Deno.test("invalid payloads", async () => {
   const { deps } = fakeDeps();
   assertEquals((await handleSendEmail(new Request("http://localhost/", { method: "GET" }), deps)).status, 405);
 });
+
+Deno.test("nothing is sent to a made-up address (server#393)", async () => {
+  for (const kind of ["magiclink", "signup", "invite"]) {
+    for (const email of ["driver-1@no-email.buspilot.invalid", "bus-1@bus-screen.buspilot.INVALID", "a@b.invalid."]) {
+      const { deps, sent, logs } = fakeDeps();
+      const res = await handleSendEmail(await hookRequest({ ...codePayload(kind), user: { email } }), deps);
+      assertEquals((await res.json()).error.http_code, 400);
+      assertEquals(sent, []);
+      assert(!JSON.stringify(logs).toLowerCase().includes(".invalid"));
+    }
+  }
+});

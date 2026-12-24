@@ -105,6 +105,11 @@ Deno.test("parseInviteRequest validates and normalises", () => {
   assertEquals(parseInviteRequest({ ...VALID, operator_id: "x" }), { ok: false, field: "operator_id" });
   assertEquals(parseInviteRequest({ ...VALID, email: "nope" }), { ok: false, field: "email" });
   assertEquals(parseInviteRequest({ ...VALID, email: 42 }), { ok: false, field: "email" });
+  // Made-up addresses: bus screens, drivers without an address (server#393).
+  for (const email of ["driver-1@no-email.buspilot.invalid", "a@B.INVALID", "a@b.invalid.", "a@b.invalid.."]) {
+    assertEquals(parseInviteRequest({ ...VALID, email }), { ok: false, field: "email" });
+  }
+  assertEquals(parseInviteRequest({ ...VALID, email: "a@notinvalid.example" }).ok, true);
   assertEquals(parseInviteRequest({ ...VALID, role: "admin" }), { ok: false, field: "role" });
   assertEquals(parseInviteRequest({ ...VALID, display_name: "x".repeat(61) }), { ok: false, field: "display_name" });
   assertEquals(parseInviteRequest({ ...VALID, display_name: "a\u0007b" }), { ok: false, field: "display_name" });

@@ -77,6 +77,12 @@ export class DepError extends Error {
 export interface Deps {
   /** public.card_sign_in with the service role. */
   check(req: CardRequest, keepSession: string | null): Promise<Checked>;
+  /**
+   * public.lend_card_only_address: a made-up address for a driver without one
+   * (server#393), until record() takes it away again; null if the card may no
+   * longer be used.
+   */
+  lendAddress(checked: Passed): Promise<string | null>;
   /** A session for the user, through a sign-in link that is never sent. */
   signIn(email: string): Promise<Session>;
   /** public.record_card_session: false when the card may no longer be used. */
@@ -199,8 +205,9 @@ async function openSession(checked: Passed, deps: Deps): Promise<Response> {
   let sessionId: string | undefined;
   let step = "sign in";
   try {
-    if (!checked.email) throw new Error("account without an address");
-    const first = await deps.signIn(checked.email);
+    const email = checked.email || await deps.lendAddress(checked);
+    if (!email) throw new Error("account without an address");
+    const first = await deps.signIn(email);
     const token = readToken(first.access_token);
     sessionId = token.sessionId;
     if (token.userId !== checked.user_id) throw new Error("session of another account");

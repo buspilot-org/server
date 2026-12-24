@@ -35,6 +35,16 @@ const deps: Deps = {
     return data;
   },
 
+  async lendAddress(checked) {
+    const { data, error } = await admin.rpc("lend_card_only_address", {
+      p_user_id: checked.user_id,
+      p_card_id: checked.card_id,
+      p_pin_version: checked.pin_version,
+    });
+    if (error) throw new DepError(error.message, error.code);
+    return data;
+  },
+
   async signIn(email) {
     const { data, error } = await admin.auth.admin.generateLink({ type: "magiclink", email });
     if (error || !data.properties?.hashed_token) {

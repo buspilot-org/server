@@ -448,6 +448,13 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/register-shared-phone/index.ts"
 
+# Owners add a driver without an email address (server#393). Needs a
+# signed-in caller; the database checks the role.
+[functions.add-driver]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/add-driver/index.ts"
+
 # Owners and editors make a driver's staff card or a new start code
 # (server#391). Needs a signed-in caller; the database checks the role.
 [functions.staff-card]

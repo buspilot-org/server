@@ -16,7 +16,9 @@
 //                                     answer is the same, so it does not show
 //                                     whether the address has an account)
 //   200 { status: "already_staff" }  already staff of this operator; role unchanged
-//   400 { error: "invalid_request", field }
+//   400 { error: "invalid_request", field }   email: also any at .invalid, the
+//                                     made-up addresses (server#393; drivers
+//                                     without an address: add-driver)
 //   401 { error: "not_signed_in" }
 //   403 { error: "not_allowed" }     not an owner of the operator
 //   405 { error: "method_not_allowed" }
@@ -32,6 +34,7 @@
 //
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
+import { isMadeUpAddress } from "../_shared/address.ts";
 
 export const ROLES = ["owner", "editor", "driver"] as const;
 export type Role = typeof ROLES[number];
@@ -114,7 +117,7 @@ export function parseInviteRequest(body: unknown): Parsed {
     return { ok: false, field: "operator_id" };
   }
   const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
-  if (!EMAIL.test(email) || email.length > 254) {
+  if (!EMAIL.test(email) || email.length > 254 || isMadeUpAddress(email)) {
     return { ok: false, field: "email" };
   }
   if (typeof b.role !== "string" || !(ROLES as readonly string[]).includes(b.role)) {

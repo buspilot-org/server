@@ -13,6 +13,7 @@
 //                      "signup" is what Auth sends instead when the account
 //                      is not confirmed yet
 //   invite             the invitation from invite-staff (templates/invite.*)
+// Nothing is sent to a made-up address at .invalid (server#393).
 // Other kinds (password recovery, email change, reauthentication) are not
 // used by Buspilot: they are refused with a message, and nothing is sent.
 //
@@ -23,6 +24,7 @@
 //
 // Answers: 200 {} when sent; otherwise { error: { http_code, message } },
 // which Auth passes on to whoever asked for the email.
+import { isMadeUpAddress } from "../_shared/address.ts";
 import { render, type TemplateData } from "./render.ts";
 import { TEMPLATES } from "./templates.gen.ts";
 import { type Mail, smtpErrorDetails } from "../_shared/smtp.ts";
@@ -122,6 +124,10 @@ export async function handleSendEmail(req: Request, deps: Deps): Promise<Respons
   if (!name) {
     deps.log("send-auth-email refused an email type Buspilot does not use", { kind });
     return hookError(400, "This kind of email is not used by Buspilot.");
+  }
+  if (isMadeUpAddress(email)) {
+    deps.log("send-auth-email refused a made-up address", { kind });
+    return hookError(400, "This address cannot receive email.");
   }
   const token = payload.email_data?.token;
   if (name === "magic_link" && (typeof token !== "string" || !token)) return hookError(400, "invalid payload");

@@ -19,14 +19,17 @@ const OK: Passed = {
 const token = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 const claims = { session_id: "s1", sub: "u" };
 
+type Step = "check" | "lendAddress" | "signIn" | "record" | "refresh" | "end";
+
 function fakeDeps(
-  o: Partial<Record<"check" | "signIn" | "record" | "refresh" | "end", unknown>> & { exp?: number } = {},
+  o: Partial<Record<Step, unknown>> & { exp?: number } = {},
 ) {
   const calls: string[] = [];
   const logs: string[] = [];
+  const signedIn: string[] = [];
   let request: CardRequest | undefined;
   let kept: string | null = null;
-  const answer = <T>(name: "check" | "signIn" | "record" | "refresh" | "end", value: T): Promise<T> => {
+  const answer = <T>(name: Step, value: T): Promise<T> => {
     calls.push(name);
     const v = name in o ? o[name] : value;
     return v instanceof Error ? Promise.reject(v) : Promise.resolve(v as T);
@@ -37,7 +40,11 @@ function fakeDeps(
       kept = keep;
       return answer("check", OK);
     },
-    signIn: () => answer("signIn", { access_token: token({ ...claims, exp: NOW + 3600 }), refresh_token: "r1" }),
+    lendAddress: () => answer("lendAddress", "driver-1@no-email.buspilot.invalid"),
+    signIn: (email) => {
+      signedIn.push(email);
+      return answer("signIn", { access_token: token({ ...claims, exp: NOW + 3600 }), refresh_token: "r1" });
+    },
     record: () => answer("record", true),
     refresh: () =>
       answer("refresh", { access_token: token({ ...claims, exp: o.exp ?? NOW + 900 }), refresh_token: "r2" }),
@@ -46,7 +53,7 @@ function fakeDeps(
     log: (m, d) => logs.push(`${m} ${JSON.stringify(d)}`),
     now: () => NOW * 1000,
   };
-  return { deps, calls, logs, request: () => request, kept: () => kept };
+  return { deps, calls, logs, signedIn, request: () => request, kept: () => kept };
 }
 
 function post(body: unknown, headers: Record<string, string> = {}): Request {
@@ -62,6 +69,24 @@ Deno.test("card and PIN: the refreshed tokens, with the token's own end", async 
   assertEquals([session.refresh_token, session.expires_at], ["r2", NOW + 900]);
   assertEquals(f.calls, ["check", "signIn", "record", "refresh"]);
   assertEquals(f.logs, []);
+});
+
+Deno.test("a driver without an address gets one for the sign-in only", async () => {
+  const check = { ...OK, email: null };
+  const f = fakeDeps({ check });
+  const res = await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+  assertEquals(res.status, 200);
+  assertEquals(f.calls, ["check", "lendAddress", "signIn", "record", "refresh"]);
+  assertEquals(f.signedIn, ["driver-1@no-email.buspilot.invalid"]);
+  assert(!(await res.text()).includes(".invalid"));
+
+  // None lent (the card was changed in this moment), or a failure: no session.
+  for (const lendAddress of [null, new DepError("x", "XX000")]) {
+    const g = fakeDeps({ check, lendAddress });
+    const no = await handleCardSignIn(post({ ...base, pin: "4711" }), g.deps);
+    assertEquals([no.status, await no.json()], [503, { error: "busy" }]);
+    assertEquals(g.calls, ["check", "lendAddress"]);
+  }
 });
 
 Deno.test("what to ask for", async () => {
@@ -112,7 +137,7 @@ Deno.test("no token when anything fails after the PIN, and the session ends", as
     [{ exp: NOW + 3600 }, ["check", "signIn", "record", "refresh", "end"]],
     [{ refresh: new DepError("x"), end: new DepError("y") }, ["check", "signIn", "record", "refresh", "end"]],
     [{ check: { ...OK, user_id: "other" } }, ["check", "signIn", "end"]],
-    [{ check: { ...OK, email: null } }, ["check"]],
+    [{ check: { ...OK, email: null }, lendAddress: null }, ["check", "lendAddress"]],
   ];
   for (const [o, calls] of cases) {
     const f = fakeDeps(o);
