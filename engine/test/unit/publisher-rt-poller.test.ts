@@ -1,0 +1,256 @@
+/** When publishers are asked for live data (server#47): only while somebody wants it, never too often. */
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import type { Fetched, Validators } from '../../src/publisher-rt/fetch.ts';
+import { PublisherLive, WATCH_S } from '../../src/publisher-rt/poller.ts';
+import { PublisherTimetable } from '../../src/publisher-rt/timetable.ts';
+import { FEED_KEY, ROUTE, extras, rtFile, spec } from '../publisher-feed.ts';
+import { writeMergedFeeds } from '../timetable-file.ts';
+
+const TU = 'https://rt.example/tu.pb';
+const VP = 'https://rt.example/vp.pb';
+
+describe('asking publishers for live data', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'publisher-poll-'));
+  let db: DatabaseSync;
+  let now = new Date(0);
+  let asked: { url: string; at: number; validators: Validators }[] = [];
+  let changed: string[] = [];
+  let waiting: string[] = [];
+  let logged: string[] = [];
+  let answer: (url: string) => Fetched | Promise<Fetched> = () => ({ kind: 'unchanged' });
+
+  before(() => {
+    const path = join(dir, 't.sqlite');
+    writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP } }], extras);
+    db = new DatabaseSync(path, { readOnly: true });
+  });
+  after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const good = (url: string): Fetched => ({
+    kind: 'body', validators: { etag: `"${String(now.getTime())}"` },
+    body: rtFile(now, url === TU ? [{ tripUpdate: { trip: { tripId: 'T1' }, stopTimeUpdate: [{ stopSequence: 10, arrival: { delay: 90 } }] } }]
+      : [{ vehicle: { trip: { tripId: 'T1' }, position: { latitude: 36.71, longitude: 137.21 }, timestamp: Math.floor(now.getTime() / 1000) } }]),
+  });
+  beforeEach(() => {
+    now = new Date('2026-12-25T08:12:00+09:00');
+    asked = []; changed = []; waiting = []; logged = [];
+    answer = good;
+  });
+  const live = (feeds: 'all' | ReadonlySet<string> = 'all') => {
+    const log = (m: string): void => { logged.push(m); };
+    return new PublisherLive({
+      timetable: new PublisherTimetable(() => db), feeds, clock: { now: () => now }, staleAfterS: 180, log: { debug: log, info: log, warn: log, error: log },
+      fetch: (url, validators) => { asked.push({ url, at: now.getTime(), validators }); return Promise.resolve(answer(url)); },
+      onChange: (r) => { changed.push(...r); }, waiting: () => waiting,
+    });
+  };
+  /** Lets time pass in ticks of 5 s; `each` runs before every tick. */
+  const run = async (p: PublisherLive, seconds: number, each: () => void = () => undefined): Promise<void> => {
+    for (let s = 0; s < seconds; s += 5) {
+      now = new Date(now.getTime() + 5000);
+      each();
+      p.tick();
+      await p.idle();
+    }
+  };
+
+  it('asks nobody while nobody looks, and asks for both files once a route is looked at', async () => {
+    const p = live();
+    await run(p, 600);
+    assert.equal(asked.length, 0);
+    assert.deepEqual(p.ofRoute(ROUTE), [], 'nothing yet');
+    p.tick();
+    await p.idle();
+    assert.deepEqual(asked.map((a) => a.url), [TU, VP]);
+    assert.deepEqual([...new Set(changed)], [ROUTE], 'whoever looks is told');
+    const [t] = p.ofRoute(ROUTE);
+    assert.equal(t?.stops[2]?.arrivalDelayS, 90);
+    assert.ok(t.position);
+    assert.equal(p.atStop(`${FEED_KEY}:S3`).length, 1);
+    assert.equal(p.run(`${FEED_KEY}:T1@2026-12-25`)?.ref, `${FEED_KEY}:T1`);
+  });
+
+  it('never asks for a feed that is not switched on, an unknown one, or an Office route', async () => {
+    const p = live(new Set(['9000020281000-other']));
+    p.ofRoute(ROUTE);
+    p.ofRoute('00000000-0000-4000-8000-000000000001');
+    waiting = [FEED_KEY, 'nonsense'];
+    await run(p, 60);
+    waiting = [];
+    const all = live();
+    all.ofRoute('9000020281000-unknown:R1');
+    await run(all, 60);
+    assert.equal(asked.length, 0);
+  });
+
+  it('asks every 30 s with what it knows of the last file, and stops when the last viewer is gone', async () => {
+    const p = live();
+    const start = now.getTime();
+    p.ofRoute(ROUTE);
+    await run(p, 900);
+    const tu = asked.filter((a) => a.url === TU);
+    assert.ok(tu.every((a, i) => i === 0 || a.at - (tu[i - 1]?.at ?? 0) === 30_000));
+    assert.ok(tu[1]?.validators.etag, 'asks for changes only');
+    assert.ok(tu.length > 1 && (tu[tu.length - 1]?.at ?? 0) - start <= WATCH_S * 1000, 'ends with the interest');
+    assert.deepEqual(p.state, [], 'what was read is dropped');
+  });
+
+  it('keeps asking for an open view, although an unchanged file wakes nobody', async () => {
+    const p = live();
+    p.ofRoute(ROUTE);
+    p.tick();
+    await p.idle();
+    answer = () => ({ kind: 'unchanged' });
+    // As an open stream: it builds its view again only when it is told of a change.
+    changed = [];
+    await run(p, 1800, () => {
+      if (changed.length > 0) p.ofRoute(ROUTE);
+      changed = [];
+    });
+    assert.ok(now.getTime() - (asked[asked.length - 1]?.at ?? 0) <= 35_000);
+  });
+
+  it('asks while an alert may be due', async () => {
+    const p = live();
+    waiting = [FEED_KEY];
+    await run(p, 120);
+    assert.ok(asked.length >= 6);
+    waiting = [];
+    asked = [];
+    await run(p, 300);
+    assert.ok(asked.length <= 4);
+  });
+
+  it('waits longer after each failure, respects Retry-After, and says it once', async () => {
+    const p = live();
+    answer = () => ({ kind: 'failed', reason: 'HTTP 503' });
+    await run(p, 3600, () => { p.ofRoute(ROUTE); });
+    const tu = asked.filter((a) => a.url === TU).map((a) => a.at);
+    const gaps = tu.slice(1).map((t, i) => (t - (tu[i] ?? 0)) / 1000);
+    assert.deepEqual(gaps, [30, 60, 120, 240, 480, 900, 900]);
+    assert.equal(logged.length, 2, 'one line per file');
+    answer = good;
+    await run(p, 900, () => { p.ofRoute(ROUTE); });
+    assert.equal(p.ofRoute(ROUTE).length, 1);
+    assert.equal(logged.filter((l) => l.includes('is back')).length, 2);
+
+    const q = live();
+    asked = [];
+    answer = () => ({ kind: 'failed', reason: 'HTTP 429', retryAfterS: 600 });
+    await run(q, 700, () => { q.ofRoute(ROUTE); });
+    assert.equal(asked.filter((a) => a.url === TU).length, 2);
+  });
+
+  it('a broken file does not slow down the other', async () => {
+    const p = live();
+    answer = (url) => (url === VP ? { kind: 'failed', reason: 'HTTP 404' } : good(url));
+    let shown = 0;
+    p.ofRoute(ROUTE);
+    await run(p, 1800, () => { shown += p.ofRoute(ROUTE).length; });
+    assert.equal(shown, 359, 'every tick but the first');
+    assert.ok(asked.filter((a) => a.url === VP).length <= 7);
+  });
+
+  it('does not forget how long to wait when nobody looks for a while', async () => {
+    const p = live();
+    answer = () => ({ kind: 'failed', reason: 'HTTP 429', retryAfterS: 3600 });
+    let n = 0;
+    await run(p, 3500, () => { if (n++ % 48 === 0) p.ofRoute(ROUTE); });
+    assert.equal(asked.filter((a) => a.url === TU).length, 1);
+  });
+
+  it('shows the timetable again, and says so, when a feed goes silent or repeats an old file', async () => {
+    for (const silent of [(): Fetched => ({ kind: 'failed', reason: 'timeout' }), (): Fetched => ({ kind: 'unchanged' })]) {
+      now = new Date('2026-12-25T08:12:00+09:00');
+      answer = good;
+      const p = live();
+      p.ofRoute(ROUTE);
+      p.tick();
+      await p.idle();
+      assert.equal(p.ofRoute(ROUTE).length, 1);
+      answer = silent;
+      await run(p, 170, () => { p.ofRoute(ROUTE); });
+      assert.equal(p.ofRoute(ROUTE).length, 1);
+      changed = [];
+      await run(p, 20, () => { p.ofRoute(ROUTE); });
+      assert.deepEqual(p.ofRoute(ROUTE), []);
+      assert.deepEqual(changed, [ROUTE], 'told once');
+    }
+  });
+
+  it('keeps the bus on the map, but not old delays, when only the predictions fall silent', async () => {
+    const p = live();
+    p.ofRoute(ROUTE);
+    p.tick();
+    await p.idle();
+    answer = (url) => (url === TU ? { kind: 'unchanged' } : good(url));
+    await run(p, 200, () => { p.ofRoute(ROUTE); });
+    const [t] = p.ofRoute(ROUTE);
+    assert.ok(t?.position);
+    assert.equal(t.predicted, false);
+    assert.equal(t.stops[2]?.arrivalDelayS, null);
+  });
+
+  it('keeps the last good data for a while when a file is broken', async () => {
+    const p = live();
+    p.ofRoute(ROUTE);
+    p.tick();
+    await p.idle();
+    answer = () => ({ kind: 'body', body: Buffer.from('<html>maintenance</html>'), validators: {} });
+    await run(p, 60, () => { p.ofRoute(ROUTE); });
+    assert.equal(p.ofRoute(ROUTE).length, 1);
+    assert.ok(p.metrics.failures > 0);
+  });
+
+  it('does not use a file whose clock is ahead, and says so', async () => {
+    const p = live();
+    answer = (url) => (url === TU ? { kind: 'body', validators: {}, body: rtFile(new Date(now.getTime() + 9 * 3600_000), [{ tripUpdate: { trip: { tripId: 'T1' }, delay: 60 } }]) } : { kind: 'unchanged' });
+    p.ofRoute(ROUTE);
+    assert.equal(p.awaits(FEED_KEY), true);
+    p.tick();
+    await p.idle();
+    assert.deepEqual(p.ofRoute(ROUTE), []);
+    assert.equal(p.speaks(FEED_KEY), false);
+    assert.equal(p.awaits(FEED_KEY), false, 'an answer, if no use');
+    assert.equal(logged.length, 1);
+    answer = good;
+    await run(p, 60, () => { p.ofRoute(ROUTE); });
+    assert.equal(p.speaks(FEED_KEY), true);
+  });
+
+  it('many feeds of one host all get their turn', async () => {
+    const path = join(dir, 'many.sqlite');
+    const keys = Array.from({ length: 12 }, (_, i) => `80000202820${String(10 + i)}-x`);
+    const operator = (i: number): string => `00000000-0000-4000-8000-0000000001${String(10 + i)}`;
+    writeMergedFeeds(path, keys.map((key, i) => ({
+      ...spec, key, operatorId: operator(i), realtime: { trip_update_url: `https://rt.example/${key}.pb`, vehicle_position_url: '' },
+    })), { ...extras, operators: new Map(keys.map((_, i) => [operator(i), { slug: `o${String(i)}`, name: { ja: '町' }, defaultVisibility: 'public' as const }])) });
+    const many = new DatabaseSync(path, { readOnly: true });
+    let open = 0;
+    let most = 0;
+    const quiet = (): void => undefined;
+    const p = new PublisherLive({
+      timetable: new PublisherTimetable(() => many), feeds: 'all', clock: { now: () => now }, staleAfterS: 180, onChange: () => undefined,
+      log: { debug: quiet, info: quiet, warn: quiet, error: quiet },
+      fetch: async (url, validators) => {
+        asked.push({ url, at: now.getTime(), validators });
+        most = Math.max(most, ++open);
+        await new Promise((r) => { setImmediate(r); });
+        open--;
+        return { kind: 'unchanged' };
+      },
+    });
+    await run(p, 600, () => { for (const k of keys) p.ofRoute(`${k}:R1`); });
+    many.close();
+    assert.deepEqual(keys.map((k) => asked.filter((a) => a.url.includes(k)).length), keys.map(() => 20));
+    assert.equal(most, 1, 'one at a time on one host');
+  });
+});
