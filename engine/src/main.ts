@@ -93,8 +93,11 @@ const timetableSource = config.timetables.source === null ? null
 // Area files for the rider app's search (server#95), built by the gtfs service with
 // each timetable build and served from the data folder (server#173).
 const areas = timetableSource === null ? null : new AreaFiles({ source: timetableSource, dataDir: config.timetables.dataDir, log });
+// Those of feeds that only signed-in clients get (server#217), in a folder of their own.
+const restrictedAreas = timetableSource === null ? null
+  : new AreaFiles({ source: timetableSource, dataDir: config.timetables.dataDir, log, kind: 'restricted' });
 const timetableFile = timetableSource === null || areas === null ? null
-  : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log, areas });
+  : new TimetableFile({ source: timetableSource, dataDir: config.timetables.dataDir, log, areas, ...(restrictedAreas ? { restrictedAreas } : {}) });
 if (timetableFile === null) {
   log.warn('TIMETABLES_SOURCE is off: imported operators have no timetable alerts, their stops and trips are not found in the live API, and there are no area files');
 }
@@ -156,7 +159,7 @@ const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
   ...(config.live.jwtIssuer ? { issuer: config.live.jwtIssuer } : {}),
 });
-if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for members (/v1/live) answers 503; public endpoints work');
+if (verifier === null) log.warn('SUPABASE_URL is not set: the endpoints for members (/v1/live, /v1/member) answer 503; public endpoints work');
 const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
@@ -243,7 +246,7 @@ const memory = new MemoryWatch(log);
 memory.start();
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
-  ...(areas ? { areas } : {}),
+  ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },

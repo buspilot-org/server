@@ -14,7 +14,8 @@
  * A file that fails a check is never opened; the current one stays.
  *
  * The manifest also names the build's area files (server#173), which
- * `areas` downloads and serves (areas.ts); they are synced on every check,
+ * `areas` and, for feeds only signed-in clients get (server#217),
+ * `restrictedAreas` download and serve (areas.ts); they are synced on every check,
  * also when the build is the same, so a failed area download is retried.
  */
 import { createHash } from 'node:crypto';
@@ -31,10 +32,11 @@ import { checkKey } from './source.ts';
 
 /**
  * The schema versions this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION).
- * The gtfs service is updated separately, so the version before stays
- * readable: 6 only adds columns the engine doesn't use (server#111, server#114).
+ * The gtfs service is updated separately, so earlier versions stay
+ * readable: 6 only adds columns the engine doesn't use (server#111, server#114),
+ * 7 the feed's access (server#217; before it every feed is open).
  */
-export const SCHEMA_VERSIONS: readonly number[] = [5, 6];
+export const SCHEMA_VERSIONS: readonly number[] = [5, 6, 7];
 export const MANIFEST_KEY = 'timetables/manifest.json';
 const CURRENT = 'current.json';
 
@@ -46,6 +48,7 @@ interface ManifestHead {
   bytes: number;
   sha256: string;
   areas?: unknown;
+  restrictedAreas?: unknown;
 }
 
 interface Current {
@@ -70,20 +73,22 @@ export class TimetableFile {
   readonly #dir: string;
   readonly #log: Logger;
   readonly #areas: AreaFiles | null;
+  readonly #restrictedAreas: AreaFiles | null;
   #db: DatabaseSync | null = null;
   #current: Current | null = null;
   #syncing: Promise<boolean> | null = null;
   /** The last manifest's `areas`, synced after the build (undefined: no manifest read yet). */
-  #manifestAreas: unknown;
+  #manifestAreas: { open: unknown; restricted: unknown } | undefined;
   #closed = false;
   readonly #listeners = new Set<() => void>();
   readonly metrics: TimetableFileMetrics = { build: null, bytes: 0, syncs: 0, downloads: 0, failures: 0, lastSyncAt: null };
 
-  constructor(o: { source: TimetableSource; dataDir: string; log: Logger; areas?: AreaFiles }) {
+  constructor(o: { source: TimetableSource; dataDir: string; log: Logger; areas?: AreaFiles; restrictedAreas?: AreaFiles }) {
     this.#source = o.source;
     this.#dir = o.dataDir;
     this.#log = o.log;
     this.#areas = o.areas ?? null;
+    this.#restrictedAreas = o.restrictedAreas ?? null;
   }
 
   /** The open file, or null before the first good one. Don't keep it across awaits: it may be replaced. */
@@ -106,6 +111,7 @@ export class TimetableFile {
     await mkdir(this.#dir, { recursive: true });
     await this.#dropTemp();
     await this.#areas?.open();
+    await this.#restrictedAreas?.open();
     let current: Current;
     try {
       current = JSON.parse(await readFile(join(this.#dir, CURRENT), 'utf8')) as Current;
@@ -136,7 +142,10 @@ export class TimetableFile {
   async #syncAll(): Promise<boolean> {
     this.#manifestAreas = undefined;
     const switched = await this.#sync();
-    if (this.#areas && this.#manifestAreas !== undefined && !this.#isClosed()) await this.#areas.sync(this.#manifestAreas);
+    // Set by #sync; a method call, so TypeScript doesn't take the assignment above for its value.
+    const named = this.#namedAreas();
+    if (named && !this.#isClosed()) await this.#areas?.sync(named.open);
+    if (named && !this.#isClosed()) await this.#restrictedAreas?.sync(named.restricted);
     return switched;
   }
 
@@ -154,7 +163,7 @@ export class TimetableFile {
         throw new Error('manifest not readable');
       }
       // Synced after the build, also when it is kept: the area files have their own format version.
-      this.#manifestAreas = m.areas ?? null;
+      this.#manifestAreas = { open: m.areas ?? null, restricted: m.restrictedAreas ?? null };
       if (m.schema === undefined || !SCHEMA_VERSIONS.includes(m.schema)) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;
@@ -232,6 +241,10 @@ export class TimetableFile {
     for (const name of await readdir(this.#dir)) {
       if (name.endsWith('.tmp')) await rm(join(this.#dir, name), { force: true });
     }
+  }
+
+  #namedAreas(): { open: unknown; restricted: unknown } | undefined {
+    return this.#manifestAreas;
   }
 
   /** A method, not the field: close() may run while a download is awaited. */

@@ -2,7 +2,7 @@
 -- Only the gtfs service (a role that bypasses RLS) uses these tables.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(14);
+select plan(20);
 
 insert into public.gtfs_source (id, organization_id, feed_id, pref_id, organization_name, licence_id) values
   ('a6000000-0000-4000-8000-000000000001', 'akashicity', 'tacobus', 28, '明石市', 'CC BY 4.0');
@@ -50,6 +50,24 @@ select throws_ok(
   $$insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, sha256)
     values ('a6000000-0000-4000-8000-000000000001', 'uid-7', 'current', 'superseded', 'k7', repeat('e', 64))$$,
   '23514', null, 'an applied version has applied_at');
+
+-- Who gets a feed's timetable in bulk (server#217).
+select is((select access from public.gtfs_source where id = 'a6000000-0000-4000-8000-000000000001'), 'open', 'a gtfs-data.jp feed is open');
+select throws_ok(
+  $$insert into public.gtfs_source (provider, organization_id, feed_id, licence_id) values ('odpt', 'TestBus', 'basic', 'ODPT Basic License')$$,
+  '23514', null, 'an ODPT feed under the Basic License can''t be open');
+select throws_ok(
+  $$insert into public.gtfs_source (provider, organization_id, feed_id) values ('odpt', 'TestBus', 'none')$$,
+  '23514', null, 'nor one without a licence');
+select lives_ok(
+  $$insert into public.gtfs_source (provider, organization_id, feed_id, licence_id, access) values ('odpt', 'TestBus', 'basic', 'ODPT Basic License', 'restricted')$$,
+  'restricted, it can be registered');
+select lives_ok(
+  $$insert into public.gtfs_source (provider, organization_id, feed_id, licence_id) values ('odpt', 'TestBus', 'cc0', 'CC0 1.0')$$,
+  'an ODPT feed under CC0 is open');
+select throws_ok(
+  $$update public.gtfs_source set access = 'members' where feed_id = 'tacobus'$$,
+  '23514', null, 'no other access');
 
 -- Riders and staff never read these tables directly.
 set local role anon;

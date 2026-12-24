@@ -13,7 +13,7 @@
  * Postgres rows in server#175. What can change without a new feed version
  * is filled in from Postgres when files are merged (merge.ts, extras.ts),
  * so it is null or empty in a per-feed file: `code`, the operator's slug,
- * name and default visibility, the routes' slug, visibility, active flag and
+ * name and default visibility, the feed's access ('restricted' until then), the routes' slug, visibility, active flag and
  * sort order, `slug_history` and `public_code`.
  *
  * Read-only once written; the schema version is `PRAGMA user_version`.
@@ -25,9 +25,11 @@ import type { ImportModel } from './model.ts';
 /**
  * 6: the feed's flat fare (server#111), boarding rules and headsigns per
  * pattern stop (server#114); every feed's file is built again. The engine
- * reads 5 and 6 (engine/src/timetables/file.ts).
+ * reads 5 to 7 (engine/src/timetables/file.ts).
+ * 7: the feed's access (server#217). An engine that doesn't know it refuses
+ * the file, so it can't show a restricted feed to everyone.
  */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 create table build (
@@ -47,6 +49,7 @@ create table feed (
   timezone text not null,
   operator_pg_id text,
   flat_fare integer,
+  access text not null default 'restricted' check (access in ('open', 'restricted')),
   attribution text,
   operator_slug text,
   operator_name text,

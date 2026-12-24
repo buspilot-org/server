@@ -6,12 +6,16 @@
  * give byte-identical files, so an area's version (a hash of its file)
  * changes only when its data does.
  *
- * Only public data: operators whose feed has an attribution (not excluded,
+ * The caller gives rows of open feeds or of restricted ones, never both: they
+ * become separate files at separate addresses (server#217).
+ *
+ * Only what every rider may see: operators whose feed has an attribution (not excluded,
  * not gone, an active version) and a prefecture, their active public routes
  * with at least one trip, and the patterns, stops, calendars and trips of
  * those routes.
  */
 import { createHash } from 'node:crypto';
+import type { FeedAccess } from '../access.ts';
 import type { AreaOperatorRows, AreaPatternStop, Attribution, I18nText } from './rows.ts';
 import { stableRef } from './rows.ts';
 import { prefectureAreaId, prefectureName } from './prefectures.ts';
@@ -129,7 +133,10 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 export const versionOf = (json: string): string => createHash('sha256').update(json).digest('hex').slice(0, 16);
 
-export const areaFileUrl = (id: string, version: string): string => `/v1/public/areas/${id}/${version}.json`;
+/** Where the engine serves each kind of area file: the open ones to anyone, the restricted ones only signed in (server#217). */
+const AREA_PATHS: Record<FeedAccess, string> = { open: '/v1/public/areas', restricted: '/v1/member/areas' };
+
+export const areaFileUrl = (id: string, version: string, access: FeedAccess): string => `${AREA_PATHS[access]}/${id}/${version}.json`;
 
 /** What one operator contributes once filtered to public routes with trips; null when nothing is left. */
 function shownRows(rows: AreaOperatorRows) {
@@ -172,7 +179,7 @@ function shownRows(rows: AreaOperatorRows) {
 }
 
 /** Builds one area from its operators' rows (each with an operator, an attribution and something to show). */
-function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: NonNullable<ReturnType<typeof shownRows>> }[]): BuiltArea {
+function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: NonNullable<ReturnType<typeof shownRows>> }[], access: FeedAccess): BuiltArea {
   const id = prefectureAreaId(prefId) ?? '';
   const name = prefectureName(prefId);
   members.sort((a, b) => cmp(a.rows.operator?.slug ?? '', b.rows.operator?.slug ?? ''));
@@ -297,7 +304,7 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
     entry: {
       id, name,
       bbox: [west, south, east, north],
-      version, url: areaFileUrl(id, version),
+      version, url: areaFileUrl(id, version, access),
       validFrom, validTo,
       counts: { operators: body.operators.length, routes: body.routes.length, stops: body.stops.length, trips: body.trips.length },
       operators: body.operators.map((o) => ({ id: o.id, ...(o.feedKey ? { feedKey: o.feedKey } : {}), name: o.name, realtime: o.realtime, attribution: o.attribution })),
@@ -320,8 +327,8 @@ export interface BuildResult {
   skipped: { operatorId: string; reason: 'no attribution' | 'no prefecture' | 'nothing to show' }[];
 }
 
-/** Builds every area from imported operators' rows. */
-export function buildAreas(rows: Iterable<AreaOperatorRows>): BuildResult {
+/** Builds every area from imported operators' rows, all of feeds with this access. */
+export function buildAreas(rows: Iterable<AreaOperatorRows>, access: FeedAccess): BuildResult {
   const byPref = new Map<number, { rows: AreaOperatorRows; shown: NonNullable<ReturnType<typeof shownRows>> }[]>();
   const skipped: BuildResult['skipped'] = [];
   let provider: Attribution['provider'] | null = null;
@@ -337,7 +344,7 @@ export function buildAreas(rows: Iterable<AreaOperatorRows>): BuildResult {
     if (!list) byPref.set(o.prefId, list = []);
     list.push({ rows: r, shown });
   }
-  const areas = [...byPref].sort((a, b) => a[0] - b[0]).map(([pref, members]) => buildArea(pref, members));
+  const areas = [...byPref].sort((a, b) => a[0] - b[0]).map(([pref, members]) => buildArea(pref, members, access));
   return { areas, provider, skipped };
 }
 

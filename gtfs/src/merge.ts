@@ -6,6 +6,7 @@
  */
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import type { FeedAccess } from './access.ts';
 import type { PgExtras } from './extras.ts';
 import { gtfsIdOf } from './refs.ts';
 import { SCHEMA_VERSION, createSchema } from './sqlite.ts';
@@ -15,6 +16,8 @@ export interface MergeInput {
   path: string;
   /** The feed's attribution (JSON), written to feed.attribution. */
   attribution: unknown;
+  /** Who gets the feed's timetable in bulk (server#217), written to feed.access. */
+  access: FeedAccess;
   /** Overrides the file's prefecture (a feed re-filed under another one). */
   prefId: number | null;
 }
@@ -41,9 +44,9 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
         const o = Object.fromEntries(KEYED.map((t) => [t, max(t)])) as Offsets;
         db.exec('begin');
         db.prepare(`
-          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, attribution)
-          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, ? from f.feed`)
-          .run(input.prefId, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
+          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, access, attribution)
+          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, ?, ? from f.feed`)
+          .run(input.prefId, input.access, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
         db.exec(`
           insert into route (id, feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
             select id + ${String(o.route)}, feed + ${String(o.feed)}, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type from f.route;

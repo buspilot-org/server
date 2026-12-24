@@ -76,7 +76,7 @@ components:
 - name: engine-live
   scope: in
   reachability_precondition: reachable by anyone for /v1/public, /v1/public/scans and /healthz, and for /v1/public/areas while
-    a timetable source is set; with a valid access token for /v1/live and /v1/staff
+    a timetable source is set; with a valid access token for /v1/live, /v1/member and /v1/staff
   provenance:
     kind: documented
     source: engine/README.md "Live API"
@@ -542,6 +542,18 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Printed sheets (scan counts)"
+- component: engine-live
+  id: GET /v1/member/areas, /areas/:id/:version.json
+  parameters:
+  - name: 'Authorization: Bearer <access token>, request rate'
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    - rate
+    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in, so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
+    provenance:
+      kind: documented
+      source: engine/README.md "Area files", "Feeds only for signed-in clients"
 - component: engine-live
   id: GET /v1/staff/vehicles/:id/check, /operators/:id/status
   parameters:
@@ -4132,7 +4144,7 @@ properties_claimed:
   components:
   - gtfs-service
   kind: correctness
-  conditions: ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0
+  conditions: 'ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0 (open) or ODPT Basic License (restricted: signed-in clients only)'
   tier: correctness-only
   violation_symptoms:
   - wrong-output
@@ -4158,7 +4170,8 @@ properties_claimed:
   - gtfs-service
   - engine-live
   kind: confidentiality
-  conditions: area files and catalogue of the current or a kept build
+  conditions: public area files and catalogue of the current or a kept build; feeds not marked open are only in the signed-in
+    files (server#217)
   tier: security-critical
   violation_symptoms:
   - info-leak

@@ -296,6 +296,35 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.ok(body && sha256Hex(body) === again.sha256, 'the bucket holds the file as recorded');
   });
 
+  it('moves a feed that becomes restricted out of the public area files, and back (server#217)', async () => {
+    const catalogueText = async (key: string | undefined) => (await storage.get(key ?? ''))?.toString('utf8') ?? '';
+    const before = await readManifest(storage);
+    assert.ok(before?.restrictedAreas, 'named also while no feed is restricted');
+    assert.deepEqual(before.restrictedAreas.files, []);
+    await sql`update public.gtfs_source set access = 'restricted' where id = ${sources.two ?? ''}`;
+    assert.ok((await build()).build, 'the access alone gives a new build');
+    const m = await readManifest(storage);
+    assert.ok(m?.areas && m.restrictedAreas);
+    assert.deepEqual((await toyama()).operators.map((o) => o.feedKey), [KEYS.one]);
+    assert.ok(!(await catalogueText(m.areas.catalogue.key)).includes(KEYS.two));
+    const file = m.restrictedAreas.files[0];
+    assert.ok(file && m.restrictedAreas.files.length === 1);
+    const restricted = JSON.parse(gunzipSync(await storage.get(file.key) ?? Buffer.alloc(0)).toString('utf8')) as AreaFileBody;
+    assert.deepEqual(restricted.operators.map((o) => o.feedKey), [KEYS.two]);
+    const db = await openBuild();
+    try {
+      assert.deepEqual(db.prepare('select key, access from feed order by key').all().map((r) => Object.values(r)), [[KEYS.one, 'open'], [KEYS.two, 'restricted']]);
+    } finally {
+      db.close();
+    }
+
+    await sql`update public.gtfs_source set access = 'open' where id = ${sources.two ?? ''}`;
+    assert.ok((await build()).build);
+    assert.equal((await toyama()).operators.length, 2);
+    const replaced = (await readManifest(storage))?.previous.find((p) => p.build === m.build);
+    assert.ok(replaced?.areas?.includes(file.key), 'its restricted file is deleted with its build');
+  });
+
   it('keeps the current build when a feed file fails', async () => {
     const before = await readManifest(storage);
     // A file of the active version that can't be built (its copy is gone): no new build.

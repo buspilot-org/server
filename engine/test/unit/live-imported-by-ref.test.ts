@@ -56,9 +56,9 @@ function extras(defaultVisibility: 'public' | 'invited_eta' = 'public'): PgExtra
 }
 
 const files: DatabaseSync[] = [];
-function open(x: PgExtras = extras(), feeds: FeedSpec[] = [feed]): ImportedLookup {
+function open(x: PgExtras = extras(), feeds: FeedSpec[] = [feed], access: Parameters<typeof writeMergedFeeds>[4] = 'open'): ImportedLookup {
   const path = join(root, `file-${String(files.length)}.sqlite`);
-  writeMergedFeeds(path, feeds, x);
+  writeMergedFeeds(path, feeds, x, null, access);
   const db = new DatabaseSync(path, { readOnly: true });
   files.push(db);
   return new ImportedLookup(() => db);
@@ -192,6 +192,48 @@ describe('a feed without rows over HTTP (server#175)', () => {
     assert.equal(shapes.status, 200);
     assert.equal(((await shapes.json()) as { routeId: string }).routeId, `${KEY}:R1`);
   });
+  it('shapes of a restricted feed only signed in; a single page by its short code stays public (server#217)', async () => {
+    const get = async (imported: ImportedLookup, path: string, token?: string): Promise<Response> => {
+      const hub = new LiveHub({
+        store: { loadLiveSnapshot: () => Promise.resolve(snapshot()), loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+        clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60, imported,
+      });
+      await hub.reload();
+      const a = new Hono();
+      registerLiveRoutes(a, { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger });
+      return a.request(path, token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } });
+    };
+    const restricted = open(extras(), [feed], 'restricted');
+    // One operator with both kinds: decided per feed.
+    const both = open(extras(), [feed, { ...feed, key: `${KEY}-b` }], (key) => (key === KEY ? 'open' : 'restricted'));
+    assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}:R1`)}`)).status, 200);
+    assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}-b:R1`)}`)).status, 404);
+    // A file from before the access column (schema 6): every feed is open.
+    const older = join(root, 'schema-6.sqlite');
+    writeMergedFeeds(older, [feed], extras(), null, 'restricted');
+    const db = new DatabaseSync(older);
+    db.exec('alter table feed drop column access; pragma user_version = 6');
+    files.push(db);
+    const route = encodeURIComponent(`${KEY}:R1`);
+    assert.equal((await get(new ImportedLookup(() => db), `/v1/public/shapes/routes/${route}`)).status, 200);
+    const token = signer.token(RIDER);
+    for (const t of [undefined, token]) {
+      const miss = await get(restricted, `/v1/public/shapes/routes/${route}`, t);
+      assert.equal(miss.status, 404, 'the public address never has them, also with a token (it is cached for everyone)');
+      assert.deepEqual(await miss.json(), { error: 'not found' });
+    }
+    assert.equal((await get(lookup, `/v1/public/shapes/routes/${route}`)).status, 200, 'an open feed: as before');
+    assert.equal((await get(restricted, `/v1/live/shapes/routes/${route}`)).status, 401);
+    for (const imported of [restricted, lookup]) {
+      const res = await get(imported, `/v1/live/shapes/routes/${route}`, token);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('cache-control'), 'private, max-age=60');
+      assert.equal(((await res.json()) as { shapes: unknown[] }).shapes.length, 1);
+    }
+    assert.equal((await get(open(extras('invited_eta'), [feed], 'restricted'), `/v1/live/shapes/routes/${route}`, token)).status, 404, 'not visible to this rider');
+    assert.equal((await get(restricted, '/v1/public/routes/c/r1rref1')).status, 200);
+  });
+
   it('the topic stream: a route by a ref with an encoded GTFS id, and the same route by uuid and by ref as two topics', async () => {
     const ROUTE_UUID = '00000000-0000-4000-8000-0000000000b1';
     const withRows: FeedSpec = {

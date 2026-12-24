@@ -8,6 +8,7 @@
  * server#175), else the Postgres ids (`pg_id`) of an older file.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import type { FeedAccess } from '../access.ts';
 import { refOf } from '../refs.ts';
 
 export type I18nText = Record<string, string>;
@@ -189,14 +190,20 @@ interface FeedRow {
 const parse = (json: string | null): unknown => (json === null ? null : JSON.parse(json));
 const text = (json: string | null): I18nText | null => parse(json) as I18nText | null;
 
-/** The prefectures of the file's feeds that belong to an operator (null: a feed without one). */
-export function areaPrefectures(db: DatabaseSync): (number | null)[] {
-  return (db.prepare('select distinct pref_id from feed where operator_pg_id is not null order by pref_id').all() as { pref_id: number | null }[])
+/**
+ * Which feeds go into the open or the restricted area files (server#217).
+ * Anything not marked open counts as restricted.
+ */
+const ACCESS_SQL: Record<FeedAccess, string> = { open: "access = 'open'", restricted: "access <> 'open'" };
+
+/** The prefectures of the file's feeds with this access that belong to an operator (null: a feed without one). */
+export function areaPrefectures(db: DatabaseSync, access: FeedAccess): (number | null)[] {
+  return (db.prepare(`select distinct pref_id from feed where operator_pg_id is not null and ${ACCESS_SQL[access]} order by pref_id`).all() as { pref_id: number | null }[])
     .map((r) => r.pref_id);
 }
 
 /**
- * The area rows of the feeds filed under `prefId` (null: those without a
+ * The area rows of the feeds with this access filed under `prefId` (null: those without a
  * prefecture), by operator. An operator Postgres had no row for at the
  * merge (claimed or deleted since) is left out.
  *
@@ -205,9 +212,9 @@ export function areaPrefectures(db: DatabaseSync): (number | null)[] {
  * keyed by refs (routes, stops, trips) and file ids (patterns, calendars),
  * and its routes are shown when its operator is public.
  */
-export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<string, AreaOperatorRows> {
+export function readAreaRows(db: DatabaseSync, prefId: number | null, access: FeedAccess): Map<string, AreaOperatorRows> {
   const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, flat_fare, attribution, operator_slug, operator_name, default_visibility from feed
-                             where operator_pg_id is not null and operator_slug is not null and pref_id is ? order by id`).all(prefId) as unknown as FeedRow[];
+                             where operator_pg_id is not null and operator_slug is not null and pref_id is ? and ${ACCESS_SQL[access]} order by id`).all(prefId) as unknown as FeedRow[];
   const q = {
     hasRows: db.prepare('select exists (select 1 from stop where feed = ? and pg_id is not null) as yes'),
     routes: db.prepare(`select pg_id, gtfs_id, name, short_name, color, text_color, route_type, visibility, active, sort_order from route

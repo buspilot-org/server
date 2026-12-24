@@ -5,7 +5,12 @@
  * - `GET /v1/public/areas/:id/:version.json`: one area's file, gzip,
  *   immutable (the current version, and replaced ones for 11 minutes; others answer 404)
  *
- * Anyone, no token, no query parameters: nothing in a request depends on the
+ * and the same for feeds whose licence lets us show them only in our own app
+ * (server#217), with a Supabase access token:
+ *
+ * - `GET /v1/member/areas`, `GET /v1/member/areas/:id/:version.json`
+ *
+ * The public ones: anyone, no token, no query parameters: nothing in a request depends on the
  * rider. The catalogue is answered from memory, files from the data folder
  * (src/timetables/areas.ts; built by the gtfs service, server#173).
  */
@@ -14,11 +19,19 @@ import { gunzip as gunzipCb } from 'node:zlib';
 import type { Context } from 'hono';
 import type { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import type { TokenVerifier } from '../live/auth.ts';
+import { AuthError } from '../live/auth.ts';
+import type { Logger } from '../log.ts';
+import { errorMessage } from '../log.ts';
 import type { AreaFiles } from '../timetables/areas.ts';
+import type { RateLimit } from './rate-limit.ts';
+import { RateLimiter } from './rate-limit.ts';
 
 export const CACHE_CATALOGUE = 'public, max-age=300, s-maxage=300';
 export const CACHE_AREA_FILE = 'public, max-age=31536000, s-maxage=31536000, immutable';
 const CACHE_AREA_MISS = 'public, max-age=60, s-maxage=60';
+export const CACHE_MEMBER_AREAS = 'private, max-age=300';
+const NO_STORE = 'no-store';
 
 const gunzip = promisify(gunzipCb);
 
@@ -41,21 +54,80 @@ export function acceptsGzip(header: string | undefined): boolean {
   return false;
 }
 
+/** The headers of one kind of area file: who may keep a copy, and for how long. */
+interface Caching { catalogue: string; file: string; miss: string; vary: string }
+
+const PUBLIC: Caching = { catalogue: CACHE_CATALOGUE, file: CACHE_AREA_FILE, miss: CACHE_AREA_MISS, vary: 'Accept-Encoding' };
+/** Never in a shared cache (server#217). */
+const MEMBER: Caching = { catalogue: CACHE_MEMBER_AREAS, file: CACHE_MEMBER_AREAS, miss: NO_STORE, vary: 'Authorization, Accept-Encoding' };
+
 export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
   app.use('/v1/public/areas', cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
+  serveAreas(app, '/v1/public/areas', areas, PUBLIC);
+}
 
+export interface MemberAreaDeps {
+  /** null: SUPABASE_URL is not set; the endpoints answer 503. */
+  verifier: TokenVerifier | null;
+  log: Logger;
+  /** Requests per user (default MEMBER_AREAS_LIMIT). */
+  limit?: RateLimit;
+  nowMs?: () => number;
+}
+
+/** A start of the app needs the catalogue and a few areas; the whole country now and then is fine, in a loop it isn't. */
+export const MEMBER_AREAS_LIMIT: RateLimit = { perSecond: 0.5, burst: 60 };
+
+/**
+ * The area files of restricted feeds (server#217). The token is checked
+ * before anything is answered, also a 304, a 404 and a 503. Rider devices are
+ * anonymous accounts: they count as signed in, the anon key alone doesn't.
+ */
+export function registerMemberAreaRoutes(app: Hono, areas: AreaFiles, deps: MemberAreaDeps): void {
+  const limiter = new RateLimiter(deps.limit ?? MEMBER_AREAS_LIMIT);
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  app.use('/v1/member/*', cors({ origin: '*', allowMethods: ['GET'], allowHeaders: ['Authorization'], maxAge: 600 }));
+  app.use('/v1/member/*', async (c, next) => {
+    if (c.req.method === 'OPTIONS') return next();
+    c.header('Cache-Control', NO_STORE);
+    c.header('Vary', MEMBER.vary);
+    if (!deps.verifier) return c.json({ error: 'not configured' }, 503);
+    const token = /^Bearer ([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+    if (!token) {
+      c.header('WWW-Authenticate', 'Bearer');
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+    let user: string;
+    try {
+      user = (await deps.verifier.verify(token)).sub;
+    } catch (err) {
+      if (!(err instanceof AuthError)) deps.log.error('token verification failed', { error: errorMessage(err) });
+      c.header('WWW-Authenticate', 'Bearer error="invalid_token"');
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+    const wait = limiter.take(user, nowMs());
+    if (wait > 0) {
+      c.header('Retry-After', String(Math.ceil(wait)));
+      return c.json({ error: 'too many requests' }, 429);
+    }
+    return next();
+  });
+  serveAreas(app, '/v1/member/areas', areas, MEMBER);
+}
+
+function serveAreas(app: Hono, path: string, areas: AreaFiles, caching: Caching): void {
   const notReady = (c: Context): Response => {
-    c.header('Cache-Control', 'no-store');
+    c.header('Cache-Control', NO_STORE);
     c.header('Retry-After', '5');
     return c.json({ error: 'not ready' }, 503);
   };
 
-  app.get('/v1/public/areas', (c) => {
+  app.get(path, (c) => {
     const catalogue = areas.catalogue();
     if (!catalogue) return notReady(c);
-    c.header('Cache-Control', CACHE_CATALOGUE);
+    c.header('Cache-Control', caching.catalogue);
     c.header('ETag', catalogue.etag);
-    c.header('Vary', 'Accept-Encoding');
+    c.header('Vary', caching.vary);
     if (matches(c, catalogue.etag)) return c.body(null, 304);
     c.header('Content-Type', 'application/json; charset=utf-8');
     if (!acceptsGzip(c.req.header('Accept-Encoding'))) return c.body(catalogue.json, 200);
@@ -63,19 +135,19 @@ export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
     return c.body(new Uint8Array(catalogue.gzip), 200);
   });
 
-  app.get('/v1/public/areas/:id/:file', async (c) => {
+  app.get(`${path}/:id/:file`, async (c) => {
     if (!areas.loaded) return notReady(c);
     const id = c.req.param('id');
     const version = FILE.exec(c.req.param('file'))?.[1];
     const file = AREA_ID.test(id) && version ? await areas.file(id, version) : null;
     if (!file) {
-      c.header('Cache-Control', CACHE_AREA_MISS);
+      c.header('Cache-Control', caching.miss);
       return c.json({ error: 'not found' }, 404);
     }
     const etag = `"${file.version}"`;
-    c.header('Cache-Control', CACHE_AREA_FILE);
+    c.header('Cache-Control', caching.file);
     c.header('ETag', etag);
-    c.header('Vary', 'Accept-Encoding');
+    c.header('Vary', caching.vary);
     if (matches(c, etag)) return c.body(null, 304);
     c.header('Content-Type', 'application/json; charset=utf-8');
     // Rare (apps and the edge send Accept-Encoding: gzip); off the main thread.

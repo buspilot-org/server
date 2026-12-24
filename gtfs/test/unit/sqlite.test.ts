@@ -83,8 +83,8 @@ describe('timetable files (server#172)', () => {
   it('merges feeds with every reference inside its own feed', () => {
     const merged = join(dir, 'merged.sqlite');
     mergeFeedFiles(merged, [
-      { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, prefId: 28 },
-      { path: write('9000020162043-b'), attribution: null, prefId: 16 },
+      { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, access: 'open', prefId: 28 },
+      { path: write('9000020162043-b'), attribution: null, access: 'open', prefId: 16 },
     ], { build: 'b1' }, {
       operators: new Map([['op-9000020281000-a', { slug: 'gtfs-a', name: { ja: 'A バス' }, defaultVisibility: 'public' }]]),
       routes: new Map([['9000020281000-a-r-R1', { slug: 'loop', visibility: null, active: true, sortOrder: 3 }]]),
@@ -152,7 +152,7 @@ describe('timetable files (server#172)', () => {
     const db = new DatabaseSync(path);
     db.exec('pragma user_version = 99');
     db.close();
-    assert.throws(() => { mergeFeedFiles(join(dir, 'bad.sqlite'), [{ path, attribution: null, prefId: null }], {}); }, /schema 99/);
+    assert.throws(() => { mergeFeedFiles(join(dir, 'bad.sqlite'), [{ path, attribution: null, access: 'open', prefId: null }], {}); }, /schema 99/);
   });
 
   it('lists each replaced build once and never the new one (a build id that comes back)', () => {

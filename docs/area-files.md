@@ -12,7 +12,7 @@ The rider app finds buses without sending the rider's position or search terms a
 | Area file | `GET <engine>/v1/public/areas/<id>/<version>.json`: operators, routes, stops, patterns, calendars and trips of one area, gzip |
 | Area | One prefecture, id `jp-<JIS code>` (`jp-28` Hyogo, `jp-16` Toyama) |
 | Version | First 16 hex characters of the SHA-256 of the uncompressed file. Same data, same version |
-| Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider |
+| Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider. Feeds whose licence doesn't allow that are only in the signed-in files ("Signed-in files" below) |
 | Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions |
 | Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area; the catalogue grows by about 120 bytes gzipped per operator (attribution included) |
 
@@ -26,6 +26,24 @@ The rider app finds buses without sending the rider's position or search terms a
 4. Which areas to keep: the one the rider is in, or those they pick from a list. The app works out the prefecture from the phone's position on the phone, with outlines it carries; the position is never sent, but the download tells the server which prefecture was asked for, and that is usually where the rider is. A followed stop or an opened link names a feed: find the area whose catalogue operator has that `feedKey`.
 
 An area file's address never changes its content, so it can be cached forever. A replaced version keeps answering for 11 minutes after it was replaced (longer than a catalogue can be cached at the edge and on the phone), then answers `404`: fetch the catalogue again. The engine keeps the files on disk, so this holds across an engine restart too (files from before a restart that the catalogue no longer names count as replaced at the restart).
+
+## Signed-in files
+
+Feeds under the ODPT Basic License may be shown in our app, but not handed out for reuse (server#217). They are never in the files above. Signed-in clients get them from a second catalogue in the same format:
+
+| | |
+|---|---|
+| Catalogue | `GET <engine>/v1/member/areas` |
+| Area file | the catalogue's `url`: `/v1/member/areas/<id>/<version>.json` |
+| Who | `Authorization: Bearer <Supabase access token>`: rider devices (anonymous sign-in) and staff. Without a valid one, and with the anon key alone: `401` |
+| Shapes | `GET <engine>/v1/live/shapes/routes/<route>`; the public address answers `404` for these routes |
+
+What an app does:
+
+- Fetch both catalogues and merge them. The same area id (`jp-13`) can be in both: these are two files with different operators, each with its own version. Indexes and `group` numbers are valid only inside their file.
+- Keep the files only in the app's own storage. Don't export or share them.
+- Without a session, or on `401`, `429` or `503`: go on with the public files and the copies the app has, and try again later (`Retry-After`).
+- For each of these operators show that the data comes from the Public Transportation Open Data Center (`attribution.provider`), that its accuracy isn't guaranteed, our contact address, and when we fetched it (`obtainedAt`).
 
 ## Catalogue
 
@@ -149,7 +167,7 @@ References between lists are **indexes** into the lists of the same file (0-base
 
 ## Attribution (required)
 
-Every feed is under its publisher's licence (CC BY 4.0, CC BY 2.1 JP or CC0 1.0); the GTFS data repository's metadata is CC BY 4.0, and its terms ask us to name the publisher and licence. Wherever imported data is shown (search results, a departure, a stop, the data page), show for that operator:
+Every feed is under its publisher's licence (CC BY 4.0, CC BY 2.1 JP or CC0 1.0; in the signed-in files the ODPT Basic License); the GTFS data repository's metadata is CC BY 4.0, and its terms ask us to name the publisher and licence. Wherever imported data is shown (search results, a departure, a stop, the data page), show for that operator:
 
 - `publisherName` and `licenceId` (linked to `licenceUrl`),
 - "as of" `asOf` as a date in the operator's time zone (not by cutting the UTC string),
@@ -166,6 +184,8 @@ For example 「時刻表: 富山市（CC0 1.0）、2026年10月4日時点。GTFS
 | Area file, unknown area or version | `404`, `Cache-Control: public, max-age=60, s-maxage=60` |
 | Engine without area files yet (first start, before the first sync) | `503`, `Retry-After: 5`, `no-store` |
 
+The signed-in files: `Cache-Control: private, max-age=300`, `Vary: Authorization`, the same `ETag`s; errors `no-store`; at most 0.5 requests per second and user (60 at once), then `429`.
+
 CORS is open (`*`, `GET`, no cookies), like the other public endpoints.
 
 ## How the server builds them
@@ -176,6 +196,7 @@ Since server#173:
 - It uploads them to the bucket next to the build, gzipped and content-addressed (`timetables/areas/<id>/<version>.json.gz`, the catalogue as `timetables/areas/catalogue-<hash>.json`), and the manifest names them. Replaced area files are deleted with their build (3 days after it was replaced), unless a newer build still names them.
 - The **engine** checks the manifest every `TIMETABLES_SYNC_SECONDS` (5 minutes), downloads the catalogue and the area files it doesn't have yet, checks their size and sha256, keeps them in `TIMETABLES_DATA_DIR` and serves them from there; only the catalogue is in memory. A failed download keeps the current files. After a restart it serves the last files at once. A request never reads the database or the bucket.
 - A new timetable becomes the active version at 04:00 JST on its start date (server#46); its area file is built at the end of that run and served within about 5 minutes of it.
+- Restricted feeds (`gtfs_source.access`, server#217) are built into files and a catalogue of their own (`timetables/restricted-areas/`, `restrictedAreas` in the manifest). Anything not marked open counts as restricted.
 - An area whose data did not change keeps its version, so phones download nothing.
 - **Edge caching** (optional, host setting): Cloudflare does not cache JSON by default. A cache rule "eligible for cache, respect origin headers" on `/v1/public/areas*` lets the edge answer most downloads. Without it the engine answers every download from its disk, which is cheap too.
 

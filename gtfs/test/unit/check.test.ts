@@ -18,7 +18,7 @@ import { buildZip, minimalFeed } from '../zipbuilder.ts';
 function file(org: string, feed: string, uid: string): RepoFile {
   return {
     organizationId: org, organizationName: org, organizationUrl: null, feedId: feed, feedName: feed, prefId: 28,
-    licenceId: 'CC BY 4.0', licenceUrl: null, feedPageUrl: null, fileUid: uid, fromDate: null, toDate: null,
+    licenceId: 'CC BY 4.0', licenceUrl: null, access: 'open', feedPageUrl: null, fileUid: uid, fromDate: null, toDate: null,
     fileUrl: `https://api.gtfs-data.jp/v2/organizations/${org}/feeds/${feed}/files/feed.zip?uid=${uid}`,
     lastUpdatedAt: '2026-10-04T15:16:46+09:00', publishedAt: '2026-10-04T15:17:15+09:00',
   };

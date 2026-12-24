@@ -18,6 +18,8 @@
  *   downloads and compares the hash instead.
  */
 
+import type { FeedAccess } from './access.ts';
+
 export const apiBase = 'https://api.gtfs-data.jp/v2';
 export const userAgent = 'Buspilot gtfs import (+https://buspilot.org)';
 
@@ -30,6 +32,8 @@ export interface RepoFile {
   prefId: number;
   licenceId: string | null;
   licenceUrl: string | null;
+  /** Who gets the timetable in bulk (server#217): open for this repository's feeds. */
+  access: FeedAccess;
   feedPageUrl: string | null;
   fileUid: string;
   fromDate: string | null;
@@ -144,6 +148,7 @@ export class GtfsDataJp {
         prefId: typeof f.feed_pref_id === 'number' ? f.feed_pref_id : prefId,
         licenceId: str(f.feed_license_id),
         licenceUrl: httpsUrl(f.feed_license_url),
+        access: 'open',
         feedPageUrl: httpsUrl(f.feed_page_url),
         fileUid,
         fromDate: str(f.file_from_date),

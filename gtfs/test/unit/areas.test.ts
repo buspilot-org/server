@@ -90,7 +90,7 @@ const parse = (json: string): AreaFileBody => JSON.parse(json) as AreaFileBody;
 
 describe('area files: build', () => {
   it('areas by prefecture, with only public routes that have trips', () => {
-    const { areas, skipped } = buildAreas([operator(1, 28), operator(2, 28), operator(3, 16), operator(4, null), operator(5, 28, { attribution: false })]);
+    const { areas, skipped } = buildAreas([operator(1, 28), operator(2, 28), operator(3, 16), operator(4, null), operator(5, 28, { attribution: false })], 'open');
     assert.deepEqual(areas.map((a) => a.id), ['jp-16', 'jp-28']);
     assert.deepEqual(skipped.map((s) => s.reason).sort(), ['no attribution', 'no prefecture']);
     const hyogo = areas[1];
@@ -120,7 +120,7 @@ describe('area files: build', () => {
   });
 
   it('indexes, times, names, groups and calendars', () => {
-    const f = parse(buildAreas([operator(1, 28)]).areas[0]?.json ?? '');
+    const f = parse(buildAreas([operator(1, 28)], 'open').areas[0]?.json ?? '');
     const [s1, s2, s3] = f.stops;
     assert.deepEqual(s1, { id: '00000001-0000-4000-8000-000000000201', op: 0, gtfsId: 'S1_1', name: { ja: '駅前', 'ja-Hrkt': 'えきまえ', en: 'Station' }, lon: 134.123457, lat: 35.1, platform: '1', group: 0 });
     assert.equal(s2?.group, 0, 'two poles of 駅前 share a group');
@@ -147,7 +147,7 @@ describe('area files: build', () => {
     first.noDropOff = true;
     first.headsign = { ja: '役場方面', en: 'For Town Hall', ko: '면사무소' };
     last.noPickup = true;
-    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    const f = parse(buildAreas([r], 'open').areas[0]?.json ?? '');
     assert.deepEqual(f.patterns, [
       { route: 0, direction: 0, stops: [0, 2], times: [0, 0, 600, 630], noPickup: [1], noDropOff: [0], headsigns: [{ ja: '役場方面', en: 'For Town Hall' }, null] },
       { route: 0, stops: [2, 1], times: [0, 0, 500, 500] },
@@ -155,10 +155,10 @@ describe('area files: build', () => {
   });
 
   it('stable refs next to the uuids, once the feed has a key (server#171)', () => {
-    const without = parse(buildAreas([operator(1, 28)]).areas[0]?.json ?? '');
+    const without = parse(buildAreas([operator(1, 28)], 'open').areas[0]?.json ?? '');
     assert.ok(!('feedKey' in (without.operators[0] ?? {})));
     assert.ok(without.routes.every((r) => !('ref' in r)) && without.stops.every((x) => !('ref' in x)) && without.trips.every((t) => !('ref' in t)));
-    const f = parse(buildAreas([operator(1, 28, { feedKey: '8000020282049-loop' })]).areas[0]?.json ?? '');
+    const f = parse(buildAreas([operator(1, 28, { feedKey: '8000020282049-loop' })], 'open').areas[0]?.json ?? '');
     assert.equal(f.operators[0]?.feedKey, '8000020282049-loop');
     assert.deepEqual(Object.keys(f.operators[0]).slice(0, 3), ['id', 'feedKey', 'slug']);
     assert.deepEqual(f.routes.map((r) => r.ref), ['8000020282049-loop:R1']);
@@ -168,22 +168,22 @@ describe('area files: build', () => {
   });
 
   it('the same data gives the same file, in any order', () => {
-    const a = buildAreas([operator(1, 28), operator(2, 28)]).areas[0];
+    const a = buildAreas([operator(1, 28), operator(2, 28)], 'open').areas[0];
     const shuffled = [operator(2, 28), operator(1, 28)].map((r) => ({
       ...r, stops: [...r.stops].reverse(), trips: [...r.trips].reverse(), patterns: [...r.patterns].reverse(), patternStops: [...r.patternStops].reverse(),
       exceptions: [...r.exceptions].reverse(),
     }));
-    const b = buildAreas(shuffled).areas[0];
+    const b = buildAreas(shuffled, 'open').areas[0];
     assert.equal(a?.json, b?.json);
     assert.equal(a?.version, b?.version);
     assert.match(a?.version ?? '', /^[0-9a-f]{16}$/);
     const changed = operator(1, 28);
     if (changed.trips[0]) changed.trips[0].startS += 60;
-    assert.notEqual(buildAreas([changed, operator(2, 28)]).areas[0]?.version, a?.version);
+    assert.notEqual(buildAreas([changed, operator(2, 28)], 'open').areas[0]?.version, a?.version);
   });
 
   it('catalogue entry', () => {
-    const { areas, provider: p } = buildAreas([operator(1, 28), operator(2, 28)]);
+    const { areas, provider: p } = buildAreas([operator(1, 28), operator(2, 28)], 'open');
     const area = areas[0];
     assert.ok(area);
     const cat = JSON.parse(catalogueJson([{ ...area, bytes: 1234 }], p)) as { v: number; areas: Record<string, unknown>[]; provider: unknown; processedBy: unknown };
@@ -201,9 +201,9 @@ describe('area files: build', () => {
   });
 
   it('the catalogue names an operator\'s feed key once it is set (server#357)', () => {
-    const keys = (r: AreaOperatorRows): unknown[] => buildAreas([r]).areas[0]?.entry.operators.map((o) => o.feedKey) ?? [];
+    const keys = (r: AreaOperatorRows): unknown[] => buildAreas([r], 'open').areas[0]?.entry.operators.map((o) => o.feedKey) ?? [];
     assert.deepEqual(keys(operator(1, 28, { feedKey: '8000020282049-loop' })), ['8000020282049-loop']);
-    assert.ok(!('feedKey' in (buildAreas([operator(1, 28)]).areas[0]?.entry.operators[0] ?? {})));
+    assert.ok(!('feedKey' in (buildAreas([operator(1, 28)], 'open').areas[0]?.entry.operators[0] ?? {})));
   });
 
   it('leaves out what cannot be shown correctly', () => {
@@ -223,14 +223,14 @@ describe('area files: build', () => {
       { id: id('808'), gtfsId: 'T8', patternId: id('301'), calendarId: id('599'), startS: 1, headsign: null },
       { id: id('809'), gtfsId: 'T9', patternId: id('301'), calendarId: id('503'), startS: 1, headsign: null },
     );
-    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    const f = parse(buildAreas([r], 'open').areas[0]?.json ?? '');
     assert.deepEqual(f.trips.map((t) => t.gtfsId ?? null).sort(), ['T1', 'T2', null].sort());
     assert.equal(f.patterns.length, 2);
     assert.equal(f.calendars.length, 1);
 
     const hidden = operator(2, 28);
     for (const route of hidden.routes) route.shown = false;
-    const built = buildAreas([hidden]);
+    const built = buildAreas([hidden], 'open');
     assert.deepEqual(built.areas, []);
     assert.deepEqual(built.skipped, [{ operatorId: hidden.operator?.id, reason: 'nothing to show' }]);
   });
@@ -242,7 +242,7 @@ describe('area files: build', () => {
     a.name = { en: 'Station', 'ja-Hrkt': 'えき' };
     b.name = { en: 'Station' };
     c.name = {};
-    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    const f = parse(buildAreas([r], 'open').areas[0]?.json ?? '');
     const [s1, s2, s3] = f.stops;
     assert.deepEqual(s1?.name, { ja: 'Station', 'ja-Hrkt': 'えき', en: 'Station' });
     assert.deepEqual(s2?.name, { ja: 'Station', en: 'Station' });
@@ -308,11 +308,11 @@ describe('area files from the merged timetable file (server#173)', () => {
     };
     const merged = join(dir, 'merged.sqlite');
     mergeFeedFiles(merged, [
-      { path: write('9000020281000-a', 28), attribution: attributionRow, prefId: 28 },
-      { path: write('9000020162043-b', 16), attribution: attributionRow, prefId: 16 },
-      { path: write('9000020281000-hidden', 28), attribution: attributionRow, prefId: 28 },
-      { path: write('9000020281000-claimed', 28), attribution: attributionRow, prefId: 28 },
-      { path: write('9000020281000-nopref', null), attribution: attributionRow, prefId: null },
+      { path: write('9000020281000-a', 28), attribution: attributionRow, access: 'open', prefId: 28 },
+      { path: write('9000020162043-b', 16), attribution: attributionRow, access: 'open', prefId: 16 },
+      { path: write('9000020281000-hidden', 28), attribution: attributionRow, access: 'open', prefId: 28 },
+      { path: write('9000020281000-claimed', 28), attribution: attributionRow, access: 'open', prefId: 28 },
+      { path: write('9000020281000-nopref', null), attribution: attributionRow, access: 'open', prefId: null },
     ], { build: 'b1' }, extras);
     const stored = new Map<string, Buffer>();
     const storage: Storage = {
@@ -322,7 +322,7 @@ describe('area files from the merged timetable file (server#173)', () => {
       getToFile: () => Promise.reject(new Error('not used')),
       delete: (key) => { stored.delete(key); return Promise.resolve(); },
     };
-    const areas = await publishAreas({ path: merged, storage, log: silentLogger });
+    const areas = await publishAreas({ path: merged, access: 'open', storage, log: silentLogger });
     assert.equal(areas.v, 1);
     assert.deepEqual(areas.files.map((f) => f.id), ['jp-16', 'jp-28']);
     assert.deepEqual([...stored.keys()].sort(), areaKeys(areas).sort());
@@ -352,7 +352,7 @@ describe('area files from the merged timetable file (server#173)', () => {
     assert.deepEqual(f.patterns.map((p) => [p.stops, p.times]), [[[0, 1], [0, 0, 600, 600]]]);
 
     // The same file gives the same keys.
-    const again = await publishAreas({ path: merged, storage, log: silentLogger });
+    const again = await publishAreas({ path: merged, access: 'open', storage, log: silentLogger });
     assert.deepEqual(again, areas);
   });
 
@@ -360,7 +360,7 @@ describe('area files from the merged timetable file (server#173)', () => {
     const op = (visibility: 'public' | 'invited_eta') => ({ slug: 'gtfs-c', name: { ja: '町 c' }, defaultVisibility: visibility });
     const publish = async (visibility: 'public' | 'invited_eta'): Promise<AreaFileBody | null> => {
       const merged = join(dir, `merged-refs-${visibility}.sqlite`);
-      mergeFeedFiles(merged, [{ path: write('9000020281000-c', 28, true), attribution: attributionRow, prefId: 28 }], { build: `b-${visibility}` },
+      mergeFeedFiles(merged, [{ path: write('9000020281000-c', 28, true), attribution: attributionRow, access: 'open', prefId: 28 }], { build: `b-${visibility}` },
         { operators: new Map([['op-9000020281000-c', op(visibility)]]), routes: new Map(), slugHistory: [], codes: [] });
       const stored = new Map<string, Buffer>();
       const storage: Storage = {
@@ -370,7 +370,7 @@ describe('area files from the merged timetable file (server#173)', () => {
         getToFile: () => Promise.reject(new Error('not used')),
         delete: (key) => { stored.delete(key); return Promise.resolve(); },
       };
-      const areas = await publishAreas({ path: merged, storage, log: silentLogger });
+      const areas = await publishAreas({ path: merged, access: 'open', storage, log: silentLogger });
       const file = areas.files.find((x) => x.id === 'jp-28');
       return file ? parse(gunzipSync(stored.get(file.key) ?? Buffer.alloc(0)).toString('utf8')) : null;
     };
@@ -398,8 +398,8 @@ describe('area files from the merged timetable file (server#173)', () => {
     writeFeedFile(path, { key, organizationId: 'org', feedId: key, prefId: 28, versionId: 'v', fileUid: 'uid', name: { ja: 'D' }, timezone: 'Asia/Tokyo', operatorPgId: 'op-d' }, m, none);
     const merged = join(dir, 'merged-d.sqlite');
     mergeFeedFiles(merged, [
-      { path: write('9000020162043-b', 16, true), attribution: attributionRow, prefId: 16 },
-      { path, attribution: attributionRow, prefId: 28 },
+      { path: write('9000020162043-b', 16, true), attribution: attributionRow, access: 'open', prefId: 16 },
+      { path, attribution: attributionRow, access: 'open', prefId: 28 },
     ], { build: 'b-d' }, {
       operators: new Map([['op-d', { slug: 'gtfs-d', name: { ja: 'D' }, defaultVisibility: 'public' as const }]]), routes: new Map(), slugHistory: [], codes: [],
     });
@@ -409,13 +409,63 @@ describe('area files from the merged timetable file (server#173)', () => {
                                      join feed f on f.id = p.feed where f.key = ? order by seq`).all(key).map((r) => Object.values(r)), [
         [0, 1, '{"ja":"市役所方面","en":"For City Hall"}'], [2, 3, null], [1, 0, null],
       ], 'the file keeps the types as the feed gives them');
-      const rows = [...readAreaRows(db, 28).values()];
-      const f = parse(buildAreas(rows).areas[0]?.json ?? '');
+      const rows = [...readAreaRows(db, 28, 'open').values()];
+      const f = parse(buildAreas(rows, 'open').areas[0]?.json ?? '');
       assert.equal(f.operators[0]?.fare, 100);
       assert.deepEqual(f.patterns, [{
         route: 0, stops: [0, 1, 0], times: [0, 0, 600, 600, 1200, 1200], noPickup: [2], noDropOff: [0],
         headsigns: [{ ja: '市役所方面', en: 'For City Hall' }, null, null],
       }], 'by arrangement (2, 3) counts as allowed');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps restricted feeds out of the open files and catalogue, also with the same operator and prefecture (server#217)', async () => {
+    const merged = join(dir, 'merged-access.sqlite');
+    const feeds = ['9000020281000-open', '9000020281000-shut', '9000020162043-shut'] as const;
+    mergeFeedFiles(merged, feeds.map((k) => ({
+      path: write(k, k.startsWith('9000020162043') ? 16 : 28, true), attribution: { ...attributionRow, feed_name: k },
+      access: k.endsWith('open') ? 'open' as const : 'restricted' as const, prefId: k.startsWith('9000020162043') ? 16 : 28,
+    })), { build: 'b-access' }, {
+      operators: new Map(feeds.map((k) => [`op-${k}`, { slug: `gtfs-${k}`, name: { ja: `町 ${k}` }, defaultVisibility: 'public' as const }])), routes: new Map(), slugHistory: [], codes: [],
+    });
+    // The worst case: one operator with an open and a restricted feed.
+    const edit = new DatabaseSync(merged);
+    edit.exec("update feed set operator_pg_id = 'op-both', operator_slug = 'both' where pref_id = 28");
+    edit.close();
+    const run = async (access: 'open' | 'restricted') => {
+      const stored = new Map<string, Buffer>();
+      const storage: Storage = {
+        put: (key, body) => { stored.set(key, body); return Promise.resolve(); },
+        get: (key) => Promise.resolve(stored.get(key) ?? null),
+        putFile: () => Promise.reject(new Error('not used')),
+        getToFile: () => Promise.reject(new Error('not used')),
+        delete: (key) => { stored.delete(key); return Promise.resolve(); },
+      };
+      const areas = await publishAreas({ path: merged, access, storage, log: silentLogger });
+      const text = [...stored].map(([key, body]) => (key.endsWith('.gz') ? gunzipSync(body) : body).toString('utf8')).join('\n');
+      const catalogue = JSON.parse(stored.get(areas.catalogue.key)?.toString('utf8') ?? '') as { areas: { url: string }[] };
+      return { keys: [...stored.keys()], ids: areas.files.map((f) => f.id), text, urls: catalogue.areas.map((a) => a.url) };
+    };
+    const open = await run('open');
+    assert.deepEqual(open.ids, ['jp-28']);
+    assert.ok(open.text.includes('9000020281000-open:S1'));
+    assert.ok(!open.text.includes('-shut'), 'nothing of a restricted feed');
+    assert.ok(open.urls.every((u) => u.startsWith('/v1/public/areas/')));
+    const restricted = await run('restricted');
+    assert.deepEqual(restricted.ids, ['jp-16', 'jp-28']);
+    assert.ok(restricted.text.includes('9000020281000-shut:S1'));
+    assert.ok(!restricted.text.includes('9000020281000-open'));
+    assert.ok(restricted.urls.every((u) => u.startsWith('/v1/member/areas/')));
+    assert.ok(restricted.keys.every((k) => k.startsWith('timetables/restricted-areas/')));
+  });
+
+  it('a feed file says restricted until the merge sets the access (server#217)', () => {
+    const db = new DatabaseSync(write('9000020281000-e', 28, true), { readOnly: true });
+    try {
+      assert.deepEqual({ ...db.prepare('select access from feed').get() }, { access: 'restricted' });
+      assert.throws(() => db.prepare("insert into feed (access) values ('other')").run());
     } finally {
       db.close();
     }
