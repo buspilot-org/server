@@ -5,7 +5,7 @@
 -- staff card session. Operator Y: owner U. Support agent S with access to X.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(42);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9100000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.s(p text) returns uuid language sql immutable as $$ select ('b9110000-0000-4000-8000-0000000000' || p)::uuid $$;
@@ -153,6 +153,26 @@ rollback to before_new_target;
 -- ---------------------------------------------------------------- leaving, retention
 select private.purge_crew_messages();
 select is((select string_agg(token, ',') from private.crew_push_token), 'tok-o', 'the purge deletes tokens of ended sessions');
+-- Signed out without a connection: the session stays, but nobody uses it
+-- (server#460). B's app has run for long and refreshes its session, C's has
+-- just registered, O's was last used 89 days ago.
+savepoint before_unused;
+update private.card_session set expires_at = now() + interval '1 hour' where session_id = pg_temp.s('0c');
+insert into auth.sessions (id, user_id, created_at, updated_at) values (pg_temp.s('0a'), pg_temp.u('0a'), now(), now());
+insert into private.crew_push_token (session_id, user_id, operator_id, token)
+select pg_temp.s(k), pg_temp.u(k), pg_temp.x(), 'tok-' || right(k, 1) from unnest(array['0a', '0b', '0c']) k;
+update private.crew_push_token set updated_at = now() - interval '91 days' where token <> 'tok-c';
+update auth.sessions set updated_at = now() - interval '91 days', refreshed_at = null where id in (pg_temp.s('0a'), pg_temp.s('0b'), pg_temp.s('0c'), pg_temp.s('01'));
+update auth.sessions set refreshed_at = now() at time zone 'UTC' where id = pg_temp.s('0b');
+update auth.sessions set refreshed_at = (now() - interval '89 days') at time zone 'UTC' where id = pg_temp.s('01');
+select private.purge_expired_data();
+select is((select string_agg(token, ',' order by token) from private.crew_push_token), 'tok-b,tok-c,tok-o', 'the daily purge deletes a token whose sign-in was not used for 90 days, and only that');
+select pg_temp.as_user('0a');
+select public.register_crew_push(pg_temp.x(), 'tok-a', 'ja');
+reset role;
+select private.purge_crew_messages();
+select is((select count(*) from private.crew_push_token where token = 'tok-a')::int, 1, '… and the app gets it back when it registers again');
+rollback to before_unused;
 delete from public.staff_role where user_id = pg_temp.u('0b') and operator_id = pg_temp.x();
 select is((select count(*) from public.crew_notice where user_id is not null)::int, 0, 'a notice to one person goes when they leave');
 update public.crew_notice set created_at = now() - interval '366 days';
