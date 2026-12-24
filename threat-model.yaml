@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7d0c94bdffcbcde9c889fccc8a4439097d2572c59cc9e59c224ecf2fdbe37a41
+prose_version: threat-model.md@sha256:1326cf660fb18f9a358816c9172629afa0c08adb4d3463258bc14ba80139ff42
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -5288,8 +5288,9 @@ properties_claimed:
   - x-data-retained
   provenance:
     kind: documented
-    source: 'README "Follows", "Live trips"; deploy/README.md "Positions in the database"; supabase/migrations/20261123111634_retention.sql
-      header table; README "Self-service sign-up": "an hourly job deletes it after a day"'
+    source: 'README "Follows", "Live trips", "Notices from the office to the crew"; deploy/README.md "Positions in the database";
+      supabase/migrations/20261123111634_retention.sql header table; README "Self-service sign-up": "an hourly job deletes
+      it after a day"'
 - id: P-INPUT-SIZE
   components:
   - database
