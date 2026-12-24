@@ -101,6 +101,59 @@ describe('another shift had the bus (server#420)', () => {
   });
 });
 
+describe('vehicle resolution: a shift that changed buses (server#423)', () => {
+  const bus2 = { ...signIn, id: 'bus-2' };
+  const bus3 = { ...signIn, id: 'bus-3' };
+  const stay = (vehicleId: string, from: number, to: number): LeftBus => ({ shiftId: 'shift-1', vehicleId, from: min(from), to: min(to) });
+  const on3 = shift({ vehicleId: 'bus-3', vehicleSince: min(100) });
+  const where = (left: LeftBus[], at: number, vehicles = [signIn, bus2, bus3]): string => {
+    const open = resolveDevice(buildRouting(vehicles, [on3], [], min(200), left), 'PHONE-A', min(at));
+    const ended: EndedShift = { id: on3.id, operatorId: 'op', vehicleId: 'bus-3', deviceId: 'PHONE-A', startedAt: T0, vehicleSince: min(100), endedAt: min(150) };
+    const over = resolveDevice(buildRouting(vehicles, [], [ended], min(200), left), 'PHONE-A', min(at));
+    const text = (r: typeof open): string => (r.kind === 'none' ? 'none' : `${r.kind === 'left_bus' ? 'left ' : ''}${r.vehicle.id}`);
+    assert.equal(text(open), text(over), 'open and ended alike');
+    return text(open);
+  };
+
+  it('each position goes to the bus of its time', () => {
+    const left = [stay('bus-2', 40, 100), stay('bus-1', 0, 40)];
+    assert.deepEqual([-1, 0, 39, 41, 99, 100, 120].map((m) => where(left, m)), ['none', 'left bus-1', 'left bus-1', 'left bus-2', 'left bus-2', 'bus-3', 'bus-3']);
+  });
+
+  it('a stay of five minutes or less counts for the bus after it', () => {
+    assert.equal(where([stay('bus-1', 0, 95), stay('bus-2', 95, 100)], 97), 'bus-3');
+    assert.equal(where([stay('bus-1', 0, 94), stay('bus-2', 94, 100)], 97), 'left bus-2');
+    assert.equal(where([stay('bus-1', 0, 5), stay('bus-2', 5, 100)], 3), 'left bus-2');
+  });
+
+  it('back on its bus after a moment on the wrong one: it never left', () => {
+    assert.equal(where([stay('bus-3', 0, 97), stay('bus-2', 97, 100)], 50), 'bus-3');
+    assert.equal(where([stay('bus-3', 0, 97), stay('bus-2', 97, 100)], 98), 'bus-3');
+    assert.equal(where([stay('bus-3', 0, 50), stay('bus-2', 50, 100)], 20), 'left bus-3', 'really on another bus in between');
+  });
+
+  it('a phone that came with the change: its positions stay with the shift it was on before', () => {
+    const before: EndedShift = { id: 'shift-0', operatorId: 'op', vehicleId: 'bus-2', deviceId: 'PHONE-A', startedAt: T0, endedAt: min(60) };
+    const routing = buildRouting([signIn, bus2, bus3], [on3], [before], min(200), [stay('bus-1', 0, 100)]);
+    const at = (m: number): string => {
+      const r = resolveDevice(routing, 'PHONE-A', min(m));
+      return r.kind === 'none' ? 'none' : `${r.kind} ${r.vehicle.id}`;
+    };
+    assert.deepEqual([30, 80, 120].map(at), ['ended_shift bus-2', 'left_bus bus-1', 'shift bus-3']);
+    // Both ended, loaded in any order.
+    const after: EndedShift = { ...before, id: 'shift-1', vehicleId: 'bus-3', vehicleSince: min(100), endedAt: min(150) };
+    for (const both of [[before, after], [after, before]]) {
+      const r = resolveDevice(buildRouting([signIn, bus2, bus3], [], both, min(200), [stay('bus-1', 0, 100)]), 'PHONE-A', min(30));
+      assert.equal(r.kind === 'ended_shift' ? r.vehicle.id : r.kind, 'bus-2');
+    }
+  });
+
+  it('a bus that is unknown (deleted) or not active gets nothing, nor does the bus now', () => {
+    assert.equal(where([stay('bus-2', 40, 100)], 20), 'none');
+    assert.equal(where([stay('bus-1', 0, 100)], 20, [bus2, bus3]), 'none');
+  });
+});
+
 describe('vehicle resolution: late positions of a shift that ended (server#348)', () => {
   // The phone had no signal: the driver ended the shift at min(60), its positions arrive later.
   const ended = (o: Partial<EndedShift> = {}): EndedShift => ({

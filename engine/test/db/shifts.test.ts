@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { buildRouting, resolveDevice } from '../../src/core/shifts.ts';
 import { PgStore } from '../../src/store/pg.ts';
 
 const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:55322/postgres';
@@ -213,6 +214,34 @@ describe('PgStore: shifts', () => {
     await change(old, VEHICLE, DEMO_BUS, 4500);
     assert.equal((await store.loadLeftBuses()).some((l) => l.shiftId === old), false);
     await sql`delete from public.shift where id = ${old}`;
+  });
+
+  it('a phone\'s positions go to the bus its shift was on at their time, as loaded (server#423)', async () => {
+    const ago = (m: number): Date => new Date(Date.now() - m * 60_000);
+    await sql`delete from public.shift where vehicle_id = ${VEHICLE}`;
+    const [r] = await sql<{ id: string }[]>`
+      insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, started_by)
+      values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${PHONE}, ${ago(200)}, ${USER}) returning id`;
+    assert.ok(r);
+    for (const [from, to, at] of [[VEHICLE, DEMO_BUS, 150], [DEMO_BUS, VEHICLE, 100]] as const) {
+      await sql`
+        insert into public.shift_vehicle_change (operator_id, shift_id, from_vehicle_id, from_vehicle_name, to_vehicle_id, to_vehicle_name, changed_at)
+        values (${OPERATOR}, ${r.id}, ${from}, 'From', ${to}, 'To', ${ago(at)})`;
+    }
+    const buses = async (): Promise<string[]> => {
+      const { vehicles } = await store.loadSnapshot(new Date());
+      const ended = (await store.loadEndedShifts()).filter((e) => e.id === r.id);
+      const open = (await store.loadShifts()).filter((e) => e.id === r.id);
+      const routing = buildRouting(vehicles, open, ended, new Date(), await store.loadLeftBuses());
+      return [210, 180, 120, 80].map((m) => {
+        const x = resolveDevice(routing, PHONE, ago(m));
+        return x.kind === 'none' ? 'none' : `${x.kind} ${x.vehicle.id === VEHICLE ? 'this' : x.vehicle.id === DEMO_BUS ? 'other' : '?'}`;
+      });
+    };
+    assert.deepEqual(await buses(), ['none', 'left_bus this', 'left_bus other', 'shift this']);
+    await sql`update public.shift set ended_at = ${ago(50)}, ended_how = 'by_hand' where id = ${r.id}`;
+    assert.deepEqual(await buses(), ['none', 'left_bus this', 'left_bus other', 'ended_shift this']);
+    await sql`delete from public.shift where id = ${r.id}`;
   });
 
   it('two open shifts on one bus: both are loaded, and each driver gets their own (vehicle-app#186)', async () => {
