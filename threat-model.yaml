@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:271a692c5b71bba3da93cd9fea00b0bd1905c6060cd263aef9a74952306bbe74
+prose_version: threat-model.md@sha256:82dd28492af685bac586e811da5fed361dce1dc0776f83893f1e633f5801f2e3
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 521
+  documented: 539
   maintainer: 81
   inferred: 0
   assumption: 0
@@ -57,6 +57,13 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/staff-card/handler.ts header; supabase/migrations/20270226100000_staff_cards.sql header
+- name: edge-card-sign-in
+  scope: in
+  reachability_precondition: reachable by anyone, without a session; acts only with the secret of a registered phone, the
+    secret of a card of the same operator, and its PIN or start code
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts header; supabase/migrations/20270227100000_card_sign_in.sql header
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -217,6 +224,24 @@ host_side_effects:
   provenance:
     kind: documented
     source: supabase/functions/staff-card/index.ts comment "No secrets, codes, addresses or names in logs"
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-card-sign-in
+  conditions: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the
+    check of a caller's token when a PIN is changed), with the service-role key
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/index.ts header; supabase/functions/card-sign-in/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-card-sign-in
+  conditions: 'failures only: the step and the error''s message, code and status; never a secret, a PIN, a code, a token
+    or an address'
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/index.ts comment "No secrets, codes, PINs, tokens or addresses in logs"
 - effect: network-outbound
   stance: conditional
   components:
@@ -1106,6 +1131,32 @@ entry_points:
     provenance:
       kind: documented
       source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: edge-card-sign-in
+  id: POST /functions/v1/card-sign-in body { phone_secret, card_secret, pin, start_code, new_pin }
+  parameters:
+  - name: phone secret, card secret, PIN, start code, new PIN
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-CARD-SIGN-IN: every field has a fixed form, anything else 400 invalid_request; the phone
+      first (403 phone_not_registered, nothing counted), then the card (403 card_not_valid), then the waiting time or lock,
+      then the PIN or start code; that the account cannot use a card now is said only after the right one (403 use_email)'
+    provenance:
+      kind: documented
+      source: README "Signing in with a staff card"; supabase/functions/card-sign-in/handler.ts header
+- component: database
+  id: card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card,
+    phone, user, pin_version), end_card_session(session)
+  parameters:
+  - name: secrets, PIN, codes, ids
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270227100000_card_sign_in.sql grants
+    obligation_id: ob-3e1244-trusted
 - component: database
   id: signup_open()
   parameters:
@@ -1963,6 +2014,74 @@ contract_dimensions:
   provenance:
     kind: documented
     source: 'supabase/functions/staff-card/handler.ts header: "10 cards and start codes a day per person"'
+- component: edge-card-sign-in
+  dimension: numeric-domain
+  status: claimed
+  conditions: secrets, PINs and start codes are strings of fixed length and alphabet; anything else is 400 invalid_request
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts function parseRequest
+- component: edge-card-sign-in
+  dimension: failure-atomicity
+  status: claimed
+  conditions: checking and counting are one transaction, and wrong tries are returned, not raised, so nothing undoes the
+    count; setting the PIN and using up the start code are one transaction; when a later step fails, the session is ended
+    and no token is returned, but a PIN that was set stays; if the function dies in between, Auth keeps a session whose
+    tokens nobody has, or the log says signed_in without anybody signed in
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20270227100000_card_sign_in.sql header: "Wrong tries are returned, never raised"'
+- component: edge-card-sign-in
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts header
+- component: edge-card-sign-in
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts header
+- component: edge-card-sign-in
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and checked field by field
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts header
+- component: edge-card-sign-in
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a session is recorded only while card, phone, PIN and role are those that were checked; removing one of them
+    later ends it
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: 'supabase/tests/85_card_sign_in_test.sql: "card cancelled meanwhile"'
+- component: edge-card-sign-in
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: tries for one card run one after another under the person's lock, so many at once get no extra guess; a card
+    cancelled during a sign-in opens no session that lives on
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20270227100000_card_sign_in.sql header: "all under the person''s lock"'
+- component: edge-card-sign-in
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most two bcrypt runs for each try, none without a registered phone and a valid card; no limit per address
+    of its own
+  property_id: P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: supabase/functions/card-sign-in/handler.ts header
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -3034,6 +3153,21 @@ outputs:
     provenance:
       kind: documented
       source: 'README "Staff cards": "Office is not told"'
+- channel: card-sign-in answer
+  component: edge-card-sign-in
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Signing in with a staff card"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-card-sign-in-answer
+    statement: that the person holding the phone is the driver, only that they had phone, card and PIN; that the session
+      outlives 16 hours, or a cancelled card; that expires_in in Auth's own answers is the end of a card token (it says
+      3600)
+    provenance:
+      kind: documented
+      source: README "Signing in with a staff card"
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -3428,14 +3562,14 @@ adversaries:
   capabilities:
   - hold the card's secret, its number or the start code
   excluded_capabilities:
-  - 'a session or any data: nothing accepts a card or a start code yet'
+  - a session or any data without the PIN or start code and a registered phone
   - guessing a secret (130 random bits)
   - a card that was replaced or cancelled
   goals:
-  - sign in as the driver once cards can
+  - sign in as the driver
   provenance:
     kind: documented
-    source: 'README "Staff cards": "signing in with one is being built"'
+    source: 'README "Signing in with a staff card": "Nothing is counted for a phone that is not registered"'
 - name: owner-or-editor-who-makes-a-staff-card
   scope: in
   capabilities:
@@ -3452,6 +3586,22 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Staff cards": "could use it in the driver''s name"'
+- name: person-with-a-registered-phone-and-a-drivers-card
+  scope: in
+  capabilities:
+  - guess the PIN within the limits (D-STAFF-CARD-PIN-GUESS)
+  - make the card wait or lock it, visible in the log with the phone's name
+  excluded_capabilities:
+  - more guesses through parallel requests, a PIN change or another phone
+  - learning before the right PIN that the driver has a role elsewhere
+  - a session after the card is cancelled, the phone removed or the role gone, beyond the 15 minutes of an access token
+    already issued
+  goals:
+  - sign in as the driver on a shared phone
+  - keep a driver from using their card
+  provenance:
+    kind: documented
+    source: README "Signing in with a staff card"
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -4488,8 +4638,8 @@ properties_claimed:
     leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while
     Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password
     or phone number set, no second factor added and no confirmed one changed or removed for them (renaming a passkey or
-    factor is not blocked); an access token that was already issued stays valid until it expires; nothing opens a card session
-    yet (buspilot-org/server#392)
+    factor is not blocked); an access token that was already issued stays valid until it expires, at most 15 minutes; only
+    edge-card-sign-in opens a card session (P-CARD-SIGN-IN)
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4497,6 +4647,26 @@ properties_claimed:
     kind: documented
     source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql comment "A card session cannot give
       itself another way in"
+- id: P-CARD-SIGN-IN
+  components:
+  - database
+  - edge-card-sign-in
+  kind: authentication
+  conditions: 'a session through a staff card is opened only with the secret of a phone registered for the operator, the
+    secret of an active card of the same operator, and the card''s PIN or, once, its start code with a new PIN; wrong tries
+    are counted under a lock (5 PINs in a row: 15 minutes; 10 in a row or 20 in 30 days since the PIN was first set: locked;
+    5 for a start code), and nothing is counted without a registered phone; card, phone, PIN and role are checked again
+    under the locks before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card''s secret,
+    which the database does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access
+    token hook refuses a new one when the session has ended, the card or phone is gone, or driver here is no longer the
+    person''s only staff role; every other session passes the hook as before'
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: README "Signing in with a staff card"; supabase/migrations/20270227100000_card_sign_in.sql comment "one refusal
+      more"
 - id: P-SIGNUP-GATED
   components:
   - edge-sign-up-account
@@ -5088,9 +5258,10 @@ properties_disclaimed:
   statement: 'protection of a driver against the owner or editor who makes their card: that person sees the secret and the
     start code and could use both in the driver''s name; after they left they can still hold the secret, which stays valid
     as long as the card, the start code until it is used or 7 days old, and a phone they registered (D-SHARED-PHONE-NOT-PROOF);
-    only the notice to the driver (when mail is set up) and, for one year, the log say who made a card or start code; once
-    signing in with a card exists, the log will name the driver for whatever is done with it'
-  conditions: 'database, edge-staff-card; nothing accepts a card yet (buspilot-org/server#392). Basis: stated'
+    only the notice to the driver (when mail is set up) and, for one year, the log say who made a card or start code; the
+    log names the driver for whatever is done with it'
+  conditions: 'database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered
+    phone. Basis: stated'
   tier: security-critical
   false_friend: true
   provenance:
@@ -5108,6 +5279,33 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Staff cards": "Auth''s recovery codes for second factors are not covered"'
+- id: D-STAFF-CARD-PIN-GUESS
+  components:
+  - database
+  - edge-card-sign-in
+  statement: 'protection against someone who has a registered phone and the card and guesses or has seen the PIN: 10 guesses
+    in a row, or up to 19 in 30 days without a lock, and again after each new start code, which is about 1 in 1,000 and
+    1 in 500 for a random PIN and more for an obvious one; whoever knows the PIN is the driver to the server until it is
+    changed; they can also lock the card on purpose, and the email code then still works'
+  conditions: 'database, edge-card-sign-in; the tries show in the log with the phone (P-CARD-SIGN-IN). Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: README "Signing in with a staff card"
+- id: D-CARD-SIGN-IN-BURST
+  components:
+  - edge-card-sign-in
+  statement: 'room for many card sign-ins at once: Supabase Auth limits /verify per address, and where its limit header
+    is set all card sign-ins count as the function''s one address, so the 31st in quick succession gets 503 busy, for every
+    operator of the deployment (each also makes one refresh, limited in the same way); a higher setting refills faster but
+    never allows more than 30 at the same moment'
+  conditions: 'edge-card-sign-in, Supabase Auth''s rate limits; no wrong try is counted. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: README "Limit on card sign-ins"
 - id: D-SIGNUP-REPEATS-FLAGGED
   components:
   - edge-create-operator
@@ -5581,6 +5779,16 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: 'README "Staff cards": "give card and start code to the driver in person"'
+- id: R-CARD-TOKEN-END
+  component: edge-card-sign-in
+  statement: clients take the end of an access token from the token (exp), not from expires_in or expires_at in Supabase
+    Auth's answer to a refresh, which still say one hour for a card session; they treat a refused refresh (403 or refresh_token_not_found)
+    as signed out.
+  enforces:
+  - P-CARD-SIGN-IN
+  provenance:
+    kind: documented
+    source: 'README "Signing in with a staff card": "take the end from the token"'
 - id: R-SIGNUP-SETUP
   component: edge-sign-up-account
   statement: before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the
@@ -5688,6 +5896,14 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Staff cards"
+- id: mu-staff-card-pin-shared
+  components:
+  - edge-card-sign-in
+  pattern: writing the PIN on the card, or one PIN for all drivers
+  safer_alternative: each driver chooses a PIN and tells nobody, the office included
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Signing in with a staff card"
 - id: mu-debug-logs
   components:
   - engine-positions
