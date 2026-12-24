@@ -935,7 +935,7 @@ export class Engine {
    * During the shift (server#348) it runs the vehicle's trips as if it had
    * arrived in time, without times for riders or alerts. If the engine ended
    * the shift, it may also belong to a trip whose window closed before the
-   * position arrived (server#374, late.ts).
+   * position arrived (server#374, late.ts); so may one from during any ended shift.
    */
   async #processLate(vehicle: Vehicle, p: PositionInput, shift: EndedShift, during: boolean): Promise<PositionOutcome> {
     const outcome = during ? await this.#process(vehicle, p, shift.id, true) : null;

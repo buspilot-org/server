@@ -407,6 +407,32 @@ describe('shifts: positions after the engine ended the shift by itself (server#3
     assert.equal(s.sender.sent.length, sent);
   });
 
+  it('from before an ordinary end by hand are kept for the track too, once the trip\'s window had closed', async () => {
+    const s = await setup();
+    await startShift(s);
+    const start = s.tripStart('T1');
+    const t = new Track(s.shape, new Date(start.getTime() - 60_000));
+    t.dwell(65).drive(EXAMPLE_M[2] - 2, 30).dwell(30).drive(1000, 30);
+    await s.feed(phone(t.fixes.slice()));
+    const n = t.fixes.length;
+    t.drive(EXAMPLE_M[6] - 2, 1.8);
+    const window = new Date(start.getTime() + (960 + 1800) * 1000);
+    await s.tickAt(new Date(start.getTime() + 47 * 60_000));
+    assert.equal(s.store.instance('T1').status, 'completed');
+    const own = new Date(start.getTime() + 60 * 60_000);
+    const [open] = s.store.rows.shifts;
+    assert.ok(open?.deviceId);
+    s.store.rows.shifts = [];
+    s.store.endedShiftRows.push({ id: open.id, operatorId: open.operatorId, vehicleId: open.vehicleId, deviceId: open.deviceId, startedAt: open.startedAt, endedAt: own });
+    await s.engine.reloadShifts();
+    const sent = s.sender.sent.length;
+    await s.feed(phone(t.fixes.slice(n)), { latencyS: 7200 });
+    const kept = s.store.latePositions.map((r) => r.fixTime);
+    assert.ok(kept.length > 10 && kept.every((x) => x > window && x <= own));
+    assert.deepEqual(s.store.movedEnds, []);
+    assert.equal(s.sender.sent.length, sent);
+  });
+
   it('are not kept if the bus was parked, nor once it left the route', async () => {
     const { s, end } = await lateDrive();
     const at = (min: number) => new Date(end.getTime() + min * 60_000);

@@ -39,26 +39,31 @@ begin
 
   if v_shift.ended_at is not null then
     -- The engine ended it by itself (no signal) before the driver's end
-    -- reached us: the driver's time counts, earlier or later. Later, it ends
-    -- where the phone's or the driver's next shift starts, and a time more
-    -- than 16 hours after the start is a forgotten shift.
-    if v_end > v_shift.ended_at then
+    -- reached us: the driver's time counts, earlier or later. A time more
+    -- than 16 hours after the start is a forgotten shift; else a later one
+    -- goes at most to where the phone's or the driver's next shift starts.
+    if v_end > v_shift.started_at + interval '16 hours' then
+      v_end := v_shift.ended_at;
+    elsif v_end > v_shift.ended_at then
       select min(n.started_at) into v_next
         from public.shift n
-       where n.id <> p_shift_id and n.started_at >= v_shift.ended_at
+       where n.id <> p_shift_id and n.started_at > v_shift.started_at
          and (n.tracking_device_id = v_shift.tracking_device_id or n.started_by = v_shift.started_by);
-      v_end := least(v_end, v_next);
-      if v_end > v_shift.started_at + interval '16 hours' then
-        v_end := v_shift.ended_at;
-      end if;
+      v_end := greatest(v_shift.ended_at, least(v_end, v_next));
     end if;
     if v_shift.ended_how = 'automatic' and p_ended_at is not null and v_end <> v_shift.ended_at
        and (v_role = 'driver' or private.can_edit(v_shift.operator_id)) then
       update public.shift
          set ended_at = v_end, ended_how = 'by_hand', ended_by = v_uid
        where id = p_shift_id;
-      update public.shift_crew set left_at = greatest(joined_at, v_end)
-       where shift_id = p_shift_id and left_at = v_shift.ended_at;
+      -- Later: the driver leaves then; an assistant at the latest when their
+      -- own next shift starts.
+      update public.shift_crew c
+         set left_at = case when v_end < v_shift.ended_at or c.role = 'driver' then greatest(c.joined_at, v_end)
+                            else greatest(v_shift.ended_at, least(v_end, (
+                              select min(o.joined_at) from public.shift_crew o
+                               where o.user_id = c.user_id and o.shift_id <> c.shift_id and o.joined_at > c.joined_at))) end
+       where c.shift_id = p_shift_id and c.left_at = v_shift.ended_at;
       -- Another driver had the bus by then: both shifts stay, and the office
       -- gets the same quiet note as for a start without signal.
       if v_end > v_shift.ended_at then

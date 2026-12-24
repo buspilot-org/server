@@ -2,7 +2,7 @@
 -- (20270224120000_driver_end_wins.sql).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(25);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8300000-0000-4000-8000-0000000000a1', 'ow-dew@example.test', false),
@@ -37,6 +37,11 @@ select pg_temp.auto(1, 'd1', 'A', '10 hours', '5 hours'), pg_temp.auto(2, 'd1', 
        pg_temp.auto(3, 'd2', 'C', '20 hours', '15 hours'), pg_temp.auto(4, 'd2', 'C', '12 hours', '11 hours'),
        pg_temp.auto(5, 'd2', 'D', '9 hours', '8 hours'), pg_temp.auto(6, 'd2', 'E', '7 hours', '6 hours'),
        pg_temp.auto(7, 'd1', 'F', '50 hours', '48 hours'), pg_temp.auto(8, 'd2', 'G', '47 hours', '43 hours');
+-- 9: forgotten overnight, the next shift 13 hours after its start. 11: the next shift began on another phone before the automatic end.
+select pg_temp.auto(9, 'd1', 'H', '100 hours', '96 hours'), pg_temp.auto(10, 'd1', 'H', '87 hours', '86 hours'),
+       pg_temp.auto(11, 'd2', 'I', '79 hours', '75 hours'), pg_temp.auto(12, 'd2', 'J', '77 hours', '76 hours'),
+       pg_temp.auto(13, 'd1', 'K', '70 hours', '68 hours'), pg_temp.auto(14, 'd2', 'L', '67 hours', '66 hours');
+update public.shift_crew set left_at = now() - interval '68 hours' where shift_id = pg_temp.s(13);
 grant execute on all functions in schema pg_temp to authenticated;
 set local role authenticated;
 
@@ -71,6 +76,16 @@ select is((select array[shift_id, other_shift_id] from public.shift_overlap_note
   'another driver had the bus by then: a note for the office');
 select is(public.end_shift(pg_temp.s(6), now() + interval '1 hour') ->> 'status', 'ended', 'the office may correct it too');
 select is(pg_temp.end_of(6), 'by_hand 0', 'never in the future');
+
+select pg_temp.as_user('d1');
+select is(public.end_shift(pg_temp.s(9), now() - interval '83 hours') ->> 'status', 'already_ended', 'a forgotten shift is not stretched to the next one either');
+select pg_temp.as_user('d2');
+select is(public.end_shift(pg_temp.s(11), now() - interval '72 hours') ->> 'status', 'already_ended', 'the next shift had begun before the automatic end: nothing later');
+select pg_temp.as_user('d1');
+select is(public.end_shift(pg_temp.s(13), now() - interval '65 hours') ->> 'status', 'ended', 'a later end …');
+reset role;
+select is((select left_at from public.shift_crew where shift_id = pg_temp.s(13) and role = 'driver'), now() - interval '65 hours', '… for the driver');
+select is((select left_at from public.shift_crew where shift_id = pg_temp.s(13) and role = 'assistant'), now() - interval '67 hours', '… the assistant left when their own next shift began');
 
 select * from finish();
 rollback;
