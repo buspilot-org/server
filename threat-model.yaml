@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:ae7aaffee901eb50cd98d52b7f22aeb8e80f8664c39662b31f32fed64e453ae7
+prose_version: threat-model.md@sha256:ca0fa69166f0a7bb6cae72fda652f8a12a31e11fd4a935a1640aab51250bc763
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 539
-  maintainer: 81
+  documented: 542
+  maintainer: 79
   inferred: 0
   assumption: 0
 generation:
@@ -356,7 +356,7 @@ host_side_effects:
   - gtfs-service
   - gtfs-export
   conditions: 'only the two validators: no shell string built from input, only PATH and LANG in the environment, timeout,
-    memory limit, capped output'
+    memory limit, capped output; in a container without network and credentials'
   provenance:
     kind: documented
     source: gtfs/src/validate.ts header
@@ -2674,12 +2674,12 @@ contract_dimensions:
     source: gtfs/README.md "What it does", step 4
 - component: gtfs-service
   dimension: callback-execution
-  status: disclaimed
-  conditions: a feed holds no code, but two third-party programs parse it, without a sandbox of their own
-  property_id: D-VALIDATORS-NOT-SANDBOXED
+  status: claimed
+  conditions: a feed holds no code; the two third-party programs that parse it run without network and credentials
+  property_id: P-VALIDATORS-CONTAINED
   provenance:
-    kind: maintainer
-    date: 2026-12
+    kind: documented
+    source: gtfs/README.md "The validators' container"
 - component: gtfs-service
   dimension: serialization-reconstruction
   status: claimed
@@ -4875,6 +4875,21 @@ properties_claimed:
   provenance:
     kind: documented
     source: 'engine/README.md "Timetable file": "A build that fails a check is not used; the current one stays"; "Area files"'
+- id: P-VALIDATORS-CONTAINED
+  components:
+  - gtfs-service
+  - gtfs-export
+  - gtfs-daily-job
+  kind: confidentiality
+  conditions: the validators' container as deploy/compose.yaml and the daily job set it up; GTFS_VALIDATOR_SOCKET as in the
+    image; not the verdict (D-VALIDATOR-VERDICT)
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: gtfs/README.md "The validators' container"
 - id: P-IMPORT-ONE-AT-A-TIME
   components:
   - gtfs-service
@@ -5415,20 +5430,19 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
-- id: D-VALIDATORS-NOT-SANDBOXED
+- id: D-VALIDATOR-VERDICT
   components:
   - gtfs-service
   - gtfs-export
-  statement: 'isolation of the validators beyond time, memory, console output and environment: they run in the service''s
-    container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach,
-    including its database role and bucket keys'
-  conditions: 'gtfs-service, gtfs-export; the container has no capabilities, a read-only file system and no port; the README''s
-    "without network" means that the validator''s update check is off. Basis: maintainer ruling'
-  tier: security-critical
+  statement: 'that the findings on a feed are true once the feed has taken over a validator: it can falsify its own result,
+    and by staying in the validators'' container those of later feeds until the container restarts, or make every check fail'
+  conditions: gtfs-service, gtfs-export; the project's own guards run in the service, before the validators (P-FEED-GUARDED),
+    and a feed changes only its own operator (P-FEED-CONTAINED)
+  tier: correctness-only
   false_friend: true
   provenance:
-    kind: maintainer
-    date: 2026-12
+    kind: documented
+    source: gtfs/README.md "The validators' container"
 - id: D-BUCKET-WRITER-DECIDES
   components:
   - gtfs-service

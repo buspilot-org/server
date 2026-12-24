@@ -64,10 +64,20 @@ jobs:
         # tmpfs; the work folder is a fresh volume (timetable files are
         # rebuilt from the bucket's copies every run). The memory limit is
         # 4 GB instead of the host's 2 GB on purpose: a runner has 16 GB.
+        # The validators run in a container of their own, without network and
+        # secrets, as gtfs-validator does in Compose.
         run: |
           docker volume create gtfs-work > /dev/null
+          docker volume create --driver local --opt type=tmpfs --opt device=tmpfs \
+            --opt o=size=64k,uid=1000,gid=1000,mode=0700 gtfs-validator-socket > /dev/null
+          docker run --detach --restart unless-stopped --name gtfs-validator --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --pids-limit 256 --memory 2g \
+            --tmpfs /tmp:size=512m --volume gtfs-validator-socket:/run/validator \
+            buspilot-gtfs:run node src/validator.ts > /dev/null
+          timeout 60 sh -c 'until docker exec gtfs-validator test -S /run/validator/validator.sock; do sleep 1; done'
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:size=512m --volume gtfs-work:/var/lib/buspilot-gtfs/work \
+            --volume gtfs-validator-socket:/run/validator:ro \
             --memory 4g \
             --env DATABASE_URL --env GTFS_S3_ENDPOINT --env GTFS_S3_BUCKET \
             --env GTFS_S3_ACCESS_KEY_ID --env GTFS_S3_SECRET_ACCESS_KEY \

@@ -194,7 +194,8 @@ silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
   - Q13: feed publishers are untrusted for the bytes they send; whether a
     timetable is true is not checked (`D-FEED-CONTENT-AS-PUBLISHED`).
   - Q14: the validators may run without a sandbox of their own for now
-    (`D-VALIDATORS-NOT-SANDBOXED`).
+    (since buspilot-org/server#396 they have a container of their own:
+    `P-VALIDATORS-CONTAINED`).
   - Q15: whoever can write the private bucket is trusted like the operator
     (`D-BUCKET-WRITER-DECIDES`).
   - Q16: the setup of the buckets, the cache rule and the one place that
@@ -321,7 +322,7 @@ filed the ones marked with an issue number.
     buspilot-org/server#97).
 
 From the gtfs part (2026-12-24), filed as buspilot-org/server#396 to #402
-in this order (22, 24, 25 and the size check of 23 are done; 22 with git
+in this order (21, 22, 24, 25 and the size check of 23 are done; 22 with git
 instead of a checksum):
 
 21. Run the validators in a stricter sandbox than the service's container:

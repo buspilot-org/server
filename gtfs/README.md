@@ -13,7 +13,7 @@ Once a day (at `GTFS_DAILY_HOUR_JST`, default 04:00 Japan time), for the prefect
 3. **Fetch** only a file uid we don't have yet, one request at a time with a pause (`GTFS_REQUEST_PAUSE_MS`, default 2 s), at most 50 MB. The API answers with a redirect to its file storage; it is followed only over https to the storage host listed in [`src/gtfsdatajp.ts`](src/gtfsdatajp.ts) (`fileHosts`), or on the API itself. If the repository moves its files, downloads fail with "redirect to an unexpected host" and the data we have stays, until the new host is added there.
 4. **Guard** it before any tool reads it ([`src/zip.ts`](src/zip.ts), [`src/feed.ts`](src/feed.ts)): at most 50 MB zipped and 500 MB unzipped (sizes from the central directory, enforced while inflating), a compression-ratio limit, no encryption or ZIP64, no `..` or nested folders, each GTFS file once, UTF-8 only (a BOM is removed and noted). A file that fails is recorded as `rejected` and never stored or validated.
 5. **Keep our copy** in the bucket: `gtfs-data.jp/<organization_id>/<feed_id>/<file uid>.zip`, written once.
-6. **Validate** it with gtfs-jp-kit (`gtfs-jp check --profile v4 --format json`) and MobilityData's gtfs-validator (`-c jp`), each as a subprocess with a timeout (`GTFS_TOOL_TIMEOUT_S`, 300) and a memory limit (`GTFS_TOOL_MEMORY_MB`, 1536), without a shell and without network (the validator's update check is off). Output that isn't valid JSON is a **tool failure**, not a feed error. Findings are stored grouped by code and file.
+6. **Validate** it with gtfs-jp-kit (`gtfs-jp check --profile v4 --format json`) and MobilityData's gtfs-validator (`-c jp`), each as a subprocess with a timeout (`GTFS_TOOL_TIMEOUT_S`, 300) and a memory limit (`GTFS_TOOL_MEMORY_MB`, 1536), without a shell, and in a container of their own without network or credentials (["The validators' container"](#the-validators-container)). Output that isn't valid JSON is a **tool failure**, not a feed error. Findings are stored grouped by code and file.
 7. **Record** the version in `gtfs_source_version`: file uid, `current` or `next`, our copy and its sha256, `feed_version`, the period it covers (`feed_info`, else the calendars; none if they can't be parsed, noted), the repository's publish and update times, and the validation. A file with the same content as one we have, under a new uid (e.g. the next file once it becomes current), is recorded as `duplicate` and not stored or validated again.
 8. **Validate again** from our copy, on the next day's run, any version where a validator failed (timeout, crash, unreadable output): no download.
 
@@ -150,7 +150,7 @@ node --env-file=.env src/main.ts check --feed akashicity/tacobustacobusmini
 node --env-file=.env src/main.ts run                             # daily, until stopped
 ```
 
-Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder, and `GTFS_JP_KIT=off` / `MOBILITYDATA_JAR=off` skip a validator you don't have installed. Please run real checks sparingly: the repository is a shared public service.
+Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder, and `GTFS_JP_KIT=off` / `MOBILITYDATA_JAR=off` skip a validator you don't have installed. Without `GTFS_VALIDATOR_SOCKET` the validators run as subprocesses of the service itself. Please run real checks sparingly: the repository is a shared public service.
 
 `npm run test:db` runs the check against a local database and a local stand-in for the repository API (nothing leaves the machine). With `GTFS_TEST_S3_*` set it writes to a real S3-compatible bucket, e.g. one made on the local Supabase stack (its S3 endpoint is `http://127.0.0.1:<api port>/storage/v1/s3`).
 
@@ -169,6 +169,7 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_JP_KIT` | `gtfs-jp` | command, or `off` |
 | `MOBILITYDATA_JAR` | `/opt/gtfs-validator/gtfs-validator-cli.jar` | path, or `off` |
 | `JAVA` | `java` | |
+| `GTFS_VALIDATOR_SOCKET` | none (image: `/run/validator/validator.sock`) | the validators' container; without it they run beside the service |
 | `GTFS_TOOL_TIMEOUT_S` | `300` | per tool and file |
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
@@ -185,7 +186,7 @@ The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead 
 To switch it on:
 
 1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
-2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. To keep building the operators' own feeds, leave it on with the command `node src/main.ts publish` in `compose.override.yaml` instead: that part doesn't run on GitHub. If both do run at the same time, the second one changes nothing and fails (["One import at a time"](#one-import-at-a-time)), so leave only one of them on.
+2. Stop the host's service: `docker compose stop gtfs gtfs-validator`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. To keep building the operators' own feeds, leave it on with the command `node src/main.ts publish` in `compose.override.yaml` instead: that part doesn't run on GitHub. If both do run at the same time, the second one changes nothing and fails (["One import at a time"](#one-import-at-a-time)), so leave only one of them on.
 3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables), and switch on the missed-run check (`CHECK_GTFS_DAILY`, [checks/README.md](../checks/README.md)). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
 
 To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again.
@@ -218,4 +219,20 @@ After switching to it, the service removes the files under `exports/` and builds
 
 ## Image
 
-[`Dockerfile`](Dockerfile): Node (same release as the engine), gtfs-jp-kit installed from a pinned commit without PyPI (fetched with git, which checks the content against the commit's hash: [`fetch-commit.sh`](fetch-commit.sh)), and MobilityData's validator jar from a pinned release checked by sha256, with a Java runtime. The service runs as `node` on a read-only file system and writes only to `/tmp`.
+[`Dockerfile`](Dockerfile): Node (same release as the engine), gtfs-jp-kit installed from a pinned commit without PyPI (fetched with git, which checks the content against the commit's hash: [`fetch-commit.sh`](fetch-commit.sh)), and MobilityData's validator jar from a pinned release checked by sha256, with a Java runtime. The service runs as `node` on a read-only file system and writes only to `/tmp`, its work folder and, in the validators' container, the socket's folder.
+
+## The validators' container
+
+The validators are third-party programs that read files others wrote. So that a feed that takes one over reaches nothing (server#396), they run in the container `gtfs-validator` ([`deploy/compose.yaml`](../deploy/compose.yaml)), made from the same image:
+
+- **No network**: only the loopback interface.
+- **No credentials**: no env file, and the service's processes are not visible from there.
+- **No files of the service**: only the image, `/tmp` in memory, and the folder of the socket.
+
+The service sends one feed at a time over that Unix socket and gets the findings back ([`src/validator.ts`](src/validator.ts)). After each feed the container ends every process a validator left running and empties the folders it could write to. The service doesn't trust the answer: it reads only the known fields, with limits, and an answer it can't read is a failed check.
+
+**When the container is not there**, both checks fail ("validator container: …"): new versions wait for the next day's run, as after a crash of a validator, and the operators' own feeds are tried again after 10 minutes. The service never runs the validators itself instead, because the image sets `GTFS_VALIDATOR_SOCKET`.
+
+**What remains:** both containers share the host's kernel. A feed that takes over a validator can falsify the result of its own check, and could stay in the container and falsify those of later feeds until it restarts. That decides whether a timetable is imported or an operator's file published; the guards before it (step 4) run in the service.
+
+[`test/image/isolation.sh`](test/image/isolation.sh) checks all this with the real Compose file and a program that tries to reach out, in CI on every pull request.
