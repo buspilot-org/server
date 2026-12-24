@@ -32,11 +32,11 @@ import { checkKey } from './source.ts';
 
 /**
  * The schema versions this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION).
- * The gtfs service is updated separately, so earlier versions stay
- * readable: 6 only adds columns the engine doesn't use (server#111, server#114),
- * 7 the feed's access (server#217; before it every feed is open).
+ * The gtfs service is updated separately, so a version that only adds to 7
+ * stays readable next to it. Never one below 7: those files don't say which
+ * feeds are only for signed-in clients (server#217).
  */
-export const SCHEMA_VERSIONS: readonly number[] = [5, 6, 7];
+export const SCHEMA_VERSIONS: readonly number[] = [7];
 export const MANIFEST_KEY = 'timetables/manifest.json';
 const CURRENT = 'current.json';
 
@@ -50,6 +50,9 @@ interface ManifestHead {
   areas?: unknown;
   restrictedAreas?: unknown;
 }
+
+/** An area entry of any format version; what this engine reads of it is areas.ts's business. */
+const hasVersion = (a: unknown): boolean => typeof (a as { v?: unknown } | null | undefined)?.v === 'number';
 
 interface Current {
   build: string;
@@ -163,7 +166,10 @@ export class TimetableFile {
         throw new Error('manifest not readable');
       }
       // Synced after the build, also when it is kept: the area files have their own format version.
-      this.#manifestAreas = { open: m.areas ?? null, restricted: m.restrictedAreas ?? null };
+      // A manifest without `restrictedAreas` is from a gtfs service that knows no access: its
+      // `areas` may hold feeds only for signed-in clients (server#217).
+      if (hasVersion(m.restrictedAreas)) this.#manifestAreas = { open: m.areas ?? null, restricted: m.restrictedAreas };
+      else this.#log.warn('manifest without restrictedAreas: kept the current area files', { build: m.build, schema: m.schema });
       if (m.schema === undefined || !SCHEMA_VERSIONS.includes(m.schema)) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;

@@ -464,10 +464,8 @@ function readHead(db: DatabaseSync): ImportedHead {
   return { operators: [...operators.values()], routes };
 }
 
-/** Keys of the feeds not marked open (server#217). A file before schema 7 has only open feeds. */
+/** Keys of the feeds not marked open (server#217). */
 function restrictedFeedsOf(db: DatabaseSync): Set<string> {
-  const { user_version: version } = db.prepare('pragma user_version').get() as { user_version: number };
-  if (version < 7) return new Set();
   return new Set((db.prepare("select key from feed where access <> 'open'").all() as { key: string }[]).map((r) => r.key));
 }
 
