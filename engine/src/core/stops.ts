@@ -105,7 +105,7 @@ export function lastConfirmedStop(stops: readonly StopProgress[]): number | null
 /**
  * When the bus had reached the trip's final stop, or, for planned stops
  * without a route, the last of its stops; null: not yet, or not known. Also
- * for a completed trip, and after a restart (from the stop events).
+ * for a completed trip.
  */
 export function reachedEndAt(p: Pick<TripProgress, 'reachedFinalStopAt' | 'stops'>): Date | null {
   if (p.reachedFinalStopAt !== null) return p.reachedFinalStopAt;
