@@ -17,7 +17,7 @@
  */
 import postgres from 'postgres';
 import type { AlertStore, CrewNoticePush, CrewPushStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
-import type { SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
+import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
 import { offDutyState } from '../core/types.ts';
@@ -43,7 +43,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -1001,6 +1001,34 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
 
   async requeueSupportMail(id: string, afterS: number): Promise<void> {
     await this.sql`select private.finish_support_mail(${id}::bigint, 'queued', make_interval(secs => ${afterS}::double precision))`;
+  }
+
+  /** Emails to owners about keys of the public API (server#451, migration 20270308110000_api_keys.sql). */
+  async queueEndingApiKeyMails(): Promise<void> {
+    await this.sql`select private.queue_ending_api_key_mails()`;
+  }
+
+  async claimApiKeyMail(): Promise<ApiKeyMail | null> {
+    const [r] = await this.sql<{
+      id: string; kind: ApiKeyMailKind; added: ApiKeyMail['added'] | null; attempts: number; email: string; operator_name: I18nText; timezone: string;
+      actor: string | null; key_name: string; key_prefix: string; permissions: ApiKeyMail['permissions']; all_routes: boolean;
+      expires_at: Date | null; old_key_until: Date | null;
+    }[]>`
+      select id::text as id, kind, added, attempts, email, operator_name, timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, old_key_until
+        from private.claim_api_key_mail()`;
+    return r === undefined ? null : {
+      id: r.id, kind: r.kind, added: r.added ?? [], attempts: r.attempts, email: r.email, operatorName: r.operator_name, timezone: r.timezone,
+      actor: r.actor, keyName: r.key_name, keyPrefix: r.key_prefix, permissions: r.permissions, allRoutes: r.all_routes,
+      expiresAt: r.expires_at, oldKeyUntil: r.old_key_until,
+    };
+  }
+
+  async finishApiKeyMail(id: string, state: 'sent' | 'failed' | 'unknown'): Promise<void> {
+    await this.sql`select private.finish_api_key_mail(${id}::bigint, ${state})`;
+  }
+
+  async requeueApiKeyMail(id: string, afterS: number): Promise<void> {
+    await this.sql`select private.finish_api_key_mail(${id}::bigint, 'queued', make_interval(secs => ${afterS}::double precision))`;
   }
 
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */

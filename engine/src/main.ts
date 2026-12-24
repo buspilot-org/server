@@ -42,6 +42,7 @@ import { ListedAreas } from './timetables/listed.ts';
 import { loadListedOperators } from './store/listed.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
+import { ApiKeyMailer } from './mail/api-key.ts';
 import { SmtpSender } from './mail/smtp.ts';
 import { SupportMailer } from './mail/support.ts';
 import { MemoryWatch } from './memory.ts';
@@ -61,8 +62,8 @@ const NEWS_POLL_SECONDS = 30;
 const LATE_MESSAGE_HOLD_MS = 20_500;
 /** Crew pushes are sent on LISTEN buspilot_crew; this is for the end of a shift, retries and a lost connection (s). */
 const CREW_POLL_SECONDS = 60;
-/** How often emails to owners about support access are looked for and sent (s). */
-const SUPPORT_MAIL_POLL_SECONDS = 30;
+/** How often emails to owners (support access, API keys) are looked for and sent (s). */
+const OWNER_MAIL_POLL_SECONDS = 30;
 /** How often the published GTFS files are looked up again, besides the notifications (s). */
 const PUBLISHED_FEEDS_SECONDS = 60;
 const log = createLogger(config.logLevel);
@@ -97,11 +98,13 @@ const retention = pushSender === null ? null : new RetentionWarner({ store, send
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
 // Notices from the office to the crew (server#425).
 const crewPushes = pushSender === null ? null : new CrewPusher({ store, sender: pushSender, log });
-// Emails to owners when support access starts and ends (server#198); like every other send, not in a dry run.
-const supportMails = config.mail === null || config.alertsDryRun ? null
-  : new SupportMailer({ store, sender: new SmtpSender(config.mail), clock: systemClock, log, officeUrl: config.officeUrl });
-if (config.mailOff !== null) log.warn('emails about support access are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
-else if (supportMails === null) log.info('emails about support access are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
+// Emails to owners about support access (server#198) and keys of the public API (server#451); like every other send, not in a dry run.
+const mailDeps = config.mail === null || config.alertsDryRun ? null
+  : { store, sender: new SmtpSender(config.mail), clock: systemClock, log, officeUrl: config.officeUrl };
+const supportMails = mailDeps && new SupportMailer(mailDeps);
+const apiKeyMails = mailDeps && new ApiKeyMailer(mailDeps);
+if (config.mailOff !== null) log.warn('emails to owners are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
+else if (mailDeps === null) log.info('emails to owners are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
 // Imported timetables from the gtfs service's file (server#173): alerts read the
 // followed stops' timetables from it. Off without TIMETABLES_SOURCE.
 const timetableSource = config.timetables.source === null ? null
@@ -622,7 +625,8 @@ void started.then(async () => {
     if (!unlistenCrew) await listenCrew().catch((err: unknown) => { log.warn('LISTEN for crew messages failed', { error: errorMessage(err) }); });
     await crewPushes?.run();
   }));
-  if (supportMails) timers.push(every('support access mails', SUPPORT_MAIL_POLL_SECONDS, () => supportMails.run()));
+  if (supportMails) timers.push(every('support access mails', OWNER_MAIL_POLL_SECONDS, () => supportMails.run()));
+  if (apiKeyMails) timers.push(every('API key mails', OWNER_MAIL_POLL_SECONDS, () => apiKeyMails.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
 
@@ -637,7 +641,7 @@ function shutdown(signal: string): void {
   const newsStopped = news?.stop() ?? Promise.resolve();
   for (const t of crewTimers) clearTimeout(t);
   const crewStopped = crewPushes?.stop() ?? Promise.resolve();
-  const mailsStopped = supportMails?.stop() ?? Promise.resolve();
+  const mailsStopped = Promise.all([supportMails?.stop(), apiKeyMails?.stop()]);
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   replica?.close();

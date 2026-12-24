@@ -5,41 +5,13 @@
  * "Buspilot" and "Buspilot Office", without spaces around them (server#352).
  * The wording follows Office's Support page. No sign-in links or codes.
  */
+import { clean, footer, operatorNames, when } from './text-parts.ts';
 import type { SupportMail } from './types.ts';
 
 type TextInput = Pick<SupportMail, 'kind' | 'email' | 'operatorName' | 'timezone' | 'actor' | 'grantedAt' | 'validUntil' | 'endedAt'>;
 
-/** One line, without control characters. */
-function clean(s: string | undefined): string | undefined {
-  // eslint-disable-next-line no-control-regex
-  return s?.replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim() || undefined;
-}
-
-/** e.g. 2026年12月30日(水) 17:28（日本標準時） / Wednesday 30 December 2026, 17:28 (Japan Standard Time). */
-function when(date: Date, timezone: string): { ja: string; en: string } {
-  const format = (timeZone: string): { ja: string; en: string } => {
-    const part = (locale: string, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat(locale, { timeZone, ...options }).format(date);
-    const zone = (locale: string): string =>
-      new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: 'long' }).formatToParts(date).find((p) => p.type === 'timeZoneName')?.value ?? timeZone;
-    const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
-    const day: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'long', day: 'numeric' };
-    return {
-      ja: `${part('ja-JP', { ...day, weekday: 'short' })} ${part('ja-JP', time)}（${zone('ja-JP')}）`,
-      en: `${part('en-GB', { weekday: 'long' })} ${part('en-GB', day)}, ${part('en-GB', time)} (${zone('en-GB')})`,
-    };
-  };
-  try {
-    return format(timezone);
-  } catch {
-    return format('UTC'); // a zone this runtime does not know
-  }
-}
-
 export function supportMailText(m: TextInput, officeUrl: string | null): { subject: string; text: string } {
-  const names = m.operatorName as Record<string, string | undefined>;
-  const anyName = clean(names.ja) ?? clean(names.en) ?? clean(Object.values(names).find((n) => clean(n)));
-  const ja = clean(names.ja) ?? anyName;
-  const en = clean(names.en) ?? anyName;
+  const { ja, en } = operatorNames(m.operatorName);
   const actor = clean(m.actor ?? undefined);
   const until = when(m.validUntil, m.timezone);
   const ended = when(m.endedAt ?? m.validUntil, m.timezone);
@@ -103,10 +75,7 @@ export function supportMailText(m: TextInput, officeUrl: string | null): { subje
     said[0], head.ja, '', ...body.ja,
     '', '----', '',
     said[1], head.en, '', ...body.en,
-    '', '--',
-    `このメールは、${ja ? `「${ja}」` : '事業者'}のオーナー全員（このメールは${m.email}宛て）に自動送信しています。このメールは送信専用です。`,
-    `Buspilot sent this email automatically to every owner${of.en} (this one to ${m.email}). This address does not receive replies.`,
-    'バスパイロット · Buspilot · https://buspilot.org',
+    ...footer({ ja, en }, m.email),
   ].join('\n');
   return { subject: `${head.subject[0] ?? ''} / ${head.subject[1] ?? ''}${en ? `: ${en}` : ''}`, text };
 }
