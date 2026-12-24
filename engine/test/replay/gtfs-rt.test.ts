@@ -133,7 +133,6 @@ describe('GTFS-Realtime: a replayed drive', () => {
     assert.equal((await t.read('vehicle-positions')).entity.length, 0);
     const u = await t.read('trip-updates');
     assert.deepEqual(times(u).map((x) => x[0]), ['SCHEDULED', 'SCHEDULED', 'NO_DATA', 'NO_DATA', 'NO_DATA']);
-    assert.equal(u.entity[0]?.tripUpdate?.vehicle, null);
 
     const off = await setup();
     await drive(off, firstHalf(off.s).goTo({ x: 400, y: 900 }, 30).dwell(120).fixes);

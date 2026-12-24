@@ -146,7 +146,7 @@ function tripUpdate(p: PublishedTrip, feed: PublishedFeed, now: number): TripUpd
   const seen = t.status === 'active' ? t.lastSeenAt : t.endedAt;
   return {
     trip, stopTimeUpdate,
-    ...(t.status === 'active' && !t.stale && i.vehicleId !== null ? { vehicle: { id: vehicleId(feed.code, i.serviceDate, i.vehicleId) } } : {}),
+    ...(i.vehicleId !== null ? { vehicle: { id: vehicleId(feed.code, i.serviceDate, i.vehicleId) } } : {}),
     timestamp: seen === null ? now : Math.min(seconds(seen), now),
   };
 }
