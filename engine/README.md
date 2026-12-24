@@ -547,7 +547,7 @@ Title and body are the post's own text in the device's language (`ja` or `en` as
 8. Retention (server#99, rider-app#69): a `data.type = retention_warning` push needs no handling beyond opening the app (starting the app touches `device.last_seen_at`, which keeps everything); ignoring the type is fine.
 9. News (server#136): create the Android channel `news` ("News" / 「お知らせ」); on a `data.type = post` push, open the news list (all operators) scrolled to `data.post_id`. App versions without this show the notification in the background (Android: default channel) and ignore the tap's data.
 
-Late messages from the crew (server#426) become posts too: the engine hears of one on `LISTEN buspilot_crew`, and when its 20 seconds to take it back are over it calls `private.publish_late_messages()` and runs the news pushes at once. It also looks every 30 s, so a message is not lost with a dropped connection. The post has `category` `delay` and a `trip_instance_id`, and is pushed only to devices that wait for that trip (`private.device_follows_trip`).
+Late messages from the crew (server#426) become posts too: the engine hears of one on `LISTEN buspilot_crew`, and when its 20 seconds to take it back are over it calls `private.publish_late_message()` until none is due (one message per transaction, so that one that fails never holds up the others) and runs the news pushes at once. It also looks every 30 s, so a message is not lost with a dropped connection. The post has `category` `delay` and a `trip_instance_id`, and is pushed only to devices that wait for that trip (`private.device_follows_trip`).
 
 ### Crew pushes (server#425)
 

@@ -5,8 +5,7 @@
 --
 --   * public.late_message holds what the crew sent. For 20 seconds nobody
 --     else sees it and it can be undone. Then the engine
---     (private.publish_late_messages) makes it a post (category delay, same
---     id) tied to the trip instance: listed and pushed as any post. The post
+--     (private.publish_late_message) makes it a post (category delay) tied to the trip instance: listed and pushed as any post. The post
 --     has no author: riders read posts, and must not learn who drives.
 --   * withdraw_late_message() later ends it: it leaves the rider app, without
 --     a second push.
@@ -24,8 +23,8 @@ grant update (crew_rider_messages) on public.operator to authenticated;
 create type public.late_reason as enum ('traffic', 'weather', 'road_closed', 'many_riders', 'other');
 
 create table public.late_message (
-  -- Made on the phone; the id of its post once it is out. The row stays when
-  -- it is taken back, so that sending it again does nothing.
+  -- Made on the phone. The row stays when it is taken back, so that sending it
+  -- again does nothing.
   id uuid primary key,
   operator_id uuid not null,
   trip_instance_id uuid not null,
@@ -35,8 +34,10 @@ create table public.late_message (
   created_at timestamptz not null default now(),
   goes_out_at timestamptz not null,
   sent_at timestamptz,
+  -- The post riders read, once it is out.
+  post_id uuid,
   ended_at timestamptz,
-  -- Without sent_at it never went out. not_sent: no engine ran in time.
+  -- Without sent_at it never went out. not_sent: no engine ran in time, or it failed.
   ended_how text check (ended_how in ('undone', 'withdrawn', 'replaced', 'trip_over', 'not_sent')),
   check ((ended_at is null) = (ended_how is null)),
   foreign key (operator_id, trip_instance_id) references public.trip_instance (operator_id, id) on delete cascade
@@ -56,6 +57,10 @@ alter table public.post
     references public.trip_instance (operator_id, id) on delete cascade,
   -- The trip decides who sees it.
   add constraint post_trip_no_audience check (trip_instance_id is null or audience_id is null);
+
+alter table public.late_message add constraint late_message_post_fkey
+  foreign key (post_id) references public.post (id) on delete set null;
+create unique index late_message_post_id_idx on public.late_message (post_id) where post_id is not null;
 
 create index post_trip_instance_id_idx on public.post (trip_instance_id, published_at) where trip_instance_id is not null;
 
@@ -360,7 +365,9 @@ begin
     if v_m.user_id is distinct from v_uid or v_m.trip_instance_id is distinct from v_ti.id then
       raise exception 'this id is taken' using errcode = 'unique_violation';
     end if;
-    v_status := case when v_m.ended_how in ('undone', 'withdrawn') then 'taken_back' else 'already_sent' end;
+    v_status := case when v_m.ended_how in ('undone', 'withdrawn') then 'taken_back'
+                     when v_m.ended_at is not null and v_m.sent_at is null then 'not_sent'
+                     else 'already_sent' end;
   else
     if not (select o.crew_rider_messages from public.operator o where o.id = v_ti.operator_id) then
       return jsonb_build_object('status', 'switched_off');
@@ -389,53 +396,68 @@ end;
 $$;
 
 comment on function public.send_late_message(uuid, uuid, integer, public.late_reason) is
-  'Crew: tells the riders of the trip their bus runs that it is about p_minutes late (server#426). Goes out 20 s later. Returns status sent | already_sent | taken_back | switched_off | trip_over, with id, goes_out_at, title and body.';
+  'Crew: tells the riders of the trip their bus runs that it is about p_minutes late (server#426). Goes out 20 s later. Returns status sent | already_sent | taken_back | not_sent | switched_off | trip_over, with id, goes_out_at, title and body.';
 
--- Run by the engine when the 20 seconds of a message are over, and every 30 s.
-create function private.publish_late_messages()
-returns integer
+-- Run by the engine when the 20 seconds of a message are over, and every 30 s,
+-- until it returns null. One message per call: locks (trip, then the operator's
+-- change counter) are held for one trip only, and a message that fails never
+-- keeps others from going out.
+create function private.publish_late_message()
+returns text
 language plpgsql
 volatile
 security definer
 set search_path = ''
 as $$
 declare
-  r record;
+  v_id uuid;
+  v_trip uuid;
   v_ti public.trip_instance;
   v_m public.late_message;
   v_text record;
-  v_n integer := 0;
+  v_post uuid := gen_random_uuid();
 begin
-  for r in
-    select m.id, m.trip_instance_id from public.late_message m
-     where m.sent_at is null and m.ended_at is null and m.goes_out_at <= clock_timestamp()
-     order by m.trip_instance_id
-  loop
-    select * into v_ti from public.trip_instance ti where ti.id = r.trip_instance_id for no key update;
-    -- Undone, replaced, or sent by another engine meanwhile?
-    select * into v_m from public.late_message m where m.id = r.id and m.sent_at is null and m.ended_at is null;
-    continue when not found;
-    -- No engine ran: how late the bus was then helps nobody now.
-    if v_m.goes_out_at < clock_timestamp() - interval '10 minutes' then
-      update public.late_message m set ended_at = now(), ended_how = 'not_sent' where m.id = v_m.id;
-      continue;
-    end if;
+  select m.id, m.trip_instance_id into v_id, v_trip from public.late_message m
+   where m.sent_at is null and m.ended_at is null and m.goes_out_at <= clock_timestamp()
+   order by m.goes_out_at, m.id limit 1;
+  if v_id is null then
+    return null;
+  end if;
+  select * into v_ti from public.trip_instance ti where ti.id = v_trip for no key update;
+  -- Undone, replaced, or sent by another engine meanwhile?
+  select * into v_m from public.late_message m where m.id = v_id and m.sent_at is null and m.ended_at is null;
+  if not found then
+    return 'skipped';
+  end if;
+  -- No engine ran: how late the bus was then helps nobody now.
+  if v_m.goes_out_at < clock_timestamp() - interval '10 minutes' then
+    update public.late_message m set ended_at = now(), ended_how = 'not_sent' where m.id = v_id;
+    return 'not_sent';
+  end if;
+  begin
     perform private.end_late_messages(v_ti.id, 'replaced');
     select t.title, t.body into v_text from private.late_message_text(v_m.minutes, v_m.reason, private.late_message_name(v_ti)) t;
     -- Without created_by: riders read posts.
     insert into public.post (id, operator_id, route_id, trip_instance_id, category, title, body, published_at, expires_at, send_push)
-    values (v_m.id, v_m.operator_id, v_ti.route_id, v_ti.id, 'delay', v_text.title, v_text.body, now(),
+    values (v_post, v_m.operator_id, v_ti.route_id, v_ti.id, 'delay', v_text.title, v_text.body, now(),
             -- Normally the trip's end takes it away; this is for a trip nobody ends.
             greatest(now(), v_ti.not_before) + interval '12 hours', true);
-    update public.late_message m set sent_at = now() where m.id = v_m.id;
-    v_n := v_n + 1;
-  end loop;
-  return v_n;
+    update public.late_message m set sent_at = now(), post_id = v_post where m.id = v_id;
+  exception
+    -- Tried again as a whole by the next call.
+    when deadlock_detected or serialization_failure or lock_not_available or query_canceled then
+      raise;
+    when others then
+      raise warning 'late message % not sent: %', v_id, sqlerrm;
+      update public.late_message m set ended_at = now(), ended_how = 'not_sent' where m.id = v_id;
+      return 'not_sent';
+  end;
+  return 'sent';
 end;
 $$;
 
-comment on function private.publish_late_messages() is
-  'Makes the late messages whose 20 seconds are over posts (server#426), and ends the ones they replace. Returns how many. Run by the engine.';
+comment on function private.publish_late_message() is
+  'Makes one late message whose 20 seconds are over a post (server#426), and ends the one it replaces. Returns sent | not_sent | skipped, or null when none is due. Run by the engine.';
 
 -- Ends the messages of a trip that riders see now.
 create function private.end_late_messages(p_trip_instance_id uuid, p_how text)
@@ -448,10 +470,10 @@ as $$
   with ended as (
     update public.late_message m set ended_at = now(), ended_how = p_how
      where m.trip_instance_id = p_trip_instance_id and m.sent_at is not null and m.ended_at is null
-    returning m.id
+    returning m.post_id
   )
   update public.post p set expires_at = greatest(now(), p.published_at + interval '1 microsecond')
-    from ended e where p.id = e.id
+    from ended e where p.id = e.post_id
 $$;
 
 create function public.withdraw_late_message(p_id uuid)
@@ -527,9 +549,9 @@ begin
     delete from public.late_message m
      using public.operator o
      where o.id = m.operator_id and m.created_at < now() - make_interval(days => o.shift_log_retention_days)
-    returning m.id
+    returning m.post_id
   )
-  delete from public.post p using old where p.id = old.id;
+  delete from public.post p using old where p.id = old.post_id;
   delete from private.crew_notice_push p where p.at < now() - interval '30 days';
   delete from private.crew_push_token t where not private.crew_push_valid(t.session_id, t.user_id, t.operator_id);
 end;
@@ -539,11 +561,11 @@ revoke execute on function
   private.on_crew_of_trip(uuid),
   private.late_message_text(integer, public.late_reason, jsonb),
   private.late_message_name(public.trip_instance),
-  private.publish_late_messages(),
+  private.publish_late_message(),
   private.end_late_messages(uuid, text),
   private.end_trip_posts()
 from public, anon, authenticated;
-grant execute on function private.publish_late_messages() to service_role;
+grant execute on function private.publish_late_message() to service_role;
 -- For the policy above; says only whether the caller is on the crew.
 grant execute on function private.on_crew_of_trip(uuid) to authenticated;
 revoke execute on function

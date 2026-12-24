@@ -798,7 +798,8 @@ modeled tree.
 - **Database writes by the Engine**: trip state, stop events, ETAs,
   `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`,
   `device.push_token` (cleared on an invalid target), crew push targets
-  (deleted when invalid) and what was pushed, automatic shift ends,
+  (deleted when invalid) and what was pushed, late messages of the crew as
+  posts to riders (`late_message`, `post`), automatic shift ends,
   `print_sheet_scan` *(documented, README "The engine"; engine/README.md
   "How a position is processed", "Arrival alerts", "Printed sheets")*.
 - **Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily),

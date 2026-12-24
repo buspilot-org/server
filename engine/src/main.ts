@@ -434,7 +434,7 @@ async function refreshShifts(): Promise<void> {
 const crewTimers = new Set<ReturnType<typeof setTimeout>>();
 /** Late messages whose 20 seconds are over become posts, then the pushes go out. */
 async function publishLateMessages(): Promise<void> {
-  if (await store.publishLateMessages() > 0) await news?.run();
+  if (await store.publishLateMessages() > 0) await news?.runAgain();
 }
 function publishAfterHold(): void {
   const t = setTimeout(() => {

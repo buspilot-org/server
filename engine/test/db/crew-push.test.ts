@@ -120,7 +120,7 @@ describe('crew pushes against the database', () => {
     await unlisten();
     assert.deepEqual(heard, [`late_message:${OPERATOR}`]);
     await a.publishLateMessages();
-    const posts = async (): Promise<number> => (await sql`select 1 from public.post where id = ${id}`).length;
+    const posts = async (): Promise<number> => (await sql`select 1 from public.post where trip_instance_id = ${trip.id}`).length;
     assert.equal(await posts(), 0, 'not before');
     await sql`update public.late_message set goes_out_at = now() where id = ${id}`;
     const n = await Promise.all([a.publishLateMessages(), b.publishLateMessages()]);

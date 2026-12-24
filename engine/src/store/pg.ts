@@ -949,8 +949,14 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
 
   /** Late messages of the crew that are due become posts (server#426, migration 20270304140000_late_messages.sql); how many. */
   async publishLateMessages(): Promise<number> {
-    const [row] = await this.sql<{ n: number }[]>`select private.publish_late_messages() as n`;
-    return row?.n ?? 0;
+    let sent = 0;
+    // One per call (its own transaction); the limit only guards against a loop.
+    for (let i = 0; i < 1000; i++) {
+      const [row] = await this.sql<{ how: string | null }[]>`select private.publish_late_message() as how`;
+      if (!row?.how) break;
+      if (row.how === 'sent') sent++;
+    }
+    return sent;
   }
 
   /** Pushes about notices from the office (server#425, migration 20270304130000_crew_notices.sql). */
