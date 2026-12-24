@@ -1,4 +1,4 @@
--- Starting a shift without signal (20270222110000_start_shift_offline.sql,
+-- Starting a shift without signal (20270224110000_start_shift_offline.sql,
 -- vehicle-app#186 item 7): start_shift with the phone's ID and time, two
 -- shifts on one bus, the office's note, the checks, bus screens.
 --

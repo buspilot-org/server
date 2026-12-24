@@ -1,5 +1,5 @@
 -- The track of a trip whose bus drove on after its window had closed
--- (20270222100000_late_positions_after_end.sql, server#374). Uses the demo
+-- (20270224100000_late_positions_after_end.sql, server#374). Uses the demo
 -- operator from seed.sql (trip 801 of the morning loop).
 begin;
 create extension if not exists pgtap with schema extensions;
