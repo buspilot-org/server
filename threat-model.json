@@ -1,12 +1,12 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "09ad7c3adaf0b30c81d303fb36e063556fcc582c",
+  "commit": "3b692f4c482bb653c341fb28c10467bbcc6ae4af",
   "date": "2026-12-24",
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 574,
+    "documented": 576,
     "inferred": 0
   },
   "components": [
@@ -30,13 +30,14 @@
         "issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)",
         "claim_bus_screen_code(code), attach_bus_screen(user, vehicle, created_by)",
         "bus_screen_status(), bus_checklists(), bus_shift(shift)",
-        "bus_start_shift(user, planned, takeover), bus_submit_checklist(user, …), bus_trips_today(user)",
+        "bus_start_shift(user, planned, takeover, client id, started at), bus_submit_checklist(user, …), bus_trips_today(user)",
         "bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)",
         "issue_shared_phone_code(operator, name), remove_shared_phone(id)",
         "register_shared_phone(code)",
         "signup_open()",
         "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(…)",
         "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+        "resolve_shift_overlap(id)",
         "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
         "issue_vehicle_phone_id(vehicle, replace)",
         "vehicle_trackers(operator)",
@@ -566,10 +567,10 @@
     },
     {
       "entry_point": "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
-      "parameter": "access token",
+      "parameter": "access token; ?shift= (a shift id, check only)",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — P-JWT-VERIFIED; anonymous accounts answer 404",
+      "caller_must_enforce": "none — P-JWT-VERIFIED; anonymous accounts answer 404; shift adds only shiftFollowed, true or false: whether the shift is on this vehicle and open, or ended within a day, as the Engine knows it, asked after the same access check",
       "provenance": "documented",
       "source": "engine/README.md \"System check\", \"Endpoints\""
     },
@@ -772,11 +773,11 @@
       "source": "README \"Bus screens\"; supabase/tests/60_bus_screen_test.sql, 61_bus_screen_trips_test.sql"
     },
     {
-      "entry_point": "bus_start_shift(user, planned, takeover), bus_submit_checklist(user, …), bus_trips_today(user)",
+      "entry_point": "bus_start_shift(user, planned, takeover, client id, started at), bus_submit_checklist(user, …), bus_trips_today(user)",
       "parameter": "a person (user id), planned shift, answers",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — the person must be on today's crew of the caller's bus (staff who may drive it: its drivers, and owners or editors planned on it today, or yesterday while that shift is not over); bus_trips_today also takes anyone still on the bus's open shift, and a checklist for the open shift only that shift's driver (bus_shift_driver: the driver, or an assistant when no driver is left); then the usual function runs as that person, on that bus, with the screen's device ID; bus_trips_today keeps only this bus",
+      "caller_must_enforce": "none — the person must be on today's crew of the caller's bus (staff who may drive it: its drivers, and owners or editors planned on it today, or yesterday while that shift is not over); a start sent later (started at) also takes someone planned on this bus on the day it names, at most 7 days back; bus_trips_today also takes anyone still on the bus's open shift, and a checklist for a shift only that shift's driver (bus_recent_shift_driver: the driver, or an assistant when no driver is left): an open shift, or one started on a bus screen that ended within a day, then only a run queued on the screen, and a start check only if the shift was started without signal; then the usual function runs as that person, on that bus, with the screen's device ID; bus_trips_today keeps only this bus",
       "provenance": "documented",
       "source": "README \"Bus screens\"; supabase/migrations/20270127100000_bus_screen_trips.sql header"
     },
@@ -785,7 +786,7 @@
       "parameter": "shift, trip instance, reason",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — only the open shift of the caller's bus, run as its driver; bus_end_trip_early only a trip of this bus (its own vehicle, else its timetable trip's) that is running or of today or yesterday in the operator's time zone, the row locked while checked",
+      "caller_must_enforce": "none — only an open shift of the caller's bus, for bus_end_shift also one started on a bus screen that ended within a day, run as its driver; bus_end_trip_early only a trip of this bus (its own vehicle, else its timetable trip's) that is running or of today or yesterday in the operator's time zone, the row locked while checked",
       "provenance": "documented",
       "source": "supabase/migrations/20270127100000_bus_screen_trips.sql header; supabase/tests/61_bus_screen_trips_test.sql"
     },
@@ -908,19 +909,28 @@
     },
     {
       "entry_point": "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
-      "parameter": "vehicle, phone ID, shift, takeover",
+      "parameter": "vehicle, phone ID, shift, takeover; for a start sent later a shift ID made on the phone and the start time",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves",
+      "caller_must_enforce": "none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an end time sent by the driver, an owner or an editor replaces an end the Engine set, earlier or later, but not if it is more than 16 hours after the start, and not past the next shift of the same phone or person",
       "provenance": "documented",
       "source": "engine/README.md \"Shifts\"; supabase/migrations/20261130100000_shifts.sql header: \"positions of one operator's phone must never reach another's vehicle\""
+    },
+    {
+      "entry_point": "resolve_shift_overlap(id)",
+      "parameter": "a note's id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — owners and editors of the note's operator, else 42501, the same for an unknown id; it changes no shift",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270224110000_start_shift_offline.sql: \"Owners and editors. Changes no shift.\""
     },
     {
       "entry_point": "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
       "parameter": "answers, readings, record id",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check",
+      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken \"no\" of the last 24 hours, never a reading)",
       "provenance": "documented",
       "source": "supabase/migrations/20261130100000_shifts.sql header"
     },
@@ -1967,7 +1977,7 @@
     },
     {
       "property": "D-POSITION-ID-IS-CREDENTIAL",
-      "reason": "engine-positions; a crew phone's ID works only while its shift is open, a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated (\"a per-device token is possible later; not done yet\")",
+      "reason": "engine-positions; a crew phone's ID works while its shift is open, and for a day after that for late positions (what they can change: P-POSITION-SENDER-BOUND), a fixed ID while the vehicle has sign-in off; IDs under 16 characters never work. Basis: stated (\"a per-device token is possible later; not done yet\")",
       "false_friend": true,
       "provenance": "documented",
       "source": "engine/README.md \"Positions (OsmAnd)\", \"Security\""
@@ -2107,7 +2117,7 @@
     },
     {
       "property": "D-BUS-SCREEN-PICK-NOT-AUTHENTICATED",
-      "reason": "database, the bus_* functions; limited to the screen's own bus and today's crew (P-BUS-SCREEN-OWN-BUS); the screen stays signed in until revoked. Basis: a maintainer ruling: tap the name only, no PIN (buspilot-org/server#269)",
+      "reason": "database, the bus_* functions; limited to the screen's own bus and today's crew, for a start sent later the people planned on it that day (P-BUS-SCREEN-OWN-BUS); the screen stays signed in until revoked. Basis: a maintainer ruling: tap the name only, no PIN (buspilot-org/server#269)",
       "false_friend": true,
       "provenance": "documented",
       "source": "maintainer ruling, 2026-12"
@@ -2225,6 +2235,13 @@
       "source": "maintainer ruling, 2026-12"
     },
     {
+      "property": "D-OFFLINE-START-BELIEVED",
+      "reason": "database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they overlap by more than 5 minutes and the earlier one was not ended by the Engine. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README \"Starting a shift without signal\", \"Ending a shift without signal\"; engine/README.md \"Two shifts on one bus\""
+    },
+    {
       "property": "D-PLAN-LIMITS-NOT-ACCESS-RULES",
       "reason": "database; who may read a row at all is P-TENANT-RLS and does not depend on the plan. Basis: stated",
       "false_friend": true,
@@ -2291,7 +2308,7 @@
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string.",
     "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….",
-    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed's file fails is not published, so a newly restricted feed stays public until the failing one is fixed or excluded.",
+    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; the Engine refuses such builds, but only since it reads no schema below 7, so don't roll it back behind that either; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed's file fails is not published, so a newly restricted feed stays public until the failing one is fixed or excluded.",
     "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off.",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand.",
     "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone.",
