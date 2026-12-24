@@ -1,5 +1,5 @@
 -- A replacement bus takes over the trips of a planned shift
--- (20270304100000_replacement_bus_trips.sql, server#430). Demo operator of
+-- (20270305090000_replacement_bus_trips.sql, server#430). Demo operator of
 -- seed.sql: trips 801 and 802, both usually with Bus 1 (701).
 begin;
 create extension if not exists pgtap with schema extensions;
