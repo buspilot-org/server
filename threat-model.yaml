@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:e64ea0b3a547fd6811a0651cc069992afa53fff172d0e79f58ce434f693f5b55
+prose_version: threat-model.md@sha256:7d0c94bdffcbcde9c889fccc8a4439097d2572c59cc9e59c224ecf2fdbe37a41
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -847,7 +847,7 @@ entry_points:
     caller_must_enforce: none — a device follows only stops and routes it can see, and (scope audience) only audiences it
       is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow,
       trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE); a Buspilot support account that is not on the operator's
-      staff follows nothing there while a grant is open (42501)
+      staff can make no new follow there while a grant is open (42501)
     provenance:
       kind: documented
       source: README "Follows", "Access (RLS)", "Support access (managed mode)"
@@ -5825,9 +5825,9 @@ properties_disclaimed:
   - database
   statement: 'a full account of what support did: the log names each change that a support account makes to the operator''s
     own data (table, action, row id, changed columns; a row that moves to another operator is in the log of both), not what
-    support read, not the old or new contents, and not who the person is beyond the account''s id; what the server itself
-    changes as a consequence may show only as the change that caused it; what the team does with SQL or the service role is
-    not in it'
+    support read, not the old or new contents, and not who the person is beyond the account''s id; a change that the server
+    makes as a result, such as the stop events of a trip, may have no entry of its own: the log then shows only the change
+    that caused it; what the team does with SQL or the service role is not in it'
   conditions: 'database, table support_change; who may read or change data at all is P-SUPPORT-GRANT-ONLY. Basis: stated'
   tier: correctness-only
   false_friend: true

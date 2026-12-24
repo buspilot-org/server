@@ -768,7 +768,7 @@
       "parameter": "stop, scope, routes, trip, audience, schedule, trigger",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a device follows only stops and routes it can see, and (scope audience) only audiences it is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE); a Buspilot support account that is not on the operator's staff follows nothing there while a grant is open (42501)",
+      "caller_must_enforce": "none — a device follows only stops and routes it can see, and (scope audience) only audiences it is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE); a Buspilot support account that is not on the operator's staff can make no new follow there while a grant is open (42501)",
       "provenance": "documented",
       "source": "README \"Follows\", \"Access (RLS)\", \"Support access (managed mode)\""
     },
