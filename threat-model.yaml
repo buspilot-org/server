@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7b7c9a2e9f751a3afd2c3e6efc03172b25621769f51ccd73c882508083d4f249
+prose_version: threat-model.md@sha256:cd858c553c0038568fbea4940eb3f6a093f7ca7ef4a7bb12e346e751c76f2b35
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 491
+  documented: 493
   maintainer: 81
   inferred: 0
   assumption: 0
@@ -2807,7 +2807,8 @@ outputs:
   invariants: []
   downstream_must_not_assume:
   - id: nma-shared-phone-rows
-    statement: that the list says who holds a phone; that created_by names a current member of staff
+    statement: that the list proves who holds a phone (D-SHARED-PHONE-NOT-PROOF); that created_by names a current member
+      of staff, or is set at all; that an empty last use means the phone is unused
     provenance:
       kind: documented
       source: README "Shared phones"
@@ -3072,15 +3073,17 @@ adversaries:
 - name: unauthenticated-internet-client
   scope: in
   capabilities:
-  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff and send-auth-email
-  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
-    service)
+  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, send-auth-email,
+    bus-screen-sign-in and register-shared-phone
+  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a
+    solving service)
   excluded_capabilities:
   - a valid account
   - a device ID
   - a token Turnstile issued for another site or action
   - reading the mailbox of an address it names
   - the Send Email hook secret
+  - an unused bus screen or shared phone code
   goals:
   - find private routes, operators or shifts
   - overload the Engine
@@ -3090,8 +3093,8 @@ adversaries:
   - send email from the project's sender through send-auth-email
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth emails
-      with a plain-text part"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth
+      emails with a plain-text part"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -3171,8 +3174,8 @@ adversaries:
   scope: in
   capabilities:
   - 'use the code once, before the real phone does: their own phone is then in the operator''s list under the name staff
-    gave it, until staff remove it'
-  - with a copied secret, pass for that phone
+    gave it, until an owner or editor removes it'
+  - with the phone or a copied secret, pass for that phone
   excluded_capabilities:
   - 'a session or any data: the secret opens nothing by itself'
   - a used or expired code
@@ -3182,6 +3185,20 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Shared phones": "A phone''s secret opens nothing by itself"'
+- name: former-owner-or-editor
+  scope: in
+  capabilities:
+  - keep a phone they registered while they had the role in the operator's list, and its secret, until someone removes it
+    (D-SHARED-PHONE-NOT-PROOF)
+  excluded_capabilities:
+  - make codes
+  - use a code of theirs that is still open (the role is checked again)
+  - a session or any data through the phone
+  goals:
+  - keep a phone that counts as the operator's
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "phones stay registered until someone removes them"'
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -4180,9 +4197,10 @@ properties_claimed:
   - database
   - edge-register-shared-phone
   kind: authentication
-  conditions: a code made by an owner or editor (60 random bits, stored hashed, once, 30 minutes, while its maker keeps
-    the role); a 256-bit secret, stored hashed; one answer for every bad code, at least 1 s per POST; no session and no
-    data for the phone
+  conditions: a code made by an owner or editor, not support (60 random bits, stored hashed, once, 30 minutes, while its
+    maker keeps the role); a 256-bit secret, returned once, stored hashed, its hash deleted when the phone is removed; one
+    answer for every bad code, at least 1 s per POST; no session and no data for the phone; the phone stays registered when
+    its maker leaves
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4752,6 +4770,21 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-SHARED-PHONE-NOT-PROOF
+  components:
+  - database
+  - edge-register-shared-phone
+  statement: 'proof of who holds a registered phone: the list shows the name staff typed, not the device; a copied secret
+    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner
+    or editor (or support with open access) removes it, also after the person who made its code lost their role; what staff
+    register or remove is not logged, and open codes are not listed'
+  conditions: 'database, edge-register-shared-phone; the phone alone gets no session and no data (P-SHARED-PHONE-REGISTERED).
+    Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "The list does not prove who holds a phone"'
 - id: D-SIGNUP-REPEATS-FLAGGED
   components:
   - edge-create-operator
@@ -5182,8 +5215,11 @@ downstream_responsibilities:
 - id: R-SHARED-PHONE-CODE
   component: database
   statement: 'owners and editors show a shared phone''s code only to the phone it is for, never in a photo, chat or notice,
-    and remove a phone that is lost, stolen or that nobody recognises. When an owner or editor leaves, look through the
-    list: phones they registered stay in it.'
+    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a
+    leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered,
+    someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the
+    list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps
+    only the account id of who made the code.'
   enforces:
   - P-SHARED-PHONE-REGISTERED
   provenance:
@@ -5275,7 +5311,8 @@ known_misuses:
   components:
   - edge-register-shared-phone
   pattern: sending a shared phone's code as a photo or in a chat
-  safer_alternative: show the code only to the phone it is for; remove the phone and issue a new code if it leaked
+  safer_alternative: show the code only to the phone it is for; if it leaked, cancel it by its id or, if it was already
+    used, remove the phone, then issue a new code
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Shared phones"
