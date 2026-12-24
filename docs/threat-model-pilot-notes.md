@@ -188,10 +188,28 @@ silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
 - **Question-bank sections used**: A (Geolonia Q41, Q48, Q52, Q53), D for
   published files (Q71, Q75, Q80, Q81), E for the subprocesses, the parsers
   and the workflows (Q86, Q88, Q89, Q91 to Q95), F, and G (Q110, Q111).
-- **Waves 3 and 4** (Q13 to Q20) are open in the model's §1.18, each with a
-  proposed answer: what the import trusts (Q13 to Q16), what goes out (Q17
-  to Q20). Until they are answered the model is *under maintainer review*,
-  with 22 **assumption** tags.
+- **Waves 3 and 4** (Q13 to Q20) were answered by the maintainer on
+  2026-12-24, every proposed answer accepted, and are retired from the
+  model. The answers:
+  - Q13: feed publishers are untrusted for the bytes they send; whether a
+    timetable is true is not checked (`D-FEED-CONTENT-AS-PUBLISHED`).
+  - Q14: the validators may run without a sandbox of their own for now
+    (`D-VALIDATORS-NOT-SANDBOXED`).
+  - Q15: whoever can write the private bucket is trusted like the operator
+    (`D-BUCKET-WRITER-DECIDES`).
+  - Q16: the setup of the buckets, the cache rule and the one place that
+    runs the import stay obligations (`R-FEEDS-BUCKET`, `R-GTFS-BUCKETS`,
+    `R-GTFS-ONE-RUN`). The accepted answer was "yes, or not switched on yet",
+    so the model does not claim how the hosted service is set up.
+  - Q17: a file that stays public longer than gtfs/README.md says, while the
+    service, database and storage work, is a vulnerability
+    (`P-FEED-WITHDRAWN`).
+  - Q18: the public Host tools issues may show the engine's commit
+    (`D-HOST-TOOLS-PUBLIC`).
+  - Q19: the "not applicable" rows are right, and a published timetable has
+    no size limit of its own.
+  - Q20: an owner's name and corporate number are checked for format only
+    (`D-FEED-IDENTITY-NOT-CHECKED`).
 - **Drift found first.** The validator failed on the committed files before
   any change (10 errors): the families added since the pilot had changed the
   prose without the sidecar's hash and counts, three `file:line` citations

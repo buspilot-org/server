@@ -6,8 +6,8 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 523,
-    "inferred": 22
+    "documented": 546,
+    "inferred": 0
   },
   "components": [
     {
@@ -991,8 +991,8 @@
       "attacker_controllable": "no",
       "component": "engine-live",
       "caller_must_enforce": "trusted; checked against the manifest and opened read-only all the same (P-TIMETABLE-FILE-CHECKED)",
-      "provenance": "inferred",
-      "source": "open question Q15"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "entry_point": "gtfs-data.jp API answers",
@@ -1537,8 +1537,8 @@
       "default": "gtfs-data.jp's API",
       "effect": "no effect on claimed properties",
       "discouraged": false,
-      "provenance": "inferred",
-      "source": "open question Q16"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "name": "CHECK_GTFS_DAILY, CHECK_ENGINE",
@@ -1575,7 +1575,7 @@
       "holder-of-write-access-to-the-private-bucket",
       "supabase-cloudflare-google-apple-co-tenants-on-those-platfor"
     ],
-    "provenance": "inferred"
+    "provenance": "documented"
   },
   "properties_provided": [
     {
@@ -2079,24 +2079,24 @@
     },
     {
       "property": "D-FEED-CONTENT-AS-PUBLISHED",
-      "reason": "gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: absence of a statement",
+      "reason": "gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: maintainer ruling",
       "false_friend": true,
-      "provenance": "inferred",
-      "source": "open question Q13"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-VALIDATORS-NOT-SANDBOXED",
-      "reason": "gtfs-service, gtfs-export; the container has no capabilities, a read-only file system and no port; the README's \"without network\" means that the validator's update check is off. Basis: a limit read from the code",
+      "reason": "gtfs-service, gtfs-export; the container has no capabilities, a read-only file system and no port; the README's \"without network\" means that the validator's update check is off. Basis: maintainer ruling",
       "false_friend": true,
-      "provenance": "inferred",
-      "source": "open question Q14"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-BUCKET-WRITER-DECIDES",
-      "reason": "gtfs-service, engine-live, engine-alerts; operators that work in Office are not read from the bucket. Basis: a limit read from the code",
+      "reason": "gtfs-service, engine-live, engine-alerts; operators that work in Office are not read from the bucket. Basis: maintainer ruling",
       "false_friend": true,
-      "provenance": "inferred",
-      "source": "open question Q15"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-IMPORT-RUNS-NOT-LOCKED",
@@ -2121,17 +2121,17 @@
     },
     {
       "property": "D-FEED-IDENTITY-NOT-CHECKED",
-      "reason": "gtfs-export, database. Basis: absence of a statement",
+      "reason": "gtfs-export, database. Basis: maintainer ruling",
       "false_friend": true,
-      "provenance": "inferred",
-      "source": "open question Q20"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     },
     {
       "property": "D-HOST-TOOLS-PUBLIC",
-      "reason": "release-path; /healthz already shows the commit to anyone (D-HEALTHZ-PUBLIC). Basis: absence of a statement",
+      "reason": "release-path; /healthz already shows the commit to anyone (D-HEALTHZ-PUBLIC). Basis: maintainer ruling",
       "false_friend": false,
-      "provenance": "inferred",
-      "source": "open question Q18"
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     }
   ],
   "attack_classes": [
@@ -2174,7 +2174,7 @@
     "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers (they would hold every run), with a bucket key for that bucket only; the rule lives in the repository settings, not in the code. Switch the daily job on only while the host's gtfs service is off or runs publish only.",
     "run the import in one place at a time: the host's run or the daily job, never both (the host may go on with publish only), and no apply by hand while one of them runs.",
     "keep the gtfs service's bucket private (no public access, no custom domain); give the service a token that can read and write that bucket only, and the Engine another one that can only read it.",
-    "put the operators' own feeds in a second bucket with its own token; on its domain set the cache rule \"Bypass cache\" and check cf-cache-status before the first operator publishes; before changing to another feeds bucket or taking the setting away, switch publishing off for everyone and wait until the files are gone. That the hosted service is set up this way:.",
+    "put the operators' own feeds in a second bucket with its own token; on its domain set the cache rule \"Bypass cache\" and check cf-cache-status before the first operator publishes; before changing to another feeds bucket or taking the setting away, switch publishing off for everyone and wait until the files are gone. Whether the hosted service is set up this way is operator configuration, not a promise of this model.",
     "an owner enters only a website, phone number and email address that may be public: they are part of the published file.",
     "clients and consumers escape names and headsigns of imported feeds, area files and published feeds before they render them, and open the CSV files as data, not as spreadsheet formulas.",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running.",
@@ -2330,38 +2330,5 @@
     "known_non_finding",
     "model_gap"
   ],
-  "open_questions": [
-    {
-      "claim": "Q13: Are feed publishers and the two repositories untrusted for the bytes they send, while nobody here checks whether a timetable is true? Proposed answer: yes; the import checks form and size, shows names as written, and clients escape them.",
-      "field": "properties_not_provided"
-    },
-    {
-      "claim": "Q14: Is it accepted for now that the validators run without a sandbox of their own, as the service's user and with its network? Proposed answer: yes, as a stated limit; both are maintained tools behind the guards, and a stricter setup is a separate issue.",
-      "field": "properties_not_provided"
-    },
-    {
-      "claim": "Q15: Is whoever can write the private bucket trusted like the operator, so that a report that needs this access is out of scope? Proposed answer: yes; the tokens reach that bucket only, and the Engine's can only read.",
-      "field": "adversaries"
-    },
-    {
-      "claim": "Q16: Is the hosted service set up as the README says: a feeds bucket of its own with \"Bypass cache\", a read-only token for the Engine, and one place that runs the import (which one today), with `GTFS_DATA_JP_API` left alone? Proposed answer: yes, or not switched on yet; the model then keeps it as an obligation.",
-      "field": "downstream_responsibilities"
-    },
-    {
-      "claim": "Q17: Is a file that stays public after its route turned private a vulnerability (security-critical), when the service, the database and the storage work? Proposed answer: yes, beyond the few minutes the README names; an outage of one of them is not.",
-      "field": "properties_provided"
-    },
-    {
-      "claim": "Q18: May the public issues of Host tools show which commit the engine runs and that it is behind? Proposed answer: yes; `/healthz` shows the commit already.",
-      "field": "properties_not_provided"
-    },
-    {
-      "claim": "Q19: Do the rows marked with this question describe the new families rightly: dimensions that do not apply, and no limit of its own on the size of a published timetable? Proposed answer: yes.",
-      "field": "entry_points"
-    },
-    {
-      "claim": "Q20: Does Buspilot check who an owner is before their feed goes public under a company's name and corporate number? Proposed answer: no, only the format; the operator is responsible for what it enters.",
-      "field": "properties_not_provided"
-    }
-  ]
+  "open_questions": []
 }

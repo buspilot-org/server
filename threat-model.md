@@ -45,7 +45,7 @@
   that commit.
 - **Date / author**: 2026-12-02, drafted for the maintainer, who answered
   both waves of questions on 2026-12-02; the gtfs part drafted 2026-12-24,
-  its questions open (§1.18). Tracking: buspilot-org/server#80, part of
+  its questions (Q13–Q20) answered the same day. Tracking: buspilot-org/server#80, part of
   buspilot-org/internal#29.
 - **Generation metadata**: produced with AI assistance. Model/agent: Claude
   Opus 5.5 (`claude-opus-5-5`) in Claude Code; effort: default. Skills used:
@@ -70,15 +70,15 @@
   vulnerability reporting for this repository, which the maintainer turns
   on *(maintainer, 2026-12)*, not in a public issue. A finding that lands in §1.3 or §1.12 is closed
   citing this document.
-- **Status**: under maintainer review, 2026-12-24. Everything outside the
-  gtfs service was accepted on 2026-12-02, when the maintainer answered both
-  waves of questions (Q1–Q7 and Q8–Q12); the claims they ratified carry
-  *(maintainer, 2026-12)*. The gtfs part adds **assumption** claims that wait
-  for Q13–Q20 (§1.18), and no **inferred** ones. Closure constraint: an
-  **inferred** claim may escalate a report but never close it, and an
-  **assumption** closes only what the triage policy below permits.
-- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). An
-  **assumption** therefore escalates and never closes.
+- **Status**: accepted, 2026-12-24. The maintainer answered the first two
+  waves of questions (Q1–Q7 and Q8–Q12) on 2026-12-02 and the two on the gtfs
+  part (Q13–Q20) on 2026-12-24; the claims they ratified carry
+  *(maintainer, 2026-12)* and no **inferred** or **assumption** tag remains.
+  Closure constraint: an **inferred** claim may escalate a report but never
+  close it, and an **assumption** closes only what the triage policy below
+  permits.
+- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). Should an
+  **assumption** be added in a later revision, it escalates and never closes.
   See §1.17.
 - **Provenance legend**: *(documented, source)* = stated in the named source
   of this repository (README, `engine/README.md`, `deploy/README.md`, a
@@ -92,10 +92,10 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 466 documented / 57 maintainer / 0 inferred / 22 assumption. Counted as the plugin's
+- **Draft confidence**: 466 documented / 80 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
-- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (11 closed, 3 escalated), 5 `OUT-OF-MODEL: adversary-not-in-scope` (4 closed, 1 escalated), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 20 of 32 close outright, each licensed by a **documented** or **maintainer** claim; 4 escalate, because the claim that would close them is an **assumption** (Q13, Q14, Q15, Q18). No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
+- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (closed), 5 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 24 of 32 close, each licensed by a **documented** or **maintainer** claim; the other 8 are the `VALID` ones. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
 - **Sibling models**: none yet. The Buspilot apps that use this server get
   models of their own under buspilot-org/internal#29: Office
   (buspilot-org/office#60), the rider app (buspilot-org/rider-app#65), the
@@ -756,7 +756,7 @@ configuration is in-model even when the configuration is not the default.
 | `GTFS_TOOL_TIMEOUT_S`, `GTFS_TOOL_MEMORY_MB` | `deploy/gtfs.env` | 300, 1536 | how long and with how much memory a validator may read one feed (`P-FEED-GUARDED`) | supported | *(documented, gtfs/README.md "Running")* |
 | `GTFS_JP_KIT=off`, `MOBILITYDATA_JAR=off` | environment of the gtfs service | on in the image | a feed is imported without that validator; an operator's changed feed is not published, since a skipped validator has checked nothing | dev-only | *(documented, gtfs/README.md "Running": "skip a validator you don't have installed")* |
 | `GTFS_STORAGE=fs`, `GTFS_STORAGE_DIR` | environment of the gtfs service | `s3` | copies and files in a local folder | dev-only | *(documented, gtfs/README.md "Running": "Locally")* |
-| `GTFS_DATA_JP_API` | environment of the gtfs service | gtfs-data.jp's API | another address is asked for listings and files, and trusted as that repository | dev-only | *(assumption, Q16)* |
+| `GTFS_DATA_JP_API` | environment of the gtfs service | gtfs-data.jp's API | another address is asked for listings and files, and trusted as that repository | dev-only | *(maintainer, 2026-12)* |
 | `CHECK_GTFS_DAILY`, `CHECK_ENGINE` | `checks/wrangler.jsonc` | off | off: nobody is told about a missed import or an engine that is down (`D-MISSED-RUN-NOTICE`, `D-ENGINE-DOWN-NOTICE`) | both supported | *(documented, checks/README.md "Setup")* |
 
 ## 1.7 Assumptions about inputs
@@ -849,7 +849,7 @@ report about one of them that `P-TENANT-RLS` does not settle is a
 | FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
 | JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
-| `timetables/manifest.json`, the timetable file and area files (read by the Engine) | keys, sizes, hashes, SQLite and JSON content | no: whoever can write the private bucket, trusted like the operator (`D-BUCKET-WRITER-DECIDES`) | serialized-state | trusted; checked against the manifest and opened read-only all the same (`P-TIMETABLE-FILE-CHECKED`) | *(assumption, Q15)* |
+| `timetables/manifest.json`, the timetable file and area files (read by the Engine) | keys, sizes, hashes, SQLite and JSON content | no: whoever can write the private bucket, trusted like the operator (`D-BUCKET-WRITER-DECIDES`) | serialized-state | trusted; checked against the manifest and opened read-only all the same (`P-TIMETABLE-FILE-CHECKED`) | *(maintainer, 2026-12)* |
 | gtfs-data.jp API answers | organization and feed ids, file uids, names, licence, addresses | yes: feed publishers fill them in, the repository serves them | data, resource-name | none — `P-FEED-CONTAINED`; ids and uids must match an allowlist before they name a row or a bucket key; a listing that shrinks by half marks nothing as gone | *(documented, gtfs/README.md "What it does")* |
 | ODPT catalogue page and file redirects | dates, storage address | yes: the platform and its publishers | data, resource-name | none — `P-FEED-CONTAINED`; a redirect only to the expected storage hosts, over https (`gtfs/src/odpt.ts:67`); gtfs-data.jp's redirects are followed to whatever host the repository names | *(documented, gtfs/README.md "Second source: ODPT")* |
 | feed zip | size, entry count, names, sizes, compression ratio | yes: the feed's publisher | size, serialized-state | none — `P-FEED-GUARDED` | *(documented, gtfs/README.md "What it does", step 4)* |
@@ -1046,7 +1046,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | gtfs-service | numeric domain | claimed | times, dates, coordinates (inside Japan) and counts are parsed strictly; a bad value drops the record or the file | §1.11 `P-FEED-GUARDED` | *(documented, gtfs/README.md "Import")* |
 | gtfs-service | failure atomicity | claimed | a feed is applied in one transaction; a failed build or a failed feed file keeps the current build; the manifest is written last | §1.11 `P-TIMETABLE-FILE-CHECKED` | *(documented, gtfs/README.md "Import", "Timetable files")* |
 | gtfs-service | recursive/cyclic topology | N/A — flat CSV tables; a GTFS file more than one folder deep is refused | — | — | *(documented, gtfs/README.md "What it does", step 4)* |
-| gtfs-service | callback execution | disclaimed | a feed holds no code, but two third-party programs parse it, without a sandbox of their own | §1.12 `D-VALIDATORS-NOT-SANDBOXED` | *(assumption, Q14)* |
+| gtfs-service | callback execution | disclaimed | a feed holds no code, but two third-party programs parse it, without a sandbox of their own | §1.12 `D-VALIDATORS-NOT-SANDBOXED` | *(maintainer, 2026-12)* |
 | gtfs-service | serialization/reconstruction | claimed | the zip and CSV parsers refuse what they do not know; SQL is parameterised; the Engine opens the SQLite file read-only and without extensions | §1.11 `P-FEED-GUARDED` | *(documented, `gtfs/src/zip.ts` header)* |
 | gtfs-service | reference lifecycle | claimed | a feed key is set once and never changes; a stop, route or trip that leaves its feed ends the follows on it, held back when most of a feed's followed stops leave at once | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import"; `gtfs/src/follows.ts` header)* |
 | gtfs-service | concurrency/reentrancy | disclaimed | two imports at the same time are not locked against each other | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
@@ -1054,28 +1054,28 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | gtfs-service | x-tenant-isolation | claimed | a feed changes only the read-only operator made for it, never one that works in Office | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import")* |
 | gtfs-export | numeric domain | claimed | times and fares come from checked columns; corporate number, phone and licence by table checks | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` header)* |
 | gtfs-export | failure atomicity | claimed | only a file that passes every check replaces the stored one; an upload or removal without an answer is settled after two minutes | §1.11 `P-FEED-WITHDRAWN` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
-| gtfs-export | recursive/cyclic topology | N/A — flat rows in, flat CSV files out | — | — | *(assumption, Q19)* |
-| gtfs-export | callback execution | N/A — staff supply texts and numbers, no code | — | — | *(assumption, Q19)* |
+| gtfs-export | recursive/cyclic topology | N/A — flat rows in, flat CSV files out | — | — | *(maintainer, 2026-12)* |
+| gtfs-export | callback execution | N/A — staff supply texts and numbers, no code | — | — | *(maintainer, 2026-12)* |
 | gtfs-export | serialization/reconstruction | claimed | control characters are removed and fields quoted where CSV needs it; both validators read the finished file | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
 | gtfs-export | reference lifecycle | claimed | the stored file goes when publishing ends, the operator is deleted or a route in it is no longer public | §1.11 `P-FEED-WITHDRAWN` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
 | gtfs-export | concurrency/reentrancy | claimed | each upload and removal claims the feed's row first, across processes and restarts | §1.11 `P-FEED-WITHDRAWN` | *(documented, `gtfs/src/export/publish.ts` header)* |
-| gtfs-export | resource complexity | disclaimed | an operator's timetable is bounded only by the per-operator row limits; a large one delays the others' feeds | §1.12 `D-SHARED-CAPACITY` | *(assumption, Q19)* |
+| gtfs-export | resource complexity | disclaimed | an operator's timetable is bounded only by the per-operator row limits; a large one delays the others' feeds | §1.12 `D-SHARED-CAPACITY` | *(maintainer, 2026-12)* |
 | gtfs-export | x-tenant-isolation | claimed | one file per operator, from that operator's public routes only | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
-| gtfs-daily-job | numeric domain | N/A — no request input | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | numeric domain | N/A — no request input | — | — | *(maintainer, 2026-12)* |
 | gtfs-daily-job | failure atomicity | disclaimed | a run that fails, is late or is skipped leaves that day's work for the next one | §1.12 `D-MISSED-RUN-NOTICE` | *(documented, gtfs/README.md "Running on GitHub Actions")* |
-| gtfs-daily-job | recursive/cyclic topology | N/A — no nested input | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | recursive/cyclic topology | N/A — no nested input | — | — | *(maintainer, 2026-12)* |
 | gtfs-daily-job | callback execution | N/A — it runs the code of `main` only | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
-| gtfs-daily-job | serialization/reconstruction | N/A — the feeds are read by `gtfs-service` | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | serialization/reconstruction | N/A — the feeds are read by `gtfs-service` | — | — | *(maintainer, 2026-12)* |
 | gtfs-daily-job | reference lifecycle | N/A — nothing is kept between runs but the bucket and the database | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | gtfs-daily-job | concurrency/reentrancy | disclaimed | the workflow runs one at a time, but nothing keeps it from overlapping a run on the host | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Running on GitHub Actions": "A host run and the workflow must never overlap")* |
 | gtfs-daily-job | resource complexity | N/A — ends after 240 minutes; per-feed limits belong to `gtfs-service` | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | outside-checks | numeric domain | N/A — no request input; counts and times it does not understand are ignored | — | — | *(documented, checks/README.md "Engine")* |
 | outside-checks | failure atomicity | disclaimed | an email that fails is tried again at the next engine check; the daily check only logs it and asks again the next day | §1.12 `D-ENGINE-DOWN-NOTICE` | *(documented, checks/README.md "Engine")* |
-| outside-checks | recursive/cyclic topology | N/A — flat JSON answers | — | — | *(assumption, Q19)* |
-| outside-checks | callback execution | N/A — no code from outside | — | — | *(assumption, Q19)* |
-| outside-checks | serialization/reconstruction | N/A — answers are read for a few fields and never stored whole | — | — | *(assumption, Q19)* |
+| outside-checks | recursive/cyclic topology | N/A — flat JSON answers | — | — | *(maintainer, 2026-12)* |
+| outside-checks | callback execution | N/A — no code from outside | — | — | *(maintainer, 2026-12)* |
+| outside-checks | serialization/reconstruction | N/A — answers are read for a few fields and never stored whole | — | — | *(maintainer, 2026-12)* |
 | outside-checks | reference lifecycle | N/A — one small state record | — | — | *(documented, checks/README.md "Engine")* |
-| outside-checks | concurrency/reentrancy | N/A — one state object that Cloudflare runs one call at a time | — | — | *(assumption, Q19)* |
+| outside-checks | concurrency/reentrancy | N/A — one state object that Cloudflare runs one call at a time | — | — | *(maintainer, 2026-12)* |
 | outside-checks | resource complexity | N/A — two fixed schedules, 10-second timeouts | — | — | *(documented, checks/README.md)* |
 
 ## 1.8 Assumptions and guarantees about outputs
@@ -1198,7 +1198,7 @@ paragraph)*. A self-hosted deployment has the same actors.
 | **Feed publisher, or whoever can change a feed at a repository** | yes | write any bytes and metadata for its own feed at gtfs-data.jp, or at ODPT for a listed feed; name any corporate number in `agency_id` | the other feeds' files; `sources.json`; any account, key or address of this project | crash or exhaust the import; write another operator's data; reach the service's credentials through a parser; show riders false times or text | *(documented, `gtfs/src/zip.ts` header: "Reads a GTFS zip from untrusted input")* |
 | **Feed consumer** (anyone with a feed's public address) | yes | download the stored file, as often as they like, and keep it | the private bucket; files of operators that do not publish; writing to the feeds bucket | read a route that is not public; find who owns a feed code | *(documented, gtfs/README.md "The feeds bucket")* |
 | **Owner who publishes a feed** | yes, as a limited actor | choose name, website, phone, contact email, licence and corporate number for their own feed | another operator's feed; the feed code; routes that are not public | publish under another company's name or number | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` header)* |
-| **Holder of write access to the private bucket** (its read-write token, the Cloudflare account) | no — trusted like the operator | replace the manifest, the timetable file and the area files the Engine serves for imported operators, and the feed copies the service imports from | — | — | *(assumption, Q15)* |
+| **Holder of write access to the private bucket** (its read-write token, the Cloudflare account) | no — trusted like the operator | replace the manifest, the timetable file and the area files the Engine serves for imported operators, and the feed copies the service imports from | — | — | *(maintainer, 2026-12)* |
 | **Supabase, Cloudflare, Google, Apple; co-tenants on those platforms; network observers between Cloudflare and the host** | no — trusted platforms | — | — | — | *(maintainer, 2026-12)* |
 
 ## 1.11 Security properties the project provides
@@ -1242,7 +1242,7 @@ plugin's closed set use an `x-` value.
 - **`P-TIMETABLE-FILE-CHECKED`** — the Engine uses a timetable or area file only when its size and SHA-256 are those in the manifest, and a timetable file only when its schema version fits and SQLite's `quick_check` passes; it opens it read-only and without extensions. A file that fails is dropped and the current one stays in use, so a cut, half-written or damaged build never reaches riders. Symptom: `bad-data-accepted`. Tier: correctness-only. *(documented, engine/README.md "Timetable file": "A build that fails a check is not used; the current one stays"; "Area files")*. Voided by: nothing in the settings; whoever can write the bucket also writes the hashes, so this proves an intact file, not its author (`D-BUCKET-WRITER-DECIDES`); the checks are at `engine/src/timetables/file.ts:167` and `engine/src/timetables/areas.ts:235`.
 - **`P-AREA-FILES-PUBLIC-DATA`** — the area files and their catalogue, which anyone can download, hold only imported open timetables that are public: never an operator that works in Office, an invite-only or private route, rider data or a vehicle position; nothing in a request depends on the rider. Symptom: `info-leak`. Tier: security-critical. *(documented, docs/area-files.md "In short": "Never invite-only or private routes, rider data or vehicle positions"; engine/README.md "Area files")*. Voided by: a change to what the build reads; a change of an imported operator's visibility reaches the files with the next build only (`D-IMPORTED-CHANGE-NEXT-BUILD`). The condition is at `gtfs/src/areas/rows.ts:241`.
 - **`P-FEED-PUBLIC-ROUTES-ONLY`** — an operator's published GTFS-JP file holds only active routes that are public, of an operator that works in Office and whose owner switched publishing on, and only the stops and trips of those routes; stops shared with a private route bring nothing of that route with them. The filter is one database function, `private.gtfs_export_scope()`, and every upload checks again, right before it starts, that all its routes are still public. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "A school route can't get in, not even through a stop it shares."; `supabase/migrations/20270216100000_gtfs_publication.sql` header)*. Voided by: staff who set a route to `public` (`D-SCHOOL-PUBLIC-BY-CHOICE`); a migration that changes the function or `private.route_is_public`. The second check is at `gtfs/src/export/publish.ts:230`.
-- **`P-FEED-WITHDRAWN`** — a stored feed file is removed when it shows a route that is no longer public or was deleted, when publishing is switched off or the plan no longer includes it, and when the operator is deleted: usually within seconds, at the next look a minute later if a notification or a deletion failed, and again at each look for two minutes after an upload or deletion without an answer. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)", "How fast a file goes")*. The tier is the cautious reading until Q17 is answered *(assumption, Q17)*. Voided by: a gtfs service that does not run `publish` or `run` (the daily job on GitHub does not), a database or storage that cannot be reached, storage that applies a request later than two minutes after it was sent, another feeds bucket set while files are in the old one, and an edge cache in front of the bucket (`R-FEEDS-BUCKET`); the removal is at `gtfs/src/export/publish.ts:150`. `GTFS_PUBLISH=off` does not void it.
+- **`P-FEED-WITHDRAWN`** — a stored feed file is removed when it shows a route that is no longer public or was deleted, when publishing is switched off or the plan no longer includes it, and when the operator is deleted: usually within seconds, at the next look a minute later if a notification or a deletion failed, and again at each look for two minutes after an upload or deletion without an answer. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)", "How fast a file goes")*. That a file which stays longer is a vulnerability, while the service, the database and the storage work, is a ruling *(maintainer, 2026-12)*; an outage of one of them is not. Voided by: a gtfs service that does not run `publish` or `run` (the daily job on GitHub does not), a database or storage that cannot be reached, storage that applies a request later than two minutes after it was sent, another feeds bucket set while files are in the old one, and an edge cache in front of the bucket (`R-FEEDS-BUCKET`); the removal is at `gtfs/src/export/publish.ts:150`. `GTFS_PUBLISH=off` does not void it.
 
 ### Worked routing examples
 
@@ -1295,14 +1295,14 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-AUTH-EMAIL-REPLAY` | protection against a replayed hook call: `send-auth-email` keeps no record of `webhook-id`, so whoever captures a signed call can send it again within its 5 minutes and the same email (the same code, to the same address) goes out again | `edge-send-auth-email`; Auth calls the function over HTTPS, and a replay cannot change the address, the kind or the content. Basis: absence of a statement | correctness-only | no | *(documented, `supabase/functions/send-auth-email/handler.ts` header: "older or newer than 5 minutes, are refused")* |
 | `D-AUTH-EMAIL-SMTP-DOWN` | email sign-in that survives an SMTP failure: with the Send Email hook on, every sign-in code and invitation goes through `send-auth-email` and the `SMTP_*` server; when that server fails, refuses or answers slower than Auth waits (about 5 seconds), or a secret is missing, nobody gets a code and nobody can sign in with email, and Auth does not fall back to its own mailer | `edge-send-auth-email`, Supabase Auth; devices already signed in keep their sessions; the undo is switching the hook off in the dashboard, after which Auth sends through its own SMTP settings again (HTML only). Basis: stated | correctness-only | no | *(documented, README "Staff sign-in email", "Auth emails with a plain-text part": "a failed send answers with an error that the person asking for the code sees"; README "Set by hand in the dashboard": "To undo it, disable the hook")* |
 | `D-ALERT-DELIVERY-GUARANTEE` | that every alert arrives: at most once, not at least once | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Sending", "Known limits")* |
-| `D-FEED-CONTENT-AS-PUBLISHED` | that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written | `gtfs-service`, `engine-live`; clients escape the text (`R-ESCAPE-FEED-TEXT`), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: absence of a statement | correctness-only | yes: "validated" reads like "correct" | *(assumption, Q13)* |
-| `D-VALIDATORS-NOT-SANDBOXED` | isolation of the validators beyond time, memory, console output and environment: they run in the service's container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach, including its database role and bucket keys | `gtfs-service`, `gtfs-export`; the container has no capabilities, a read-only file system and no port; the README's "without network" means that the validator's update check is off. Basis: a limit read from the code | security-critical | yes: "without a shell and without network" sounds like a sandbox | *(assumption, Q14)* |
-| `D-BUCKET-WRITER-DECIDES` | protection against someone who can write the private bucket: the manifest is not signed and its hashes sit next to the files, so a writer decides what the Engine answers for imported operators and what riders download as area files, and can make the Engine download a file of any size; the service does not check the hash of its own feed copies when it reads them again, so a writer also decides what it imports from them (names, the end of follows) | `gtfs-service`, `engine-live`, `engine-alerts`; operators that work in Office are not read from the bucket. Basis: a limit read from the code | security-critical | yes: a SHA-256 check looks like a check of the author | *(assumption, Q15)* |
+| `D-FEED-CONTENT-AS-PUBLISHED` | that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written | `gtfs-service`, `engine-live`; clients escape the text (`R-ESCAPE-FEED-TEXT`), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: maintainer ruling | correctness-only | yes: "validated" reads like "correct" | *(maintainer, 2026-12)* |
+| `D-VALIDATORS-NOT-SANDBOXED` | isolation of the validators beyond time, memory, console output and environment: they run in the service's container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach, including its database role and bucket keys | `gtfs-service`, `gtfs-export`; the container has no capabilities, a read-only file system and no port; the README's "without network" means that the validator's update check is off. Basis: maintainer ruling | security-critical | yes: "without a shell and without network" sounds like a sandbox | *(maintainer, 2026-12)* |
+| `D-BUCKET-WRITER-DECIDES` | protection against someone who can write the private bucket: the manifest is not signed and its hashes sit next to the files, so a writer decides what the Engine answers for imported operators and what riders download as area files, and can make the Engine download a file of any size; the service does not check the hash of its own feed copies when it reads them again, so a writer also decides what it imports from them (names, the end of follows) | `gtfs-service`, `engine-live`, `engine-alerts`; operators that work in Office are not read from the bucket. Basis: maintainer ruling | security-critical | yes: a SHA-256 check looks like a check of the author | *(maintainer, 2026-12)* |
 | `D-IMPORT-RUNS-NOT-LOCKED` | safety when two imports run at once (the host's run, the daily job, `apply` by hand): both build, and the later manifest wins | `gtfs-service`, `gtfs-daily-job`; the workflow itself runs one at a time (`R-GTFS-ONE-RUN`). Basis: stated | correctness-only | no | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
 | `D-IMPORTED-CHANGE-NEXT-BUILD` | an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a changed visibility reaches the live API and the area files only with the next timetable build, usually daily, later while a feed file fails to build | `engine-live`, `gtfs-service`; imported operators only, which hold open data. Basis: stated | correctness-only | yes: revoking a code of an Office operator works at once | *(documented, engine/README.md "Timetable file": "such a change can take up to a day")* |
 | `D-FEED-COPIES-REMAIN` | taking back a published feed: whoever downloaded a file keeps it, also after a route turned private | `gtfs-export`. Basis: stated | security-critical | yes: removing the file looks like undoing the publication | *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "Copies someone downloaded can't be taken back.")* |
-| `D-FEED-IDENTITY-NOT-CHECKED` | proof of who is behind an operator's published feed: name, website, phone, contact email and corporate number are what the owner typed; only their format, and the number's check digit, are checked | `gtfs-export`, `database`. Basis: absence of a statement | correctness-only | yes: a valid check digit is not proof of the company | *(assumption, Q20)* |
-| `D-HOST-TOOLS-PUBLIC` | hiding from the public that the host is behind: the issues Host tools opens name the commit the Engine runs, when it started and that a newer image is out; nor is a missed issue noticed (GitHub may skip the schedule) | `release-path`; `/healthz` already shows the commit to anyone (`D-HEALTHZ-PUBLIC`). Basis: absence of a statement | correctness-only | no | *(assumption, Q18)* |
+| `D-FEED-IDENTITY-NOT-CHECKED` | proof of who is behind an operator's published feed: name, website, phone, contact email and corporate number are what the owner typed; only their format, and the number's check digit, are checked | `gtfs-export`, `database`. Basis: maintainer ruling | correctness-only | yes: a valid check digit is not proof of the company | *(maintainer, 2026-12)* |
+| `D-HOST-TOOLS-PUBLIC` | hiding from the public that the host is behind: the issues Host tools opens name the commit the Engine runs, when it started and that a newer image is out; nor is a missed issue noticed (GitHub may skip the schedule) | `release-path`; `/healthz` already shows the commit to anyone (`D-HEALTHZ-PUBLIC`). Basis: maintainer ruling | correctness-only | no | *(maintainer, 2026-12)* |
 
 Well-known attack classes the project leaves to others: denial of service
 beyond the limits above (Cloudflare and Supabase's own limits), credential
@@ -1341,8 +1341,9 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   `cf-cache-status` before the first operator publishes; before changing to
   another feeds bucket or taking the setting away, switch publishing off for
   everyone and wait until the files are gone *(documented, gtfs/README.md
-  "The feeds bucket")*. That the hosted service is set up this way:
-  *(assumption, Q16)*.
+  "The feeds bucket")*. Whether the hosted service is set up this
+  way is operator configuration, not a promise of this model
+  *(maintainer, 2026-12)*.
 - **`R-FEED-SETTINGS-CHOICE`** — an owner enters only a website, phone
   number and email address that may be public: they are part of the published
   file *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql`
@@ -1350,7 +1351,7 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **`R-ESCAPE-FEED-TEXT`** — clients and consumers escape names and headsigns
   of imported feeds, area files and published feeds before they render them,
   and open the CSV files as data, not as spreadsheet formulas
-  *(assumption, Q13)*.
+  *(maintainer, 2026-12)*.
 - **`R-PLATFORM-SETTINGS`** — keep the settings that live outside the
   repository: "enable RLS on new tables automatically", the email rate
   limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running *(documented,
@@ -1628,33 +1629,7 @@ Report both, as `DISPOSITION (status)`. An escalated finding is not a
 
 ## 1.18 Open questions for the maintainers
 
-Waves 1 and 2 (Q1–Q12) were answered on 2026-12-02 and retired; the answers
-are in `docs/threat-model-pilot-notes.md`. The questions below came with the
-gtfs part (buspilot-org/server#337). A short answer is enough ("Q13 yes, Q16
-not set up yet"). Until then each stands as an **assumption**, which
-escalates and never closes a report.
-
-Wave 3, what the import trusts:
-
-- **Q13** — Are feed publishers and the two repositories untrusted for the bytes they send, while nobody here checks whether a timetable is true? Proposed answer: yes; the import checks form and size, shows names as written, and clients escape them.
-  Lands in: §1.12 `D-FEED-CONTENT-AS-PUBLISHED`, §1.13 `R-ESCAPE-FEED-TEXT`.
-- **Q14** — Is it accepted for now that the validators run without a sandbox of their own, as the service's user and with its network? Proposed answer: yes, as a stated limit; both are maintained tools behind the guards, and a stricter setup is a separate issue.
-  Lands in: §1.12 `D-VALIDATORS-NOT-SANDBOXED`, §1.7.
-- **Q15** — Is whoever can write the private bucket trusted like the operator, so that a report that needs this access is out of scope? Proposed answer: yes; the tokens reach that bucket only, and the Engine's can only read.
-  Lands in: §1.10, §1.7, §1.12 `D-BUCKET-WRITER-DECIDES`.
-- **Q16** — Is the hosted service set up as the README says: a feeds bucket of its own with "Bypass cache", a read-only token for the Engine, and one place that runs the import (which one today), with `GTFS_DATA_JP_API` left alone? Proposed answer: yes, or not switched on yet; the model then keeps it as an obligation.
-  Lands in: §1.13 `R-FEEDS-BUCKET`, `R-GTFS-ONE-RUN`.
-
-Wave 4, what goes out:
-
-- **Q17** — Is a file that stays public after its route turned private a vulnerability (security-critical), when the service, the database and the storage work? Proposed answer: yes, beyond the few minutes the README names; an outage of one of them is not.
-  Lands in: §1.11 `P-FEED-WITHDRAWN`.
-- **Q18** — May the public issues of Host tools show which commit the engine runs and that it is behind? Proposed answer: yes; `/healthz` shows the commit already.
-  Lands in: §1.12 `D-HOST-TOOLS-PUBLIC`.
-- **Q19** — Do the rows marked with this question describe the new families rightly: dimensions that do not apply, and no limit of its own on the size of a published timetable? Proposed answer: yes.
-  Lands in: §1.7 matrix.
-- **Q20** — Does Buspilot check who an owner is before their feed goes public under a company's name and corporate number? Proposed answer: no, only the format; the operator is responsible for what it enters.
-  Lands in: §1.12 `D-FEED-IDENTITY-NOT-CHECKED`.
+Not applicable — the maintainer answered all four waves (Q1–Q12 on 2026-12-02, Q13–Q20 on 2026-12-24), accepting the proposed answers (with the changes recorded in `docs/threat-model-pilot-notes.md`); the claims they ratified carry *(maintainer, 2026-12)*, and the questions were retired as the procedure requires.
 
 ## 1.19 Machine-readable companions
 

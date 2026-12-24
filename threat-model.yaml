@@ -1,14 +1,14 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b4d2fe26af43b2eb03258572c383bd2d48af84e130c89232ce698a4e224e92b8
-model_status: under-review
+prose_version: threat-model.md@sha256:58eae29824fe241404b62485c17049ed5da923291494decf8b101acfd7631dfe
+model_status: accepted
 triage_policy: strict
 confidence:
   documented: 466
-  maintainer: 57
+  maintainer: 80
   inferred: 0
-  assumption: 22
+  assumption: 0
 generation:
   model: 'Claude Opus 5.5 (claude-opus-5-5); gtfs part 2026-12-24: Claude Opus 5.6 (claude-opus-5-6)'
   effort: default
@@ -1182,8 +1182,8 @@ entry_points:
     - serialized-state
     caller_must_enforce: trusted; checked against the manifest and opened read-only all the same (P-TIMETABLE-FILE-CHECKED)
     provenance:
-      kind: assumption
-      question_id: Q15
+      kind: maintainer
+      date: 2026-12
     obligation_id: ob-39ac62-trusted-checked-against-the-ma
 - component: gtfs-service
   id: gtfs-data.jp API answers
@@ -2219,8 +2219,8 @@ contract_dimensions:
   conditions: a feed holds no code, but two third-party programs parse it, without a sandbox of their own
   property_id: D-VALIDATORS-NOT-SANDBOXED
   provenance:
-    kind: assumption
-    question_id: Q14
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-service
   dimension: serialization-reconstruction
   status: claimed
@@ -2285,15 +2285,15 @@ contract_dimensions:
   status: not-applicable
   conditions: flat rows in, flat CSV files out
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-export
   dimension: callback-execution
   status: not-applicable
   conditions: staff supply texts and numbers, no code
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-export
   dimension: serialization-reconstruction
   status: claimed
@@ -2324,8 +2324,8 @@ contract_dimensions:
   conditions: an operator's timetable is bounded only by the per-operator row limits; a large one delays the others' feeds
   property_id: D-SHARED-CAPACITY
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-export
   dimension: x-tenant-isolation
   status: claimed
@@ -2339,8 +2339,8 @@ contract_dimensions:
   status: not-applicable
   conditions: no request input
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-daily-job
   dimension: failure-atomicity
   status: disclaimed
@@ -2354,8 +2354,8 @@ contract_dimensions:
   status: not-applicable
   conditions: no nested input
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-daily-job
   dimension: callback-execution
   status: not-applicable
@@ -2368,8 +2368,8 @@ contract_dimensions:
   status: not-applicable
   conditions: the feeds are read by gtfs-service
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: gtfs-daily-job
   dimension: reference-lifecycle
   status: not-applicable
@@ -2413,22 +2413,22 @@ contract_dimensions:
   status: not-applicable
   conditions: flat JSON answers
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: outside-checks
   dimension: callback-execution
   status: not-applicable
   conditions: no code from outside
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: outside-checks
   dimension: serialization-reconstruction
   status: not-applicable
   conditions: answers are read for a few fields and never stored whole
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: outside-checks
   dimension: reference-lifecycle
   status: not-applicable
@@ -2441,8 +2441,8 @@ contract_dimensions:
   status: not-applicable
   conditions: one state object that Cloudflare runs one call at a time
   provenance:
-    kind: assumption
-    question_id: Q19
+    kind: maintainer
+    date: 2026-12
 - component: outside-checks
   dimension: resource-complexity
   status: not-applicable
@@ -3073,8 +3073,8 @@ adversaries:
   excluded_capabilities: []
   goals: []
   provenance:
-    kind: assumption
-    question_id: Q15
+    kind: maintainer
+    date: 2026-12
 - name: supabase-cloudflare-google-apple-co-tenants-on-those-platfor
   scope: out
   capabilities: []
@@ -3725,8 +3725,8 @@ build_flags:
   maintainer_stance: dev-only
   affects_properties: []
   provenance:
-    kind: assumption
-    question_id: Q16
+    kind: maintainer
+    date: 2026-12
 - name: CHECK_GTFS_DAILY, CHECK_ENGINE
   default: 'off'
   security_relevant: false
@@ -4599,12 +4599,12 @@ properties_disclaimed:
   statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop
     in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written'
   conditions: 'gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are
-    dropped by more than a fifth is not imported. Basis: absence of a statement'
+    dropped by more than a fifth is not imported. Basis: maintainer ruling'
   tier: correctness-only
   false_friend: true
   provenance:
-    kind: assumption
-    question_id: Q13
+    kind: maintainer
+    date: 2026-12
 - id: D-VALIDATORS-NOT-SANDBOXED
   components:
   - gtfs-service
@@ -4613,12 +4613,12 @@ properties_disclaimed:
     container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach,
     including its database role and bucket keys'
   conditions: 'gtfs-service, gtfs-export; the container has no capabilities, a read-only file system and no port; the README''s
-    "without network" means that the validator''s update check is off. Basis: a limit read from the code'
+    "without network" means that the validator''s update check is off. Basis: maintainer ruling'
   tier: security-critical
   false_friend: true
   provenance:
-    kind: assumption
-    question_id: Q14
+    kind: maintainer
+    date: 2026-12
 - id: D-BUCKET-WRITER-DECIDES
   components:
   - gtfs-service
@@ -4629,12 +4629,12 @@ properties_disclaimed:
     and can make the Engine download a file of any size; the service does not check the hash of its own feed copies when it
     reads them again, so a writer also decides what it imports from them (names, the end of follows)'
   conditions: 'gtfs-service, engine-live, engine-alerts; operators that work in Office are not read from the bucket. Basis:
-    a limit read from the code'
+    maintainer ruling'
   tier: security-critical
   false_friend: true
   provenance:
-    kind: assumption
-    question_id: Q15
+    kind: maintainer
+    date: 2026-12
 - id: D-IMPORT-RUNS-NOT-LOCKED
   components:
   - gtfs-service
@@ -4676,23 +4676,23 @@ properties_disclaimed:
   - database
   statement: 'proof of who is behind an operator''s published feed: name, website, phone, contact email and corporate number
     are what the owner typed; only their format, and the number''s check digit, are checked'
-  conditions: 'gtfs-export, database. Basis: absence of a statement'
+  conditions: 'gtfs-export, database. Basis: maintainer ruling'
   tier: correctness-only
   false_friend: true
   provenance:
-    kind: assumption
-    question_id: Q20
+    kind: maintainer
+    date: 2026-12
 - id: D-HOST-TOOLS-PUBLIC
   components:
   - release-path
   statement: 'hiding from the public that the host is behind: the issues Host tools opens name the commit the Engine runs,
     when it started and that a newer image is out; nor is a missed issue noticed (GitHub may skip the schedule)'
-  conditions: 'release-path; /healthz already shows the commit to anyone (D-HEALTHZ-PUBLIC). Basis: absence of a statement'
+  conditions: 'release-path; /healthz already shows the commit to anyone (D-HEALTHZ-PUBLIC). Basis: maintainer ruling'
   tier: correctness-only
   false_friend: false
   provenance:
-    kind: assumption
-    question_id: Q18
+    kind: maintainer
+    date: 2026-12
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
@@ -4734,8 +4734,8 @@ downstream_responsibilities:
   component: gtfs-export
   statement: put the operators' own feeds in a second bucket with its own token; on its domain set the cache rule "Bypass
     cache" and check cf-cache-status before the first operator publishes; before changing to another feeds bucket or taking
-    the setting away, switch publishing off for everyone and wait until the files are gone. That the hosted service is set
-    up this way:.
+    the setting away, switch publishing off for everyone and wait until the files are gone. Whether the hosted service is
+    set up this way is operator configuration, not a promise of this model.
   enforces:
   - P-FEED-WITHDRAWN
   provenance:
@@ -4757,8 +4757,8 @@ downstream_responsibilities:
   enforces:
   - D-FEED-CONTENT-AS-PUBLISHED
   provenance:
-    kind: assumption
-    question_id: Q13
+    kind: maintainer
+    date: 2026-12
 - id: R-PLATFORM-SETTINGS
   component: database
   statement: 'keep the settings that live outside the repository: "enable RLS on new tables automatically", the email rate
