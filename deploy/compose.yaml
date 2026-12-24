@@ -199,6 +199,73 @@ services:
     mem_limit: 256m
     logging: *logging
 
+  valhalla:
+    # Drive times on the road network, for the engine (server#124): Valhalla
+    # (MIT) on tiles built from OpenStreetMap. Off until the host opts in
+    # (COMPOSE_PROFILES, or `docker compose --profile routing up -d valhalla`),
+    # and it needs tiles first (valhalla-build): see README.md, "valhalla
+    # service". The engine does not ask it yet.
+    profiles: ["routing"]
+    image: &valhalla-image ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
+    command: ["/opt/buspilot/serve.sh"]
+    user: "1000:1000"
+    environment:
+      ROUTING_THREADS: ${ROUTING_THREADS:-2}
+    # No published port, and a network without a way out: it answers from the
+    # tiles alone. The engine joins this network with its routing client.
+    networks: [routing]
+    volumes:
+      - ./valhalla:/opt/buspilot:ro
+      - valhalla-data:/data:ro
+    healthcheck:
+      # It answers without readable tiles too, then with their time as 0.
+      test: ["CMD-SHELL", "curl -fsS -m 4 http://127.0.0.1:8002/status | grep -q '\"tileset_last_modified\":[1-9]' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    restart: unless-stopped
+    stop_grace_period: 35s
+    read_only: true
+    tmpfs:
+      # The configuration and the sockets between its threads.
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    logging: *logging
+
+  valhalla-build:
+    # Builds the tiles for valhalla, once and then monthly. Not a service: run
+    # it with `docker compose --profile routing-build run --rm valhalla-build`.
+    # The only step of routing that needs the internet (the extract).
+    profiles: ["routing-build"]
+    image: *valhalla-image
+    command: ["/opt/buspilot/build.sh"]
+    environment:
+      ROUTING_EXTRACT_URL: ${ROUTING_EXTRACT_URL:-}
+      ROUTING_EXTRACT_MD5: ${ROUTING_EXTRACT_MD5:-}
+      ROUTING_BUILD_THREADS: ${ROUTING_BUILD_THREADS:-}
+      ROUTING_CHECK_FROM: ${ROUTING_CHECK_FROM:-}
+      ROUTING_CHECK_TO: ${ROUTING_CHECK_TO:-}
+    volumes:
+      - ./valhalla:/opt/buspilot:ro
+      - valhalla-data:/data
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: ${ROUTING_BUILD_CPUS:-2}
+    mem_limit: ${ROUTING_BUILD_MEMORY:-4g}
+    logging: *logging
+
   cloudflared:
     # Pinned; to update, pick a newer release from
     # https://hub.docker.com/r/cloudflare/cloudflared/tags (YYYY.M.P).
@@ -221,11 +288,21 @@ services:
     mem_limit: 128m
     logging: *logging
 
+networks:
+  # Every other service. Named here because podman-compose would otherwise put
+  # them on the only network it finds.
+  default: {}
+  # Only valhalla (and later the engine), without a way out.
+  routing:
+    internal: true
+
 volumes:
   # Created on first start, owned by the engine's user (the image's folder).
   engine-timetables:
   # The gtfs service's work folder, owned by its user (the image's folder).
   gtfs-work:
+  # The road network for valhalla: the one in use and the one before.
+  valhalla-data:
   # Only the validators' socket: in memory and small, so nothing the
   # validators write there can fill the host's disk.
   gtfs-validator-socket:

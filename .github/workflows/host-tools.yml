@@ -19,6 +19,7 @@ on:
       - ".github/workflows/host-tools.yml"
       - "deploy/cosign.env"
       - "deploy/*.sh"
+      - "deploy/valhalla/*.sh"
 
 permissions: {}
 
@@ -38,7 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -S warning -x -P deploy deploy/*.sh
+      - run: shellcheck -S warning -x -P deploy deploy/*.sh deploy/valhalla/*.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.14.0
