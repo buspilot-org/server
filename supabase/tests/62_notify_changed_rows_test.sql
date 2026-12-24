@@ -37,7 +37,8 @@ select set_eq(
     'operator', 'route', 'stop', 'trip_pattern', 'pattern_stop', 'trip',
     'audience_route', 'membership', 'driver_vehicle', 'trip_instance_audience',
     'route_slug_history', 'stop_slug_history', 'operator_slug_history', 'print_sheet',
-    'public_code', 'catalog_version', 'shape', 'staff_role', 'shift'
+    'public_code', 'catalog_version', 'shape', 'staff_role', 'shift',
+    'readable_link', 'readable_link_name'
   ],
   'every notifying table checks the changed rows'
 );

@@ -22,9 +22,9 @@
  * - `GET /v1/public/routes/c/:code`, `GET /v1/public/stops/c/:code`: by
  *   short code, the public address (buspilot.org/r/<code>, /s/<code>);
  *   a 404 names the operator if it still has a public route
- * - deprecated, no client needs them: `GET /v1/public/routes/:operatorSlug/:routeSlug`,
- *   `GET /v1/public/stops/:operatorSlug/:stopSlug` (an earlier slug from
- *   the slug history answers 301 to the current path)
+ * - `GET /v1/public/links/routes/:name/:slug`, `…/links/stops/:name/:slug`:
+ *   the short code of a readable link (server#71), only for operators that
+ *   switched them on; a limit per client on addresses that lead nowhere
  * - `GET /v1/public/shapes/routes/:route` (id or ref): an imported route's
  *   shapes from the timetable file (server#174), cacheable for a minute;
  *   404 for a feed only signed-in clients get (server#217)
@@ -106,8 +106,13 @@ export const CACHE_MEMBER = 'private, max-age=5';
 export const CACHE_MEMBER_DAY = 'private, max-age=30';
 export const CACHE_PUBLIC = 'public, max-age=5, s-maxage=5';
 const CACHE_PUBLIC_MISS = 'public, max-age=30, s-maxage=30';
-/** An earlier slug: as short as a miss, so a route made private stops redirecting within 30 s. */
-const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
+/** A readable link: as short as a miss, so it ends within 30 s when it is switched off or its route made private. */
+const CACHE_PUBLIC_LINK = 'public, max-age=30, s-maxage=30';
+/**
+ * Readable links that lead nowhere, per client (server#71): a person mistypes
+ * a few, a script that guesses names is slowed to some 360 an hour.
+ */
+export const LINK_MISS_LIMIT: RateLimit = { perSecond: 0.1, burst: 20 };
 const NO_STORE = 'no-store';
 /** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
 const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
@@ -126,11 +131,20 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   const shared = deps.sharedViews ?? new SharedViews((l) => hub.onChange(l));
   const live = new Hono<Env>();
   const shapesLimiter = new RateLimiter(MEMBER_SHAPES_LIMIT);
+  const linkMisses = new RateLimiter(LINK_MISS_LIMIT);
 
   // Browsers (public pages, a web app) call from other origins. No cookies
   // are used, so any origin is fine.
   live.use('/v1/live/*', cors({ origin: '*', allowMethods: ['GET'], allowHeaders: ['Authorization'], maxAge: 600 }));
   live.use('/v1/public/*', cors({ origin: '*', allowMethods: ['GET', 'POST'], allowHeaders: ['Content-Type'], maxAge: 600 }));
+
+  /**
+   * The client IP, only from a trusted proxy's header; null without one. In
+   * a list (X-Forwarded-For) the client controls the left entries; the proxy
+   * appended the last one. A missing header counts under one shared key, so
+   * it cannot skip a limit.
+   */
+  const clientIp = (c: Context): string | null => (deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null);
 
   const notReady = (c: Context): Response => {
     c.header('Cache-Control', NO_STORE);
@@ -301,10 +315,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
    * counts once like any other), or the 429 answer when a limit is reached.
    */
   const reserveSlot = async (c: Context<Env>): Promise<StreamSlot | Response> => {
-    // Only from a trusted proxy's header. In a list (X-Forwarded-For) the
-    // client controls the left entries; the proxy appended the last one. A
-    // missing header counts under one shared key, so it cannot skip the limit.
-    const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
+    const ip = clientIp(c);
     const slot = await streams.reserveProbing(c.get('claims').sub, ip);
     if (slot) return slot;
     c.header('Cache-Control', NO_STORE);
@@ -449,25 +460,17 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
 
   const visitor: Viewer = { uid: null };
 
-  // One handler for public route and stop links:
-  // - shown (an active public route, or a stop one serves) by its current
-  //   slugs: the view, cacheable for 5 s;
-  // - shown, by an earlier operator, route or stop slug (slug history): 301
-  //   to the current path;
-  // - not shown (unknown, private, inactive, deleted): 404, never a
-  //   redirect, so an old link does not reveal a private route's current
-  //   slug. If the operator still has a public route, the 404 names it
-  //   (`operator`), so the page can say calmly that this service is not
-  //   shown here any more and who runs it; whether the route or stop exists
-  //   is not revealed (an unknown slug answers the same).
+  // Not shown (unknown, private, inactive, deleted): 404. If the operator
+  // still has a public route, the 404 names it (`operator`), so the page can
+  // say calmly that this service is not shown here any more and who runs it;
+  // whether the route or stop exists is not revealed.
   /** 404 for a public link; names the operator (if any) so the page can show who runs the service. */
   const publicMiss = (c: Context, operator: { id: string; slug: string; name: unknown } | undefined): Response => {
     c.header('Cache-Control', CACHE_PUBLIC_MISS);
     return c.json(operator ? { error: 'not found', operator: { id: operator.id, slug: operator.slug, name: operator.name } } : { error: 'not found' }, 404);
   };
 
-  // By short code (the public address; server#70), with the same rules as
-  // the readable links below but no redirects: a code never moves. Not
+  // By short code (the public address; server#70). Not
   // shown (unknown, revoked, private, inactive, deleted): 404, naming the
   // operator of a known code while it has a public route. A code is
   // matched in lower case (a QR code or a typed link may be upper case).
@@ -486,34 +489,44 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => (kind === 'routes' ? routeView(cx, visitor, id) : stopView(cx, visitor, id)));
   };
 
-  // Registered before the readable paths, which would take `c` as an
-  // operator slug.
   live.get('/v1/public/routes/c/:code', (c) => publicCode(c, 'routes'));
   live.get('/v1/public/stops/c/:code', (c) => publicCode(c, 'stops'));
 
-  // Deprecated (server#70): readable links by slugs. Kept for now; no
-  // public link points to them and no client may need them.
-  const publicLink = (c: Context, kind: 'routes' | 'stops'): Response => {
-    const op = c.req.param('operatorSlug') ?? '';
-    const slug = c.req.param(kind === 'routes' ? 'routeSlug' : 'stopSlug') ?? '';
-    if (!isSlug(op) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
+  // The short code of a readable link (server#71): the website forwards to
+  // it, the rider app goes on with it. A 404 is the same for a name nobody
+  // has, one that is off, waiting or taken back, and one of an operator
+  // without a public route; for a name that works it names the operator,
+  // whatever the slug.
+  const readableLink = (c: Context, kind: 'route' | 'stop'): Response => {
+    const name = c.req.param('name') ?? '';
+    const slug = c.req.param('slug') ?? '';
+    if (!isSlug(name) || !isSlug(slug)) return notFound(c, CACHE_PUBLIC_MISS);
     const ctx = hub.context();
     if (!ctx) return notReady(c);
     const { dir } = ctx;
-    const found = kind === 'routes' ? dir.routeBySlug(op, slug) : dir.stopBySlug(op, slug);
-    const shown = found !== undefined && (kind === 'routes'
-      ? dir.access.routeAccess(null, found.row.id) >= 1
-      : dir.access.stopAccess(null, found.row.id, ctx.now) >= 1);
-    if (!shown) return publicMiss(c, dir.publicOperator(op));
-    if (found.moved) {
-      c.header('Cache-Control', CACHE_PUBLIC_MOVED);
-      return c.redirect(`/v1/public/${kind}/${found.operatorSlug}/${found.row.slug}`, 301);
+    const ip = clientIp(c);
+    const now = Date.now();
+    // Before the lookup: over the limit, a link that works answers 429 too.
+    const wait = ip === null ? 0 : linkMisses.wait(ip, now);
+    if (wait > 0) {
+      c.header('Cache-Control', NO_STORE);
+      c.header('Retry-After', String(wait));
+      return c.json({ error: 'too many requests' }, 429);
     }
-    const id = found.row.id;
-    return answer(c, CACHE_PUBLIC, CACHE_PUBLIC_MISS, (cx) => (kind === 'routes' ? routeView(cx, visitor, id) : stopView(cx, visitor, id)));
+    const operator = dir.readableOperator(name);
+    const found = operator && dir.byReadable(kind, operator.id, slug);
+    const shown = found !== undefined && (kind === 'route'
+      ? dir.access.routeAccess(null, found.id) >= 1
+      : dir.access.stopAccess(null, found.id, ctx.now) >= 1);
+    if (!shown) {
+      if (ip !== null) linkMisses.take(ip, now);
+      return publicMiss(c, operator);
+    }
+    c.header('Cache-Control', CACHE_PUBLIC_LINK);
+    return c.json({ v: 1, kind, code: found.code });
   };
-
-  live.get('/v1/public/routes/:operatorSlug/:routeSlug', (c) => publicLink(c, 'routes'));
+  live.get('/v1/public/links/routes/:name/:slug', (c) => readableLink(c, 'route'));
+  live.get('/v1/public/links/stops/:name/:slug', (c) => readableLink(c, 'stop'));
 
   // Shapes of a shown imported route (server#174): the area files have none,
   // so the rider app draws joined and followed imported routes from here.
@@ -544,7 +557,6 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     }
     return answer(c, CACHE_MEMBER_SHAPES, NO_STORE, (ctx) => shapesView(ctx, viewerOf(c), raw));
   });
-  live.get('/v1/public/stops/:operatorSlug/:stopSlug', (c) => publicLink(c, 'stops'));
 
   // Scans of printed sheets: the public page posts the `src` of its link
   // once per page load. Always 204 (also for unknown sheets, over the limit
@@ -566,7 +578,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
         // not JSON: ignored
       }
       if (typeof src === 'string') {
-        const ip = deps.clientIpHeader ? c.req.header(deps.clientIpHeader)?.split(',').at(-1)?.trim() || 'unknown' : null;
+        const ip = clientIp(c);
         scans.count(ctx.dir, src, ip, ctx.now);
       }
       return ignored(c);

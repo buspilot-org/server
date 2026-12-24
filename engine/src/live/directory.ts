@@ -5,7 +5,7 @@
  *
  * Imported operators come from the timetable file (`imported`, server#173),
  * not from the snapshot: their operators and routes are added to the
- * snapshot's here; stops, patterns, trips, codes and earlier slugs are looked
+ * snapshot's here; stops, patterns, trips and codes are looked
  * up in the file per request, for the operators Postgres has as imported
  * now (`importedOperatorIds`): one claimed since the file was built counts
  * as Office, one deleted since is gone.
@@ -39,15 +39,6 @@ export interface PlannedVisit {
   anyOrder?: true;
 }
 
-/** A route or stop found by its public link. */
-export interface Resolved<T> {
-  row: T;
-  /** The operator's current slug. */
-  operatorSlug: string;
-  /** True if the link used an earlier operator, route or stop slug. */
-  moved: boolean;
-}
-
 /** The trip instances a change replaced or removed (server#283): a directory built with it changes only their lookups. */
 export interface InstanceDelta {
   upserts: readonly LiveInstanceRow[];
@@ -60,10 +51,10 @@ interface StaticGroup {
   stops: Map<string, LiveStopRow>;
   trips: Map<string, LiveTripRow>;
   imported: ImportedScope | null;
-  operatorBySlug: Map<string, LiveOperatorRow>;
+  readableNames: Map<string, string>;
+  activeCodes: Map<string, string>;
   routeBySlug: Map<string, LiveRouteRow>;
   stopBySlug: Map<string, LiveStopRow>;
-  operatorByOldSlug: Map<string, LiveOperatorRow>;
   routeByOldSlug: Map<string, LiveRouteRow>;
   stopByOldSlug: Map<string, string>;
   publicOperators: Set<string>;
@@ -83,17 +74,13 @@ function staticGroup(s: LiveSnapshot, imported: ImportedLookup | null): StaticGr
     stops: new Map(s.stops.map((st) => [st.id, st])),
     trips: new Map(s.trips.map((tr) => [tr.id, tr])),
     imported: imported?.scoped((id) => importedIds.has(id)) ?? null,
-    operatorBySlug: new Map(s.operators.map((o) => [o.slug, o])),
-    routeBySlug: new Map(), stopBySlug: new Map(), operatorByOldSlug: new Map(), routeByOldSlug: new Map(),
+    readableNames: new Map(s.readableNames.map((n) => [n.name, n.operatorId])), activeCodes: new Map(),
+    routeBySlug: new Map(), stopBySlug: new Map(), routeByOldSlug: new Map(),
     stopByOldSlug: new Map(), publicOperators: new Set(), sheets: new Map(), codes: new Map(), patternStops: new Map(),
     patternRoute: new Map(s.patterns.map((pt) => [pt.id, pt.routeId])),
   };
   for (const r of s.routes) g.routeBySlug.set(`${r.operatorId}/${r.slug}`, r);
   for (const st of s.stops) g.stopBySlug.set(`${st.operatorId}/${st.slug}`, st);
-  for (const h of s.operatorSlugHistory) {
-    const o = h.operatorId === null ? undefined : operators.get(h.operatorId);
-    if (o) g.operatorByOldSlug.set(h.slug, o);
-  }
   for (const h of s.routeSlugHistory) {
     const r = routes.get(h.routeId);
     if (r) g.routeByOldSlug.set(`${h.operatorId}/${h.slug}`, r);
@@ -106,7 +93,10 @@ function staticGroup(s: LiveSnapshot, imported: ImportedLookup | null): StaticGr
     const o = operators.get(sh.operatorId);
     if (o) g.sheets.set(sh.id, o);
   }
-  for (const c of s.publicCodes) g.codes.set(c.code, c);
+  for (const c of s.publicCodes) {
+    g.codes.set(c.code, c);
+    if (!c.revoked && c.targetId !== null) g.activeCodes.set(c.targetId, c.code);
+  }
   for (const ps of s.patternStops) {
     const list = g.patternStops.get(ps.patternId);
     if (list) list.push(ps);
@@ -125,12 +115,14 @@ export class Directory {
   readonly #trips: Map<string, LiveTripRow>;
   readonly #imported: ImportedScope | null;
   readonly instances: Map<string, LiveInstanceRow>;
-  readonly #operatorBySlug: Map<string, LiveOperatorRow>;
+  /** Name of readable links that work now → operator ID (server#71). */
+  readonly #readableNames: Map<string, string>;
+  /** Office route or stop ID → its active short code. */
+  readonly #activeCodes: Map<string, string>;
   readonly #routeBySlug: Map<string, LiveRouteRow>;
   readonly #stopBySlug: Map<string, LiveStopRow>;
-  readonly #operatorByOldSlug: Map<string, LiveOperatorRow>;
   readonly #routeByOldSlug: Map<string, LiveRouteRow>;
-  /** "operatorId/old slug" → stop ID (resolved per request: imported stops are in the file). */
+  /** "operatorId/old slug" → stop ID. */
   readonly #stopByOldSlug: Map<string, string>;
   /** Operators with at least one active public route. */
   readonly #publicOperators: Set<string>;
@@ -157,14 +149,14 @@ export class Directory {
     this.#imported = g.imported;
     this.access = reuse ? new AccessIndex(s, this.#imported, base.access, changed, delta) : new AccessIndex(s, this.#imported);
     this.operators = g.operators;
-    this.#operatorBySlug = g.operatorBySlug;
+    this.#readableNames = g.readableNames;
+    this.#activeCodes = g.activeCodes;
     this.routes = g.routes;
     this.#stops = g.stops;
     this.#trips = g.trips;
     this.#patternRoute = g.patternRoute;
     this.#routeBySlug = g.routeBySlug;
     this.#stopBySlug = g.stopBySlug;
-    this.#operatorByOldSlug = g.operatorByOldSlug;
     this.#routeByOldSlug = g.routeByOldSlug;
     this.#stopByOldSlug = g.stopByOldSlug;
     this.#publicOperators = g.publicOperators;
@@ -268,21 +260,6 @@ export class Directory {
     return this.#trips.get(id) ?? this.#imported?.trip(id);
   }
 
-  /** The operator for a current slug, else an earlier one (operator_slug_history). */
-  #operator(slug: string): LiveOperatorRow | undefined {
-    return this.#operatorBySlug.get(slug) ?? this.#operatorByOldSlug.get(slug);
-  }
-
-  /**
-   * The operator for a current or earlier slug if it has an active public
-   * route (then anyone may see it, as private.can_see_operator decides for
-   * visitors), for the "not shown here any more" page.
-   */
-  publicOperator(slug: string): LiveOperatorRow | undefined {
-    const op = this.#operator(slug);
-    return op && this.#publicOperators.has(op.id) ? op : undefined;
-  }
-
   /**
    * The route (kind 'route') or stop ('stop') of an active short code, or
    * undefined for an unknown or revoked code, one of the other kind, or one
@@ -312,33 +289,28 @@ export class Directory {
   }
 
   /**
-   * The route for a public link's slugs, current or earlier ones (the slug
-   * history). `moved`: the link used an earlier slug; answer with a redirect
-   * to the current one. Says nothing about access: check that separately.
+   * The operator with this name for readable links, current or earlier
+   * (server#71), while it has them on and the team has not taken the name
+   * back; only if it has an active public route, so that a name never shows
+   * that an operator without one exists.
    */
-  routeBySlug(operatorSlug: string, routeSlug: string): Resolved<LiveRouteRow> | undefined {
-    const op = this.#operator(operatorSlug);
-    if (!op) return undefined;
-    const key = `${op.id}/${routeSlug}`;
-    const fromFile = (): LiveRouteRow | undefined => {
-      const id = this.#imported?.oldSlug('route', op.id, routeSlug);
-      return id === undefined ? undefined : this.routes.get(id);
-    };
-    const row = this.#routeBySlug.get(key) ?? this.#routeByOldSlug.get(key) ?? fromFile();
-    return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== routeSlug } : undefined;
+  readableOperator(name: string): LiveOperatorRow | undefined {
+    const id = this.#readableNames.get(name);
+    return id !== undefined && this.#publicOperators.has(id) ? this.operators.get(id) : undefined;
   }
 
-  /** The stop for a public link's slugs, like routeBySlug. */
-  stopBySlug(operatorSlug: string, stopSlug: string): Resolved<LiveStopRow> | undefined {
-    const op = this.#operator(operatorSlug);
-    if (!op) return undefined;
-    const key = `${op.id}/${stopSlug}`;
-    const old = (): LiveStopRow | undefined => {
-      const id = this.#stopByOldSlug.get(key) ?? this.#imported?.oldSlug('stop', op.id, stopSlug);
-      return id === undefined ? undefined : this.stop(id);
-    };
-    const row = this.#stopBySlug.get(key) ?? this.#imported?.stopBySlug(op.id, stopSlug) ?? old();
-    return row ? { row, operatorSlug: op.slug, moved: op.slug !== operatorSlug || row.slug !== stopSlug } : undefined;
+  /**
+   * The route or stop of a readable link by its slug, current or earlier,
+   * with its short code (Office operators only). Says nothing about access:
+   * check that separately.
+   */
+  byReadable(kind: 'route' | 'stop', operatorId: string, slug: string): { id: string; code: string } | undefined {
+    const key = `${operatorId}/${slug}`;
+    const id = kind === 'route'
+      ? (this.#routeBySlug.get(key) ?? this.#routeByOldSlug.get(key))?.id
+      : this.#stopBySlug.get(key)?.id ?? this.#stopByOldSlug.get(key);
+    const code = id === undefined ? undefined : this.#activeCodes.get(id);
+    return id === undefined || code === undefined ? undefined : { id, code };
   }
 
   routeOfPattern(patternId: string): string | undefined {

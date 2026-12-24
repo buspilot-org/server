@@ -1,7 +1,7 @@
 /**
  * Stable public links against the local database (migration
- * 20261209100000_public_links): the live snapshot carries the slug history
- * and printed sheets, short codes (20261210100000_public_codes) are created
+ * 20261209100000_public_links): the live snapshot carries the slug history,
+ * readable links (20270309100000_readable_links) and printed sheets, short codes (20261210100000_public_codes) are created
  * and kept through renames, and scan counts add up per sheet and day.
  *
  * Needs `supabase start` (or DATABASE_URL). Creates its own operator with
@@ -25,6 +25,7 @@ const PATTERN = 'e6530000-0000-4000-8000-000000000001';
 
 async function cleanup(): Promise<void> {
   await sql`delete from public.operator where id = ${OP}`;
+  await sql`delete from public.readable_link_name where name like 'e65-%'`;
 }
 
 describe('public links in the database', () => {
@@ -44,22 +45,30 @@ describe('public links in the database', () => {
     await sql.end();
   });
 
-  it('generates slugs and loads the slug history into the live directory', async () => {
+  it('generates slugs; readable links (server#71) work by current and earlier name and slug, only while on', async () => {
     const [r] = await sql<{ slug: string }[]>`select slug from public.route where id = ${ROUTE}`;
     const [s] = await sql<{ slug: string }[]>`select slug from public.stop where id = ${STOP}`;
     assert.equal(r?.slug, 'airport-line');
     assert.equal(s?.slug, 'stop-e65200');
     await sql`update public.stop set slug = 'hotel-entrance' where id = ${STOP}`;
-    await sql`update public.operator set slug = 'e65-resort' where id = ${OP}`;
-    const snap = await store.loadLiveSnapshot(['schedule', 'access', 'trips', 'follows']) as LiveSnapshot;
-    assert.deepEqual(snap.stopSlugHistory.filter((h) => h.operatorId === OP), [{ operatorId: OP, slug: 'stop-e65200', stopId: STOP }]);
-    assert.deepEqual(snap.operatorSlugHistory.filter((h) => h.operatorId === OP), [{ slug: 'e65-hotel', operatorId: OP }]);
-    const dir = new Directory(snap);
-    const found = dir.stopBySlug('e65-hotel', 'stop-e65200');
-    assert.equal(found?.row.id, STOP);
-    assert.equal(found.moved, true);
-    assert.equal(found.row.slug, 'hotel-entrance');
-    assert.equal(found.operatorSlug, 'e65-resort');
+    const load = async (): Promise<Directory> => new Directory(await store.loadLiveSnapshot(['schedule', 'access', 'trips', 'follows']) as LiveSnapshot);
+    assert.equal((await load()).readableOperator('e65-hotel'), undefined, 'off: the internal slug is no name');
+
+    await sql`insert into public.readable_link_name (name, operator_id, state) values
+      ('e65-first', ${OP}, 'approved'), ('e65-now', ${OP}, 'approved'), ('e65-waits', ${OP}, 'waiting'), ('e65-taken-back', ${OP}, 'refused')`;
+    await sql`insert into public.readable_link (operator_id, enabled, name) values (${OP}, true, 'e65-now')`;
+    const on = await load();
+    assert.equal(on.readableOperator('e65-now')?.id, OP);
+    assert.equal(on.readableOperator('e65-first')?.id, OP, 'an earlier name');
+    assert.equal(on.readableOperator('e65-waits'), undefined);
+    assert.equal(on.readableOperator('e65-taken-back'), undefined);
+    const [code] = await sql<{ code: string }[]>`select code from public.public_code where stop_id = ${STOP} and revoked_at is null`;
+    for (const slug of ['hotel-entrance', 'stop-e65200']) assert.deepEqual(on.byReadable('stop', OP, slug), { id: STOP, code: code?.code });
+    assert.equal(on.byReadable('route', OP, 'airport-line')?.id, ROUTE);
+    assert.equal(on.byReadable('route', OP, 'hotel-entrance'), undefined);
+
+    await sql`update public.readable_link set enabled = false where operator_id = ${OP}`;
+    assert.equal((await load()).readableOperator('e65-now'), undefined, 'switched off');
   });
 
   it('gives the public route and its stop short codes, kept through renames, loaded into the live directory', async () => {

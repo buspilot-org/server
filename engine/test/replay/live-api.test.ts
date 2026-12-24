@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createApp } from '../../src/http/app.ts';
+import { LINK_MISS_LIMIT } from '../../src/http/live.ts';
 import { LiveHub, MAX_INSTANCE_IDS, parseLivePayload, type Change } from '../../src/live/hub.ts';
 import { ScanCounter, type SheetScanRow } from '../../src/live/scans.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
@@ -250,7 +251,10 @@ describe('live API: members polling a route', () => {
   });
 
   it('fails closed for members when access data could not be reloaded for too long; public stays up', async () => {
-    const t = await setup({ maxAgeS: 300, extras: { visibility: 'public' } });
+    const t = await setup({
+      maxAgeS: 300,
+      extras: { visibility: 'public', publicCodes: [{ code: 'k7qp2xz', kind: 'route', operatorId: OPERATOR, targetId: ROUTE, revoked: false }] },
+    });
     t.live.failAlways = true;
     t.s.clock.set(new Date(t.s.clock.now().getTime() + 200_000));
     await assert.rejects(t.hub.reload());
@@ -259,7 +263,7 @@ describe('live API: members polling a route', () => {
     const res = await t.get(`/v1/live/routes/${ROUTE}`);
     assert.equal(res.status, 503);
     assert.equal(res.headers.get('cache-control'), 'no-store');
-    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null)).status, 200, 'public data is not member data');
+    assert.equal((await t.get('/v1/public/routes/c/k7qp2xz', null)).status, 200, 'public data is not member data');
     const health = await json<{ live: { fresh: boolean; ageS: number } }>(await t.app.request('/healthz'));
     assert.equal(health.live.fresh, false);
     assert.equal(health.live.ageS, 400);
@@ -503,7 +507,7 @@ describe('live API: members polling a route', () => {
     assert.deepEqual(await t.s.feed(firstHalf(t.s).fixes.slice(0, 3)), ['processed', 'processed', 'processed']);
     const before = await app.request(`/v1/live/routes/${ROUTE}`, { headers: { Authorization: `Bearer ${t.signer.token(MEMBER)}` } });
     assert.equal(before.status, 503);
-    assert.equal((await app.request(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`)).status, 503);
+    assert.equal((await app.request('/v1/public/routes/c/k7qp2xz')).status, 503);
     t.live.failAlways = false;
     await loading;
     assert.equal(hub.loaded, true);
@@ -516,110 +520,6 @@ describe('live API: members polling a route', () => {
     t.live.failNext = 1;
     await assert.rejects(t.hub.reload());
     assert.equal((await t.get(`/v1/live/routes/${ROUTE}`)).status, 200);
-  });
-});
-
-describe('live API: public routes and stops', () => {
-  it('a public route by slug: anyone, position while active, cacheable at the edge', async () => {
-    const t = await setup({ extras: { visibility: 'public' } });
-    await t.s.feed(firstHalf(t.s).fixes);
-    await changed(t);
-    const res = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null);
-    assert.equal(res.status, 200);
-    assert.equal(res.headers.get('cache-control'), 'public, max-age=5, s-maxage=5');
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
-    const body = await json<RouteView>(res);
-    assert.equal(body.access, 'map');
-    assert.ok(body.trips[0]?.vehicle);
-    const stop = await t.get(`/v1/public/stops/${OPERATOR_SLUG}/stop-3`, null);
-    assert.equal(stop.status, 200);
-    const sv = await json<StopView>(stop);
-    assert.ok(sv.stop.location);
-    assert.equal(sv.arrivals.length, 1);
-    assert.ok(sv.arrivals[0]?.eta);
-  });
-
-  it('an invited route or an inactive public route is 404 on the public endpoints', async () => {
-    for (const extras of [{}, { visibility: 'invited_map' as const }, { visibility: 'public' as const, active: false }]) {
-      const t = await setup({ extras });
-      const r = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null);
-      assert.equal(r.status, 404);
-      assert.equal(r.headers.get('cache-control'), 'public, max-age=30, s-maxage=30');
-      assert.equal((await t.get(`/v1/public/stops/${OPERATOR_SLUG}/stop-1`, null)).status, 404);
-    }
-    const t = await setup({ extras: { visibility: 'public' } });
-    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/nope`, null)).status, 404);
-    assert.equal((await t.get(`/v1/public/routes/NOT_A_SLUG/${ROUTE_SLUG}`, null)).status, 404);
-  });
-});
-
-describe('live API: stable public links (slug history)', () => {
-  const history = {
-    visibility: 'public' as const,
-    routeSlugHistory: [{ operatorId: OPERATOR, slug: 'old-line', routeId: ROUTE }],
-    stopSlugHistory: [{ operatorId: OPERATOR, slug: 'old-stop', stopId: stopId(3) }],
-    operatorSlugHistory: [{ slug: 'old-op', operatorId: OPERATOR }],
-  };
-
-  it('an earlier route slug answers 301 to the current path, cacheable; following it gives the route', async () => {
-    const t = await setup({ extras: history });
-    const res = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null);
-    assert.equal(res.status, 301);
-    assert.equal(res.headers.get('location'), `/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`);
-    assert.equal(res.headers.get('cache-control'), 'public, max-age=30, s-maxage=30');
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
-    const body = await json<RouteView>(await t.get(res.headers.get('location') ?? '', null));
-    assert.equal(body.route.slug, ROUTE_SLUG);
-    assert.equal(body.operator.slug, OPERATOR_SLUG);
-  });
-
-  it('an earlier operator slug and an earlier stop slug redirect too, together', async () => {
-    const t = await setup({ extras: history });
-    const r = await t.get(`/v1/public/routes/old-op/${ROUTE_SLUG}`, null);
-    assert.equal(r.status, 301);
-    assert.equal(r.headers.get('location'), `/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`);
-    const st = await t.get('/v1/public/stops/old-op/old-stop', null);
-    assert.equal(st.status, 301);
-    assert.equal(st.headers.get('location'), `/v1/public/stops/${OPERATOR_SLUG}/stop-3`);
-  });
-
-  it('an earlier slug of a route that is no longer public is 404, without revealing the current slug', async () => {
-    for (const extras of [{ ...history, visibility: 'invited_map' as const }, { ...history, active: false }]) {
-      const t = await setup({ extras });
-      for (const path of [`/v1/public/routes/${OPERATOR_SLUG}/old-line`, `/v1/public/routes/old-op/${ROUTE_SLUG}`, '/v1/public/stops/old-op/old-stop']) {
-        const res = await t.get(path, null);
-        assert.equal(res.status, 404, path);
-        assert.equal(res.headers.get('location'), null);
-      }
-    }
-  });
-
-  it('a 404 names the operator while it has a public route, for any slug, also an earlier operator slug', async () => {
-    const t = await setup({ extras: history });
-    for (const path of [`/v1/public/routes/${OPERATOR_SLUG}/nope`, '/v1/public/stops/old-op/nope']) {
-      const res = await t.get(path, null);
-      assert.equal(res.status, 404);
-      assert.deepEqual(await res.json(), { error: 'not found', operator: { id: OPERATOR, slug: OPERATOR_SLUG, name: { en: 'Demo operator' } } });
-    }
-    // Without a public route the operator is not named (it may be a school).
-    const priv = await setup({ extras: { ...history, visibility: 'invited_map' } });
-    assert.deepEqual(await (await priv.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null)).json(), { error: 'not found' });
-    // A deleted operator's reserved slug resolves to nothing.
-    const gone = await setup({ extras: { ...history, operatorSlugHistory: [{ slug: 'gone-op', operatorId: null }] } });
-    assert.deepEqual(await (await gone.get(`/v1/public/routes/gone-op/${ROUTE_SLUG}`, null)).json(), { error: 'not found' });
-  });
-
-  it('a slug history row for a deleted route resolves to nothing', async () => {
-    const t = await setup({ extras: { ...history, routeSlugHistory: [{ operatorId: OPERATOR, slug: 'gone', routeId: '00000000-0000-4000-8000-00000000dead' }] } });
-    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/gone`, null)).status, 404);
-  });
-
-  it('picks up a slug change on reload', async () => {
-    const t = await setup({ extras: { visibility: 'public' } });
-    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null)).status, 404);
-    t.live.extras.routeSlugHistory = history.routeSlugHistory;
-    await changed(t);
-    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/old-line`, null)).status, 301);
   });
 });
 
@@ -636,7 +536,7 @@ describe('live API: public routes and stops by short code', () => {
     ],
   };
 
-  it('a public route and stop by code: the same view as by slug, cacheable at the edge', async () => {
+  it('a public route and stop by code: position while active, cacheable at the edge', async () => {
     const t = await setup({ extras: codes });
     await t.s.feed(firstHalf(t.s).fixes);
     await changed(t);
@@ -644,14 +544,17 @@ describe('live API: public routes and stops by short code', () => {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'public, max-age=5, s-maxage=5');
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
-    const bySlug = await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null);
-    assert.equal(res.headers.get('etag'), bySlug.headers.get('etag'), 'same view as the readable path');
     const body = await json<RouteView>(res);
     assert.equal(body.route.id, ROUTE);
+    assert.equal(body.access, 'map');
     assert.ok(body.trips[0]?.vehicle);
     const stop = await t.get(`/v1/public/stops/c/${STOP_CODE.toUpperCase()}`, null);
     assert.equal(stop.status, 200, 'any letter case');
-    assert.equal((await json<StopView>(stop)).stop.id, stopId(3));
+    const sv = await json<StopView>(stop);
+    assert.equal(sv.stop.id, stopId(3));
+    assert.ok(sv.stop.location);
+    assert.equal(sv.arrivals.length, 1);
+    assert.ok(sv.arrivals[0]?.eta);
     const again = await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null, { 'If-None-Match': res.headers.get('etag') ?? '' });
     assert.equal(again.status, 304);
   });
@@ -689,6 +592,102 @@ describe('live API: public routes and stops by short code', () => {
     t.live.extras.publicCodes = codes.publicCodes.map((c) => (c.code === ROUTE_CODE ? { ...c, revoked: true } : c));
     await changed(t);
     assert.equal((await t.get(`/v1/public/routes/c/${ROUTE_CODE}`, null)).status, 404, 'revoked on reload');
+  });
+});
+
+describe('live API: readable public links (server#71)', () => {
+  const NAME = 'hotel-sakura';
+  const links = {
+    visibility: 'public' as const,
+    publicCodes: [
+      { code: 'k7qp2xz', kind: 'route' as const, operatorId: OPERATOR, targetId: ROUTE, revoked: false },
+      { code: 'r3v0k3d', kind: 'stop' as const, operatorId: OPERATOR, targetId: stopId(3), revoked: true },
+      { code: 'h3m9v0a', kind: 'stop' as const, operatorId: OPERATOR, targetId: stopId(3), revoked: false },
+    ],
+    readableNames: [{ name: NAME, operatorId: OPERATOR }, { name: 'old-name', operatorId: OPERATOR }],
+    routeSlugHistory: [{ operatorId: OPERATOR, slug: 'old-line', routeId: ROUTE }],
+    stopSlugHistory: [{ operatorId: OPERATOR, slug: 'old-stop', stopId: stopId(3) }],
+  };
+  const operator = { id: OPERATOR, slug: OPERATOR_SLUG, name: { en: 'Demo operator' } };
+
+  it('answers the active short code, by current and earlier names and slugs', async () => {
+    const t = await setup({ extras: links });
+    for (const path of [`routes/${NAME}/${ROUTE_SLUG}`, `routes/old-name/old-line`]) {
+      const res = await t.get(`/v1/public/links/${path}`, null);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get('cache-control'), 'public, max-age=30, s-maxage=30');
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.deepEqual(await res.json(), { v: 1, kind: 'route', code: 'k7qp2xz' });
+    }
+    for (const path of [`stops/${NAME}/stop-3`, 'stops/old-name/old-stop']) {
+      assert.deepEqual(await (await t.get(`/v1/public/links/${path}`, null)).json(), { v: 1, kind: 'stop', code: 'h3m9v0a' }, path);
+    }
+  });
+
+  it('the internal operator slug is no link, and the paths by slug are gone', async () => {
+    const t = await setup({ extras: links });
+    const res = await t.get(`/v1/public/links/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null);
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), { error: 'not found' });
+    assert.equal((await t.get(`/v1/public/routes/${OPERATOR_SLUG}/${ROUTE_SLUG}`, null)).status, 404);
+    assert.equal((await t.get(`/v1/public/stops/${OPERATOR_SLUG}/stop-3`, null)).status, 404);
+  });
+
+  it('a private or inactive route answers exactly like a name nobody has', async () => {
+    for (const extras of [{ ...links, visibility: 'invited_map' as const }, { ...links, active: false }, { ...links, readableNames: [] }]) {
+      const t = await setup({ extras });
+      const unknown = await t.get('/v1/public/links/routes/nobody-here/nothing', null);
+      const expected = { status: unknown.status, cache: unknown.headers.get('cache-control'), body: await unknown.text() };
+      assert.deepEqual(expected, { status: 404, cache: 'public, max-age=30, s-maxage=30', body: '{"error":"not found"}' });
+      for (const path of [`routes/${NAME}/${ROUTE_SLUG}`, `routes/${NAME}/old-line`, `stops/${NAME}/stop-3`, `stops/${NAME}/nope`]) {
+        const res = await t.get(`/v1/public/links/${path}`, null);
+        assert.deepEqual({ status: res.status, cache: res.headers.get('cache-control'), body: await res.text() }, expected, path);
+      }
+    }
+  });
+
+  it('a private route next to a public one answers like a slug that does not exist', async () => {
+    const t = await setup({ extras: { ...links, stops: [{ id: stopId(77), operatorId: OPERATOR, slug: 'staff-home', name: { en: 'Staff home' }, lon: 135, lat: 34 }],
+      publicCodes: [...links.publicCodes, { code: 'pr1vate', kind: 'stop' as const, operatorId: OPERATOR, targetId: stopId(77), revoked: false }] } });
+    const hidden = await t.get(`/v1/public/links/stops/${NAME}/staff-home`, null);
+    const unknown = await t.get(`/v1/public/links/stops/${NAME}/no-such-stop`, null);
+    assert.equal(hidden.status, 404);
+    assert.equal(unknown.status, 404);
+    const body = await hidden.text();
+    assert.equal(body, await unknown.text());
+    assert.deepEqual(JSON.parse(body), { error: 'not found', operator });
+  });
+
+  it('malformed names and slugs, and the other kind, are 404', async () => {
+    const t = await setup({ extras: links });
+    for (const path of [`routes/Hotel/${ROUTE_SLUG}`, `routes/${NAME}/a--b`, `routes/${NAME}/stop-3`, `stops/${NAME}/${ROUTE_SLUG}`, `routes/${'a'.repeat(64)}/x`]) {
+      assert.equal((await t.get(`/v1/public/links/${path}`, null)).status, 404, path);
+    }
+  });
+
+  it('switching off ends the links on reload; the short code goes on', async () => {
+    const t = await setup({ extras: links });
+    assert.equal((await t.get(`/v1/public/links/routes/${NAME}/${ROUTE_SLUG}`, null)).status, 200);
+    t.live.extras.readableNames = [];
+    await changed(t);
+    assert.equal((await t.get(`/v1/public/links/routes/${NAME}/${ROUTE_SLUG}`, null)).status, 404);
+    assert.equal((await t.get('/v1/public/routes/c/k7qp2xz', null)).status, 200);
+  });
+
+  it('bounds wrong addresses per client; then a right one answers 429 too; others and right ones are not counted', async () => {
+    const t = await setup({ extras: links, clientIpHeader: 'cf-connecting-ip' });
+    const good = `/v1/public/links/routes/${NAME}/${ROUTE_SLUG}`;
+    const from = (ip: string, path: string) => t.get(path, null, { 'CF-Connecting-IP': ip });
+    for (let i = 0; i < LINK_MISS_LIMIT.burst + 5; i++) assert.equal((await from('192.0.2.1', good)).status, 200);
+    for (let i = 0; i < LINK_MISS_LIMIT.burst; i++) assert.equal((await from('192.0.2.1', `/v1/public/links/routes/guess-${String(i)}/x`)).status, 404);
+    for (const path of [good, '/v1/public/links/routes/guess-again/x']) {
+      const res = await from('192.0.2.1', path);
+      assert.equal(res.status, 429, path);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.ok(Number(res.headers.get('retry-after')) >= 1);
+    }
+    assert.equal((await from('192.0.2.2', good)).status, 200);
+    assert.equal((await from('192.0.2.1', '/v1/public/routes/c/k7qp2xz')).status, 200, 'short codes are not limited');
   });
 });
 

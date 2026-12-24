@@ -89,7 +89,7 @@ function snapshot(claimed = false, deleted = false): LiveSnapshot {
     loadedAt: NOW,
     operators, routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], publicCodes: [], catalogVersions: [],
     importedOperatorIds: claimed || deleted ? [] : [OP],
   };
 }
@@ -120,22 +120,6 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(dir.stop('stop-unknown'), undefined);
   });
 
-  it('resolves public links, also earlier route and stop slugs', () => {
-    const dir = new Directory(snapshot(), lookup);
-    const current = dir.stopBySlug('imp', 'byoin');
-    assert.equal(current?.row.id, 'stop-2');
-    assert.equal(current.moved, false);
-    const oldStop = dir.stopBySlug('imp', 'old-byoin');
-    assert.equal(oldStop?.row.id, 'stop-2');
-    assert.equal(oldStop.moved, true);
-    assert.equal(dir.routeBySlug('imp', 'honsen')?.moved, false);
-    const oldRoute = dir.routeBySlug('imp', 'old-honsen');
-    assert.equal(oldRoute?.row.id, 'route-1');
-    assert.equal(oldRoute.moved, true);
-    assert.equal(dir.stopBySlug('imp', 'nowhere'), undefined);
-    assert.equal(dir.routeBySlug('imp', 'old-byoin'), undefined, 'a stop\'s earlier slug is no route\'s');
-  });
-
   it('resolves short codes; a revoked one or a tombstone still names the operator', () => {
     const dir = new Directory(snapshot(), lookup);
     assert.equal(dir.byCode('stop', 'k7q2abc')?.slug, 'byoin');
@@ -153,10 +137,10 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(new Directory(snapshot(), lookup).access.patternAccess(null, 'pattern-1'), 2);
     const invited = open(extras({ defaultVisibility: 'invited_eta' }));
     assert.equal(new Directory(snapshot(), invited).access.stopAccess(null, 'stop-1', NOW), 0);
-    assert.equal(new Directory(snapshot(), invited).publicOperator('imp'), undefined, 'no public route: not shown');
+    assert.equal(new Directory(snapshot(), invited).codeOperator('k7q2abc'), undefined, 'no public route: not shown');
     const inactive = open(extras({ active: false }));
     assert.equal(new Directory(snapshot(), inactive).access.stopAccess(null, 'stop-1', NOW), 0);
-    assert.equal(new Directory(snapshot(), lookup).publicOperator('imp')?.id, OP);
+    assert.equal(new Directory(snapshot(), lookup).codeOperator('k7q2abc')?.id, OP);
   });
 
   it('an operator claimed since the file was built: the Office row, nothing from the file', () => {
@@ -166,7 +150,6 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(dir.routes.get('route-1'), undefined);
     assert.equal(dir.stop('stop-2'), undefined);
     assert.equal(dir.trip('trip-1'), undefined);
-    assert.equal(dir.stopBySlug('imp-office', 'byoin'), undefined);
     assert.equal(dir.routeOfPattern('pattern-1'), undefined);
     assert.equal(dir.byCode('stop', 'k7q2abc'), undefined);
     assert.equal(dir.access.stopAccess(null, 'stop-1', NOW), 0);
@@ -186,7 +169,6 @@ describe('imported operators in the live directory (server#173)', () => {
     assert.equal(dir.stop('stop-2'), undefined);
     assert.equal(dir.byCode('stop', 'k7q2abc'), undefined);
     assert.equal(dir.codeOperator('revoked'), undefined);
-    assert.equal(dir.stopBySlug('imp', 'byoin'), undefined);
   });
 
   it('an operator with two feeds: one operator row (the first feed by key), the routes and codes of both', () => {
