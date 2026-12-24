@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b06690c8ecdedf96d1bf6f5e88a0eddc7066a3acb22914e31bac9c112b472968
+prose_version: threat-model.md@sha256:056f031ce1cf7f0f4582e2f10285d0e72ac6c464a67c4e107468a780156b3f7d
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 472
+  documented: 493
   maintainer: 81
   inferred: 0
   assumption: 0
@@ -42,6 +42,14 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/bus-screen-sign-in/handler.ts header
+- name: edge-register-shared-phone
+  scope: in
+  reachability_precondition: reachable by anyone without a session; registers a phone only for an unused code issued less
+    than 30 minutes before, whose maker is still an owner or editor
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/handler.ts header; supabase/migrations/20270225100000_shared_phones.sql
+      comment on register_shared_phone
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -168,6 +176,22 @@ host_side_effects:
   provenance:
     kind: assumption
     question_id: Q4
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-register-shared-phone
+  conditions: only the database, with the service-role key
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/index.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-register-shared-phone
+  conditions: failures only, with the database's error message and code; never the code or the secret
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/index.ts comment "No codes or secrets in logs"
 - effect: network-outbound
   stance: conditional
   components:
@@ -949,6 +973,46 @@ entry_points:
       kind: documented
       source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts comment on parseRequest
 - component: database
+  id: issue_shared_phone_code(operator, name), remove_shared_phone(id)
+  parameters:
+  - name: operator id, phone name, phone or code id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - size
+    caller_must_enforce: 'none — issuing: real owners and editors of the operator, not support; the name 1–60 characters
+      without control characters; at most 50 open codes and 1000 phones (open codes included) per operator; removing a phone
+      or an unused code: owners and editors (support with open access too, through private.can_edit at supabase/migrations/20270225100000_shared_phones.sql:177,
+      logged for the owners)'
+    provenance:
+      kind: documented
+      source: README "Shared phones"; supabase/tests/81_shared_phones_test.sql
+- component: edge-register-shared-phone
+  id: POST /functions/v1/register-shared-phone body { code }
+  parameters:
+  - name: a one-time code
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — a code that is unknown, used or expired, or whose maker is no longer an owner or editor,
+      gets one answer (400 invalid_code); every POST answer takes at least 1 s; a code works once
+    provenance:
+      kind: documented
+      source: 'README "Shared phones"; supabase/functions/register-shared-phone/handler.ts header: "a wrong code is not
+        told apart from a right one by time"'
+- component: database
+  id: register_shared_phone(code)
+  parameters:
+  - name: code
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270225100000_shared_phones.sql grants
+    obligation_id: ob-f498d8-trusted
+- component: database
   id: signup_open()
   parameters:
   - name: none
@@ -1655,6 +1719,71 @@ contract_dimensions:
   provenance:
     kind: documented
     source: 'supabase/functions/bus-screen-sign-in/handler.ts header: "Answers take at least MIN_ANSWER_MS"'
+- component: edge-register-shared-phone
+  dimension: numeric-domain
+  status: claimed
+  conditions: the code is a string of at most 40 characters that is 12 letters and digits once spaces and dashes are taken
+    out (supabase/functions/register-shared-phone/handler.ts:69); anything else is 400 invalid_request
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/handler.ts comment on parseCode
+- component: edge-register-shared-phone
+  dimension: failure-atomicity
+  status: claimed
+  conditions: 'taking the code and storing the phone and its secret''s hash are one transaction; when only the answer gets
+    lost, the phone is registered and nobody knows its secret: staff remove it and issue a new code'
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: 'supabase/functions/register-shared-phone/handler.ts header: "If an answer gets lost, the code may be used up"'
+- component: edge-register-shared-phone
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: 'supabase/functions/register-shared-phone/handler.ts header: "POST { code }"'
+- component: edge-register-shared-phone
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/handler.ts header
+- component: edge-register-shared-phone
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and only code is read
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: supabase/functions/register-shared-phone/handler.ts header
+- component: edge-register-shared-phone
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: the secret's hash goes with the phone, and phones, hashes and open codes go with the operator
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: 'supabase/tests/81_shared_phones_test.sql: "nothing is left when the operator is deleted"'
+- component: edge-register-shared-phone
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: the code is deleted when it is used, so two requests with one code cannot both register a phone; codes are
+    issued under a lock per operator, so the limits hold
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20270225100000_shared_phones.sql comment on register_shared_phone: "Takes a code (once)"'
+- component: edge-register-shared-phone
+  dimension: resource-complexity
+  status: claimed
+  conditions: every POST answer takes at least 1 s; no per-IP limit; a phone is written only for a valid code
+  property_id: P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: 'supabase/functions/register-shared-phone/handler.ts header: "Answers take at least MIN_ANSWER_MS"'
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -2656,6 +2785,33 @@ outputs:
     provenance:
       kind: documented
       source: README "Staff sign-in email", "Auth emails with a plain-text part"
+- channel: register-shared-phone answer
+  component: edge-register-shared-phone
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'README "Shared phones": "the server keeps the hash"'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-register-shared-phone-answer
+    statement: that it can be shown again; that the phone is in the hands of staff (R-SHARED-PHONE-CODE)
+    provenance:
+      kind: documented
+      source: 'README "Shared phones": "the server keeps the hash"'
+- channel: shared_phone rows
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Shared phones"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-shared-phone-rows
+    statement: that the list proves who holds a phone (D-SHARED-PHONE-NOT-PROOF); that created_by names a current member
+      of staff, or is set at all; that an empty last use means the phone is unused
+    provenance:
+      kind: documented
+      source: README "Shared phones"
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -2917,15 +3073,17 @@ adversaries:
 - name: unauthenticated-internet-client
   scope: in
   capabilities:
-  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff and send-auth-email
-  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
-    service)
+  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, send-auth-email,
+    bus-screen-sign-in and register-shared-phone
+  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a
+    solving service)
   excluded_capabilities:
   - a valid account
   - a device ID
   - a token Turnstile issued for another site or action
   - reading the mailbox of an address it names
   - the Send Email hook secret
+  - an unused bus screen or shared phone code
   goals:
   - find private routes, operators or shifts
   - overload the Engine
@@ -2935,8 +3093,8 @@ adversaries:
   - send email from the project's sender through send-auth-email
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth emails
-      with a plain-text part"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth
+      emails with a plain-text part"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -3012,6 +3170,35 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Bus screens": "A new code redeemed replaces the bus''s previous screen"'
+- name: person-who-sees-a-shared-phone-code
+  scope: in
+  capabilities:
+  - 'use the code once, before the real phone does: their own phone is then in the operator''s list under the name staff
+    gave it, until an owner or editor removes it'
+  - with the phone or a copied secret, pass for that phone
+  excluded_capabilities:
+  - 'a session or any data: the secret opens nothing by itself'
+  - a used or expired code
+  - guessing a code (60 random bits)
+  goals:
+  - have a phone that counts as the operator's
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "A phone''s secret opens nothing by itself"'
+- name: former-owner-or-editor
+  scope: in
+  capabilities:
+  - keep a phone they registered while they had the role in the operator's list, and its secret, until someone removes it
+    (D-SHARED-PHONE-NOT-PROOF)
+  excluded_capabilities:
+  - make codes
+  - use a code of theirs that is still open (the role is checked again)
+  - a session or any data through the phone
+  goals:
+  - keep a phone that counts as the operator's
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "phones stay registered until someone removes them"'
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -4005,6 +4192,22 @@ properties_claimed:
   provenance:
     kind: documented
     source: 'supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql header: "Now, whenever a bus screen goes"'
+- id: P-SHARED-PHONE-REGISTERED
+  components:
+  - database
+  - edge-register-shared-phone
+  kind: authentication
+  conditions: a code made by an owner or editor, not support (60 random bits, stored hashed, once, 30 minutes, while its
+    maker keeps the role); a 256-bit secret, returned once, stored hashed, its hash deleted when the phone is removed; one
+    answer for every bad code, at least 1 s per POST; no session and no data for the phone; the phone stays registered when
+    its maker leaves
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: 'README "Shared phones"; supabase/migrations/20270225100000_shared_phones.sql header: "A registered phone alone
+      opens nothing"'
 - id: P-SIGNUP-GATED
   components:
   - edge-sign-up-account
@@ -4567,6 +4770,21 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-SHARED-PHONE-NOT-PROOF
+  components:
+  - database
+  - edge-register-shared-phone
+  statement: 'proof of who holds a registered phone: the list shows the name staff typed, not the device; a copied secret
+    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner
+    or editor (or support with open access) removes it, also after the person who made its code lost their role; what staff
+    register or remove is not logged, and open codes are not listed'
+  conditions: 'database, edge-register-shared-phone; the phone alone gets no session and no data (P-SHARED-PHONE-REGISTERED).
+    Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "The list does not prove who holds a phone"'
 - id: D-SIGNUP-REPEATS-FLAGGED
   components:
   - edge-create-operator
@@ -4994,6 +5212,19 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: buspilot-org/office i18n/locales/ja.json, busScreen.keepPrivate and busScreen.disconnect
+- id: R-SHARED-PHONE-CODE
+  component: database
+  statement: 'owners and editors show a shared phone''s code only to the phone it is for, never in a photo, chat or notice,
+    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a
+    leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered,
+    someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the
+    list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps
+    only the account id of who made the code.'
+  enforces:
+  - P-SHARED-PHONE-REGISTERED
+  provenance:
+    kind: documented
+    source: 'README "Shared phones": "Show the code only to the phone it is for"'
 - id: R-SIGNUP-SETUP
   component: edge-sign-up-account
   statement: before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the
@@ -5076,6 +5307,15 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Bus screens"
+- id: mu-shared-phone-code-shared
+  components:
+  - edge-register-shared-phone
+  pattern: sending a shared phone's code as a photo or in a chat
+  safer_alternative: show the code only to the phone it is for; if it leaked, cancel it by its id or, if it was already
+    used, remove the phone, then issue a new code
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Shared phones"
 - id: mu-debug-logs
   components:
   - engine-positions
