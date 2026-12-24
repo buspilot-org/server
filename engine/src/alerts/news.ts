@@ -106,6 +106,13 @@ export class NewsPusher {
     return this.#running;
   }
 
+  /** As {@link run}, but a run in progress is followed by another: it may have taken its posts before the newest was there. */
+  async runAgain(): Promise<void> {
+    const now = this.#running;
+    if (now) await now.catch(() => undefined);
+    await this.run();
+  }
+
   /** Shutdown: starts no more deliveries; resolves when the sends in progress are done. */
   async stop(): Promise<void> {
     this.#stopping = true;

@@ -16,10 +16,11 @@
  *   (`followedStops`, server#311: route views no longer carry them);
  * - `staff:<operator id>` (server#286): counters of changes to the
  *   operator's trips, its vehicles' positions, its open shifts and the
- *   build of its published timetable (`feed`, server#44), for its owners and editors (who may read all of these), so Office re-reads only
+ *   build of its published timetable (`feed`, server#44) and its crew messages
+ *   (`messages`, server#425 to #427), for its owners and editors (who may read all of these), so Office re-reads only
  *   what changed instead of polling. Counters, never data;
  * - `shift:<shift id>` (server#286): a short hash of an open shift's state
- *   (bus, phone, crew, planned end) for its crew, its bus's screen and the
+ *   (bus, phone, crew, planned end, and the operator's crew messages) for its crew, its bus's screen and the
  *   operator's owners and editors, so Crew re-reads its shift when it
  *   changes; `gone` when the shift is no longer open (ended).
  *
@@ -234,7 +235,7 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       for (const s of this.#states.values()) {
         if (s.topic.kind === 'staff') {
           if (ops === null || ops.has(s.topic.id)) marked = s.dirty = true;
-        } else if (s.topic.kind === 'shift' && (ops === null || part === 'shifts')) {
+        } else if (s.topic.kind === 'shift' && (ops === null || part === 'shifts' || part === 'messages')) {
           // Not seen open yet: its operator is not known.
           if (ops === null || s.operatorId === undefined || ops.has(s.operatorId)) marked = s.dirty = true;
         }
@@ -310,7 +311,7 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
         if (!mine) return state.seen === true ? 'not_found' : null;
         state.seen = true;
         state.operatorId = shift.operatorId;
-        const key = shortHash(uid, `${this.#hub.shiftSalt}\n${shiftKey(shift)}`);
+        const key = shortHash(uid, `${this.#hub.shiftSalt}\n${shiftKey(shift)}\n${String(this.#hub.staffCounters(shift.operatorId).messages)}`);
         if (key === state.last) return null;
         state.last = key;
         return { event: 'shift', data: { topic: topic.name, v: FORMAT_VERSION, state: key } };

@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:514e67d7a54f2d4915ceb112c7a7b7f510a3108511fc1a4ec9e5cf335d825bb2
+prose_version: threat-model.md@sha256:edb91435f5a4d5d213aca7e831588e565b044c4f30d60a588cd55c7db40b17a8
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 558
+  documented: 566
   maintainer: 79
   inferred: 0
   assumption: 0
@@ -1195,6 +1195,56 @@ entry_points:
       kind: documented
       source: supabase/migrations/20270302100000_card_only_drivers.sql grants
     obligation_id: ob-cfefa5-trusted
+- component: database
+  id: register_crew_push(operator, token, language), remove_crew_push()
+  parameters:
+  - name: operator id, push token, language tag
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-CREW-PUSH-CONTAINED: staff of the operator only, with a session that still exists, not a bus account, else 42501; the token at most 1024 characters; the row belongs to the caller''s own Auth session, and a token held by another session moves to it'
+    provenance:
+      kind: documented
+      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql function register_crew_push
+- component: database
+  id: crew_notice, crew_notice_read (Data API)
+  parameters:
+  - name: notice text, recipient, withdrawal; notice id
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: 'none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for oneself and a notice one can read'
+    provenance:
+      kind: documented
+      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
+- component: database
+  id: send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)
+  parameters:
+  - name: client-made id, trip id, minutes, reason
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-LATE-MESSAGE-TEMPLATE: the crew of the open shift on the trip''s bus, 1–180 minutes, a reason from a closed set, at most 20 per trip; taking back: the sender, the crew, owners and editors'
+    provenance:
+      kind: documented
+      source: README "Telling riders about a delay"; supabase/migrations/20270304140000_late_messages.sql function send_late_message
+- component: database
+  id: add_shift_note(id, shift, body, written_at)
+  parameters:
+  - name: client-made id, shift id, text, time
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    provenance:
+      kind: documented
+      source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
 - component: database
   id: card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card,
     phone, user, pin_version), end_card_session(session)
@@ -3115,6 +3165,19 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "Follow notices"
+- channel: crew pushes
+  component: engine-alerts
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Crew pushes"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-crew-pushes
+    statement: that the person has read the notice; that every push arrives
+    provenance:
+      kind: documented
+      source: engine/README.md "Crew pushes"
 - channel: Data API rows and RPC results
   component: database
   taint: constrained
@@ -4885,6 +4948,49 @@ properties_claimed:
     kind: documented
     source: 'engine/README.md "Push message format": "No positions: only IDs, times and names the rider already follows.";
       "Sending"'
+- id: P-CREW-PUSH-CONTAINED
+  components:
+  - database
+  - engine-alerts
+  kind: confidentiality
+  conditions: a push about a notice says only that one came, never its text; only to push targets of sign-ins that still exist,
+    of staff of the operator who may read the notice, never to someone on an open shift; a push target belongs to one Auth
+    session, and the next registration of the same target takes it over
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'engine/README.md "Crew pushes": "never what it says"; README "Notices from the office to the crew"'
+- id: P-LATE-MESSAGE-TEMPLATE
+  components:
+  - database
+  - engine-alerts
+  kind: integrity
+  conditions: the text to riders is built by the database from minutes and a reason from a closed set, never from text of
+    the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; whoever can
+    see the trip can read it, only riders who wait for it are pushed it, and the post does not say who sent it
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'README "Telling riders about a delay": "there is no free text"'
+- id: P-SHIFT-NOTES-CREW-ONLY
+  components:
+  - database
+  kind: confidentiality
+  conditions: notes from the crew are read only by real owners and editors of the operator and by the crew of that shift while
+    they are staff, not by support, other drivers, riders or the public; they are in no push, log or live message, and go
+    with the shift
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-data-retained
+  provenance:
+    kind: documented
+    source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql header
 - id: P-LOGS-NO-POSITIONS
   components:
   - engine-positions
@@ -4905,7 +5011,7 @@ properties_claimed:
   - database
   - edge-sign-up-account
   kind: confidentiality
-  conditions: 'retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; stop events
+  conditions: 'retention jobs delete raw positions, deliveries, follow notices, devices and the shift log (with the crew''s notes and the office''s notices) on schedule; stop events
     of completed and cancelled trips 30 days after the trip ended; sign-up-account''s request log after a day (hourly job);
     the outbox of emails about support access (no addresses) after 7 days; expired shared phone codes within an hour; of
     the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the
