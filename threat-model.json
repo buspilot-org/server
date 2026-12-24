@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 646,
+    "documented": 664,
     "inferred": 0
   },
   "components": [
@@ -43,6 +43,17 @@
         "crew_notice, crew_notice_read (Data API)",
         "send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)",
         "add_shift_note(id, shift, body, written_at)",
+        "grant_support_access(operator, days)",
+        "end_support_access(operator)",
+        "my_support_operators(), is_support_account()",
+        "support_access, support_change (Data API)",
+        "operator_entitlements(operator), operator_plan_usage(operator)",
+        "plan, operator_entitlement_override, operator.plan (Data API)",
+        "Data API and RPC writes under plan limits: a vehicle added or made active again, a timetabled trip added, a trip's start set, cleared or moved",
+        "set_declared_buses(operator, buses)",
+        "pause_vehicle(vehicle, from, until)",
+        "end_vehicle_pause(pause, last day)",
+        "vehicle_month_usage(operator, month), vehicle_pause, operator_bus_count (Data API)",
         "card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card, phone, user, pin_version), end_card_session(session)",
         "signup_open()",
         "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(…)",
@@ -887,60 +898,6 @@
       "source": "supabase/migrations/20270225100000_shared_phones.sql grants"
     },
     {
-      "entry_point": "POST /functions/v1/sign-up-account body { email }",
-      "parameter": "an email address",
-      "attacker_controllable": "yes",
-      "component": "edge-sign-up-account",
-      "caller_must_enforce": "none — P-SIGNUP-NO-ACCOUNT-ORACLE: trimmed and lower-cased, at most 254 characters, one @ and a dot in the domain, reserved domains (.invalid, .test, .example, .localhost, example.com) refused with 400; the answer does not show whether the address had an account; no email is sent",
-      "provenance": "documented",
-      "source": "README \"Self-service sign-up\"; supabase/functions/sign-up-account/handler.ts header"
-    },
-    {
-      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
-      "parameter": "captcha_token",
-      "attacker_controllable": "yes",
-      "component": "edge-sign-up-account",
-      "caller_must_enforce": "none — P-SIGNUP-GATED: at most 2048 characters, checked with Turnstile's siteverify, which must answer success for the function's own action (sign-up or create-operator) and, with TURNSTILE_HOSTNAMES, one of those hosts; anything else 400 captcha_failed",
-      "provenance": "documented",
-      "source": "supabase/functions/_shared/turnstile.ts header: \"Each function also checks the widget's action\""
-    },
-    {
-      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
-      "parameter": "the client address header that SIGNUP_CLIENT_IP_HEADER names",
-      "attacker_controllable": "yes",
-      "component": "edge-sign-up-account",
-      "caller_must_enforce": "name only a header the proxy in front of the functions sets or appends itself (R-SIGNUP-CLIENT-IP-HEADER); the last entry counts; anything that is not a plain address (with a port, say) is ignored, and an IPv6 address counts as its /64",
-      "provenance": "documented",
-      "source": "supabase/functions/_shared/turnstile.ts comment on clientIp"
-    },
-    {
-      "entry_point": "POST /functions/v1/sign-up-account",
-      "parameter": "request rate",
-      "attacker_controllable": "yes",
-      "component": "edge-sign-up-account",
-      "caller_must_enforce": "none — P-SIGNUP-GATED: at most max_accounts_per_day (100) for the whole installation and max_accounts_per_client_per_day (5) per client address when it is known, per rolling 24 hours, counted under a lock for every valid request; then 429 rate_limited (D-SIGNUP-CAPS-SHARED)",
-      "provenance": "documented",
-      "source": "README \"Self-service sign-up\""
-    },
-    {
-      "entry_point": "POST /functions/v1/create-operator",
-      "parameter": "access token",
-      "attacker_controllable": "yes",
-      "component": "edge-create-operator",
-      "caller_must_enforce": "none — P-SIGNUP-GATED: verify_jwt, then Supabase Auth must return a confirmed, non-anonymous user, else 401 not_signed_in",
-      "provenance": "documented",
-      "source": "supabase/config.toml [functions.create-operator] verify_jwt; supabase/functions/create-operator/handler.ts header"
-    },
-    {
-      "entry_point": "POST /functions/v1/create-operator",
-      "parameter": "name, languages, timezone, referral_code",
-      "attacker_controllable": "yes",
-      "component": "edge-create-operator",
-      "caller_must_enforce": "none — name at most 200 characters in the function and 1–100 without control characters in the database; languages ja and/or en, each once; a time zone Postgres knows (at most 64 characters); referral code 1–32 letters, digits or hyphens, stored as entered for the referral module; 400 invalid_request names the field",
-      "provenance": "documented",
-      "source": "README \"Self-service sign-up\"; supabase/functions/create-operator/handler.ts comment on parseRequest"
-    },
-    {
       "entry_point": "POST /functions/v1/staff-card body { action, operator_id, user_id }",
       "parameter": "action, operator id, the driver's user id",
       "attacker_controllable": "yes",
@@ -1049,6 +1006,105 @@
       "source": "README \"Notes from the crew to the office\"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note"
     },
     {
+      "entry_point": "grant_support_access(operator, days)",
+      "parameter": "operator id, days",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-SUPPORT-GRANT-ONLY: a real owner of the operator only, not an editor, a driver or support, else 42501; 7 or 30 days, anything else 22023; an open grant is ended first, so at most one is open and granting again starts a new period; it admits every account on the support list, not one person",
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\"; supabase/tests/48_support_access_test.sql"
+    },
+    {
+      "entry_point": "end_support_access(operator)",
+      "parameter": "operator id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-SUPPORT-GRANT-ONLY: a real owner of the operator only, else 42501; ends the open grant at once and answers how many it ended (0 or 1)",
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\"; supabase/tests/48_support_access_test.sql"
+    },
+    {
+      "entry_point": "my_support_operators(), is_support_account()",
+      "parameter": "none (the caller)",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — only about the caller: the operators with an open grant and when it ends, empty for everyone who is not a support account; whether the caller is a support account",
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\"; supabase/tests/48_support_access_test.sql"
+    },
+    {
+      "entry_point": "support_access, support_change (Data API)",
+      "parameter": "filters",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — grants: read by all staff of the operator, and by support while one is open; the log of support's changes: read by the operator's owners only; no app may write or delete either",
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\": \"nobody writes them directly\", \"Owners read it\"; supabase/tests/48_support_access_test.sql"
+    },
+    {
+      "entry_point": "operator_entitlements(operator), operator_plan_usage(operator)",
+      "parameter": "operator id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — staff of the operator (drivers too, and support with open access), else 42501, the same for an unknown operator; they read only: the plan, whether limits apply and which, today's vehicles that count and the days used this month; an override shows only as its effect, never its reason or who set it",
+      "provenance": "documented",
+      "source": "README \"Plans and entitlements\"; supabase/migrations/20270101100000_plans_entitlements.sql comments on operator_entitlement_override; supabase/tests/45_plans_entitlements_test.sql"
+    },
+    {
+      "entry_point": "plan, operator_entitlement_override, operator.plan (Data API)",
+      "parameter": "filters, writes",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — anyone reads the plans and their limits (public information); no app reads an override or writes any of the three, also not an owner: only the service role or SQL",
+      "provenance": "documented",
+      "source": "README \"Plans and entitlements\": \"Only the service role or SQL writes plans and overrides\"; supabase/tests/45_plans_entitlements_test.sql"
+    },
+    {
+      "entry_point": "Data API and RPC writes under plan limits: a vehicle added or made active again, a timetabled trip added, a trip's start set, cleared or moved",
+      "parameter": "the row",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — only while the operator of the deployment enforces limits, and never for plan demo: a write above the limit is refused with 54000 and a hint plan:<key>:<limit>; a shift is never refused and a running trip never stopped; for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)",
+      "provenance": "documented",
+      "source": "README \"Plans and entitlements\"; supabase/tests/47_plan_limit_checks_test.sql"
+    },
+    {
+      "entry_point": "set_declared_buses(operator, buses)",
+      "parameter": "operator id, number of buses",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — a real owner of the operator only, not support, else 42501; 0 to 10,000, else 23514",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on set_declared_buses; supabase/tests/46_bus_count_vehicle_pause_test.sql"
+    },
+    {
+      "entry_point": "pause_vehicle(vehicle, from, until)",
+      "parameter": "vehicle id, first and last day",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — a real owner of the vehicle's operator only, not support, else 42501, the same for an unknown vehicle and another operator's; the first day today or later in the operator's time zone, the last not before it, else 23514; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on pause_vehicle; supabase/tests/46_bus_count_vehicle_pause_test.sql"
+    },
+    {
+      "entry_point": "end_vehicle_pause(pause, last day)",
+      "parameter": "pause id, last day",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — a real owner of the operator only, not support, else 42501, the same for an unknown pause; the last day yesterday or later, a pause that is over cannot change, and one that began before today is never deleted (23514); a last day before the first cancels a pause that starts today or later; 54000 where the vehicle would count again above an enforced plan limit",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on end_vehicle_pause; README \"Plans and entitlements\"; supabase/tests/46_bus_count_vehicle_pause_test.sql"
+    },
+    {
+      "entry_point": "vehicle_month_usage(operator, month), vehicle_pause, operator_bus_count (Data API)",
+      "parameter": "operator id, month, filters",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-TENANT-RLS: usage and the bus count for owners and editors (support with open access too), usage else 42501; pauses for all staff of the operator; no app writes the two tables directly; usage is a preview from data staff can still change, not a bill",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql header and comments; supabase/tests/46_bus_count_vehicle_pause_test.sql"
+    },
+    {
       "entry_point": "card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card, phone, user, pin_version), end_card_session(session)",
       "parameter": "secrets, PIN, codes, ids",
       "attacker_controllable": "no",
@@ -1056,6 +1112,60 @@
       "caller_must_enforce": "trusted",
       "provenance": "documented",
       "source": "supabase/migrations/20270227100000_card_sign_in.sql grants"
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account body { email }",
+      "parameter": "an email address",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-NO-ACCOUNT-ORACLE: trimmed and lower-cased, at most 254 characters, one @ and a dot in the domain, reserved domains (.invalid, .test, .example, .localhost, example.com) refused with 400; the answer does not show whether the address had an account; no email is sent",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/sign-up-account/handler.ts header"
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
+      "parameter": "captcha_token",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-GATED: at most 2048 characters, checked with Turnstile's siteverify, which must answer success for the function's own action (sign-up or create-operator) and, with TURNSTILE_HOSTNAMES, one of those hosts; anything else 400 captcha_failed",
+      "provenance": "documented",
+      "source": "supabase/functions/_shared/turnstile.ts header: \"Each function also checks the widget's action\""
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account, POST /functions/v1/create-operator",
+      "parameter": "the client address header that SIGNUP_CLIENT_IP_HEADER names",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "name only a header the proxy in front of the functions sets or appends itself (R-SIGNUP-CLIENT-IP-HEADER); the last entry counts; anything that is not a plain address (with a port, say) is ignored, and an IPv6 address counts as its /64",
+      "provenance": "documented",
+      "source": "supabase/functions/_shared/turnstile.ts comment on clientIp"
+    },
+    {
+      "entry_point": "POST /functions/v1/sign-up-account",
+      "parameter": "request rate",
+      "attacker_controllable": "yes",
+      "component": "edge-sign-up-account",
+      "caller_must_enforce": "none — P-SIGNUP-GATED: at most max_accounts_per_day (100) for the whole installation and max_accounts_per_client_per_day (5) per client address when it is known, per rolling 24 hours, counted under a lock for every valid request; then 429 rate_limited (D-SIGNUP-CAPS-SHARED)",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\""
+    },
+    {
+      "entry_point": "POST /functions/v1/create-operator",
+      "parameter": "access token",
+      "attacker_controllable": "yes",
+      "component": "edge-create-operator",
+      "caller_must_enforce": "none — P-SIGNUP-GATED: verify_jwt, then Supabase Auth must return a confirmed, non-anonymous user, else 401 not_signed_in",
+      "provenance": "documented",
+      "source": "supabase/config.toml [functions.create-operator] verify_jwt; supabase/functions/create-operator/handler.ts header"
+    },
+    {
+      "entry_point": "POST /functions/v1/create-operator",
+      "parameter": "name, languages, timezone, referral_code",
+      "attacker_controllable": "yes",
+      "component": "edge-create-operator",
+      "caller_must_enforce": "none — name at most 200 characters in the function and 1–100 without control characters in the database; languages ja and/or en, each once; a time zone Postgres knows (at most 64 characters); referral code 1–32 letters, digits or hyphens, stored as entered for the referral module; 400 invalid_request names the field",
+      "provenance": "documented",
+      "source": "README \"Self-service sign-up\"; supabase/functions/create-operator/handler.ts comment on parseRequest"
     },
     {
       "entry_point": "signup_open()",
@@ -1837,6 +1947,7 @@
       "member-of-an-audience",
       "staff-of-another-operator",
       "staff-within-their-own-operator",
+      "buspilot-support-account",
       "holder-of-a-device-id",
       "unauthenticated-internet-client",
       "public-visitor-with-a-printed-code",
@@ -1847,8 +1958,8 @@
       "person-who-sees-a-shared-phone-code",
       "former-owner-or-editor",
       "person-who-finds-a-staff-card-or-sees-its-start-code",
+      "person-with-a-registered-phone-and-a-driver-s-card",
       "owner-or-editor-who-makes-a-staff-card",
-      "person-with-a-registered-phone-and-a-drivers-card",
       "reader-of-the-public-workflow-logs",
       "feed-publisher-or-whoever-can-change-a-feed-at-a-repository",
       "feed-consumer",
@@ -1888,6 +1999,14 @@
       "conditions": "staff read no subscription, subscription_route, follow_notice or device row; staff endpoints give counts; alert_delivery see D-ALERT-DELIVERY-TO-EDITORS",
       "provenance": "documented",
       "source": "README \"Access (RLS)\": \"Staff cannot read follows or notices (device + stop would hint at where a family lives)\"; engine/README.md \"System check\""
+    },
+    {
+      "property": "P-SUPPORT-GRANT-ONLY",
+      "violation_symptom": "info-leak, integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "accounts listed in private.support_agent; a grant opened with grant_support_access by a real owner; private.has_role and its copies in private.route_access and private.trip_instance_access say the same",
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\": \"When the grant ends or runs out, the access is gone at once\"; supabase/tests/48_support_access_test.sql"
     },
     {
       "property": "P-PUBLIC-ONLY-BY-VISIBILITY",
@@ -2018,6 +2137,14 @@
       "source": "README \"Staff cards\"; supabase/migrations/20270226100000_staff_cards.sql header \"Who can have a card\""
     },
     {
+      "property": "P-CARD-SIGN-IN",
+      "violation_symptom": "x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "a session through a staff card is opened only with the secret of a phone registered for the operator, the secret of an active card of the same operator, and the card's PIN or, once, its start code with a new PIN; wrong tries are counted under a lock (5 PINs in a row: 15 minutes; 10 in a row or 20 in 30 days since the PIN was first set: locked; 5 for a start code), and nothing is counted without a registered phone; card, phone, PIN and role are checked again under the locks before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card's secret, which the database does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access token hook refuses a new one when the session has ended, the card or phone is gone, or driver here is no longer the person's only staff role; every other session passes this check as before (for drivers without an email address see P-CARD-ONLY-DRIVER)",
+      "provenance": "documented",
+      "source": "README \"Signing in with a staff card\"; supabase/migrations/20270227100000_card_sign_in.sql comment \"one refusal more\""
+    },
+    {
       "property": "P-CARD-SESSION-CONTAINED",
       "violation_symptom": "x-authentication-bypass",
       "severity_tier": "security",
@@ -2032,14 +2159,6 @@
       "conditions": "a driver without an email address is added only by an owner of the operator (not an editor, not support), by name; the account has no password, no phone number and, except while it is made and while a card sign-in runs, no address; the made-up address of those moments is random, at a domain that receives nothing, in no answer or token of this server, and no function sends mail to it; the access token hook gives such an account a token only for a card session or within a minute of a card sign-in that passed phone, card and PIN or start code; the database refuses a password, a phone number or another address on it, and any role but driver at the operator that added it; the role, the card and its sessions end at once when the person leaves, and the account is deleted by an hourly job once no shift, checklist record or entry of the staff card log refers to it, at the earliest a day after it was made",
       "provenance": "documented",
       "source": "README \"Drivers without an email address\"; supabase/migrations/20270302100000_card_only_drivers.sql header \"What keeps every other way in closed\""
-    },
-    {
-      "property": "P-CARD-SIGN-IN",
-      "violation_symptom": "x-authentication-bypass",
-      "severity_tier": "security",
-      "conditions": "a session through a staff card is opened only with the secret of a phone registered for the operator, the secret of an active card of the same operator, and the card's PIN or, once, its start code with a new PIN; wrong tries are counted under a lock (5 PINs in a row: 15 minutes; 10 in a row or 20 in 30 days since the PIN was first set: locked; 5 for a start code), and nothing is counted without a registered phone; card, phone, PIN and role are checked again under the locks before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card's secret, which the database does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access token hook refuses a new one when the session has ended, the card or phone is gone, or driver here is no longer the person's only staff role; every other session passes this check as before (for drivers without an email address see P-CARD-ONLY-DRIVER)",
-      "provenance": "documented",
-      "source": "README \"Signing in with a staff card\"; supabase/migrations/20270227100000_card_sign_in.sql comment \"one refusal more\""
     },
     {
       "property": "P-SIGNUP-GATED",
@@ -2410,25 +2529,25 @@
       "source": "README \"Shared phones\": \"The list does not prove who holds a phone\""
     },
     {
+      "property": "D-SUPPORT-LOG-SCOPE",
+      "reason": "database, table support_change; who may read or change data at all is P-SUPPORT-GRANT-ONLY. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\": \"not the contents\", \"writes by anyone else return at the start of the trigger\""
+    },
+    {
+      "property": "D-SUPPORT-CREATIONS-STAY",
+      "reason": "database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant's end closes everything else (P-SUPPORT-GRANT-ONLY). Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Support access (managed mode)\": \"what support created stays, like any edit\""
+    },
+    {
       "property": "D-STAFF-CARD-MAKER-KNOWS",
       "reason": "database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered phone. Basis: stated",
       "false_friend": true,
       "provenance": "documented",
       "source": "README \"Staff cards\": \"only the email and the log say who made it\""
-    },
-    {
-      "property": "D-CARD-SESSION-RECOVERY-CODES",
-      "reason": "database, Supabase Auth; passkeys, password, phone number and second factors are covered (P-CARD-SESSION-CONTAINED). Basis: stated",
-      "false_friend": false,
-      "provenance": "documented",
-      "source": "README \"Staff cards\": \"Auth's recovery codes for second factors are not covered\""
-    },
-    {
-      "property": "D-CARD-ONLY-ADDRESS-SEEN",
-      "reason": "database, Supabase Auth; the phone that signs in does not get it, the token's email claim is empty, and the address receives no mail and opens nothing (P-CARD-ONLY-DRIVER). Basis: stated",
-      "false_friend": false,
-      "provenance": "documented",
-      "source": "README \"Drivers without an email address\": \"could see it from Auth\""
     },
     {
       "property": "D-STAFF-CARD-PIN-GUESS",
@@ -2443,6 +2562,20 @@
       "false_friend": false,
       "provenance": "documented",
       "source": "README \"Limit on card sign-ins\""
+    },
+    {
+      "property": "D-CARD-SESSION-RECOVERY-CODES",
+      "reason": "database, Supabase Auth; passkeys, password, phone number and second factors are covered (P-CARD-SESSION-CONTAINED). Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Staff cards\": \"Auth's recovery codes for second factors are not covered\""
+    },
+    {
+      "property": "D-CARD-ONLY-ADDRESS-SEEN",
+      "reason": "database, Supabase Auth; the phone that signs in does not get it, the token's email claim is empty, and the address receives no mail and opens nothing (P-CARD-ONLY-DRIVER). Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Drivers without an email address\": \"could see it from Auth\""
     },
     {
       "property": "D-SIGNUP-REPEATS-FLAGGED",
@@ -2567,6 +2700,9 @@
     "bind a phone to another operator's vehicle",
     "learn where riders live from follows",
     "read positions outside trips",
+    "read or change an operator without its owner's consent",
+    "keep access after the grant ends",
+    "hide a change from the owner",
     "fake a bus's position, trigger false alerts, hide the real bus",
     "find private routes, operators or shifts",
     "overload the Engine",
@@ -2586,9 +2722,9 @@
     "have a phone that counts as the operator's",
     "keep a phone that counts as the operator's",
     "sign in as the driver",
-    "act in a driver's name",
     "sign in as the driver on a shared phone",
     "keep a driver from using their card",
+    "act in a driver's name",
     "learn a bare IP address an error names (D-JOB-LOG-MASKING)",
     "crash or exhaust the import",
     "write another operator's data",
@@ -2600,6 +2736,7 @@
   ],
   "downstream_responsibilities": [
     "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand. Who may merge to main and run workflows, and the branch rules, are operator configuration.",
+    "keep private.support_agent short: only accounts of people who do support now, one per person, since an owner's grant lets every account on the list in; take a person's account off the list when they stop, which closes every open grant for them. After a grant, the operator's staff revoke the invite codes and replace the bus phone IDs that support made and nobody needs.",
     "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers (they would hold every run), with a bucket key for that bucket only; the rule lives in the repository settings, not in the code. Switch the daily job on only while the host's gtfs service is off or runs publish only.",
     "switch the import on in one place: the host's run or the daily job, not both (the host may go on with publish only), since the second one at a time fails; let all imports that write to one bucket use the same database, and run no gtfs service from before server#400 beside a newer one: it does not know the lock.",
     "keep the gtfs service's bucket private (no public access, no custom domain); give the service a token that can read and write that bucket only, and the Engine another one that can only read it.",
@@ -2607,7 +2744,7 @@
     "an owner enters only a website, phone number and email address that may be public: they are part of the published file.",
     "clients and consumers escape names and headsigns of imported feeds, area files and published feeds before they render them, and open the CSV files as data, not as spreadsheet formulas.",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running.",
-    "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI; without it nothing refuses a session of a driver without an email address that was not opened with a card.",
+    "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI. Without it nothing refuses a session of a driver without an email address that was not opened with a card.",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published.",
     "with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_SECRET in the host's .env, shared only with Centrifugo's own settings. The deploy setup does this when followed as written: the centrifugo service publishes no port, serves the server API (with the key), health and metrics only on its internal port 9000, reachable only on the Compose network, gets only its two keys from .env, and the tunnel sends only /connection/websocket to its client port.",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
@@ -2625,7 +2762,7 @@
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set.",
     "owners and editors show a bus screen code only to the screen it is for, never in a photo, chat or notice; revoke a bus screen that is lost, stolen or no longer in the bus (Office: \"この画面を 使えなくする\"); its positions stop at once, its shift stays open (D-BUS-SCREEN-REVOKE-KEEPS-SHIFT).",
     "owners and editors show a shared phone's code only to the phone it is for, never in a photo, chat or notice, and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account id of who made the code (the log, for a year, also their name).",
-    "owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made: the log says who made a card for one year only, and by account id alone if they had set no name; for older cards replace every one whose date falls in the time they had the role; set the SMTP_* and MAIL_FROM secrets, so that drivers are told.",
+    "owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made. The log says who made a card for one year only, and by account id alone if they had set no name: for older cards, replace every one whose date falls in the time they had the role. Set the SMTP_* and MAIL_FROM secrets, so that drivers are told.",
     "clients take the end of an access token from the token (exp), not from expires_in or expires_at in Supabase Auth's answer to a refresh, which still say one hour for a card session; they treat a refused refresh (403 or refresh_token_not_found) as signed out.",
     "before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the secret for Office's site key) and TURNSTILE_HOSTNAMES to Office's host; use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get (free once billing starts).",
     "before switching the Send Email hook on, set the SMTP_* and MAIL_FROM secrets to the operator's own SMTP server; point the hook at the function's HTTPS URL, generate its secret there and copy it to the Edge Function secrets as SEND_EMAIL_HOOK_SECRET, kept only in the dashboard and the team password manager; then sign in once to check. Keep [auth.hook.send_email] out of config.toml. If sign-in codes stop arriving, disable the hook. On a self-hosted Auth server use GOTRUE_HOOK_SEND_EMAIL_ENABLED, GOTRUE_HOOK_SEND_EMAIL_URI and GOTRUE_HOOK_SEND_EMAIL_SECRETS with the same secret.",
@@ -2744,7 +2881,7 @@
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
       "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
-      "cites": "properties_provided[9]",
+      "cites": "properties_provided[10]",
       "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {
@@ -2762,13 +2899,13 @@
     {
       "reported_as": "the Engine answers Access-Control-Allow-Origin: *",
       "why_safe": "Covers engine-live; symptom 'x-csrf'. Exact-match conditions (§1.15): the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential.",
-      "cites": "properties_provided[7]",
+      "cites": "properties_provided[8]",
       "suppression": "the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential"
     },
     {
       "reported_as": "the live API answers 404 instead of 403 for a route the viewer may not see",
       "why_safe": "Covers engine-live; symptom 'x-wrong-status'. Exact-match conditions (§1.15): the route exists and the viewer lacks access.",
-      "cites": "properties_provided[6]",
+      "cites": "properties_provided[7]",
       "suppression": "the route exists and the viewer lacks access"
     }
   ],
