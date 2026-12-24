@@ -281,11 +281,12 @@ export class PublisherLive {
     this.#open.add(round);
   }
 
+  /** The files' answers count together, at the end: what was read must not be known before the runs are. */
   async #round(feed: PublisherFeed, s: FeedState, files: readonly FileKind[]): Promise<void> {
     const interval = Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, feed.intervalS ?? DEFAULT_INTERVAL_S));
     // Set before the answers, so the interval counts from request to request.
     const startedAt = this.#o.clock.now().getTime();
-    let changed = false;
+    const read = new Map<FileKind, { feed: RtFeed; validators: Validators }>();
     for (const kind of files) {
       const url = feed[kind];
       if (url === null || this.#closed) continue;
@@ -294,7 +295,6 @@ export class PublisherLive {
       this.metrics.requests++;
       const got = await this.#o.fetch(url, f.validators);
       const answeredAt = this.#o.clock.now().getTime();
-      f.answered = true;
       if (got.kind === 'unchanged') {
         this.metrics.unchanged++;
         this.#works(feed, kind, f);
@@ -304,14 +304,10 @@ export class PublisherLive {
       if (got.kind === 'body') {
         this.metrics.bytes += got.body.length;
         try {
-          const read = readFeed(got.body);
+          const file = readFeed(got.body);
           // Such a clock would make every stop look passed, and an old file fresh for hours.
-          if ((read.header.timestamp ?? 0) * 1000 > answeredAt + MAX_AHEAD_S * 1000) reason = 'its clock is ahead';
-          else {
-            f.feed = read;
-            f.validators = got.validators;
-            changed = true;
-          }
+          if ((file.header.timestamp ?? 0) * 1000 > answeredAt + MAX_AHEAD_S * 1000) reason = 'its clock is ahead';
+          else read.set(kind, { feed: file, validators: got.validators });
         } catch (err) {
           reason = errorMessage(err);
         }
@@ -327,7 +323,8 @@ export class PublisherLive {
       if (f.told !== reason) this.#o.log.warn('live data of a publisher not usable: riders see the timetable', { feed: feed.key, file: kind, reason });
       f.told = reason;
     }
-    if (changed && !this.#closed) this.#apply(feed, s);
+    for (const kind of files) Object.assign(s.files[kind], { answered: true }, read.get(kind));
+    if (read.size > 0 && !this.#closed) this.#apply(feed, s);
   }
 
   #works(feed: PublisherFeed, file: FileKind, f: FileState): void {

@@ -79,7 +79,7 @@ import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPayload } from './messages.ts';
 import { MAX_DELAY_S } from '../publisher-rt/match.ts';
 import type { LivePass, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
-import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey } from './timetable.ts';
+import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey, vehicleBefore } from './timetable.ts';
 import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
 import { kindOf } from './types.ts';
 
@@ -508,8 +508,9 @@ export class AlertDispatcher implements TripObserver {
     if (now === null) {
       if (last === null || last.kind === 'expected') return null;
       // Taken back: the run is listed again without it, or fresh trip updates no longer have the
-      // cancellation. A bus that went past just disappears from them: that stays.
-      const takenBack = run ? run.predictedAt !== null : last.kind === 'cancelled' && this.#publisherFeeds?.speaks(feedKeyOf(tripRef)) === true;
+      // cancellation. A bus that went past just disappears from them: that stays, unless its vehicle
+      // is seen before the stop (it may have named the last stop of the trip before).
+      const takenBack = run ? run.predictedAt !== null || (last.kind === 'none' && last.behind && vehicleBefore(run, sequence)) : last.kind === 'cancelled' && this.#publisherFeeds?.speaks(feedKeyOf(tripRef)) === true;
       if (!takenBack) return last;
       this.#lastSaid.delete(key);
       return null;

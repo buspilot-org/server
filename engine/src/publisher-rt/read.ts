@@ -67,13 +67,15 @@ export interface RtFeed {
 }
 
 type Field =
-  | { name: string; type: 'string' | 'int' | 'float' }
+  | { name: string; type: 'string' | 'int' | 'float' | 'stamp' }
   | { name: string; type: 'message'; of: Schema; many: boolean };
 type Schema = Readonly<Record<number, Field>>;
 
 const str = (name: string): Field => ({ name, type: 'string' });
 /** int32, int64, uint32, uint64, bool and enums: all varints. */
 const int = (name: string): Field => ({ name, type: 'int' });
+/** When something was said: 0, as some write for "not known", is left out. */
+const stamp = (name: string): Field => ({ name, type: 'stamp' });
 const float = (name: string): Field => ({ name, type: 'float' });
 const one = (name: string, of: Schema): Field => ({ name, type: 'message', of, many: false });
 const many = (name: string, of: Schema): Field => ({ name, type: 'message', of, many: true });
@@ -82,14 +84,14 @@ const TRIP: Schema = { 1: str('tripId'), 2: str('startTime'), 3: str('startDate'
 const EVENT: Schema = { 1: int('delay'), 2: int('time') };
 const TEXT: Schema = { 1: many('translation', { 1: str('text'), 2: str('language') }) };
 const FEED: Schema = {
-  1: one('header', { 1: str('gtfsRealtimeVersion'), 2: int('incrementality'), 3: int('timestamp') }),
+  1: one('header', { 1: str('gtfsRealtimeVersion'), 2: int('incrementality'), 3: stamp('timestamp') }),
   2: many('entity', {
     1: str('id'),
     2: int('isDeleted'),
     3: one('tripUpdate', {
       1: one('trip', TRIP),
       2: many('stopTimeUpdate', { 1: int('stopSequence'), 2: one('arrival', EVENT), 3: one('departure', EVENT), 4: str('stopId'), 5: int('scheduleRelationship') }),
-      4: int('timestamp'),
+      4: stamp('timestamp'),
       5: int('delay'),
     }),
     4: one('vehicle', {
@@ -97,7 +99,7 @@ const FEED: Schema = {
       2: one('position', { 1: float('latitude'), 2: float('longitude'), 3: float('bearing'), 5: float('speed') }),
       3: int('currentStopSequence'),
       4: int('currentStatus'),
-      5: int('timestamp'),
+      5: stamp('timestamp'),
       7: str('stopId'),
       8: one('vehicle', { 1: str('id') }),
     }),
@@ -172,7 +174,10 @@ class Reader {
       const wire = tag % 8;
       const field = schema[Math.floor(tag / 8)];
       if (field?.type === 'int' && wire === 0) out[field.name] = this.#varint(end);
-      else if (field?.type === 'float' && wire === 5) {
+      else if (field?.type === 'stamp' && wire === 0) {
+        const at = this.#varint(end);
+        if (at > 0) out[field.name] = at;
+      } else if (field?.type === 'float' && wire === 5) {
         if (end - this.#at < 4) throw new FeedError('cut off inside a number');
         out[field.name] = this.#b.readFloatLE(this.#at);
         this.#at += 4;

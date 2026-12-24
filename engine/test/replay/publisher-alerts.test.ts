@@ -43,12 +43,15 @@ interface Sim {
   /** Its clock is ahead (s). */
   aheadS?: number;
   restartAt?: string;
+  /** How long the vehicle file takes (s): the evaluations of that time run while it is asked. */
+  vpTakesS?: number;
 }
 
 /** T0800, due at the followed stop at 08:05, "5 minutes before", from 07:30 to 08:40: `<time> <kind> <source>` of each alert. */
 async function sim(o: Sim): Promise<string[]> {
   const s = await Scenario.create(exampleRoute([]), {}, { subscriptions: [subscription('A', 2, { feedKey: FEED })] });
   const quiet = (): void => undefined;
+  const held: { until: number; resolve: () => void }[] = [];
   const connect = (): PublisherLive => {
     const p = new PublisherLive({
       timetable: file, feeds: 'all', clock: s.clock, staleAfterS: 180, onChange: quiet, waiting: () => s.alerts.feedsWanted(),
@@ -58,7 +61,8 @@ async function sim(o: Sim): Promise<string[]> {
         const tu = url.endsWith('tu');
         const list = tu ? o.tu(now) : o.vp?.(now) ?? [];
         if (list === null) return Promise.resolve({ kind: 'failed', reason: 'timeout' });
-        return Promise.resolve({ kind: 'body', validators: {}, body: rtFile(new Date(now.getTime() + (o.aheadS ?? 0) * 1000), list.map((e) => (tu ? { tripUpdate: e } : { vehicle: e }))) });
+        const wait = tu || o.vpTakesS === undefined ? Promise.resolve() : new Promise<void>((resolve) => { held.push({ until: now.getTime() + (o.vpTakesS ?? 0) * 1000, resolve }); });
+        return wait.then(() => ({ kind: 'body', validators: {}, body: rtFile(new Date(now.getTime() + (o.aheadS ?? 0) * 1000), list.map((e) => (tu ? { tripUpdate: e } : { vehicle: e }))) }));
       },
     });
     s.alerts.useTimetables(() => [{ ...T, trips: T.trips.filter((x) => x.id === 'T0800').map((x) => ({ ...x, ref: REF })) }]);
@@ -77,9 +81,12 @@ async function sim(o: Sim): Promise<string[]> {
       p = connect();
       tick = 0;
     }
+    for (const h of held) if (h.until <= ms) h.resolve();
+    if (o.vpTakesS !== undefined) await new Promise(setImmediate);
     if (tick % 6 === 0) s.alerts.evaluateTimetables();
     p.tick();
-    await p.idle();
+    if (o.vpTakesS === undefined) await p.idle();
+    else await new Promise(setImmediate);
     await s.alerts.idle();
     for (const m of s.sender.sent.slice(out.length)) out.push(`${new Date(ms + 9 * 3600_000).toISOString().slice(11, 16)} ${String(m.payload.data.kind)} ${String(m.payload.data.source)}`);
   }
@@ -102,6 +109,13 @@ describe('timetable alerts and the poller together (server#47)', () => {
     const vehicle = (t: Date): Entry => ({ trip: { tripId: 'T0800' }, currentStopSequence: last, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(t.getTime() / 1000) });
     assert.deepEqual(await sim({ tu: () => [late(600)], vp: () => [vehicle(new Date(at('19:00:00').getTime() - 24 * 3600_000))] }), ['08:10 approaching live']);
     assert.deepEqual(await sim({ tu: () => [late(600)], vp: (now) => (now < at('07:56:00') ? [vehicle(now)] : []) }), ['08:10 approaching live']);
+  });
+
+  it('the same with vehicles only, or trip updates that do not list the trip', async () => {
+    const last = trip.pattern.stops[trip.pattern.stops.length - 1]?.sequence;
+    const vp = (now: Date): Entry[] => [{ trip: { tripId: 'T0800' }, currentStopSequence: now < at('07:57:00') ? last : 1, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(now.getTime() / 1000) }];
+    assert.deepEqual(await sim({ tu: () => [], vp }), ['08:00 approaching timetable']);
+    assert.deepEqual(await sim({ tu: () => null, vp }), ['08:00 approaching timetable']);
   });
 
   it('a stop left out, then served after all, is announced', async () => {
@@ -130,5 +144,10 @@ describe('timetable alerts and the poller together (server#47)', () => {
     assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:01:00' }), ['08:00 cancelled live']);
     assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:01:00' }), ['08:20 approaching live']);
     assert.deepEqual(await sim({ tu: () => null, restartAt: '07:59:55' }), ['08:00 approaching timetable']);
+  });
+
+  it('what is read counts only once the whole round is in: a slow vehicle file opens no gap', async () => {
+    assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:01:00', vpTakesS: 33 }), ['08:00 cancelled live']);
+    assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:01:00', vpTakesS: 33 }), ['08:20 approaching live']);
   });
 });

@@ -198,5 +198,14 @@ describe('a publisher\'s live data on our timetable', () => {
     assert.deepEqual(at([{ stopSequence: 1, departure: { delay: 0 } }, over(5)], vehicle(5)), [true, true, false, false], 'all stops listed: the time decides for the one named');
     assert.deepEqual(at([over(5)], vehicle(10)), [true, true, false, false], 'past it');
     assert.deepEqual(at([over(5)], vehicle(1, `${FRI}T08:08:00`)), [true, true, false, false], 'an old vehicle says nothing');
+    const longOver = { stopSequence: 5, departure: { time: sec(`${FRI}T08:08:30`) } };
+    assert.deepEqual(at([longOver], vehicle(1)), [true, true, false, false], 'over for more than 3 minutes: missed');
+  });
+
+  it('a trip that ended stays ended, whatever stop its vehicle goes on naming', () => {
+    // As Kuma Bus did on 2026-12-25: at the terminal at 07:26, still the last stop but one at 07:39.
+    const t = only(match(`${FRI}T08:44:00`, [{ trip: { tripId: 'T1' }, stopTimeUpdate: [1, 5, 10, 15].map((stopSequence) => ({ stopSequence, arrival: { delay: 0 }, departure: { delay: 0 } })) }],
+      [{ trip: { tripId: 'T1' }, currentStopSequence: 10, timestamp: sec(`${FRI}T08:43:30`) }]).trips);
+    assert.ok(t.stops.every((s) => s.passed));
   });
 });

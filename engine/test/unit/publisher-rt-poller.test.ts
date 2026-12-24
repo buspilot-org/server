@@ -226,6 +226,21 @@ describe('asking publishers for live data', () => {
     assert.equal(p.speaks(FEED_KEY), true);
   });
 
+  it('has not answered while the second file of a round is still on its way', async () => {
+    let release: () => void = () => undefined;
+    answer = (url) => (url === TU ? good(url) : new Promise((resolve) => { release = () => { resolve(good(url)); }; }));
+    waiting = [FEED_KEY];
+    const p = live();
+    const known = () => [p.awaits(FEED_KEY), p.speaks(FEED_KEY), p.run(`${FEED_KEY}:T1@2026-12-25`) !== undefined];
+    p.tick();
+    await new Promise(setImmediate);
+    assert.equal(asked.length, 2, 'the first file is read, the second asked for');
+    assert.deepEqual(known(), [true, false, false]);
+    release();
+    await p.idle();
+    assert.deepEqual(known(), [false, true, true]);
+  });
+
   it('many feeds of one host all get their turn', async () => {
     const path = join(dir, 'many.sqlite');
     const keys = Array.from({ length: 12 }, (_, i) => `80000202820${String(10 + i)}-x`);

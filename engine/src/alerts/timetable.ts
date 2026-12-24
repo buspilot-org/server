@@ -153,17 +153,22 @@ export interface PublisherFeeds {
   awaits(feedKey: string): boolean;
 }
 
-/** What the publisher says about a pass. Cancelled: `delayS` is how late the bus was before (0: not known). */
-export type LivePass = { kind: 'expected'; delayS: number } | { kind: 'cancelled'; delayS: number } | { kind: 'none' };
+/** Whether a fresh vehicle names a stop before this one: the bus is not past it. */
+export function vehicleBefore(run: PublisherTrip, sequence: number): boolean {
+  return run.vehiclePlace !== null && run.vehiclePlace < run.pattern.stops.findIndex((s) => s.sequence === sequence);
+}
 
-/** Null: nothing, the timetable counts. `none`: the bus is past the stop or leaves it out. */
+/** What the publisher says about a pass. Cancelled: `delayS` is how late the bus was before (0: not known). */
+export type LivePass = { kind: 'expected'; delayS: number } | { kind: 'cancelled'; delayS: number } | { kind: 'none'; behind: boolean };
+
+/** Null: nothing, the timetable counts. `none`: the bus is past the stop (`behind`) or leaves it out. */
 export function livePass(run: PublisherTrip | undefined, sequence: number): LivePass | null {
   if (!run) return null;
   if (run.cancelled) return { kind: 'cancelled', delayS: 0 };
   const place = run.pattern.stops.findIndex((s) => s.sequence === sequence);
   const stop = run.stops[place];
   if (!stop) return null;
-  if (stop.passed || stop.skipped) return { kind: 'none' };
+  if (stop.passed || stop.skipped) return { kind: 'none', behind: stop.passed };
   // At the first stop the bus leaves: never told earlier than the timetable, it waits.
   const delayS = place === 0 ? (stop.departureDelayS === null ? null : Math.max(0, stop.departureDelayS)) : stop.arrivalDelayS;
   return delayS === null ? null : { kind: 'expected', delayS };

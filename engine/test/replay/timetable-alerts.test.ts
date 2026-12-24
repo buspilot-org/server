@@ -223,7 +223,7 @@ describe('timetable alerts with the publisher\'s live data (server#47)', () => {
       ref: REF, serviceDate: '2026-12-02', startTimeS: 8 * 3600, dayStartMs: at('2026-12-02T00:00:00').getTime(), cancelled: o.cancelled ?? false,
       pattern: { id: 'P1', routeId: 'R', stops: stops.map((x) => ({ sequence: x.sequence, stopId: '', gtfsId: '', arrivalOffsetS: x.arrivalOffsetS, departureOffsetS: x.departureOffsetS })) },
       stops: stops.map((x) => ({ arrivalDelayS: o.delayS ?? null, departureDelayS: o.delayS ?? null, skipped: false, passed: o.passed === true && x.sequence <= 2 })),
-      predicted: o.delayS !== undefined, position: null, predictedAt: new Date(0),
+      predicted: o.delayS !== undefined, position: null, vehiclePlace: null, predictedAt: new Date(0),
     };
   };
   async function withLive(sub: Parameters<typeof subscription>[2] = {}, stop = 2): Promise<{ s: Scenario; say: (r: PublisherTrip | undefined) => void }> {
