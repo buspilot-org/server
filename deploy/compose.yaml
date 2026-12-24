@@ -59,7 +59,8 @@ services:
 
   gtfs:
     # Imports open GTFS-JP feeds (server#46): a daily check of the GTFS data
-    # repository, our copies in an S3-compatible bucket, the validators. Off
+    # repository, our copies in an S3-compatible bucket, the validators. Also
+    # builds the operators' own feeds after a change (server#44). Off
     # until the host opts in (`docker compose --profile gtfs up -d`), and not
     # before server#93 (scheduler) is deployed: see README.md, "gtfs service".
     profiles: ["gtfs"]

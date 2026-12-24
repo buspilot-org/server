@@ -1,7 +1,10 @@
 /**
  * Buspilot gtfs service.
  *
- *   node src/main.ts run                        daily check at GTFS_DAILY_HOUR_JST, until stopped
+ *   node src/main.ts run                        daily check at GTFS_DAILY_HOUR_JST, and build the
+ *                                               operators' own feeds on change, until stopped
+ *   node src/main.ts publish [--once]           only the operators' own feeds; --once: all of
+ *                                               them now, then exit
  *   node src/main.ts check [--pref 28] [--feed <organization_id>/<feed_id>]
  *                                               one check now (gtfs-data.jp, then
  *                                               the ODPT feeds), then exit
@@ -16,6 +19,9 @@ import { runCheck } from './check.ts';
 import type { Config } from './config.ts';
 import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
+import postgres from 'postgres';
+import { Publisher } from './export/publisher.ts';
+import { publishOperator, publishingOperators, showsPrivateRoute, withdrawEnded } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
@@ -77,10 +83,33 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
   return next.getTime() - now.getTime();
 }
 
+/** The feeds move on to a new day before the first buses, away from the daily check. */
+const PUBLISH_HOUR_JST = 2;
+
+function publisherFor(config: Config, log: Logger): { publisher: Publisher; close: () => Promise<void> } {
+  const sql = postgres(config.databaseUrl, {
+    max: 1,
+    onnotice: () => undefined,
+    connection: { application_name: 'buspilot-gtfs-publish', TimeZone: 'UTC' },
+  });
+  const deps = { sql, storage: storageFor(config), tools: config.tools, log };
+  const publisher = new Publisher({
+    listen: async (onChange, onConnect) => {
+      const req = await sql.listen('buspilot_gtfs', onChange, onConnect);
+      return () => req.unlisten();
+    },
+    operators: () => publishingOperators(sql),
+    withdrawEnded: () => withdrawEnded(deps),
+    showsPrivateRoute: (id) => showsPrivateRoute(sql, id),
+    publish: (id) => publishOperator(deps, id),
+  }, { delayMs: config.publishDelayMs, retryMs: 30 * 60_000, untilDaily: () => msUntilHourJst(PUBLISH_HOUR_JST) }, log);
+  return { publisher, close: () => sql.end({ timeout: 5 }) };
+}
+
 async function main(): Promise<void> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { pref: { type: 'string' }, feed: { type: 'string' } },
+    options: { pref: { type: 'string' }, feed: { type: 'string' }, once: { type: 'boolean' } },
   });
   const command = positionals[0] ?? 'run';
   const config = loadConfig();
@@ -115,7 +144,17 @@ async function main(): Promise<void> {
     }
     return;
   }
-  if (command !== 'run') throw new Error(`unknown command ${command}`);
+  if (command === 'publish' && values.once) {
+    const { publisher, close } = publisherFor(config, log);
+    try {
+      if (!(await publisher.all())) process.exitCode = 1;
+    } finally {
+      await publisher.stop();
+      await close();
+    }
+    return;
+  }
+  if (command !== 'run' && command !== 'publish') throw new Error(`unknown command ${command}`);
 
   let timer: NodeJS.Timeout | undefined;
   let stopping = false;
@@ -128,13 +167,21 @@ async function main(): Promise<void> {
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the
   // process; the next run starts over (every step is idempotent).
+  const publishing = command === 'publish' || config.publish ? publisherFor(config, log) : null;
   const stop = (): void => {
+    if (stopping) return;
     stopping = true;
     if (timer) clearTimeout(timer);
     log.info('stopping');
+    if (publishing) void publishing.publisher.stop().finally(publishing.close);
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
+  if (publishing) {
+    log.info('building the operators\' own feeds', { delay_s: config.publishDelayMs / 1000 });
+    await publishing.publisher.start();
+  }
+  if (command === 'publish') return;
   log.info('gtfs service started', { daily_hour_jst: config.dailyHourJst, prefectures: config.sources.prefectures.join(','), odpt_feeds: config.sources.odpt.length });
   schedule();
 }
