@@ -3,7 +3,8 @@
 #
 # Node runs the TypeScript sources directly, as in the engine. The image also
 # carries the two validators the service runs as subprocesses:
-# - gtfs-jp-kit (Python, MIT, no dependencies), pinned to a commit;
+# - gtfs-jp-kit (Python, MIT, no dependencies), pinned to a commit, which git
+#   checks (fetch-commit.sh);
 # - MobilityData's gtfs-validator (Java), pinned to a release, checked by sha256.
 #
 # The Node base is pinned like the engine's (same release); to update, change
@@ -17,12 +18,17 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 FROM node:26.15.0-alpine3.24 AS tools
 # gtfs-jp-kit at a fixed commit, installed without network access to PyPI
-# (no dependencies; setuptools comes from Alpine).
+# (no dependencies; setuptools comes from Alpine). Fetched with git, not as
+# GitHub's archive of the commit: git checks the content against the commit's
+# hash, while the bytes of an archive may change without a change in the code.
+# To update, change the commit; it is the checksum too.
 ARG GTFS_JP_KIT_COMMIT=b98e69a4489d42d456681471e465c75641b3599c
-RUN apk add --no-cache python3 py3-setuptools \
+COPY fetch-commit.sh /usr/local/bin/
+RUN apk add --no-cache git python3 py3-setuptools \
+  && fetch-commit.sh https://github.com/Jasonin2099/gtfs-jp-kit.git "$GTFS_JP_KIT_COMMIT" /tmp/gtfs-jp-kit \
   && python3 -m venv --system-site-packages /opt/gtfs-jp-kit \
-  && /opt/gtfs-jp-kit/bin/pip install --no-cache-dir --no-deps --no-build-isolation \
-       "https://github.com/Jasonin2099/gtfs-jp-kit/archive/${GTFS_JP_KIT_COMMIT}.tar.gz"
+  && /opt/gtfs-jp-kit/bin/pip install --no-cache-dir --no-deps --no-build-isolation /tmp/gtfs-jp-kit \
+  && rm -rf /tmp/gtfs-jp-kit
 # MobilityData gtfs-validator release jar, verified.
 ADD --checksum=sha256:80aaf4d745058c77e67307565048a40d42c521a55887f2c8f197481af3e14350 \
   https://github.com/MobilityData/gtfs-validator/releases/download/v9.0.0/gtfs-validator-9.0.0-cli.jar \
