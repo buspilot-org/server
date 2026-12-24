@@ -78,9 +78,23 @@ describe('mapping', () => {
     assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,R1,Z1,Z2,')), null, 'by zone');
     assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,,,,Z1')), null, 'by zone passed');
     assert.equal(fare(attributes('F,210,JPY,0,0,'), 'fare_id,route_id\nF,"R1\n'), null, 'rules not readable');
+    assert.equal(fare(attributes('F,200,JPY,0,0,'), rules('G,R1,,,')), null, 'a rule for a fare without a price');
+    const zones = Array.from({ length: 300_000 }, (_, i) => `F,,Z${String(i)},Z${String(i + 1)},`);
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), rules(zones.join('\n'))), null, 'very many rules');
     const agencies = { 'agency.txt': 'agency_id,agency_name,agency_url,agency_timezone\nA,A Bus,https://example.org,Asia/Tokyo\nB,B Bus,https://example.org,Asia/Tokyo\n' };
     assert.equal(fare(attributes('F,210,JPY,0,0,A'), null, agencies), 210);
     assert.equal(fare(attributes('F,210,JPY,0,0,B'), null, agencies), null, 'another agency\'s fare');
+  });
+
+  it('translates stop headsigns by stop_sequence and in the old layout, and reports a long one once', () => {
+    const long = '市'.repeat(600);
+    const times = (a: string, b: string) => ({ 'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign\nT1,08:00:00,08:00:00,S1,01,${a}\nT1,08:10:00,08:10:00,S2,02,${b}\n` });
+    const of = (files: Record<string, string>) => { const m = model(files); return { m, h: m.patterns[0]?.stops.map((s) => s.headsign) }; };
+    assert.deepEqual(of({ ...times('駅', '駅'), 'translations.txt': 'table_name,field_name,language,translation,record_id,record_sub_id\nstop_times,stop_headsign,en,Station,T1,01\n' }).h, [{ ja: '駅', en: 'Station' }, { ja: '駅' }]);
+    assert.deepEqual(of({ ...times('駅', ''), 'translations.txt': 'trans_id,lang,translation\n駅,en,Station\n' }).h, [{ ja: '駅', en: 'Station' }, undefined]);
+    const cut = of(times(long, long));
+    assert.deepEqual(cut.h?.[0], cut.h?.[1]);
+    assert.equal(cut.m.findings.filter((f) => f.code === 'text-cut').reduce((n, f) => n + f.count, 0), 1);
   });
 
   it('reads names in Japanese, kana and English from both translation layouts', () => {

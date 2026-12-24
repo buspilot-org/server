@@ -7,17 +7,6 @@
 
 type Row = Record<string, string>;
 
-export interface FareInput {
-  /** fare_attributes.txt; null: missing or unreadable. */
-  attributes: readonly Row[] | null;
-  /** fare_rules.txt; empty: the feed has none; null: unreadable. */
-  rules: readonly Row[] | null;
-  /** The agency ids of agency.txt. */
-  agencies: readonly string[];
-  /** The imported routes, with their agency ('' when routes.txt gives none). */
-  routes: readonly { id: string; agency: string }[];
-}
-
 /** Far above any bus or ferry fare: a higher price is a mistake in the feed. */
 const MAX_FARE_YEN = 1_000_000;
 
@@ -28,25 +17,66 @@ function yen(price: string | undefined, currency: string | undefined): number | 
   return n <= MAX_FARE_YEN ? n : null;
 }
 
-export function flatFare(o: FareInput): number | null {
-  const { attributes, rules } = o;
-  if (attributes === null || rules === null || attributes.length === 0) return null;
-  let price: number | null = null;
-  for (const a of attributes) {
-    const p = yen(a.price, a.currency_type);
-    if (p === null || !a.fare_id || (price !== null && p !== price)) return null;
-    price = p;
+/**
+ * Takes the rows one by one and keeps only what the answer needs: a feed with
+ * fares by zone can have millions of rules, too many to hold as row objects.
+ * All rows of fare_attributes.txt come before those of fare_rules.txt.
+ */
+export class FlatFare {
+  #price: number | null = null;
+  /** False once the fare can't be the same for every ride. */
+  #possible = true;
+  readonly #fares: { id: string; agency: string }[] = [];
+  readonly #fareIds = new Set<string>();
+  readonly #ruled = new Set<string>();
+  readonly #routesOf = new Set<string>();
+
+  /** Whether the rules can still matter; if not, they need no reading. */
+  get possible(): boolean {
+    return this.#possible && this.#fares.length > 0;
   }
-  // A rule by zone: some rides may have no fare in the feed, so the price is not one for all.
-  if (rules.some((r) => r.origin_id || r.destination_id || r.contains_id)) return null;
-  // Every imported route needs a fare: one without rules is for all routes (of its agency), else one that names it.
-  const ruled = new Set(rules.map((r) => r.fare_id));
-  const routesOf = new Set(rules.map((r) => `${r.fare_id ?? ''}\u0000${r.route_id ?? ''}`));
-  const only = o.agencies.length === 1;
-  const covered = o.routes.every((route) => attributes.some((a) => {
-    const id = a.fare_id ?? '';
-    if (!only && a.agency_id && a.agency_id !== route.agency) return false;
-    return !ruled.has(id) || routesOf.has(`${id}\u0000${route.id}`) || routesOf.has(`${id}\u0000`);
-  }));
-  return covered && o.routes.length > 0 ? price : null;
+
+  /** The price is unknown or varies, for example because a file can't be read. */
+  reject(): void {
+    this.#possible = false;
+    this.#fares.length = 0;
+    this.#fareIds.clear();
+    this.#ruled.clear();
+    this.#routesOf.clear();
+  }
+
+  /** A row of fare_attributes.txt. */
+  addAttribute(a: Row): void {
+    if (!this.#possible) return;
+    const p = yen(a.price, a.currency_type);
+    if (p === null || !a.fare_id || (this.#price !== null && p !== this.#price)) { this.reject(); return; }
+    this.#price = p;
+    this.#fares.push({ id: a.fare_id, agency: a.agency_id ?? '' });
+    this.#fareIds.add(a.fare_id);
+  }
+
+  /** A row of fare_rules.txt. */
+  addRule(r: Row): void {
+    if (!this.#possible) return;
+    const id = r.fare_id ?? '';
+    // By zone: some rides may have no fare in the feed. A fare without a price: nobody knows what it costs.
+    if (r.origin_id || r.destination_id || r.contains_id || !this.#fareIds.has(id)) { this.reject(); return; }
+    this.#ruled.add(id);
+    this.#routesOf.add(`${id}\u0000${r.route_id ?? ''}`);
+  }
+
+  /**
+   * The price if every imported route has a fare: one without rules is for
+   * all routes (of its agency), else one that names it. `agencies`: the ids
+   * of agency.txt; `routes`: with their agency ('' when routes.txt gives none).
+   */
+  result(agencies: readonly string[], routes: readonly { id: string; agency: string }[]): number | null {
+    if (!this.possible || routes.length === 0) return null;
+    const only = agencies.length === 1;
+    const covered = routes.every((route) => this.#fares.some(({ id, agency }) => {
+      if (!only && agency && agency !== route.agency) return false;
+      return !this.#ruled.has(id) || this.#routesOf.has(`${id}\u0000${route.id}`) || this.#routesOf.has(`${id}\u0000`);
+    }));
+    return covered ? this.#price : null;
+  }
 }
