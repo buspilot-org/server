@@ -7,6 +7,9 @@ removed, a new start code or a role elsewhere in the middle of sign-ins. Run it
 after a change to card_sign_in, record_card_session or their locks. It makes
 operators and accounts of its own and deletes them again. About 30 seconds.
 
+It uses whatever stack runs under the project_id of that folder's config.toml.
+Every clone has the same one, so make sure that it runs your migrations.
+
     npx supabase start
     python3 supabase/scripts/card-sign-in-parallel.py [folder with supabase/]
 
@@ -47,13 +50,20 @@ def call(path, body, token=None, key=ANON):
 
 def at_once(jobs):
     out = []
-    threads = [threading.Thread(target=lambda j=j: out.append(j())) for j in jobs]
+
+    def run(job):
+        try:
+            out.append(job())
+        except Exception as e:  # a thread's error would otherwise get lost
+            check(False, "a call failed", repr(e))
+    threads = [threading.Thread(target=run, args=(j,)) for j in jobs]
     for t in threads: t.start()
     for t in threads: t.join()
     return out
 
 
 failed = 0
+returned_in_all = refused_in_all = 0
 
 
 def check(good, what, seen):
@@ -93,6 +103,7 @@ def count(n, **given):
 
 
 def during_sign_ins(what, change, undo):
+    global returned_in_all, refused_in_all
     alive, codes, returned = 0, set(), 0
     for _ in range(8):
         # At random moments, so that the change comes before, between and after
@@ -110,10 +121,14 @@ def during_sign_ins(what, change, undo):
         alive += int(sql(f"""select count(*) from auth.sessions s where s.user_id = '{DRIVER}'
           and not exists (select 1 from private.card_session c where c.session_id = s.id)"""))
         undo()
+    returned_in_all += returned
+    refused_in_all += 16 - returned
     check(alive == 0 and all(s < 500 or s == 503 for s, _ in codes),
           f"{what} during 16 sign-ins: {returned} got tokens, no session lives on", (alive, codes))
 
 
+DEADLOCKS = "select deadlocks from pg_stat_database where datname = 'postgres'"
+before = sql(DEADLOCKS)
 try:
     for user, name in ((EDITOR, "editor"), (DRIVER, "driver")):
         s, r = call("/auth/v1/admin/users", {"id": user, "email": f"{name}-{RUN}@example.test", "email_confirm": True}, key=SERVICE)
@@ -142,6 +157,16 @@ try:
     during_sign_ins("a role elsewhere",
                     lambda: sql(f"insert into public.staff_role (operator_id, user_id, role) values ('{OTHER}', '{DRIVER}', 'driver')"),
                     lambda: sql(f"delete from public.staff_role where operator_id = '{OTHER}' and user_id = '{DRIVER}'"))
+    check(returned_in_all and refused_in_all, "some sign-ins came first and some came too late",
+          (returned_in_all, refused_in_all))
+    time.sleep(2)  # the count is written with a delay
+    check(sql(DEADLOCKS) == before, "no deadlock", (before, sql(DEADLOCKS)))
 finally:
-    sql(f"delete from public.operator where id in ('{OP}', '{OTHER}'); delete from auth.users where id in ('{EDITOR}', '{DRIVER}')")
+    for query in (f"delete from public.operator where id in ('{OP}', '{OTHER}')",
+                  f"delete from auth.users where id in ('{EDITOR}', '{DRIVER}')",
+                  f"delete from private.card_session where user_id = '{DRIVER}'"):
+        try:
+            sql(query)
+        except RuntimeError as e:
+            check(False, "cleaning up", e)
 sys.exit(f"{failed} failed" if failed else 0)

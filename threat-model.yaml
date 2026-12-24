@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:405131079d7a289d4aab41dee48622ef3862822e4ad4526f77203bd1daf826d0
+prose_version: threat-model.md@sha256:82dd28492af685bac586e811da5fed361dce1dc0776f83893f1e633f5801f2e3
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2076,8 +2076,8 @@ contract_dimensions:
 - component: edge-card-sign-in
   dimension: resource-complexity
   status: claimed
-  conditions: one bcrypt check for each try that is counted or right, none without a registered phone and a valid card;
-    no limit per address of its own
+  conditions: at most two bcrypt runs for each try, none without a registered phone and a valid card; no limit per address
+    of its own
   property_id: P-CARD-SIGN-IN
   provenance:
     kind: documented
@@ -3594,7 +3594,8 @@ adversaries:
   excluded_capabilities:
   - more guesses through parallel requests, a PIN change or another phone
   - learning before the right PIN that the driver has a role elsewhere
-  - a session after the card is cancelled, the phone removed or the role gone
+  - a session after the card is cancelled, the phone removed or the role gone, beyond the 15 minutes of an access token
+    already issued
   goals:
   - sign in as the driver on a shared phone
   - keep a driver from using their card
@@ -5296,8 +5297,9 @@ properties_disclaimed:
   components:
   - edge-card-sign-in
   statement: 'room for many card sign-ins at once: Supabase Auth limits /verify per address, and where its limit header
-    is set all card sign-ins count as the function''s one address, so the 31st in 5 minutes gets 503 busy, for every operator
-    of the deployment (each also makes one refresh, limited to 150)'
+    is set all card sign-ins count as the function''s one address, so the 31st in quick succession gets 503 busy, for every
+    operator of the deployment (each also makes one refresh, limited in the same way); a higher setting refills faster but
+    never allows more than 30 at the same moment'
   conditions: 'edge-card-sign-in, Supabase Auth''s rate limits; no wrong try is counted. Basis: stated'
   tier: correctness-only
   false_friend: false
