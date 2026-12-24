@@ -190,3 +190,116 @@ describe('stops in any order: "N stops before"', () => {
     assert.ok(Math.abs(at('S1').getTime() - event(3).getTime()) < 5000);
   });
 });
+
+describe('stops in any order: the bus comes back to where it started', () => {
+  // School → two drop-offs → school, the last three in any order.
+  const tour = (back: Date | null): LiveTripDef['stops'] => [
+    { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+    { sequence: 2, at: STATION, anyOrder: true },
+    { sequence: 3, at: GROUND, anyOrder: true },
+    { sequence: 4, at: AWAY, plannedArrival: back, anyOrder: true },
+  ];
+
+  it('waiting there past the departure is not the return', async () => {
+    const s = await scenario({ stops: tour(null) }, [follow('B', 4)]);
+    await s.feed(drive(s).dwell(150).goTo(STATION, 40).dwell(60).goTo(GROUND, 40).dwell(60).goTo(AWAY, 40).dwell(60).goTo(HOME, 40).fixes);
+    assert.deepEqual(s.transitions('L'), ['1:arrived', '1:departed', '2:arrived', '2:departed', '3:arrived', '3:departed', '4:arrived', '4:departed']);
+    assert.deepEqual(alertsOf(s, 'B'), ['approaching']);
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+
+  it('nor is a short way back for something forgotten', async () => {
+    const s = await scenario({ stops: tour(local('18:00')) }, [follow('B', 4)]);
+    await s.feed(drive(s).goTo({ x: 11_000, y: 2000 }, 40).goTo(AWAY, 40).dwell(60).goTo(STATION, 40).dwell(60).fixes);
+    assert.deepEqual(s.transitions('L'), ['1:arrived', '1:departed', '2:arrived']);
+    assert.equal(s.state('L', 4), 'upcoming');
+  });
+});
+
+describe('stops in any order: two of three at the same place', () => {
+  // The other side of the road, 50 m away, and a third stop far off.
+  const three: LiveTripDef['stops'] = [
+    { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+    { sequence: 2, at: STATION, plannedArrival: local('16:20'), anyOrder: true },
+    { sequence: 3, at: { x: 2000, y: 2050 }, plannedArrival: local('16:40'), anyOrder: true },
+    { sequence: 4, at: GROUND, plannedArrival: local('16:45'), anyOrder: true },
+  ];
+  const all = [follow('S', 2), follow('T', 3), follow('G', 4)];
+
+  it('stopping at each of the two: each arrived at, one approaching alert each, the trip ends', async () => {
+    const s = await scenario({ stops: three }, all);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(90).goTo({ x: 2000, y: 2050 }, 10).dwell(20).goTo(GROUND, 40).dwell(60).goTo(HOME, 40).fixes);
+    assert.deepEqual(s.transitions('L').slice(2), ['2:arrived', '2:departed', '3:arrived', '3:departed', '4:arrived', '4:departed']);
+    for (const id of ['S', 'T', 'G']) assert.equal(alertsOf(s, id).filter((k) => k === 'approaching').length, 1, id);
+    assert.ok(!s.sender.sent.some((m) => m.payload.data.kind === 'delayed'));
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+
+  it('stopping once for both: the second is served with the first, not passed and not left open', async () => {
+    const s = await scenario({ stops: three }, all);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(90).goTo({ x: 1000, y: 2000 }, 40).goTo(GROUND, 40).dwell(60).goTo(HOME, 40).fixes);
+    assert.deepEqual([...s.transitions('L').slice(2)].sort(), ['2:arrived', '2:departed', '3:departed', '4:arrived', '4:departed']);
+    const events = s.store.instance('L').stopEvents;
+    assert.deepEqual(events.find((e) => e.sequence === 3)?.arrivedAt, events.find((e) => e.sequence === 2)?.arrivedAt);
+    assert.equal(alertsOf(s, 'T').filter((k) => k === 'approaching').length, 1);
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+});
+
+describe('stops in any order: more cases of time', () => {
+  it('a stay planned for the other order does not hold up the next arrival time', async () => {
+    // The ground first, long before its planned stay ends at 16:50.
+    const s = await scenario({
+      stops: [
+        { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+        { sequence: 2, at: STATION, plannedArrival: local('16:20'), plannedDeparture: local('16:22'), anyOrder: true },
+        { sequence: 3, at: GROUND, plannedArrival: local('16:30'), plannedDeparture: local('16:50'), anyOrder: true },
+      ],
+    });
+    const there = drive(s).goTo(BYPASS, 40).goTo(GROUND, 40).dwell(60);
+    await s.feed(there.fixes);
+    assert.equal(s.state('L', 3), 'arrived');
+    const eta = etaOf(s, 2);
+    assert.ok(eta && eta.getTime() - there.time.getTime() < 10 * 60_000, 'about 3 km away');
+    await s.feed(new Track(s.shape, there.time, { startXY: GROUND, intervalS: 10 }).goTo(STATION, 40).dwell(60).fixes);
+    assert.ok(!alertsOf(s, 'S').includes('delayed'));
+  });
+
+  it('two stops close together are told minutes ahead also when a third one is far away', async () => {
+    const s = await scenario({
+      stops: [
+        { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+        { sequence: 2, at: STATION, anyOrder: true },
+        { sequence: 3, at: { x: 2000, y: 2400 }, anyOrder: true },
+        { sequence: 4, at: { x: -8000, y: 2000 }, anyOrder: true },
+      ],
+    });
+    await s.feed(drive(s).goTo(STATION, 40).dwell(60).fixes);
+    const arrived = s.store.instance('L').stopEvents.find((e) => e.sequence === 2)?.arrivedAt;
+    const told = s.sender.sent.find((m) => m.payload.data.subscription_id === 'S');
+    assert.ok(arrived && told && arrived.getTime() - told.at.getTime() > 120_000);
+    assert.deepEqual(alertsOf(s, 'S'), ['approaching']);
+  });
+
+  it('a drop-off of 30 s counts, whenever the positions come', async () => {
+    for (const wait of [0, 3, 7]) {
+      const s = await scenario({}, []);
+      const road = new Track(s.shape, local('15:58'), { startXY: AWAY, intervalS: 10 }).dwell(150 + wait).goTo(STATION, 40).dwell(30).goTo(GROUND, 40);
+      await s.feed(road.fixes);
+      assert.equal(s.state('L', 2), 'departed', `${wait} s later`);
+    }
+  });
+
+  it('the end of the trip is the latest known time, also when the last stop in the plan has none', async () => {
+    const s = await scenario({
+      stops: [
+        { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+        { sequence: 2, at: STATION, plannedArrival: local('16:40'), anyOrder: true },
+        { sequence: 3, at: GROUND, anyOrder: true },
+      ],
+    }, []);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(60).goTo(HOME, 40).fixes);
+    await s.tickAt(local('17:11'));
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+});

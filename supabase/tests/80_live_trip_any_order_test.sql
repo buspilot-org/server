@@ -5,7 +5,7 @@
 -- kept in test.t).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(30);
 
 insert into auth.users (id, email, is_anonymous) values
   ('aa200000-0000-4000-8000-0000000000e1', 'editor-any-order@example.test', false),
@@ -125,6 +125,28 @@ select lives_ok(
   $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(2, null, true), pg_temp.st(4, null, true))) $$,
   'a stop not reached can be taken out');
 select is(pg_temp.marks(), array[20, 40], 'the others stay marked');
+
+-- A stop added or replaced then stays in any order too.
+select throws_ok(
+  $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(3) || '{"stop_sequence": 20, "any_order": false}', pg_temp.st(4, null, true))) $$,
+  '23514', 'the bus has already reached one of the stops in any order; their order stays open',
+  'a marked stop cannot be replaced by an unmarked one');
+select throws_ok(
+  $$ insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id)
+     values ('a0200000-0000-4000-8000-000000000001', current_setting('test.t')::uuid, 50, 'a2200000-0000-4000-8000-000000000003') $$,
+  '23514', 'the bus has already reached one of the stops in any order; their order stays open',
+  'nor one added at the end by a direct write');
+select lives_ok(
+  $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(3) || '{"stop_sequence": 20}', pg_temp.st(4))) $$,
+  'a client that does not know any_order may replace a stop');
+select is(pg_temp.marks(), array[20, 40], 'the new one is marked');
+select lives_ok(
+  $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(3) || '{"stop_sequence": 20}', pg_temp.st(4), pg_temp.st(2) || '{"stop_sequence": 50}')) $$,
+  'and add one at the end');
+select is(pg_temp.marks(), array[20, 40, 50], 'which is marked too');
+select lives_ok(
+  $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(3) || '{"stop_sequence": 20}', pg_temp.st(4))) $$,
+  'or take it out again');
 
 -- Riders -------------------------------------------------------------------------------
 select set_config('request.jwt.claims', '{"sub": "ab200000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);

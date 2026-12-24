@@ -1580,7 +1580,7 @@ export class Engine {
     if (itin.anyOrderFrom === undefined) return { progress, changes: r.changes, etas, logs: [] };
     return {
       progress, changes: r.changes, etas, logs: [],
-      undecided: undecidedStops(itin, r.stops), latest: latestArrivals(itin, r.stops, xy, at, this.#t),
+      undecided: undecidedStops(itin, r.stops, this.#t), latest: latestArrivals(itin, r.stops, xy, at, this.#t),
     };
   }
 }

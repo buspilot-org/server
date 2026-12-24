@@ -487,7 +487,7 @@ export function tripView(
     access: accessName(level),
     headsign: headsignOf(ctx, i),
     scheduledStart: iso(st.scheduledStart ?? visits[0]?.scheduledArrival ?? null),
-    scheduledEnd: iso(last?.v.anyOrder && last.scheduledArrival ? anyOrderEnd(visits) : last?.scheduledArrival ?? null),
+    scheduledEnd: iso(last?.v.anyOrder ? anyOrderEnd(visits) : last?.scheduledArrival ?? null),
     startedAt: iso(st.startedAt),
     endedAt: iso(st.endedAt),
     tracked: st.tracked,

@@ -188,7 +188,7 @@ export const defaultThresholds: Thresholds = {
   itinerarySkipStops: 2,
   itinerarySkipDwellS: 180,
   itinerarySkipEarlyS: 3600,
-  itineraryAnyOrderDwellS: 30,
+  itineraryAnyOrderDwellS: 20,
   itineraryAnyOrderLeadRatio: 0.5,
   itineraryDetourFactor: 1.3,
   itinerarySpeedKmh: 30,

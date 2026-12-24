@@ -93,10 +93,12 @@ function lastReached(stops: readonly StopProgress[]): number {
 /**
  * The planned stops in the order the bus serves them, as indices into the
  * plan: those before the stops in any order, then the ones of these already
- * reached, as the bus came to them. `open`: the ones not reached yet, in
- * plan order; which of them is next is not known while there are two or more.
+ * reached, as the bus came to them, then `together`: open ones at the same
+ * place as the marked stop the bus is at (within itineraryArrivedRadiusM),
+ * served with it. `open`: the ones not reached yet, in plan order; which of
+ * them is next is not known while there are two or more.
  */
-function servingOrder(itin: Itinerary, stops: readonly StopProgress[]): { known: number[]; open: number[] } {
+function servingOrder(itin: Itinerary, stops: readonly StopProgress[], t: Thresholds): { known: number[]; open: number[]; together: number[] } {
   const from = itin.anyOrderFrom ?? itin.stops.length;
   const known: number[] = [];
   const reached: number[] = [];
@@ -113,7 +115,39 @@ function servingOrder(itin: Itinerary, stops: readonly StopProgress[]): { known:
   };
   reached.sort((a, b) => (time(a) === time(b) ? a - b : time(a) - time(b)));
   known.push(...reached);
-  return { known, open };
+  const at = reached[reached.length - 1];
+  const together = at !== undefined && stops[at]?.state === 'arrived' ? open.filter((i) => samePoint(itin, i, at, t)) : [];
+  known.push(...together);
+  return { known, open: open.filter((i) => !together.includes(i)), together };
+}
+
+/** Two planned stops at the same place. */
+function samePoint(itin: Itinerary, i: number, j: number, t: Thresholds): boolean {
+  const a = itin.stops[i];
+  const b = itin.stops[j];
+  return a !== undefined && b !== undefined && distance(a.point, b.point) <= t.itineraryArrivedRadiusM;
+}
+
+/**
+ * An open stop in any order at the place the bus comes from (the school it
+ * leaves and returns to): standing there, or coming back to it, is not yet
+ * that stop, before its own planned time has come.
+ */
+function notYetBack(itin: Itinerary, stops: readonly StopProgress[], known: readonly number[], i: number, at: Date, t: Thresholds): boolean {
+  const from = known.findLast((k) => !isOpen(stops[k])) ?? known[0];
+  return from !== undefined && samePoint(itin, i, from, t) && !due(itin.stops[i], undefined, at);
+}
+
+/** The state changes of these stops; a state only moves forward. */
+function changesOf(before: readonly StopProgress[], after: readonly StopProgress[]): StopChange[] {
+  const changes: StopChange[] = [];
+  after.forEach((s, i) => {
+    const b = before[i];
+    if (b === undefined || s === b) return;
+    if (stopStateRank[s.state] <= stopStateRank[b.state]) throw new Error('stop state can only move forward');
+    changes.push({ sequence: s.sequence, from: b.state, to: s.state });
+  });
+  return changes;
 }
 
 /** The plan's stops at these indices, in this order, with the straight-line distances along it. */
@@ -136,8 +170,10 @@ function nearest(indices: readonly number[], dist: (i: number) => number): numbe
 
 /** Applies one fix. `prev.stops` must be in the itinerary's order (as progressFromRow builds them). */
 export function updateItinerary(itin: Itinerary, prev: ItineraryState, fix: ItineraryFix, t: Thresholds): ItineraryResult {
-  if (itin.anyOrderFrom === undefined) return followPlan(itin.stops, prev, fix, t, false);
-  const { known, open } = servingOrder(itin, prev.stops);
+  if (itin.anyOrderFrom === undefined) return followPlan(itin.stops, prev, fix, t, false, NONE);
+  const { known, open: all, together } = servingOrder(itin, prev.stops, t);
+  const choice = all.length > 1;
+  const open = choice ? all.filter((i) => !notYetBack(itin, prev.stops, known, i, fix.at, t)) : all;
   const dist = (i: number): number => {
     const s = itin.stops[i];
     return s === undefined ? Infinity : distance(fix.xy, s.point);
@@ -146,20 +182,35 @@ export function updateItinerary(itin: Itinerary, prev: ItineraryState, fix: Itin
   const standing = open.find((i) => itin.stops[i]?.sequence === prev.itinerary.dwell?.sequence && dist(i) <= t.itineraryArrivedRadiusM);
   const lead = standing ?? nearest(open, dist);
   const order = lead === undefined ? known : [...known, lead];
-  const r = followPlan(planInOrder(itin.stops, order), { ...prev, stops: order.flatMap((i) => prev.stops[i] ?? []) }, fix, t, open.length > 1);
+  const r = followPlan(planInOrder(itin.stops, order), { ...prev, stops: order.flatMap((i) => prev.stops[i] ?? []) }, fix, t, choice && lead !== undefined, new Set(together.flatMap((i) => itin.stops[i]?.sequence ?? [])));
   const stops = [...prev.stops];
   order.forEach((i, k) => {
     const s = r.stops[k];
     if (s !== undefined) stops[i] = s;
   });
-  return { ...r, stops };
+  // Left the stop the bus was at: the open ones at the same place were served
+  // with it, unless the bus is now at one next to them.
+  const was = known[known.length - together.length - 1];
+  const left = was === undefined ? undefined : stops[was];
+  if (left?.state === 'departed' && together.length > 0) {
+    const now = together.find((i) => stops[i]?.state === 'arrived');
+    for (const i of together) {
+      const s = prev.stops[i];
+      if (s === undefined || i === now) continue;
+      stops[i] = now !== undefined && samePoint(itin, i, now, t) ? s : { ...s, state: 'departed', arrivedAt: left.arrivedAt, departedAt: left.departedAt };
+    }
+  }
+  return { ...r, stops, changes: changesOf(prev.stops, stops) };
 }
 
 /**
  * One fix along stops in this order. `choice`: the last one is only one of
- * several that may be next (stops in any order).
+ * several that may be next (stops in any order). `together`: stops
+ * (sequences) served with the one the bus is at.
  */
-function followPlan(plan: readonly ItineraryStop[], prev: ItineraryState, fix: ItineraryFix, t: Thresholds, choice: boolean): ItineraryResult {
+function followPlan(
+  plan: readonly ItineraryStop[], prev: ItineraryState, fix: ItineraryFix, t: Thresholds, choice: boolean, together: ReadonlySet<number>,
+): ItineraryResult {
   const n = plan.length;
   const stops = [...prev.stops];
   let leaveCount = prev.leaveCount;
@@ -280,8 +331,9 @@ function followPlan(plan: readonly ItineraryStop[], prev: ItineraryState, fix: I
       if (!near(j)) continue;
       if (j === nxt) {
         // At the stop it is at, the bus arrives at the next one only once it is
-        // closer to it; at the same place, once its planned time has come.
-        if (atStop < 0 || !near(atStop) || (samePlace(j, atStop) ? due(plan[j], plan[atStop], fix.at) : dist(j) < dist(atStop))) {
+        // closer to it; at the same place, once its planned time has come
+        // (stops in any order: closer is enough).
+        if (atStop < 0 || !near(atStop) || (samePlace(j, atStop) && !together.has(plan[j]?.sequence ?? NaN) ? due(plan[j], plan[atStop], fix.at) : dist(j) < dist(atStop))) {
           target = j;
           if (undecided(j)) confirmS = t.itineraryAnyOrderDwellS;
           break;
@@ -310,14 +362,7 @@ function followPlan(plan: readonly ItineraryStop[], prev: ItineraryState, fix: I
   // 4. Progress along the planned stops.
   const progressM = Math.max(prev.progressM, progressAlong(plan, stops, fix.xy));
 
-  const changes: StopChange[] = [];
-  stops.forEach((s, i) => {
-    const before = prev.stops[i];
-    if (before === undefined || s === before) return;
-    if (stopStateRank[s.state] <= stopStateRank[before.state]) throw new Error('stop state can only move forward');
-    changes.push({ sequence: s.sequence, from: before.state, to: s.state });
-  });
-  return { stops, itinerary: { touchedSeq, touchedAt, dwell }, leaveCount, progressM, changes };
+  return { stops, itinerary: { touchedSeq, touchedAt, dwell }, leaveCount, progressM, changes: changesOf(prev.stops, stops) };
 }
 
 /** Distance from p to the segment a–b. */
@@ -387,13 +432,22 @@ function progressAlong(plan: readonly ItineraryStop[], stops: readonly StopProgr
  */
 export function itineraryEtas(itin: Itinerary, stops: readonly StopProgress[], xy: XY, now: Date, t: Thresholds): Map<number, Date> {
   if (itin.anyOrderFrom === undefined) return planEtas(itin.stops, stops, xy, now, t, NONE).etas;
-  const { known, open } = servingOrder(itin, stops);
+  const { known, open } = servingOrder(itin, stops, t);
   const next = open.length > 1 ? leadStop(itin, stops, known, open, xy, t) : open[0];
   const order = next === undefined ? known : [...known, next];
-  return planEtas(planInOrder(itin.stops, order), order.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, order)).etas;
+  return planEtas(withoutStays(itin, order), order.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, order)).etas;
 }
 
 const NONE: ReadonlySet<number> = new Set();
+
+/**
+ * The plan in this order. A stop served earlier or later than planned has no
+ * planned departure any more: the bus does not wait for a time that was
+ * meant for another order.
+ */
+function withoutStays(itin: Itinerary, order: readonly number[]): ItineraryStop[] {
+  return planInOrder(itin.stops, order).map((s, k) => (order[k] === k ? s : { ...s, plannedDeparture: null }));
+}
 
 /** The stops (sequences) in this order that do not follow the one before them in the plan. */
 function reordered(itin: Itinerary, order: readonly number[]): ReadonlySet<number> {
@@ -433,19 +487,26 @@ const MAX_LATEST_STOPS = 10;
 /**
  * Stops in any order while two or more are open: until when the bus is at
  * each of them, whichever order it takes (all the others first, always the
- * farthest one next), without stays. Only for alerts "N minutes before"
+ * farthest one next), without stays. Under way to some of them, those
+ * clearly farther off than the stop do not count as before it (as in
+ * leadStop, for stops close together). Only for alerts "N minutes before"
  * (due.ts), never shown: the bus may well come sooner.
  */
 export function latestArrivals(itin: Itinerary, stops: readonly StopProgress[], xy: XY, now: Date, t: Thresholds): Map<number, Date> {
   const out = new Map<number, Date>();
   if (itin.anyOrderFrom === undefined) return out;
-  const { known, open } = servingOrder(itin, stops);
+  const { known, open } = servingOrder(itin, stops, t);
   if (open.length < 2 || open.length > MAX_LATEST_STOPS) return out;
-  const start = planEtas(planInOrder(itin.stops, known), known.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, known));
+  const start = planEtas(withoutStays(itin, known), known.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, known));
+  const last = known[known.length - 1];
+  const from = last === undefined || !isFinalStopState(stops[last]?.state ?? 'upcoming') ? undefined : itin.stops[last]?.point;
   for (const target of open) {
     const goal = itin.stops[target];
     if (goal === undefined) continue;
-    const rest = new Set(open.filter((i) => i !== target).flatMap((i) => itin.stops[i] ?? []));
+    const d = distance(xy, goal.point);
+    const heading = from !== undefined && d <= t.itineraryAnyOrderLeadRatio * distance(goal.point, from);
+    const before = open.filter((i) => i !== target).flatMap((i) => itin.stops[i] ?? []);
+    const rest = new Set(before.filter((s) => !heading || d > t.itineraryAnyOrderLeadRatio * distance(xy, s.point)));
     let pos = start.pos;
     let m = 0;
     while (rest.size > 0) {
@@ -462,9 +523,9 @@ export function latestArrivals(itin: Itinerary, stops: readonly StopProgress[], 
 }
 
 /** The open stops (sequences) whose order is not decided yet; none once at most one is open. */
-export function undecidedStops(itin: Itinerary, stops: readonly StopProgress[]): number[] {
+export function undecidedStops(itin: Itinerary, stops: readonly StopProgress[], t: Thresholds): number[] {
   if (itin.anyOrderFrom === undefined) return [];
-  const { open } = servingOrder(itin, stops);
+  const { open } = servingOrder(itin, stops, t);
   return open.length < 2 ? [] : open.flatMap((i) => itin.stops[i]?.sequence ?? []);
 }
 

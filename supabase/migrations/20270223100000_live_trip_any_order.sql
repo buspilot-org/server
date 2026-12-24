@@ -13,13 +13,15 @@
 -- save_live_trip takes any_order per stop in p_stops:
 --   - left out (a client that does not know it): a stop that stays keeps its
 --     mark, a new one has none. If the marked stops are then no longer the
---     last ones, the marks before the last unmarked stop are removed.
+--     last ones, the marks before the last unmarked stop are removed (once
+--     the bus has reached one of them, a new last stop is marked instead).
 --   - given for at least one stop: the marked stops must be the last ones
 --     and not include the first stop, else the save is refused (22023).
 -- One marked stop alone means the same as none.
 --
 -- Once the bus has reached one of the marked stops, the marks stay: taking
--- them off would count the stops it left out so far as passed.
+-- them off would count the stops it left out so far as passed. For the same
+-- reason a stop added or replaced then must be marked too.
 --
 -- Deploy order: an engine from before this migration ignores the column. An
 -- engine that knows it needs the column: until the migration is applied, its
@@ -59,12 +61,12 @@ begin
     raise exception 'the bus has already reached or passed this stop; it cannot be replaced'
       using errcode = 'check_violation';
   end if;
-  if tg_op = 'UPDATE' and old.any_order and not new.any_order and exists (
+  if not new.any_order and (tg_op = 'INSERT' or old.any_order) and exists (
        select 1
          from public.trip_instance_stop tis
          join public.stop_event se
            on se.trip_instance_id = tis.trip_instance_id and se.stop_sequence = tis.stop_sequence
-        where tis.trip_instance_id = old.trip_instance_id
+        where tis.trip_instance_id = new.trip_instance_id
           and tis.any_order
           and se.state not in ('upcoming', 'approaching')
      ) then
@@ -106,7 +108,19 @@ begin
         as x(stop_id uuid, stop_sequence integer, planned_arrival timestamptz, planned_departure timestamptz)',
        'operator_id, trip_instance_id, stop_sequence, stop_id, planned_arrival, planned_departure, any_order
     )
-    select v_operator_id, v_id, x.stop_sequence, x.stop_id, x.planned_arrival, x.planned_departure, coalesce(x.any_order, false)
+    select v_operator_id, v_id, x.stop_sequence, x.stop_id, x.planned_arrival, x.planned_departure,
+           coalesce(x.any_order,
+             -- The bus has reached one of the stops in any order: a new last stop is one too.
+             exists (
+               select 1
+                 from public.trip_instance_stop m
+                 join public.stop_event se
+                   on se.trip_instance_id = m.trip_instance_id and se.stop_sequence = m.stop_sequence
+                where m.trip_instance_id = v_id and m.any_order
+                  and se.state not in (''upcoming'', ''approaching''))
+             and x.stop_sequence > (
+               select max(u.stop_sequence) from public.trip_instance_stop u
+                where u.trip_instance_id = v_id and not u.any_order))
       from jsonb_to_recordset(p_stops)
         as x(stop_id uuid, stop_sequence integer, planned_arrival timestamptz, planned_departure timestamptz, any_order boolean)'),
       -- Stops that stay.
@@ -154,7 +168,7 @@ begin
       ('               (select coalesce(tis.planned_arrival, tis.planned_departure)
                   from public.trip_instance_stop tis',
        '               (select case
-                         when tis.any_order and coalesce(tis.planned_arrival, tis.planned_departure) is not null then
+                         when tis.any_order then
                            (select max(coalesce(g.planned_arrival, g.planned_departure))
                               from public.trip_instance_stop g
                              where g.trip_instance_id = ti.id and g.any_order)

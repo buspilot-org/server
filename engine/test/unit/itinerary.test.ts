@@ -349,7 +349,7 @@ describe('itinerary: the last stops in any order (server#120)', () => {
 
   it('a red light shorter than itineraryAnyOrderDwellS next to a stop is no arrival, a stay of that length is, from its beginning', () => {
     const r = new Run(plan, at(0), START);
-    r.stand(20).drive({ x: 4950, y: 0 }, 30).stand(20).drive({ x: 5000, y: 1000 }, 30);
+    r.stand(20).drive({ x: 4950, y: 0 }, 30).stand(10).drive({ x: 5000, y: 1000 }, 30);
     assert.equal(r.stateOf(2), 'upcoming');
     r.drive(NORTH, 30);
     const from = r.time;
@@ -385,10 +385,10 @@ describe('itinerary: the last stops in any order (server#120)', () => {
   it('undecided while two or more are open; the latest arrival counts the others first', () => {
     const r = new Run(plan, at(0), START);
     r.stand(20);
-    assert.deepEqual(undecidedStops(plan, r.state.stops), [2, 3, 4]);
+    assert.deepEqual(undecidedStops(plan, r.state.stops, t), [2, 3, 4]);
     assert.equal(itineraryEtas(plan, r.state.stops, r.pos, r.time, t).size, 0);
     r.drive(WEST, 30).stand(60).drive(NORTH, 30).stand(60);
-    assert.deepEqual(undecidedStops(plan, r.state.stops), []);
+    assert.deepEqual(undecidedStops(plan, r.state.stops, t), []);
     assert.deepEqual([...itineraryEtas(plan, r.state.stops, r.pos, r.time, t).keys()], [2]);
     assert.equal(latestArrivals(plan, r.state.stops, r.pos, r.time, t).size, 0);
 

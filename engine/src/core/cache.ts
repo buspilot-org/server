@@ -200,7 +200,7 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
   let firstTime = first?.plannedDeparture ?? first?.plannedArrival ?? null;
   let lastTime = last?.plannedArrival ?? last?.plannedDeparture ?? null;
   // Stops in any order: which one is served last is not known, so the latest of their times.
-  if (lastTime !== null && itinerary?.anyOrderFrom !== undefined) lastTime = anyOrderPlannedEnd(stops.slice(itinerary.anyOrderFrom));
+  if (itinerary?.anyOrderFrom !== undefined) lastTime = anyOrderPlannedEnd(stops.slice(itinerary.anyOrderFrom));
   if (pattern !== null && r.plannedStart !== null) {
     firstTime = r.plannedStart;
     lastTime = patternEnd(pattern, r.plannedStart);
