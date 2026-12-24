@@ -1,0 +1,5 @@
+# For regenerate.py, check.py and the plugin's validator. Hashes: the wheel for
+# CI (Python 3.14 on Linux) and the source, for every other machine.
+PyYAML==6.0.5 \
+    --hash=sha256:33a42822785818bfb7622680a044ac602ff6552c4fd42b126d6ffeee0829e041 \
+    --hash=sha256:0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4
