@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { EndedShift, OpenShift, ShiftContext, ShiftTrip } from '../../src/core/shifts.ts';
-import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
+import type { EndedShift, LeftBus, OpenShift, ShiftContext, ShiftTrip } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -55,6 +55,49 @@ describe('vehicle resolution: device → open shift → vehicle', () => {
 
   it('a shift without a tracking phone routes nothing', () => {
     assert.equal(buildRouting([signIn], [shift({ deviceId: null })]).shiftsByDevice.size, 0);
+  });
+});
+
+describe('another shift had the bus (server#420)', () => {
+  const mine = { id: 'mine', vehicleId: 'bus-1', endedAt: min(100) };
+  const at = (m: number, o: { open?: OpenShift[]; ended?: EndedShift[]; left?: LeftBus[] }): boolean =>
+    otherShiftOnBus(mine, min(m), { open: [], ended: [], left: [], ...o });
+  const ended = (from: number, to: number, o: Partial<EndedShift> = {}): EndedShift => ({
+    id: 'other', operatorId: 'op', vehicleId: 'bus-1', deviceId: 'PHONE-B', startedAt: min(from), endedAt: min(to), ...o,
+  });
+  const left = (from: number, to: number, o: Partial<LeftBus> = {}): LeftBus => ({ shiftId: 'other', vehicleId: 'bus-1', from: min(from), to: min(to), ...o });
+
+  it('while it was on the bus, also if it has changed to another one since', () => {
+    const moved = { open: [shift({ id: 'other', vehicleId: 'bus-2', startedAt: min(10), vehicleSince: min(40) })], left: [left(10, 40)] };
+    assert.deepEqual([5, 10, 20, 39, 40, 50].map((m) => at(m, moved)), [false, false, true, true, false, false]);
+  });
+
+  it('after the shift\'s end: from then on, also once the other shift has left', () => {
+    const after = { left: [left(110, 140)] };
+    assert.deepEqual([105, 110, 120, 150].map((m) => at(m, after)), [false, false, true, true]);
+    assert.deepEqual([80, 95, 101, 150].map((m) => at(m, { left: [left(90, 120)] })), [false, true, true, true], 'on the bus at the end');
+    assert.deepEqual([95, 101].map((m) => at(m, { left: [left(80, 90)] })), [false, false], 'gone before the end');
+    assert.equal(at(150, { left: [left(110, 115)] }), false, 'only a moment');
+  });
+
+  it('from when it came to the bus, not from its start', () => {
+    const came = { open: [shift({ id: 'other', startedAt: min(10), vehicleSince: min(40) })], left: [left(10, 40, { vehicleId: 'bus-2' })] };
+    assert.deepEqual([20, 41].map((m) => at(m, came)), [false, true]);
+    assert.deepEqual([20, 41, 61].map((m) => at(m, { ended: [ended(10, 60, { vehicleSince: min(40) })] })), [false, true, false]);
+  });
+
+  it('not for five minutes or less, unless it is still there', () => {
+    assert.equal(at(12, { left: [left(10, 15)] }), false);
+    assert.equal(at(12, { left: [left(10, 16)] }), true);
+    assert.equal(at(12, { ended: [ended(10, 15)] }), false);
+    assert.equal(at(12, { ended: [ended(10, 16)] }), true);
+    assert.equal(at(12, { open: [shift({ id: 'other', startedAt: min(10) })] }), true);
+  });
+
+  it('not the shift itself, another bus, or an open shift without a phone', () => {
+    assert.equal(at(12, { open: [shift({ id: 'mine' })], ended: [ended(0, 60, { id: 'mine' })], left: [left(0, 60, { shiftId: 'mine' })] }), false);
+    assert.equal(at(12, { ended: [ended(0, 60, { vehicleId: 'bus-2' })], left: [left(0, 60, { vehicleId: 'bus-2' })] }), false);
+    assert.equal(at(12, { open: [shift({ id: 'other', deviceId: null })] }), false);
   });
 });
 

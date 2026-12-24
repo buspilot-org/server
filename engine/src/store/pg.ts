@@ -19,7 +19,7 @@ import postgres from 'postgres';
 import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
-import { ENDED_SHIFT_LATE_S } from '../core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
 import { offDutyState } from '../core/types.ts';
 import type { ScanStore, SheetScanRow } from '../live/scans.ts';
 import type { LiveInstanceRow, LivePart, LiveSnapshotPart, LiveStore } from '../live/types.ts';
@@ -28,7 +28,7 @@ import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.t
 import { dateInterner, interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
-  EndedShiftRow, InstanceRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
+  EndedShiftRow, InstanceRow, LeftBusRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
   VehicleDeviceRow,
 } from './store.ts';
 
@@ -156,6 +156,20 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
     }));
   }
 
+  async loadLeftBuses(): Promise<LeftBusRow[]> {
+    // An ended shift's late positions: up to a day after its end, and from as long as a shift may last before.
+    const since = ENDED_SHIFT_LATE_S + MAX_SHIFT_S;
+    const rows = await this.sql<{ shift_id: string; vehicle_id: string; from_at: Date; left_at: Date }[]>`
+      select c.shift_id, b.vehicle_id, b.from_at, b.left_at
+        from (select shift_id, max(changed_at) as last_change from public.shift_vehicle_change
+               where changed_at > now() - make_interval(secs => ${since}) group by shift_id) c
+        cross join lateral private.shift_stretches(c.shift_id) b
+       -- The stretch after the last change is the shift's own (loadShifts, loadEndedShifts).
+       where b.vehicle_id is not null and b.from_at < c.last_change
+         and b.left_at > b.from_at and b.left_at > now() - make_interval(secs => ${since})`;
+    return rows.map((r) => ({ shiftId: r.shift_id, vehicleId: r.vehicle_id, from: r.from_at, to: r.left_at }));
+  }
+
   async loadVehicleDevices(): Promise<VehicleDeviceRow[]> {
     const rows = await this.sql<{ id: string; traccar_device_id: string | null; sign_in_required: boolean }[]>`
       select id, traccar_device_id, sign_in_required from public.vehicle where active`;
@@ -185,8 +199,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
         select s.id, s.started_at, s.ended_at,
                least(${at}::timestamptz, now(), (
                  select min(n.started_at) from public.shift n
-                  where n.id <> s.id and n.started_at >= s.ended_at
-                    and (n.vehicle_id = s.vehicle_id or n.tracking_device_id = s.tracking_device_id))) as new_end
+                  where n.id <> s.id and n.started_at >= s.ended_at and n.tracking_device_id = s.tracking_device_id), (
+                 -- When another shift had this bus after the end, not where it is now. One that was on it at the end: no move.
+                 select min(greatest(b.from_at, s.ended_at))
+                   from public.shift n cross join lateral private.shift_stretches(n.id) b
+                  where n.operator_id = s.operator_id and n.id <> s.id and (n.ended_at is null or n.ended_at > s.ended_at)
+                    and b.vehicle_id = s.vehicle_id and (b.left_at is null or b.left_at > s.ended_at)
+                    and (b.left_at is null or b.left_at - b.from_at > make_interval(secs => ${SHORT_STAY_S})))) as new_end
           from public.shift s
          where s.id = ${shiftId} and s.ended_how = 'automatic'
            for update

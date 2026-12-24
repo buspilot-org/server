@@ -150,6 +150,14 @@ export interface EndedShiftRow {
   vehicleSince?: Date | null;
 }
 
+/** A time a shift spent on a bus before a "Change bus" (private.shift_stretches). */
+export interface LeftBusRow {
+  shiftId: string;
+  vehicleId: string;
+  from: Date;
+  to: Date;
+}
+
 /** An open shift (`shift` with `ended_at` null). */
 export interface ShiftRow {
   id: string;
@@ -274,6 +282,8 @@ export interface Store {
   loadShifts(): Promise<ShiftRow[]>;
   /** Shifts with a tracking phone that ended within ENDED_SHIFT_LATE_S (shifts.ts). */
   loadEndedShifts(): Promise<EndedShiftRow[]>;
+  /** Buses that shifts left again with "Change bus", as far back as late positions of an ended shift may be from (server#420). */
+  loadLeftBuses(): Promise<LeftBusRow[]>;
   /**
    * Every active vehicle's own device, loaded with the shifts: when one
    * changed (a bus phone connected or replaced in Office, server#50), the
@@ -287,8 +297,9 @@ export interface Store {
   endShift(shiftId: string, at: Date): Promise<boolean>;
   /**
    * Moves the end of a shift the engine ended to `at` (server#374), only
-   * later, never past now or the start of the next shift on the same vehicle
-   * or phone; crew who left with the shift move too. Returns the new end, or
+   * later, never past now, the start of the phone's next shift, or the time
+   * another shift had the bus, also if it has left again (server#420; not
+   * one that had it only for SHORT_STAY_S); crew who left with the shift move too. Returns the new end, or
    * null if nothing changed (the driver's own end came meanwhile).
    */
   extendShift(shiftId: string, at: Date): Promise<Date | null>;

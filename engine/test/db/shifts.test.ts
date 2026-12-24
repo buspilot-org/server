@@ -140,6 +140,81 @@ describe('PgStore: shifts', () => {
     await sql`delete from public.shift where id in ${sql([id, next])}`;
   });
 
+  it('the end moves up to when another shift came to the bus, not by the bus it is on now (server#420)', async () => {
+    const ago = (m: number): Date => new Date(Math.floor(Date.now() / 1000) * 1000 - m * 60_000);
+    const OTHER_PHONE = 'PHONE-DB-TEST-0000001';
+    const add = async (vehicle: string, start: number, end: number | null, how: string | null, phone: string | null): Promise<string> => {
+      const [r] = await sql<{ id: string }[]>`
+        insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, ended_at, ended_how, started_by)
+        values (${OPERATOR}, ${vehicle}, 'Shift test bus', ${phone}, ${ago(start)}, ${end === null ? null : ago(end)}, ${how}, ${USER}) returning id`;
+      assert.ok(r);
+      return r.id;
+    };
+    const change = (id: string, from: string, to: string, at: number) => sql`
+      insert into public.shift_vehicle_change (operator_id, shift_id, from_vehicle_id, from_vehicle_name, to_vehicle_id, to_vehicle_name, changed_at)
+      values (${OPERATOR}, ${id}, ${from}, 'From', ${to}, 'To', ${ago(at)})`;
+    /** The new end of a shift that ended by itself 200 minutes ago, with positions up to 100 minutes ago. */
+    const moved = async (other: () => Promise<string>): Promise<{ min: number; left: [string, number, number][] }> => {
+      const id = await add(VEHICLE, 300, 200, 'automatic', PHONE);
+      const o = await other();
+      const left = (await store.loadLeftBuses()).filter((l) => l.shiftId === o)
+        .map((l): [string, number, number] => [l.vehicleId, (ago(0).getTime() - l.from.getTime()) / 60_000, (ago(0).getTime() - l.to.getTime()) / 60_000])
+        .sort((a, b) => b[1] - a[1])
+        .map(([v, f, t]): [string, number, number] => [v === VEHICLE ? 'this' : 'other', Math.round(f), Math.round(t)]);
+      const end = await store.extendShift(id, ago(100));
+      await sql`delete from public.shift where id in ${sql([id, o])}`;
+      return { min: end === null ? 200 : Math.round((ago(0).getTime() - end.getTime()) / 60_000), left };
+    };
+    await sql`delete from public.shift where vehicle_id = ${VEHICLE}`;
+
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 180, null, null, null);
+      await change(o, VEHICLE, DEMO_BUS, 150);
+      return o;
+    }), { min: 180, left: [['this', 180, 150]] }, 'it started on this bus and has left it');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(VEHICLE, 180, null, null, OTHER_PHONE);
+      await change(o, DEMO_BUS, VEHICLE, 150);
+      return o;
+    }), { min: 150, left: [['other', 180, 150]] }, 'it came to this bus later');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 250, 120, 'by_hand', OTHER_PHONE);
+      await change(o, DEMO_BUS, VEHICLE, 160);
+      await change(o, VEHICLE, DEMO_BUS, 140);
+      return o;
+    }), { min: 160, left: [['other', 250, 160], ['this', 160, 140]] }, 'it started before the end, came and left');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 180, null, null, OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 175);
+      return o;
+    }), { min: 100, left: [['this', 180, 175]] }, 'the wrong bus for five minutes');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(VEHICLE, 210, null, null, OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 150);
+      await change(o, DEMO_BUS, VEHICLE, 140);
+      return o;
+    }), { min: 200, left: [['this', 210, 150], ['other', 150, 140]] }, 'on the bus at the end, left and came back');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 250, null, null, OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 210);
+      return o;
+    }), { min: 100, left: [['this', 250, 210]] }, 'gone before the end');
+    assert.deepEqual(await moved(() => add(VEHICLE, 180, 175, 'by_hand', OTHER_PHONE)), { min: 100, left: [] }, 'a shift of five minutes');
+    assert.deepEqual(await moved(() => add(DEMO_BUS, 180, 120, 'by_hand', OTHER_PHONE)), { min: 100, left: [] }, 'never on this bus');
+    assert.deepEqual(await moved(() => add(DEMO_BUS, 180, 178, 'by_hand', PHONE)), { min: 180, left: [] }, 'the same phone, however short');
+    // An end sent later and dated before the change: the bus it was on until then.
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 180, 160, 'by_hand', OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 150);
+      return o;
+    }), { min: 180, left: [['this', 180, 160]] }, 'ended before the change');
+    // A change from days ago is not loaded.
+    const old = await add(DEMO_BUS, 5000, 4000, 'by_hand', OTHER_PHONE);
+    await change(old, VEHICLE, DEMO_BUS, 4500);
+    assert.equal((await store.loadLeftBuses()).some((l) => l.shiftId === old), false);
+    await sql`delete from public.shift where id = ${old}`;
+  });
+
   it('two open shifts on one bus: both are loaded, and each driver gets their own (vehicle-app#186)', async () => {
     const first = new Date(Date.now() - 3 * 3600_000);
     const ids: string[] = [];
