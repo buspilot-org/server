@@ -35,8 +35,8 @@ import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
 import type { LateTrip } from './late.ts';
 import { advanceLateTrip, lateTripOf, SHIFT_END_WRITE_S, startLateTrip } from './late.ts';
-import type { DeviceRouting, EndedShift, OpenShift, ShiftTrip } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, onVehicleSince, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import type { DeviceRouting, EndedShift, LeftBus, OpenShift, ShiftTrip } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, otherShiftOnBus, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
 import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -231,6 +231,8 @@ export class Engine {
   #shifts: OpenShift[] = [];
   /** Shifts with a phone that ended recently (shift reload, automatic ends): their late positions (server#348). */
   #endedShifts: EndedShift[] = [];
+  /** Buses that shifts have left since (shift reload): whose late positions count (server#420). */
+  #leftBuses: LeftBus[] = [];
   /** Shifts this engine ended, by the shift load counter when it ended them: a load started before keeps them. */
   readonly #endedHere = new Map<string, number>();
   /** Trips followed with the late positions of shifts this or another engine ended, by shift (server#374, late.ts). */
@@ -593,13 +595,16 @@ export class Engine {
    */
   async reloadShifts(): Promise<void> {
     const load = ++this.#shiftLoads;
-    const [rows, devices, ended] = await Promise.all([this.#store.loadShifts(), this.#store.loadVehicleDevices(), this.#store.loadEndedShifts()]);
+    const [rows, devices, ended, left] = await Promise.all([
+      this.#store.loadShifts(), this.#store.loadVehicleDevices(), this.#store.loadEndedShifts(), this.#store.loadLeftBuses(),
+    ]);
     if (load > this.#shiftLoadApplied) {
       // A shift this engine ended while the load ran is not in its rows yet.
       const loaded = new Set(ended.map((e) => e.id));
       const keep = this.#endedShifts.filter((e) => !loaded.has(e.id) && (this.#endedHere.get(e.id) ?? 0) >= load);
       for (const [id, at] of this.#endedHere) if (at < load) this.#endedHere.delete(id);
       this.#endedShifts = [...ended.map((e) => ({ ...e })), ...keep];
+      this.#leftBuses = left;
     }
     // A shift on an active vehicle the snapshot does not have yet (created
     // after the last reload), or a vehicle whose own device changed (a bus
@@ -901,7 +906,7 @@ export class Engine {
     const shiftId = r.kind === 'shift' ? r.shift.id : null;
     if (r.kind === 'ended_shift' || r.kind === 'after_automatic_end') {
       const { shift } = r;
-      if (this.#otherShiftAt(shift, p.fixTime)) return this.#notOfAShift(p.deviceId);
+      if (otherShiftOnBus(shift, p.fixTime, { open: this.#shifts, ended: this.#endedShifts, left: this.#leftBuses })) return this.#notOfAShift(p.deviceId);
       return this.#enqueue(vehicle.id, () => this.#processLate(vehicle, p, shift, r.kind === 'ended_shift'));
     } else {
       // The phone reached Buspilot (system check), also for a duplicate (the
@@ -922,12 +927,6 @@ export class Engine {
     }
     this.noteUnknownDevice();
     return 'unknown_device';
-  }
-
-  /** Another shift on the same vehicle with a tracking phone covers that time: whose phone was on the bus is not known. */
-  #otherShiftAt(shift: EndedShift, at: Date): boolean {
-    return this.#shifts.some((s) => s.vehicleId === shift.vehicleId && s.deviceId !== null && s.id !== shift.id && onVehicleSince(s) < at)
-      || this.#endedShifts.some((s) => s.vehicleId === shift.vehicleId && s.id !== shift.id && onVehicleSince(s) < at && s.endedAt > at);
   }
 
   /**

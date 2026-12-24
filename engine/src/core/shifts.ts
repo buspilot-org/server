@@ -64,6 +64,17 @@ export interface EndedShift {
   automatic?: boolean;
 }
 
+/** A time a shift spent on a bus and left it again ("Change bus"). */
+export interface LeftBus {
+  shiftId: string;
+  vehicleId: string;
+  from: Date;
+  to: Date;
+}
+
+/** A shift that had a bus this long (s) or less picked the wrong one: it does not count as having had it (as for the overlap note, server#416). */
+export const SHORT_STAY_S = 5 * 60;
+
 /** How long after a shift ended its phone's positions from the shift still count (s): a day without signal. */
 export const ENDED_SHIFT_LATE_S = 24 * 3600;
 
@@ -202,6 +213,22 @@ export function sharedVehicles(shifts: Iterable<OpenShift>): Set<string> {
 /** Since when the shift has been on its vehicle. */
 export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>): Date {
   return s.vehicleSince ?? s.startedAt;
+}
+
+/**
+ * Another shift with a tracking phone had the shift's bus at `at`: whose
+ * phone was on it is not known. Also a shift that has left the bus since
+ * (`left`), but not one that had it only for a moment (SHORT_STAY_S).
+ */
+export function otherShiftOnBus(
+  shift: Pick<EndedShift, 'id' | 'vehicleId'>, at: Date,
+  others: { open: readonly OpenShift[]; ended: readonly EndedShift[]; left: readonly LeftBus[] },
+): boolean {
+  const had = (id: string, vehicleId: string, from: Date, to: Date): boolean =>
+    id !== shift.id && vehicleId === shift.vehicleId && from < at && to > at && to.getTime() - from.getTime() > SHORT_STAY_S * 1000;
+  return others.open.some((s) => s.id !== shift.id && s.vehicleId === shift.vehicleId && s.deviceId !== null && onVehicleSince(s) < at)
+    || others.ended.some((s) => had(s.id, s.vehicleId, onVehicleSince(s), s.endedAt))
+    || others.left.some((l) => had(l.shiftId, l.vehicleId, l.from, l.to));
 }
 
 export type ShiftEndReason = 'idle' | 'after_last_trip' | 'planned_end' | 'too_long';

@@ -458,6 +458,29 @@ describe('shifts: positions after the engine ended the shift by itself (server#3
     assert.deepEqual(b.s.store.movedEnds, []);
   });
 
+  it('are not kept from the time another shift had the bus, also if that shift is on another bus now (server#420)', async () => {
+    const at = (end: Date, min: number) => new Date(end.getTime() + min * 60_000);
+    const run = async (from: number, to: number) => {
+      const { s, after, end } = await lateDrive();
+      const [left, gone] = [at(end, from), at(end, to)];
+      s.store.leftBuses.push({ shiftId: 'shift-2', vehicleId: VEHICLE, from: left, to: gone });
+      await startShift(s, { id: 'shift-2', deviceId: 'PHONE-SATO', vehicleId: VEHICLE_2, startedAt: left, vehicleSince: gone });
+      const during = after.filter((f) => f.t > left && f.t < gone);
+      assert.ok(during.length > 0);
+      await s.feed(after.filter((f) => f.t <= left), { latencyS: 7200 });
+      const out = await s.feed(during, { latencyS: 7200 });
+      return { s, out, left, during };
+    };
+    const long = await run(2, 9);
+    assert.ok(long.out.every((o) => o === 'unknown_device'), long.out.join());
+    assert.ok(long.s.store.latePositions.every((r) => r.fixTime <= long.left));
+    assert.ok(long.s.store.movedEnds.every((e) => e.at <= long.left));
+    // The wrong bus for a moment: the late positions still count.
+    const short = await run(2, 7);
+    assert.ok(short.out.some((o) => o === 'processed'), short.out.join());
+    assert.ok(short.s.store.latePositions.some((r) => r.fixTime > short.left));
+  });
+
   it('a failed write is sent again and loses nothing; a restart goes on', async () => {
     const { s, after, finalAt } = await lateDrive();
     const cut = after.findIndex((f) => f.t.getTime() > finalAt.getTime() - 15 * 60_000);
