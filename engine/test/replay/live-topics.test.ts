@@ -25,7 +25,7 @@ const OTHER = '0f000000-0000-4000-8000-00000000000b';
 const UNKNOWN_OP = '00000000-0000-4000-8000-00000000dead';
 const EDITOR = '0f000000-0000-4000-8000-00000000000e';
 
-interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number }
+interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number; feed: number }
 const ALL = `me,operator:${OPERATOR},route:${ROUTE},trip:${TRIP}`;
 
 interface Setup {
@@ -380,7 +380,7 @@ describe('live API: topic stream (server#253)', () => {
     await r.cancel();
   });
 
-  it('staff: counters of the operator\'s trips, positions and shifts for its staff only (server#286)', async () => {
+  it('staff: counters of the operator\'s trips, positions, shifts and feed for its staff only (server#286, server#44)', async () => {
     const t = await setup({ extras: { staffRoles: [{ operatorId: OPERATOR, userId: EDITOR, role: 'editor' }] } });
     const r = await t.open(`staff:${OPERATOR}`, EDITOR);
     await r.until((x) => x.includes('event: staff\n'));
@@ -407,6 +407,15 @@ describe('live API: topic stream (server#253)', () => {
     assert.equal(r.events('staff').length, before);
     t.hub.shiftsChanged([OPERATOR]);
     await r.until(() => (r.events('staff').at(-1) as StaffEvent).shifts === first.shifts + 1);
+    // A build of its published timetable: its counter only, and nothing is loaded again.
+    const last = r.events('staff').at(-1) as StaffEvent;
+    const loads = t.live.loads;
+    t.live.notify(`gtfs_feed:${UNKNOWN_OP}`);
+    t.live.notify(`gtfs_feed:${OPERATOR}`);
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).feed === last.feed + 1);
+    await pause(30);
+    assert.deepEqual(r.events('staff').at(-1), { ...last, feed: last.feed + 1 });
+    assert.equal(t.live.loads, loads);
     await r.cancel();
   });
 

@@ -87,13 +87,18 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
 /** The feeds move on to a new day before the first buses, away from the daily check. */
 const PUBLISH_HOUR_JST = 2;
 
-function publisherFor(config: Config, log: Logger): { publisher: Publisher; close: () => Promise<void> } {
+/** `building` false (GTFS_PUBLISH=off): only removes what must go. */
+function publisherFor(config: Config, log: Logger, building = true): { publisher: Publisher; close: () => Promise<void> } {
   const sql = postgres(config.databaseUrl, {
-    max: 1,
+    // A build, and removals beside it.
+    max: 4,
+    idle_timeout: 90,
     onnotice: () => undefined,
     connection: { application_name: 'buspilot-gtfs-publish', TimeZone: 'UTC' },
   });
-  const deps = { sql, storage: storageFor(config), tools: config.tools, log };
+  const deps = {
+    sql, storage: storageFor(config), feeds: config.feeds ? new S3Storage(config.feeds) : null, tools: config.tools, log,
+  };
   const publisher = new Publisher({
     listen: async (onChange, onConnect) => {
       const req = await sql.listen('buspilot_gtfs', onChange, onConnect);
@@ -102,7 +107,10 @@ function publisherFor(config: Config, log: Logger): { publisher: Publisher; clos
     operators: () => publishingOperators(sql),
     removeWithdrawn: () => removeWithdrawn(deps),
     publish: (id) => publishOperator(deps, id),
-  }, { delayMs: config.publishDelayMs, maxDelayMs: 6 * config.publishDelayMs, retryMs: 10 * 60_000, untilDaily: () => msUntilHourJst(PUBLISH_HOUR_JST) }, log);
+  }, {
+    delayMs: config.publishDelayMs, maxDelayMs: 6 * config.publishDelayMs, retryMs: 10 * 60_000,
+    lookMs: 60_000, lookTimeoutMs: 45_000, untilDaily: () => msUntilHourJst(PUBLISH_HOUR_JST),
+  }, log, building);
   return { publisher, close: () => sql.end({ timeout: 5 }) };
 }
 
@@ -167,21 +175,22 @@ async function main(): Promise<void> {
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the
   // process; the next run starts over (every step is idempotent).
-  const publishing = command === 'publish' || config.publish ? publisherFor(config, log) : null;
+  const building = command === 'publish' || config.publish;
+  const publishing = publisherFor(config, log, building);
   const stop = (): void => {
     if (stopping) return;
     stopping = true;
     if (timer) clearTimeout(timer);
     log.info('stopping');
-    if (publishing) void publishing.publisher.stop().finally(publishing.close);
+    void publishing.publisher.stop().finally(publishing.close);
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
-  if (publishing) {
-    log.info('building the operators\' own feeds', { delay_s: config.publishDelayMs / 1000 });
-    // Not waited for: the import must not depend on it, nor a stop meanwhile.
-    void publishing.publisher.start();
-  }
+  log.info(building ? 'building the operators\' own feeds' : 'only removing the operators\' own feeds', {
+    delay_s: config.publishDelayMs / 1000, public_bucket: config.feeds !== null,
+  });
+  // Not waited for: the import must not depend on it, nor a stop meanwhile.
+  void publishing.publisher.start();
   if (command === 'publish') return;
   log.info('gtfs service started', { daily_hour_jst: config.dailyHourJst, prefectures: config.sources.prefectures.join(','), odpt_feeds: config.sources.odpt.length });
   schedule();

@@ -104,7 +104,7 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 
 ## Export (publishing GTFS-JP)
 
-[`src/export/`](src/export) turns an operator's public timetable into a GTFS-JP 4.0 zip (server#44). `run` keeps one checked file per operator that publishes. The files have no public address yet.
+[`src/export/`](src/export) turns an operator's public timetable into a GTFS-JP 4.0 zip (server#44). `run` keeps one checked file per operator that publishes, in a bucket with a public address if there is one ("The feeds bucket" below).
 
 - **What is in it** is decided in the database only: `private.gtfs_export_scope()` (active, public routes of operators that work in Office). A school route can't get in, not even through a stop it shares.
 - **Days** come from `private.gtfs_export_days()`, which asks the scheduler's own function whether a calendar runs, holidays included. The feed covers yesterday (trips after midnight) to 90 days ahead.
@@ -114,13 +114,17 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 
 **When it builds** ([`publisher.ts`](src/export/publisher.ts)): five minutes after the last change to an operator's timetable or settings (`GTFS_PUBLISH_DELAY_S`; at most six times that after the first change), every feed at the start of the service and daily at 02:00 JST, which moves the 90 days on. The database says what changed on the channel `buspilot_gtfs`, only for operators with publishing on. Missed notifications don't matter: after a lost connection every feed is built again.
 
-**What is stored** ([`publish.ts`](src/export/publish.ts)): `exports/<feed code>/gtfs.zip` in the private bucket, and the result of the last build in `gtfs_feed` for Office.
+**What is stored** ([`publish.ts`](src/export/publish.ts)): `<feed code>/gtfs.zip` in the feeds bucket (without one, `exports/<feed code>/gtfs.zip` in the private bucket), and the result of the last build in `gtfs_feed` for Office.
 
 - Only a good file replaces the stored one. While the timetable has errors (`blocked`) or a validator could not run (`error`, tried again after 10 minutes), the last good file stays.
-- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed as soon as a build in progress is done, usually within seconds, and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
-- Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file. A change of plan rules that touches no operator, or a plan override that runs out, is noticed at the daily build.
+- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
+- Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file.
 
-`node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits. Run one at a time.
+**How fast a file goes.** Usually within seconds: removals run beside a build and don't wait for each other. If the notification is lost or the deletion fails, the next look a minute later does it (this also covers a plan override that runs out). During an upload the file is deleted at once and again when the upload ends, at most 30 seconds later. If the storage never answers an upload, it might still arrive: the file is deleted at each look for two minutes after the upload started, and nothing new is stored meanwhile. Every upload checks right before it starts that all its routes are public. `gtfs_feed.storage_claim` keeps this across restarts and between processes. All this needs the service running, the database and the storage reachable, and storage that applies nothing later than two minutes after it was sent. Copies someone downloaded can't be taken back.
+
+Office hears of a new result through the engine's stream (counter `feed` of the `staff` topic, [engine/README.md](../engine/README.md)).
+
+`node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits; it can run while the service does.
 
 `test/image/` runs both validators on an exported sample inside the image (CI does this on every pull request).
 
@@ -147,13 +151,16 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` | required for s3 | a token for this bucket only |
 | `GTFS_S3_REGION` | `auto` | R2 uses `auto` |
 | `GTFS_STORAGE_DIR` | required for fs | |
+| `GTFS_FEEDS_S3_BUCKET` | none | bucket with a public address for the operators' own feeds; never the one above |
+| `GTFS_FEEDS_S3_ACCESS_KEY_ID`, `GTFS_FEEDS_S3_SECRET_ACCESS_KEY` | required with it | a token for that bucket only |
+| `GTFS_FEEDS_S3_ENDPOINT`, `GTFS_FEEDS_S3_REGION` | as `GTFS_S3_*` | |
 | `GTFS_JP_KIT` | `gtfs-jp` | command, or `off` |
 | `MOBILITYDATA_JAR` | `/opt/gtfs-validator/gtfs-validator-cli.jar` | path, or `off` |
 | `JAVA` | `java` | |
 | `GTFS_TOOL_TIMEOUT_S` | `300` | per tool and file |
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
-| `GTFS_PUBLISH` | `on` | `off`: `run` neither builds nor removes the operators' own feeds. Files already stored stay, also when a route in them becomes private |
+| `GTFS_PUBLISH` | `on` | `off`: `run` builds none of the operators' own feeds. Files that must go are still removed |
 | `GTFS_PUBLISH_DELAY_S` | `300` | wait after the last change |
 | `GTFS_REQUEST_PAUSE_MS` | `2000` | between two requests to the repository |
 | `GTFS_WORK_DIR` | system temp folder (image: `/var/lib/buspilot-gtfs/work`) | where timetable files are built |
@@ -183,9 +190,19 @@ The service needs one private bucket and a token that can reach only that bucket
 - **API token:** R2 → Manage API tokens → Create *Account API token* (or a user token) with permission **Object Read & Write**, applied to **that bucket only**, no expiry or a reviewed one. Copy the access key id and secret into `gtfs.env` on the host (`deploy/gtfs.env.example`); they never go into the repository.
 - The endpoint is the account's S3 API address shown on the bucket's settings page.
 
-The operators' own feeds are under `exports/`, one file each, replaced or removed as described above.
+Without a feeds bucket (below), the operators' own feeds are here under `exports/`, one file each, replaced or removed as described above.
 
 Feed copies are written once and only read back for a re-import or a timetable file; nothing deletes them yet (about 7 MB for Hyogo and Toyama today, one new file per timetable change). Timetable files are under `timetables/` (above); of those, only replaced builds are deleted.
+
+### The feeds bucket
+
+The operators' own feeds need a public address, and the bucket above must stay private: the feeds get a bucket of their own.
+
+- **Bucket:** a second one, with a custom domain. A feed's address is then `https://<domain>/<feed code>/gtfs.zip`.
+- **No caching.** Cloudflare caches `.zip` files on a custom domain for two hours by default, which would keep a removed file available. Add a cache rule for the domain with "Bypass cache" and check it: `cf-cache-status` must be `DYNAMIC` or `BYPASS`, also on the second request and for a missing file. The files also carry `Cache-Control: private, no-cache`.
+- **API token:** as above, for this bucket only. Set the `GTFS_FEEDS_S3_*` lines in `gtfs.env`.
+
+After switching to it, the service removes the files under `exports/` and builds them anew in the new bucket. To switch back, keep the settings until publishing is off for everyone and the files are gone: without them the service can't delete the public files (it logs an error every minute).
 
 ## Image
 

@@ -55,8 +55,8 @@ export type Change = { all: true } | { all: false; routeIds: readonly string[]; 
 
 export type ChangeListener = (c: Change) => void;
 
-/** What a staff topic counts (server#286): changes of an operator's trips, its vehicles' positions and its open shifts. */
-export interface StaffCounters { trips: number; positions: number; shifts: number }
+/** What a staff topic counts (server#286): changes of an operator's trips, its vehicles' positions, its open shifts and the last build of its published timetable (gtfs_feed, server#44). */
+export interface StaffCounters { trips: number; positions: number; shifts: number; feed: number }
 export type StaffPart = keyof StaffCounters;
 /** Operators whose staff counter `part` moved; null: all of them (a part reload). */
 export type StaffListener = (operatorIds: ReadonlySet<string> | null, part: StaffPart) => void;
@@ -409,7 +409,7 @@ export class LiveHub implements TripObserver {
    */
   staffCounters(operatorId: string): StaffCounters {
     const c = this.#staff.get(operatorId);
-    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0 };
+    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0, feed: c?.feed ?? 0 };
   }
 
   onStaffChange(l: StaffListener): () => void {
@@ -435,7 +435,7 @@ export class LiveHub implements TripObserver {
   #bumpStaff(part: StaffPart, operatorIds: Iterable<string>): void {
     const ops = new Set<string>();
     for (const op of operatorIds) {
-      const c = this.#staff.get(op) ?? { trips: 0, positions: 0, shifts: 0 };
+      const c = this.#staff.get(op) ?? { trips: 0, positions: 0, shifts: 0, feed: 0 };
       c[part]++;
       this.#staff.set(op, c);
       ops.add(op);
@@ -679,6 +679,11 @@ export class LiveHub implements TripObserver {
    */
   #scheduleReload(payload: string | null): void {
     this.metrics.notifications++;
+    if (payload?.startsWith('gtfs_feed:')) {
+      // Not in the live directory: only Office wants to know.
+      this.#bumpStaff('feed', [payload.slice('gtfs_feed:'.length)]);
+      return;
+    }
     // Before the first directory, the first load reads it anyway; a reload
     // now (and of the engine's timetables) would load the same parts again
     // (server#324).
