@@ -263,6 +263,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   /** GTFS-Realtime feeds of the operators that publish their timetable (server#45). Off: their addresses answer 404. */
   gtfsRt: boolean;
+  /** Imported feeds whose publishers' live data is read (server#47): their feed keys, `all`, or null: off. */
+  publisherRealtime: 'all' | ReadonlySet<string> | null;
   alerts: AlertConfig;
   /** Emails to owners about support access (server#198); null: off (nothing set, or see `mailOff`). */
   mail: SmtpConfig | null;
@@ -367,6 +369,18 @@ function centrifugoConfig(env: NodeJS.ProcessEnv): CentrifugoConfig | null {
     clientUrl: url('CENTRIFUGO_CLIENT_URL', ['ws:', 'wss:']),
     tokenTtlS,
   };
+}
+
+/** `PUBLISHER_REALTIME`: feed keys separated by commas, or `all`; empty or `off`: none. */
+function publisherRealtime(env: NodeJS.ProcessEnv): 'all' | ReadonlySet<string> | null {
+  const raw = (env.PUBLISHER_REALTIME ?? '').trim();
+  if (raw === '' || raw === 'off' || raw === '0') return null;
+  if (raw === 'all') return 'all';
+  const keys = raw.split(',').map((k) => k.trim()).filter((k) => k !== '');
+  // A typing error would otherwise be a feed that silently stays without live data.
+  const bad = keys.find((k) => !/^[a-z0-9][a-z0-9._-]*-[a-z0-9._-]+$/i.test(k));
+  if (keys.length === 0 || bad !== undefined) throw new Error(`PUBLISHER_REALTIME must be off, all or feed keys separated by commas, not ${bad ?? raw}`);
+  return new Set(keys);
 }
 
 /** A whole number ≥ 0 (e.g. no trip window before the start). */
@@ -540,6 +554,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     gtfsRt: flag(env, 'GTFS_RT', false),
+    publisherRealtime: publisherRealtime(env),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     ...mailConfig(env),
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),

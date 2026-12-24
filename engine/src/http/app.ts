@@ -22,6 +22,7 @@ import { registerAreaRoutes, registerListedAreaRoutes, registerMemberAreaRoutes 
 import type { GtfsRtDeps } from './gtfs-rt.ts';
 import { registerGtfsRtRoutes } from './gtfs-rt.ts';
 import type { LiveDeps } from './live.ts';
+import type { PublisherLive } from '../publisher-rt/poller.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
 import { defaultPositionLimits, registerPositionRoutes } from './positions.ts';
@@ -53,6 +54,8 @@ export interface AppDeps {
   listedAreas?: ListedAreas;
   /** GTFS-Realtime feeds (absent, or no live API: no /v1/public/gtfs-rt routes). */
   gtfsRt?: GtfsRtDeps['feeds'];
+  /** Live data of publishers (server#47); undefined: off. */
+  publisherLive?: Pick<PublisherLive, 'totals'>;
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
   /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
@@ -122,6 +125,8 @@ export function createApp(deps: AppDeps): Hono {
       areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
       restrictedAreas: deps.restrictedAreas ? { loaded: deps.restrictedAreas.loaded, ...deps.restrictedAreas.metrics } : null,
       listedAreas: deps.listedAreas ? { loaded: deps.listedAreas.loaded, ...deps.listedAreas.metrics } : null,
+      // Live data read from publishers (server#47); null: off.
+      publisherRealtime: deps.publisherLive ? deps.publisherLive.totals : null,
       // When this process started, whether the one before it stopped cleanly
       // (lifecycle.ts), and whether its memory stayed above 80 % of its limit
       // (memory.ts). No figures: public.

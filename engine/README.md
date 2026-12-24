@@ -45,6 +45,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `FCM_TARGET` | `fid` | What `device.push_token` holds: `fid` (Firebase Installation ID, as the rider app registers it) or `token` (legacy registration token) |
 | `ALERTS_DRY_RUN` | `0` | `1`: arrival alerts are claimed and logged, **not sent**, with or without FCM; news pushes, retention warnings and emails are off. See [Dry run](#dry-run-without-push-server15). Off by default, also without FCM |
 | `GTFS_RT` | `0` | `1`: [GTFS-Realtime](#gtfs-realtime) feeds for the operators that publish their timetable. Off: their addresses answer `404` |
+| `PUBLISHER_REALTIME` | `off` | [Live data of publishers](#live-data-of-publishers) for imported routes: feed keys separated by commas, or `all` feeds with an address. Needs `TIMETABLES_SOURCE` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | – | Mail server for the [emails about support access](#emails-about-support-access-server198), with the names and values the Edge Functions use. All five or none (off). Port `465`: TLS from the start; any other port: STARTTLS, required. An incomplete or wrong setting switches mail off with a warning at start; the engine runs on. Off with `ALERTS_DRY_RUN` |
 | `OFFICE_URL` | – | Buspilot Office's address, shown in those emails |
 | `ALERT_DELAY_MINUTES` | `10` | "Running late" alert threshold; `0` turns it off |
@@ -979,6 +980,21 @@ Where buses are and when they come, for route search services such as Google Map
 **Alerts:** never news for a group (audience), nor news without a route, which only members read. A late message from the crew (server#426) names its trip, and is left out when that trip is not in the feed for everyone (a live trip, a group's trip, one not in the published file); it is never said of the whole route. A cancellation goes out as `REDUCED_SERVICE`, not `NO_SERVICE`: the news names the route, but mostly means some of its trips. A cancellation without an end stays until it is deleted or gets one; a delay without an end goes after 24 hours.
 
 **Times:** what happened (arrived, left, passed) and the engine's arrival times for the stops ahead. When the position is old, the bus is off its route or there is no arrival time, the stop says `NO_DATA`; nothing is guessed.
+
+## Live data of publishers
+
+Some publishers of open GTFS-JP feeds also say where their buses are and how late they run, as GTFS-Realtime (server#47). With `PUBLISHER_REALTIME` the engine reads it (`src/publisher-rt/`) and imported routes show it. Off by default. The addresses are in the [timetable file](#timetable-file) (`feed.realtime`, from the data repository's list of feeds); a file built before that column exists has none.
+
+- **Only while somebody wants it.** A feed is asked for while one of its routes or stops is looked at (a view of it was built in the last 3 minutes; an open stream keeps it). With Centrifugo the engine only knows who holds a token for a route's channel, so a feed is asked for until the last token has expired: up to 13 minutes after the last viewer left. Otherwise there is no request at all.
+- **How often:** the publisher's own interval, but between 20 and 60 seconds (30 if it names none), one feed at a time per host, four at most in all, the longest waiting first. `ETag` and `Last-Modified` are used. After a failure of a file it waits longer each time for that file, up to 15 minutes, and respects `Retry-After` (seconds or a date, up to a day).
+- **Input from outside:** `https` on the standard port only, no redirects, never an address inside a private network, at most 5 MB and 10 seconds, no compression, at most 300,000 messages in a file. A file that cannot be read is dropped as a whole, and the one before it counts until it is too old.
+- **Matching:** trips by `trip_id`, stops by `stop_sequence` and `stop_id`, both of the static file. Without `start_date`, the service day is the one whose times are nearest. Extra runs (added, unscheduled, duplicated) are left out: they aren't in the timetable. A trip or stop the timetable doesn't have is left out too, and so is a delay of more than 6 hours or 30 minutes early. Predictions are taken as the publisher gives them; the engine works out none of its own from positions. A stop after the one the vehicle names is still ahead, even if its predicted time is up to 3 minutes over, so an `eta` can be a little in the past: the bus is due.
+- **Too old:** delays and positions count for 3 minutes from the time the publisher gives them, each on its own. After that the run is no longer listed, and clients show the timetable again, marked as such.
+- **In memory only:** nothing is stored, no history.
+
+In the live API such a run is a trip like any other. Its `id` is `<trip ref>@<service date>`, `tripId` is the trip in the timetable file, as in the area files (in a stop's arrivals only these runs have it), and `eta` is also given before departure. A stop the bus leaves out has `skipped: true`; a stop behind the bus is `passed` without a time. There is no `/v1/live/trips/:id` for them: the route view has everything. A trip the publisher says nothing about is not listed.
+
+`GET /healthz` shows under `publisherRealtime` the requests, failures and bytes since the start, and how many feeds are asked now, with their trips and those not in our timetable (`unknownTrips`: usually the publisher's timetable changed and ours is a day behind). It is public, so it doesn't say which feeds: that is in the log every 10 minutes, per feed with what did not match.
 
 ## Imported timetables and database egress
 

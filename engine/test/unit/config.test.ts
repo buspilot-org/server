@@ -17,6 +17,14 @@ describe('config', () => {
     assert.equal(loadConfig({ ...base, GTFS_RT: 'on' }).gtfsRt, true);
   });
 
+  it('live data of publishers: off, all, or the feeds named (server#47)', () => {
+    const of = (v?: string) => loadConfig({ ...base, ...(v === undefined ? {} : { PUBLISHER_REALTIME: v }) }).publisherRealtime;
+    for (const v of [undefined, '', 'off', '0']) assert.equal(of(v), null);
+    assert.equal(of('all'), 'all');
+    assert.deepEqual(of(' 8000020282049-loop, 9000020281000-b ,'), new Set(['8000020282049-loop', '9000020281000-b']));
+    for (const v of ['on', '1', 'a-b;c-d', ',']) assert.throws(() => of(v), /PUBLISHER_REALTIME/);
+  });
+
   it('stream limits: soft warn level below the hard one (server#294)', () => {
     const c = loadConfig(base);
     assert.equal(c.live.streams.maxPerUser, 10);
