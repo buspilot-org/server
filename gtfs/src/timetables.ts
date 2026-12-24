@@ -152,6 +152,8 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   await mkdir(deps.workDir, { recursive: true });
   await dropStaleWork(deps.workDir, now(), log);
   const work = await mkdtemp(join(deps.workDir, 'timetables-'));
+  /** The merged build in the bucket until a manifest names it. */
+  let unnamed: string | null = null;
   try {
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
     for (const f of feeds) {
@@ -226,6 +228,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const mergedBytes = (await stat(mergedPath)).size;
     await deps.lock?.confirm();
     await deps.storage.putFile(file, mergedPath, sha);
+    if (file !== manifest?.file) unnamed = file;
     const areas = await publishAreas({ path: mergedPath, access: 'open', storage: deps.storage, log });
     // Also without any restricted feed: the empty catalogue replaces an earlier one.
     const restrictedAreas = await publishAreas({ path: mergedPath, access: 'restricted', storage: deps.storage, log });
@@ -240,7 +243,10 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       restrictedAreas,
       previous: replacedBuilds(manifest, file, builtAt),
     };
-    await writeManifest(deps, next);
+    await deps.lock?.confirm();
+    // From here on the manifest may name it, also if the answer to the upload is lost.
+    unnamed = null;
+    await putManifest(deps.storage, next);
     summary.build = build;
     const db = new DatabaseSync(mergedPath, { readOnly: true });
     let counts: Record<string, number>;
@@ -252,6 +258,10 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     log.info('timetable build published', { build, feeds: ready.length, bytes: mergedBytes, ms: Date.now() - started, ...counts });
     await dropOldBuilds(deps, next, now());
     return summary;
+  } catch (err) {
+    // No manifest names it, so nothing else would ever delete it.
+    if (unnamed) await deps.storage.delete(unnamed).catch((e: unknown) => { log.warn('unused timetable build not deleted', { file: unnamed, error: errorMessage(e) }); });
+    throw err;
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -347,11 +357,10 @@ export async function readManifest(storage: Storage): Promise<Manifest | null> {
   return m?.v === 1 ? (m as Manifest) : null;
 }
 
-/** Overwrites what an earlier run wrote, so only a run that still has the import lock may. */
-async function writeManifest(deps: TimetableDeps, m: Manifest): Promise<void> {
-  await deps.lock?.confirm();
+/** Overwrites what an earlier run wrote: ask for the import lock right before. */
+async function putManifest(storage: Storage, m: Manifest): Promise<void> {
   const body = Buffer.from(`${JSON.stringify(m, null, 2)}\n`);
-  await deps.storage.put(MANIFEST_KEY, body, sha256Hex(body));
+  await storage.put(MANIFEST_KEY, body, sha256Hex(body));
 }
 
 /** Deletes builds replaced more than KEEP_BUILDS_MS ago, and forgets them. */
@@ -377,6 +386,7 @@ async function dropOld(deps: TimetableDeps, m: Manifest, now: Date): Promise<voi
       if (!named.has(key)) await deps.storage.delete(key);
     }
   }
-  await writeManifest(deps, { ...m, previous: kept });
+  await deps.lock?.confirm();
+  await putManifest(deps.storage, { ...m, previous: kept });
   deps.log.info('old timetable builds deleted', { count: old.length });
 }

@@ -38,8 +38,11 @@ function storageFor(config: Config): Storage {
   return config.storage.kind === 's3' ? new S3Storage(config.storage.s3) : new FsStorage(config.storage.dir);
 }
 
-/** busy: another import has the lock, this one lost it, or the database could not be asked for it; worth another try soon. */
-export type Outcome = 'ok' | 'failed' | 'busy';
+/**
+ * busy: another import has the lock, or the database could not be asked for
+ * it, so nothing was done; lost: the lock went away during the work.
+ */
+export type Outcome = 'ok' | 'failed' | 'busy' | 'lost';
 
 /**
  * Runs `work` as the only import, across machines (lock.ts). If another one is
@@ -55,11 +58,12 @@ export async function asOnlyImport(databaseUrl: string, log: Logger, work: (lock
     }
     const ok = await work(lock);
     // Whatever the work says: without the lock to the end, it may be incomplete or mixed with another run's.
-    return (await stillHeld(lock)) ? (ok ? 'ok' : 'failed') : 'busy';
+    return (await stillHeld(lock)) ? (ok ? 'ok' : 'failed') : 'lost';
   } catch (err) {
     log.error('import failed', { error: errorMessage(err) });
     // After a database restart the work often fails before anyone has asked for the lock.
-    return lock && (await stillHeld(lock)) ? 'failed' : 'busy';
+    if (!lock) return 'busy';
+    return (await stillHeld(lock)) ? 'failed' : 'lost';
   } finally {
     await lock?.release();
   }
@@ -119,12 +123,16 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
   return next.getTime() - now.getTime();
 }
 
-/** After a check that found another import running (or lost its lock to one). */
+/** After a check that could not start, or lost its lock on the way. */
 export const BUSY_RETRY_MS = 10 * 60_000;
 
-/** Another import in the way must not cost the day's check. */
-export function msUntilNextCheck(outcome: Outcome, dailyHourJst: number, now: Date = new Date()): number {
-  return outcome === 'busy' ? BUSY_RETRY_MS : msUntilHourJst(dailyHourJst, now);
+/** A check that lost its lock asked the feed repositories already: only this many more tries, then the next day. */
+export const LOST_RETRIES = 3;
+
+/** Another import in the way must not cost the day's check. `lost`: how many checks in a row lost their lock. */
+export function msUntilNextCheck(outcome: Outcome, lost: number, dailyHourJst: number, now: Date = new Date()): number {
+  const soon = outcome === 'busy' || (outcome === 'lost' && lost <= LOST_RETRIES);
+  return soon ? BUSY_RETRY_MS : msUntilHourJst(dailyHourJst, now);
 }
 
 /** The feeds move on to a new day before the first buses, away from the daily check. */
@@ -213,10 +221,17 @@ async function main(): Promise<void> {
 
   let timer: NodeJS.Timeout | undefined;
   let stopping = false;
+  let lost = 0;
   const schedule = (ms = msUntilHourJst(config.dailyHourJst)): void => {
     log.info('next check', { in_minutes: Math.round(ms / 60000) });
     timer = setTimeout(() => {
-      void checkOnce(config, log).then((outcome) => { if (!stopping) schedule(msUntilNextCheck(outcome, config.dailyHourJst)); });
+      void checkOnce(config, log).then((outcome) => {
+        // Not being able to start in between doesn't start the count anew.
+        if (outcome === 'lost') lost++;
+        const next = msUntilNextCheck(outcome, lost, config.dailyHourJst);
+        if (next !== BUSY_RETRY_MS) lost = 0;
+        if (!stopping) schedule(next);
+      });
     }, ms);
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the

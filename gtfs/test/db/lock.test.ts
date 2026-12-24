@@ -81,8 +81,8 @@ describe('import lock (database)', { skip: databaseUrl ? false : 'DATABASE_URL n
   it('an import whose work fails or ends after the lock was lost is to be tried again', async () => {
     const lose = async () => { for (const pid of await holders()) await admin`select pg_terminate_backend(${pid})`; };
     // As after a database restart: the work's own query fails first, and nobody has asked for the lock.
-    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); throw new Error('connection closed'); }, NAME), 'busy');
-    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); return true; }, NAME), 'busy');
+    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); throw new Error('connection closed'); }, NAME), 'lost');
+    assert.equal(await asOnlyImport(runUrl, silentLogger, async () => { await lose(); return true; }, NAME), 'lost');
   });
 
   it('so is one that could not ask for the lock', async () => {

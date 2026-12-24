@@ -363,13 +363,18 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
       get: (key: string) => (key === 'timetables/manifest.json' ? Promise.resolve(null) : storage.get(key)),
     });
     clock = new Date(clock.getTime() + 60_000);
-    let asked = 0;
-    // It loses the lock during the upload: stopped right after it.
-    const lock = { confirm: () => (++asked === 1 ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
-    await assert.rejects(buildTimetables({ sql, storage: blind, log: silentLogger, workDir: dir, now, onlySources: Object.values(sources), lock }), ImportLockLost);
-    assert.equal(asked, 2);
-    assert.deepEqual(await readManifest(storage), m);
-    assert.ok(body && (await storage.get(m.file))?.equals(body));
+    const builds = async () => (await readdir(join(dir, 'bucket', 'timetables', 'builds'))).sort();
+    const filesBefore = await builds();
+    // It loses the lock during the upload, or while it ends follows: no manifest, and its own file is deleted again.
+    for (const held of [1, 2]) {
+      let asked = 0;
+      const lock = { confirm: () => (++asked <= held ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+      await assert.rejects(buildTimetables({ sql, storage: blind, log: silentLogger, workDir: dir, now, onlySources: Object.values(sources), lock }), ImportLockLost);
+      assert.equal(asked, held + 1);
+      assert.deepEqual(await readManifest(storage), m);
+      assert.ok(body && (await storage.get(m.file))?.equals(body));
+      assert.deepEqual(await builds(), filesBefore);
+    }
   });
 
   it('keeps the current build when a feed file fails', async () => {

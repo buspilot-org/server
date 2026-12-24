@@ -116,10 +116,13 @@ describe('daily check', () => {
     assert.deepEqual([asked, marked], [2, 0]);
   });
 
-  it('a check another import got in the way of is tried again soon, any other the next day (server#400)', () => {
+  it('a check that could not start or lost its lock is tried again soon, any other the next day (server#400)', () => {
     const now = new Date('2026-12-24T19:05:00Z'); // 04:05 JST
-    assert.equal(msUntilNextCheck('busy', 4, now), BUSY_RETRY_MS);
-    for (const outcome of ['ok', 'failed'] as const) assert.equal(msUntilNextCheck(outcome, 4, now), 23 * 3600_000 + 55 * 60_000);
+    const tomorrow = 23 * 3600_000 + 55 * 60_000;
+    assert.equal(msUntilNextCheck('busy', 9, 4, now), BUSY_RETRY_MS);
+    for (const outcome of ['ok', 'failed'] as const) assert.equal(msUntilNextCheck(outcome, 0, 4, now), tomorrow);
+    // One that lost its lock asked the repositories already: not all day long.
+    assert.deepEqual([1, 2, 3, 4].map((lost) => msUntilNextCheck('lost', lost, 4, now)), [BUSY_RETRY_MS, BUSY_RETRY_MS, BUSY_RETRY_MS, tomorrow]);
   });
 
   it('fetches a new current file once, then nothing while it is unchanged', async () => {
