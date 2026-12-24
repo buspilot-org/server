@@ -49,10 +49,12 @@ for (const d of DRIVES) {
   await writeFile(join(dir, 'gtfs.zip'), writeZip(t.built.files));
   t.s.store.instance(CANCELLED).status = 'cancelled';
   await t.s.reload();
-  const post = { operatorId: OPERATOR, routeId: ROUTE, title: { ja: '一部運休', en: 'Some buses cancelled' }, body: { ja: '大雪のため' }, publishedAt: new Date('2026-11-26T00:00:00Z') };
+  const post = { operatorId: OPERATOR, routeId: ROUTE, tripInstanceId: null, title: { ja: '一部運休', en: 'Some buses cancelled' }, body: { ja: '大雪のため' }, publishedAt: new Date('2026-11-26T00:00:00Z') };
   t.store.posts = [
     { ...post, id: 'post-1', category: 'cancellation', expiresAt: null },
     { ...post, id: 'post-2', category: 'delay', expiresAt: new Date('2026-11-28T00:00:00Z') },
+    // A late message from the crew, about this trip only.
+    { ...post, id: 'post-3', tripInstanceId: TRIP, category: 'delay', expiresAt: new Date('2026-11-28T00:00:00Z') },
   ];
   await t.feeds.reload();
   let last = Infinity;
