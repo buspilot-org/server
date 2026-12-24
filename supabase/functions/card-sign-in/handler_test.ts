@@ -1,7 +1,16 @@
 // Unit tests for the card-sign-in handler (no database).
 // Run: deno test supabase/functions/card-sign-in/
-import { assert, assertEquals } from "@std/assert";
-import { type CardRequest, DepError, type Deps, handleCardSignIn, parseRequest, type Passed } from "./handler.ts";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { createClient } from "@supabase/supabase-js";
+import {
+  type CardRequest,
+  DepError,
+  type Deps,
+  handleCardSignIn,
+  parseRequest,
+  type Passed,
+  sessionFromCheck,
+} from "./handler.ts";
 
 const PHONE = "ab".repeat(32);
 const CARD = "ABCDEFGHJKLMNPQRSTUVWXYZ23";
@@ -19,7 +28,7 @@ const OK: Passed = {
 const token = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 const claims = { session_id: "s1", sub: "u" };
 
-type Step = "check" | "lendAddress" | "returnAddress" | "signIn" | "record" | "refresh" | "end";
+type Step = "check" | "lendAddress" | "returnAddress" | "signIn" | "record" | "refresh" | "end" | "sessionOf";
 
 function fakeDeps(
   o: Partial<Record<Step, unknown>> & { exp?: number } = {},
@@ -50,7 +59,7 @@ function fakeDeps(
     refresh: () =>
       answer("refresh", { access_token: token({ ...claims, exp: o.exp ?? NOW + 900 }), refresh_token: "r2" }),
     end: () => answer("end", undefined),
-    sessionOf: () => Promise.resolve("own"),
+    sessionOf: () => answer("sessionOf", "own"),
     log: (m, d) => logs.push(`${m} ${JSON.stringify(d)}`),
     now: () => NOW * 1000,
   };
@@ -186,8 +195,69 @@ Deno.test("changing the PIN keeps the session it is changed from", async () => {
   const res = await handleCardSignIn(post(body, { Authorization: "Bearer a.b.c" }), f.deps);
   assertEquals([res.status, await res.json()], [200, { changed: true }]);
   assertEquals(f.kept(), "own");
-  await handleCardSignIn(post(body, { Authorization: "Bearer sb_publishable_x" }), f.deps);
-  assertEquals(f.kept(), null);
+  assertEquals(f.calls, ["sessionOf", "check"]);
+});
+
+Deno.test("changing the PIN without a token, or with one that Auth refuses, keeps no session", async () => {
+  const body = { ...base, pin: "4711", new_pin: "8261" };
+  for (
+    const [headers, calls] of [
+      [{}, ["check"]],
+      [{ Authorization: "Bearer sb_publishable_x" }, ["check"]],
+      [{ Authorization: "Bearer a.b.c" }, ["sessionOf", "check"]],
+    ] as [Record<string, string>, string[]][]
+  ) {
+    const f = fakeDeps({ check: { status: "changed" }, sessionOf: null });
+    const res = await handleCardSignIn(post(body, headers), f.deps);
+    assertEquals([res.status, await res.json()], [200, { changed: true }]);
+    assertEquals([f.kept(), f.calls], [null, calls]);
+  }
+});
+
+Deno.test("a token that can't be checked: busy, before the PIN is looked at", async () => {
+  const f = fakeDeps({ sessionOf: new DepError("no answer", undefined, 503) });
+  const headers = { Authorization: "Bearer a.b.c" };
+  const res = await handleCardSignIn(post({ ...base, pin: "4711", new_pin: "8261" }, headers), f.deps);
+  assertEquals([res.status, await res.json()], [503, { error: "busy" }]);
+  assertEquals(f.calls, ["sessionOf"]);
+  const all = f.logs.join();
+  assert(all.includes("own session"));
+  for (const s of [PHONE, CARD, "4711", "8261", "a.b.c"]) assert(!all.includes(s));
+
+  // Every other request does not use the token, so it does not depend on the check.
+  const g = fakeDeps({ sessionOf: new DepError("no answer") });
+  assertEquals((await handleCardSignIn(post({ ...base, pin: "4711" }, headers), g.deps)).status, 200);
+  assert(!g.calls.includes("sessionOf"));
+});
+
+Deno.test("the session to keep, from Auth's answers as supabase-js gives them", async () => {
+  const valid = token({ session_id: "s1", sub: "u", exp: NOW });
+  const check = async (answer: () => Response | Promise<Response>, t = valid) => {
+    const client = createClient("http://auth.test", "key", {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: () => Promise.resolve().then(answer) },
+    });
+    return sessionFromCheck(await client.auth.getUser(t), t);
+  };
+  const refusal = (status: number, error_code: string) => () =>
+    Response.json({ code: status, error_code, msg: error_code }, { status });
+
+  assertEquals(await check(() => Response.json({ id: "u" })), "s1");
+  assertEquals(await check(() => Response.json({ id: "u" }), token({ sub: "u", exp: NOW })), null);
+  for (const code of ["bad_jwt", "session_not_found", "session_expired", "user_not_found", "user_banned"]) {
+    assertEquals(await check(refusal(403, code)), null);
+  }
+  for (
+    const answer of [
+      () => Promise.reject(new TypeError("no connection")),
+      () => Promise.reject(new DOMException("too late", "TimeoutError")),
+      refusal(429, "over_request_rate_limit"),
+      refusal(500, "unexpected_failure"),
+      () => new Response("<h1>Bad gateway</h1>", { status: 502 }),
+      () => Response.json({ message: "Invalid API key" }, { status: 401 }),
+      () => Response.json({}),
+    ]
+  ) await assertRejects(() => check(answer), DepError);
 });
 
 Deno.test("only complete requests", async () => {
