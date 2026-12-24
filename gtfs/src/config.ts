@@ -11,6 +11,7 @@ import type { LogLevel } from './log.ts';
 import { addSecrets } from './log.ts';
 import type { S3Config } from './storage.ts';
 import type { ToolConfig } from './validate.ts';
+import { toolsFromEnv } from './validate.ts';
 
 export interface SourceList {
   provider: 'gtfs-data.jp';
@@ -244,9 +245,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     storage,
     feeds,
     tools: {
-      gtfsJpKit: env.GTFS_JP_KIT === 'off' ? null : (env.GTFS_JP_KIT ?? 'gtfs-jp'),
-      mobilityDataJar: env.MOBILITYDATA_JAR === 'off' ? null : (env.MOBILITYDATA_JAR ?? '/opt/gtfs-validator/gtfs-validator-cli.jar'),
-      java: env.JAVA ?? 'java',
+      ...toolsFromEnv(env),
+      socket: env.GTFS_VALIDATOR_SOCKET || null,
       timeoutMs: int(env, 'GTFS_TOOL_TIMEOUT_S', 300, 10, 3600) * 1000,
       memoryMb: int(env, 'GTFS_TOOL_MEMORY_MB', 1536, 256, 16384),
     },
