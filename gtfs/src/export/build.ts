@@ -7,7 +7,7 @@
  * ("stop X has no reading"). The rules of the standards are the validators'
  * job (validate.ts), on the finished zip.
  */
-import type { ExportSource, Names } from './source.ts';
+import type { ExportSource, Names } from './timetable.ts';
 import type { Cell } from './write-csv.ts';
 import { cellText, writeCsv } from './write-csv.ts';
 

@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:59e2b112537c334b23a549368bae42c0e3c9c06ce00f56528cd62ed01ad8823c
+prose_version: threat-model.md@sha256:b9cc4e1a374da8a4e39f394a42166d9877374b1ead8e2ea2a3f00ba9b44d30c6
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -628,6 +628,22 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Area files"; docs/area-files.md
+- component: engine-live
+  id: GET /v1/public/gtfs-rt/:feedCode/:kind.pb, ….json
+  parameters:
+  - name: :feedCode, :kind, request rate
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - rate
+    caller_must_enforce: 'none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for
+      an operator whose timetable file is published; built from what a visitor without an account gets, for
+      scheduled trips of that file only, at most every 5 s per feed and only when asked for; no crew and no vehicle
+      row id, the vehicle''s id in the feed changes every service day (it is a hash without a secret: someone who
+      knows the vehicle''s row id can work it out)'
+    provenance:
+      kind: documented
+      source: engine/README.md "GTFS-Realtime"
 - component: engine-live
   id: GET /v1/public/…
   parameters:

@@ -13,6 +13,8 @@ describe('config', () => {
     const c = loadConfig(base);
     assert.equal(c.port, 8080);
     assert.deepEqual(c.thresholds, defaultThresholds);
+    assert.equal(c.gtfsRt, false, 'no feed gets online by itself');
+    assert.equal(loadConfig({ ...base, GTFS_RT: 'on' }).gtfsRt, true);
   });
 
   it('stream limits: soft warn level below the hard one (server#294)', () => {

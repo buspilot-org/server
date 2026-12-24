@@ -191,6 +191,7 @@
         "GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)",
         "GET /v1/public/shapes/routes/:route",
         "GET /v1/public/areas, /v1/public/areas/:id/:version.json",
+        "GET /v1/public/gtfs-rt/:feedCode/:kind.pb, ….json",
         "GET /v1/public/…",
         "POST /v1/public/scans",
         "GET /v1/member/areas, /areas/:id/:version.json",
@@ -596,6 +597,15 @@
       "caller_must_enforce": "none — P-AREA-FILES-PUBLIC-DATA; the id and version must match a fixed pattern and a file the catalogue names, or one kept for 11 minutes after an earlier build or a restart, never a path",
       "provenance": "documented",
       "source": "engine/README.md \"Area files\"; docs/area-files.md"
+    },
+    {
+      "entry_point": "GET /v1/public/gtfs-rt/:feedCode/:kind.pb, ….json",
+      "parameter": ":feedCode, :kind, request rate",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for an operator whose timetable file is published; built from what a visitor without an account gets, for scheduled trips of that file only, at most every 5 s per feed and only when asked for; no crew and no vehicle row id, the vehicle's id in the feed changes every service day (it is a hash without a secret: someone who knows the vehicle's row id can work it out)",
+      "provenance": "documented",
+      "source": "engine/README.md \"GTFS-Realtime\""
     },
     {
       "entry_point": "GET /v1/public/…",

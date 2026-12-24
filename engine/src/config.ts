@@ -261,6 +261,8 @@ export interface AppConfig {
    * database, so it is only switched on on purpose.
    */
   alertsDryRun: boolean;
+  /** GTFS-Realtime feeds of the operators that publish their timetable (server#45). Off: their addresses answer 404. */
+  gtfsRt: boolean;
   alerts: AlertConfig;
   /** Emails to owners about support access (server#198); null: off (nothing set, or see `mailOff`). */
   mail: SmtpConfig | null;
@@ -537,6 +539,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       targetField: target,
     },
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
+    gtfsRt: flag(env, 'GTFS_RT', false),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     ...mailConfig(env),
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
