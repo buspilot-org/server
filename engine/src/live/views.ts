@@ -149,6 +149,12 @@ export interface TripView {
   status: TripStatus;
   serviceDate: string;
   routeId: string | null;
+  /**
+   * The timetable's trip (as in the catalog and the area files), so a client
+   * finds the live state of a bus it knows from there (server#113). Null for
+   * live trips, and where the viewer may not see the pattern.
+   */
+  tripId: string | null;
   access: AccessName;
   /** Headsign (scheduled trips) or title (live trips). */
   headsign: I18nText | null;
@@ -189,7 +195,7 @@ export type RouteTripView = Omit<TripView, 'stops'> & { stops?: StopVisitView[] 
  * the trip's status does. Stops, position, ETAs and delay are in the `live`
  * part, for the trips around now.
  */
-export type DayTripView = Pick<TripView, 'id' | 'kind' | 'status' | 'serviceDate' | 'routeId' | 'access' | 'headsign'
+export type DayTripView = Pick<TripView, 'id' | 'kind' | 'status' | 'serviceDate' | 'routeId' | 'tripId' | 'access' | 'headsign'
   | 'scheduledStart' | 'scheduledEnd' | 'startedAt' | 'endedAt' | 'tracked'>;
 
 export interface RouteView {
@@ -487,6 +493,7 @@ export function tripView(
     status: st.status,
     serviceDate: i.serviceDate,
     routeId: i.routeId,
+    tripId: patternHidden ? null : i.tripId,
     access: accessName(level),
     headsign: headsignOf(ctx, i),
     scheduledStart: iso(st.scheduledStart ?? visits[0]?.scheduledArrival ?? null),
@@ -552,7 +559,7 @@ function inRouteWindow(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus)
 
 function dayTrip(t: RouteTripView): DayTripView {
   return {
-    id: t.id, kind: t.kind, status: t.status, serviceDate: t.serviceDate, routeId: t.routeId, access: t.access, headsign: t.headsign,
+    id: t.id, kind: t.kind, status: t.status, serviceDate: t.serviceDate, routeId: t.routeId, tripId: t.tripId, access: t.access, headsign: t.headsign,
     scheduledStart: t.scheduledStart, scheduledEnd: t.scheduledEnd, startedAt: t.startedAt, endedAt: t.endedAt, tracked: t.tracked,
   };
 }

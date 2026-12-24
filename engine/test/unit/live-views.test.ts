@@ -65,6 +65,8 @@ describe('live views', () => {
     const trip = v?.trips[0];
     assert.ok(trip?.stops);
     assert.equal(trip.scheduledStart, '2026-11-27T00:00:00.000Z');
+    assert.equal(trip.tripId, snapshot().instances[0]?.tripId, 'the trip of the timetable (server#113)');
+    assert.ok(trip.tripId);
     assert.equal(trip.scheduledEnd, '2026-11-27T00:20:00.000Z');
     assert.deepEqual(trip.stops.map((x) => x.scheduledArrival), ['2026-11-27T00:00:00.000Z', '2026-11-27T00:10:00.000Z', '2026-11-27T00:20:00.000Z']);
     assert.equal(trip.delayS, 300);
@@ -306,7 +308,7 @@ describe('live route views: stops only around now (server#298)', () => {
     assert.deepEqual(day.trips.map((t) => t.id), view(c).map((t) => t.id), 'the same trips in the same order as the whole view');
     for (const t of day.trips) {
       assert.deepEqual(Object.keys(t).sort(), [
-        'access', 'endedAt', 'headsign', 'id', 'kind', 'routeId', 'scheduledEnd', 'scheduledStart', 'serviceDate', 'startedAt', 'status', 'tracked',
+        'access', 'endedAt', 'headsign', 'id', 'kind', 'routeId', 'scheduledEnd', 'scheduledStart', 'serviceDate', 'startedAt', 'status', 'tracked', 'tripId',
       ]);
     }
   });

@@ -637,6 +637,7 @@ Live positions and ETAs for the rider app and the public web pages, served by th
     "id": "…", "kind": "scheduled",       // or "live"
     "status": "active",                   // planned | active | completed | cancelled
     "serviceDate": "2026-11-28", "routeId": "…", "access": "eta",
+    "tripId": "…",        // the trip in the timetable; null for live trips and where the viewer may not see the pattern
     "headsign": { "ja": "学校", "en": "School" },   // live trips: their title
     "scheduledStart": "2026-11-27T22:30:00.000Z", "scheduledEnd": "2026-11-27T22:55:00.000Z",
     "startedAt": "2026-11-27T22:31:05.000Z", "endedAt": null,
@@ -775,7 +776,7 @@ Cost (measured locally, server#253): a delta with one changed row is about 130 b
 A route view (server#298) lists every trip of the day with its status and times, and the stops only for the trips around now. That first view is the largest part of what route screens receive, so it comes in two parts as well (server#311, a step towards route channels, server#306):
 
 - `?part=live` (`GET /v1/live/routes/:id`, its stream, and the [topic stream](#topic-stream) for all its `route:` topics): `"part": "live"`, the route and only the trips around now (`LIVE_ROUTE_WINDOW_MINUTES`), each with its stops. Streams send it as without the part: first the whole live part, then changed trips with `"partial": true`; a trip that leaves the window is in `removed`.
-- `?part=day` (`GET /v1/live/routes/:id` only): `"part": "day"`, the route and every trip of the day by start, each with only `id`, `kind`, `status`, `serviceDate`, `routeId`, `access`, `headsign`, `scheduledStart`, `scheduledEnd`, `startedAt`, `endedAt` and `tracked`. No stops, position, ETAs or delay: they are in the live part for the trips around now. It changes only when a trip's status does, so it is kept 30 s (`Cache-Control: private, max-age=30`) and answers `304` to its `ETag`.
+- `?part=day` (`GET /v1/live/routes/:id` only): `"part": "day"`, the route and every trip of the day by start, each with only `id`, `kind`, `status`, `serviceDate`, `routeId`, `tripId`, `access`, `headsign`, `scheduledStart`, `scheduledEnd`, `startedAt`, `endedAt` and `tracked`. No stops, position, ETAs or delay: they are in the live part for the trips around now. It changes only when a trip's status does, so it is kept 30 s (`Cache-Control: private, max-age=30`) and answers `304` to its `ETag`.
 - No `part` (or `part=all`): the whole view, as before. The public endpoints (`/v1/public/…`) have no parts.
 - Anything else (an unknown part, `part` twice, `day` on a stream) answers `400`.
 
