@@ -88,7 +88,9 @@ describe('published feeds (database)', () => {
       };
       await shown(['later', 'no end', 'now', 'one trip']);
       assert.deepEqual(feeds.posts(OP).filter((p) => p.tripInstanceId !== null).map((p) => [p.title.en, p.tripInstanceId]), [['one trip', trip]]);
-      await sql`delete from public.trip_instance where id = ${trip}`;
+      // The end of the trip takes it away, and the database tells.
+      await sql`update public.trip_instance set status = 'completed' where id = ${trip}`;
+      await shown(['later', 'no end', 'now']);
       assert.ok(feeds.posts(OP).every((p) => p.publishedAt instanceof Date && p.routeId === route));
       // Taken back, one way each; the database tells, nothing is asked for here.
       await sql`update public.post set published_at = null, expires_at = null where operator_id = ${OP} and title ->> 'en' = 'later'`;

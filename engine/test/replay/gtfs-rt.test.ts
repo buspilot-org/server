@@ -233,6 +233,12 @@ describe('GTFS-Realtime: alerts', () => {
     assert.deepEqual(await entity(), named);
     await drive(t, firstHalf(t.s).fixes);
     assert.deepEqual(await entity(), named);
+    // Called off, it is said as in the trip updates.
+    t.s.store.instance(TRIP).status = 'cancelled';
+    await t.changed();
+    assert.equal((await show(t, late)).entity[0]?.alert?.informedEntity?.[0]?.trip?.scheduleRelationship, 3);
+    t.s.store.instance(TRIP).status = 'active';
+    await t.changed();
     // A trip the engine does not know, and one with a title for a group on the same public route.
     assert.equal(await entity({ tripInstanceId: '00000000-0000-4000-8000-0000000007b9' }), undefined);
     const base = (await t.live.loadLiveSnapshot()).instances[0];

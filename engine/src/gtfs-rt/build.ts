@@ -192,8 +192,8 @@ function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | n
   // About one trip (a late message from the crew): never said of the whole
   // route, and nothing when the trip is not one everyone may see.
   const instance = p.tripInstanceId === null ? undefined : ctx.dir.instances.get(p.tripInstanceId);
-  const trip = instance && publishedTrip(ctx, feed, instance)?.trip;
-  if (p.tripInstanceId !== null && !trip) return null;
+  const about = instance && publishedTrip(ctx, feed, instance);
+  if (p.tripInstanceId !== null && !about) return null;
   // The database also takes 'infinity' and years before 1970, which no feed can say.
   if (!(p.publishedAt.getTime() >= 0)) return null;
   const expiresAt = p.expiresAt !== null && Number.isFinite(p.expiresAt.getTime()) ? p.expiresAt : null;
@@ -204,7 +204,7 @@ function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | n
   const descriptionText = translated(p.body);
   return {
     activePeriod: [{ start: Math.floor(p.publishedAt.getTime() / 1000), ...(until === null ? {} : { end: Math.floor(until.getTime() / 1000) }) }],
-    informedEntity: [trip ? { trip } : { routeId }],
+    informedEntity: [about ? { trip: about.view.status === 'cancelled' ? { ...about.trip, scheduleRelationship: 'CANCELED' } : about.trip } : { routeId }],
     cause: 'UNKNOWN_CAUSE',
     // Not NO_SERVICE: the post names a route, but mostly means single trips of
     // it. Which ones, the trip updates say.
