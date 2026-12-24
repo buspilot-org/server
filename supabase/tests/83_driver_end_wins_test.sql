@@ -64,7 +64,7 @@ select is(public.end_shift(pg_temp.s(5), now() - interval '1 hour') ->> 'status'
 select is(pg_temp.end_of(5), 'by_hand 420', '… counts the same');
 
 select pg_temp.as_user('a1');
-select is((select count(*)::integer from public.shift_overlap_note where shift_id = pg_temp.s(5) or other_shift_id = pg_temp.s(5)), 0, 'the same driver: no note');
+select is((select count(*)::integer from public.shift_overlap_note where shift_id = pg_temp.s(3) or other_shift_id = pg_temp.s(3)), 0, 'the same driver''s next shift: no note');
 select is((select count(*)::integer from public.shift_overlap_note where shift_id = pg_temp.s(7) or other_shift_id = pg_temp.s(7)), 0, 'no note while the automatic end stands');
 select public.end_shift(pg_temp.s(7), now() - interval '45 hours');
 select is((select array[shift_id, other_shift_id] from public.shift_overlap_note where pg_temp.s(7) in (shift_id, other_shift_id)), array[pg_temp.s(7), pg_temp.s(8)],
