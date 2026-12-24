@@ -96,7 +96,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 472 documented / 80 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 472 documented / 81 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (closed), 5 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 24 of 32 close, each licensed by a **documented** or **maintainer** claim; the other 8 are the `VALID` ones. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -196,7 +196,9 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   name, email or phone; it joins audiences with invite codes or adds public
   routes, follows stops and receives pushes *(documented, README "Database",
   "Identities")*. Anyone can create one, so it is **untrusted**, and its
-  rights are limited to what its memberships and follows allow.
+  rights are limited to what its memberships and follows allow. It may also
+  download the area files and shapes of feeds only for signed-in clients
+  (`D-RESTRICTED-FEED-ANY-ACCOUNT`).
 - **Staff**: a Supabase Auth user with a role per operator in `staff_role`
   (`owner`, `editor`, `driver`) who signs in with an email code *(documented,
   README "Identities")*. Trusted for their own operator within their role;
@@ -300,8 +302,11 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   (buspilot-org/server#216). The service refuses to start with a listed
   ODPT feed under any licence but CC BY 4.0, CC0 1.0 or the ODPT Basic
   License (`P-ODPT-OPEN-ONLY`); no feed under the last one is listed yet,
-  and the engine would serve it only to signed-in clients *(documented, gtfs/README.md "Second source: ODPT",
-  "The sources' terms")*. A report about them is
+  and the engine would serve it in bulk only to signed-in clients, while
+  single public pages by short code would still show it *(documented,
+  gtfs/README.md "Second source: ODPT",
+  "The sources' terms";
+  engine/README.md "Feeds only for signed-in clients")*. A report about them is
   `OUT-OF-MODEL: unsupported-component`, and building them is a §1.16
   trigger.
 - **The feed repositories and the validators' own code** (gtfs-data.jp,
@@ -1092,7 +1097,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | --- | --- | --- | --- | --- |
 | live route, trip and stop views (`v: 1` JSON) | engine-live | constrained: what the viewer may see under RLS; the bus position only at map level, active, on route and fresh; names and slugs as staff wrote them | that names or titles are safe for HTML (they are staff text); that a missing position means the bus is not running | *(documented, engine/README.md "Response (format `v: 1`)", "Who sees what")* |
 | `404` bodies of public routes | engine-live | constrained: `{"error": "not found"}`, plus the operator's id, slug and name only when the operator has an active public route | that a `404` without an operator means the code never existed | *(documented, engine/README.md "Not shown any more")* |
-| `/healthz` | engine-live | counters about Buspilot vehicles, alerts, the live API and open streams; nothing about unknown devices | that it is private (`D-HEALTHZ-PUBLIC`) | *(documented, engine/README.md "API" table)* |
+| `/healthz` | engine-live | counters about Buspilot vehicles, alerts, the live API, open streams, and the public and signed-in area files (loaded, catalogue hash, number of areas, downloads, failures, last switch; no feed names); nothing about unknown devices | that it is private (`D-HEALTHZ-PUBLIC`) | *(documented, engine/README.md "API" table)* |
 | staff check and status | engine-live | constrained: phase, trip match, counts of members and followers, no identities | — | *(documented, engine/README.md "System check")* |
 | push messages (FCM HTTP v1) | engine-alerts | constrained: IDs, kind, times, ETA and a localised text with route and stop names; no positions | that Google and Apple do not see the text (`D-PUSH-VIA-PLATFORMS`); that every alert arrives (`P-ALERT-AT-MOST-ONCE`) | *(documented, engine/README.md "Push message format")* |
 | emails about support access (server#198) | engine-alerts | constrained: to addresses of the operator's current owners only; the operator's name, who acted (their name, else their address), times, fixed text; names on one line, plain text; no codes and no sign-in links | that every email arrives: at most once, a lost one is not sent again when the outcome is unknown | *(documented, engine/README.md "Emails about support access")* |
@@ -1188,7 +1193,7 @@ paragraph)*. A self-hosted deployment has the same actors.
 
 | Actor | In scope? | Capabilities held | Capabilities excluded | Goals | Provenance |
 | --- | --- | --- | --- | --- | --- |
-| **Anonymous rider account** (anyone who signs in anonymously, as many accounts as Supabase's per-IP limit allows) | yes | the anon key; call every RPC and table granted to `authenticated`; redeem codes; join public routes; follow stops; poll and stream the live API | no staff role (a trigger refuses it); no service-role key; cannot read other devices' rows | read private routes, school stops or bus positions; guess invite codes; learn who follows a stop; exhaust limits | *(documented, README "Identities"; `supabase/migrations/20261123111627_schema.sql` header: "Anonymous (rider) sessions must never hold a staff role.")* |
+| **Anonymous rider account** (anyone who signs in anonymously, as many accounts as Supabase's per-IP limit allows) | yes | the anon key; call every RPC and table granted to `authenticated`; redeem codes; join public routes; follow stops; poll and stream the live API; download the area files and shapes of feeds only for signed-in clients (`D-RESTRICTED-FEED-ANY-ACCOUNT`) | no staff role (a trigger refuses it); no service-role key; cannot read other devices' rows | read private routes, school stops or bus positions; guess invite codes; learn who follows a stop; exhaust limits | *(documented, README "Identities"; `supabase/migrations/20261123111627_schema.sql` header: "Anonymous (rider) sessions must never hold a staff role.")* |
 | **Member of an audience** (a rider with a valid invite) | yes | everything above, plus what the audience's routes allow (arrival times or map), and which of the live trips they see are for their own audiences (`trip_instance_audience`, buspilot-org/server#127) | other audiences, other operators' private routes, other devices' follows | see more than their level (the map at `invited_eta`, positions outside an active trip, history) | *(documented, README "Route visibility")* |
 | **Staff of another operator** (the co-tenant) | yes | a valid staff account with any role at their own operator; every RPC and table a staff member may use; the Engine's staff endpoints | no role at the target operator | read or change another operator's routes, staff, shifts, tracks or codes; bind a phone to another operator's vehicle | *(maintainer, 2026-12)* |
 | **Staff within their own operator** (owner, editor, driver) | yes, as a limited actor | what their role allows at their operator | reading who follows which stop; reading rider devices or push tokens; drivers beyond their vehicles | learn where riders live from follows; read positions outside trips | *(documented, README "Access (RLS)": "Staff cannot read follows or notices")* |
@@ -1281,7 +1286,7 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-SCHOOL-PUBLIC-BY-CHOICE` | a rule that keeps school (or any) routes private: the server knows no kind of route; a route is public when staff set `public` on it or as the operator's default | `database`, `engine-live`; the default is `invited_eta`. Basis: stated | security-critical | yes: "school routes are never public" is a product promise kept by staff choices, not by the server | *(documented, README "Route visibility")* |
 | `D-ALERT-DELIVERY-TO-EDITORS` | hiding follow activity from editors in `alert_delivery`: the policy "editors read alert deliveries" shows per follow the subscription id, trip, stop pass, kind and time, without the device | `database`, table `alert_delivery`; `subscription` and `device` stay hidden (`P-STAFF-NO-FOLLOWS`), so an editor learns follow activity per pseudonymous follow, not who follows. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-PUBLIC-OPERATOR-DETAILS` | hiding an operator's settings from the public: `anon` reads every column of `operator` (plan, retention and shift settings) for an operator with an active public route | `database`, table `operator`. Basis: a maintainer ruling: accepted | correctness-only | no | *(maintainer, 2026-12)* |
-| `D-ANON-ACCOUNTS-FREE` | limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 10 streams, 50 public routes) can be multiplied by signing in again; only Supabase's per-IP sign-in limit and the Engine's per-IP limits bound it; there is no CAPTCHA | `database`, `engine-live`. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10) | security-critical | no | *(documented, engine/README.md "Running", `LIVE_STREAMS_PER_IP`: "Anonymous accounts cost nothing"; `supabase/migrations/20261123111632_invite_codes.sql` comment on the sign-in CAPTCHA; maintainer, 2026-12)* |
+| `D-ANON-ACCOUNTS-FREE` | limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 10 streams, 50 public routes, downloads of signed-in area files and shapes) can be multiplied by signing in again; only Supabase's per-IP sign-in limit and, for streams, the Engine's per-IP limit bound it; there is no CAPTCHA | `database`, `engine-live`. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10) | security-critical | no | *(documented, engine/README.md "Running", `LIVE_STREAMS_PER_IP`: "Anonymous accounts cost nothing"; `supabase/migrations/20261123111632_invite_codes.sql` comment on the sign-in CAPTCHA; maintainer, 2026-12)* |
 | `D-TOKEN-UNTIL-EXPIRY` | revocation of an access token before it expires: the Engine checks the signature and expiry, not whether the session was ended; a stream ends at the token's expiry | `engine-live`; access changes (memberships, roles) still apply within seconds. Basis: absence of a statement | correctness-only | no | *(documented, engine/README.md "Members": "an expired one answers `401`")* |
 | `D-RATE-LIMITS` | limits on route, trip and stop polling and public `GET`s in the Engine, limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest) | `engine-positions`, `engine-live`; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets in memory), kept by maintainer ruling; the edge cache is an operator obligation (`R-EDGE-CACHE`) | correctness-only | no | *(documented, engine/README.md "Positions (OsmAnd)", "Rate limits (token buckets in memory)"; "Polling, caching and streams"; maintainer, 2026-12)*; in the code: the key cap at `engine/src/http/rate-limit.ts:27`, the /64 grouping for streams only at `engine/src/live/streams.ts:276` |
 | `D-INPUT-SIZE` | limits on rows the service role, the engine and GTFS imports write, on columns only the service role writes, and on the total of data that piles up over months (posts, live trips: limited per day only); a count limit is exact under concurrent writes from the apps, not under the service role's | `database`; the Data API, Supabase's request limits and the free plan's database size are the outer bounds; a report that a large input crosses operators stays `VALID` under `P-TENANT-RLS`. Basis: a maintainer ruling; the capped fields moved to `P-INPUT-SIZE` (buspilot-org/server#98), the rows per operator too (buspilot-org/server#135) | security-critical | no | *(documented, `supabase/migrations/20261223100000_input_limits.sql` and `20261227100000_operator_row_limits.sql` headers; maintainer, 2026-12)* |
@@ -1313,6 +1318,7 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-FEED-IDENTITY-NOT-CHECKED` | proof of who is behind an operator's published feed: name, website, phone, contact email and corporate number are what the owner typed; only their format, and the number's check digit, are checked | `gtfs-export`, `database`. Basis: maintainer ruling | correctness-only | yes: a valid check digit is not proof of the company | *(maintainer, 2026-12)* |
 | `D-HOST-TOOLS-PUBLIC` | hiding from the public that the host is behind: the issues Host tools opens name the commit the Engine runs, when it started and that a newer image is out; nor is a missed issue noticed (GitHub may skip the schedule) | `release-path`; `/healthz` already shows the commit to anyone (`D-HEALTHZ-PUBLIC`). Basis: maintainer ruling | correctness-only | no | *(maintainer, 2026-12)* |
 | `D-PLAN-LIMITS-NOT-ACCESS-RULES` | plan limits as a protection of data: the trip history limit hides older `trip_track` and `stop_event` rows from people who may read them otherwise, and only while limits are enforced; staff can get round it, and `trip_instance`, the shift log, the alert log and boarding checks stay readable as far back as they are kept | `database`; who may read a row at all is `P-TENANT-RLS` and does not depend on the plan. Basis: stated | correctness-only | yes: it is written as a row-level policy | *(documented, `supabase/migrations/20270221100000_plan_history_days.sql` header; README "Plans and entitlements")* |
+| `D-RESTRICTED-FEED-ANY-ACCOUNT` | keeping feeds only for signed-in clients (server#217) from someone who takes an account: any anonymous account, which anyone can create, may download their area files and shapes in bulk; the rule keeps them off public addresses and out of shared caches, and limits the requests per account | `engine-live`; who may read is settled by the token check (`P-JWT-VERIFIED`); a way to get the area files or shapes in bulk without a valid token stays a vulnerability (`P-AREA-FILES-PUBLIC-DATA` for the files, `P-JWT-VERIFIED` for the token check, and for shapes the `404` at `/v1/public/shapes/routes/:route`). Basis: maintainer decision in server#217 | security-critical | yes: "signed-in only" sounds like a check of who it is | *(maintainer, 2026-12)* |
 
 Well-known attack classes the project leaves to others: denial of service
 beyond the limits above (Cloudflare and Supabase's own limits), credential
@@ -1406,8 +1412,10 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   restricted, check that the new build is live, wait until 11 minutes after
   the switch (`areas.lastSwitchAt` in `/healthz`; the Engine still serves the
   replaced files until then), then purge `/v1/public/areas*` and
-  `/v1/public/shapes*` at the edge *(documented, engine/README.md "Feeds only
-  for signed-in clients")*.
+  `/v1/public/shapes*` at the edge; a build in which a feed's file fails is
+  not published, so a newly restricted feed stays public until the failing one
+  is fixed or excluded *(documented, engine/README.md "Feeds only for
+  signed-in clients")*.
 - **`R-PLATFORM-LOGS`** — a privacy report about what Supabase, Cloudflare
   or GitHub log goes to the operator's platform settings, not to the code;
   keep Cloudflare features that store full request URLs off
@@ -1692,7 +1700,7 @@ Not applicable — the repository had no `SECURITY.md` and no document titled th
 | Visibility | Per route: `public`, `invited_map` or `invited_eta` (arrival times only). |
 | Follow | A rider device's subscription to a stop (with a scope and a schedule) for arrival alerts. |
 | GTFS-JP | Japan's standard format for bus timetables: a zip of CSV files. |
-| Feed | One GTFS-JP file with its address: an open one the service imports, or an operator's own that it publishes. |
+| Feed | One GTFS-JP file with its address: one the service imports (open, or only for signed-in clients), or an operator's own that it publishes. |
 | Feed key | The lasting name of an imported feed: the publisher's corporate number and the feed's name. |
 | Timetable file, manifest | The SQLite file with all imported timetables, and the small file that names the current one with its size and hash. |
 | Area file | The timetable of one prefecture that the rider app downloads to search on the phone. |
