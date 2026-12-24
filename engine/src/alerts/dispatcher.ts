@@ -77,8 +77,9 @@ import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPayload } from './messages.ts';
-import type { TimetableIndex, TimetablePass } from './timetable.ts';
-import { duePasses, indexTimetable, stillDue, tripDateKey } from './timetable.ts';
+import { MAX_DELAY_S } from '../publisher-rt/match.ts';
+import type { LivePass, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
+import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey, vehicleBefore } from './timetable.ts';
 import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
 import { kindOf } from './types.ts';
 
@@ -119,6 +120,12 @@ export interface AlertMetrics {
   /** Imported operators with timetables at the followed stops (server#94; also one claimed since the file was built, whose imported timetable is ignored). */
   timetableOperators: number;
 }
+
+/** The live data of a feed is asked for this long before an alert may be due (s): enough for a first answer, and for a bus a little early. */
+const PUBLISHER_AHEAD_S = 5 * 60;
+const DAY_S = 24 * 3600;
+/** So long a timetable alert waits for the first answer of a feed just asked (after a restart, or a new follow), if there is time (s). */
+const PUBLISHER_ANSWER_S = 45;
 
 interface Pending {
   variant: AlertVariant;
@@ -200,6 +207,20 @@ export class AlertDispatcher implements TripObserver {
   /** Imported operators' timetables (server#94), indexed, by operator: only the index is kept, not the rows (server#211). */
   #timetables: ReadonlyMap<string, TimetableIndex> = new Map();
   #timetableSource: AlertTimetables | null = null;
+  /** Publishers' live data (server#47), or null: off. */
+  #publisher: PublisherLookup | null = null;
+  #publisherFeeds: PublisherFeeds | null = null;
+  /**
+   * What the publisher last said of the passes looked at, until no delay
+   * counts any more. Cancelled, behind the bus or left out stays so when the
+   * feed is no longer asked or falls silent: the timetable must not announce
+   * the pass after all. A delay only tells until when a cancellation matters.
+   */
+  readonly #lastSaid = new Map<string, { said: LivePass; until: Date }>();
+  /** Feeds with a pass whose alert is due soon and not sent yet, as of the last evaluation. */
+  #feedsWanted: ReadonlySet<string> = new Set();
+  /** Since when each of them is wanted without a break. */
+  readonly #wantedSince = new Map<string, Date>();
   /** True for an operator with its own (Office) timetable: claimed after the file was built, its imported one is ignored. */
   #ownTimetable: (operatorId: string) => boolean = () => false;
   /** The followed stops the current timetables were loaded for (or failed to load for). */
@@ -472,6 +493,38 @@ export class AlertDispatcher implements TripObserver {
     this.refreshTimetables(true);
   }
 
+  /** Timetable alerts follow the delays publishers give (server#47). */
+  usePublisher(lookup: PublisherLookup, feeds: PublisherFeeds | null = null): void {
+    this.#publisher = lookup;
+    this.#publisherFeeds = feeds;
+  }
+
+  /** What is known of a pass: what the publisher says now, else what it settled before. */
+  #said(tripRef: string, serviceDate: string, sequence: number): LivePass | null {
+    const key = `${tripRef}@${serviceDate}#${String(sequence)}`;
+    const run = this.#publisher?.(tripRef, serviceDate);
+    let now = livePass(run, sequence);
+    const last = this.#lastSaid.get(key)?.said ?? null;
+    if (now === null) {
+      if (last === null || last.kind === 'expected') return null;
+      // Taken back: the run is listed again without it, or fresh trip updates no longer have the
+      // cancellation. A bus that went past just disappears from them: that stays, unless its vehicle
+      // is seen before the stop (it may have named the last stop of the trip before).
+      const takenBack = run ? run.predictedAt !== null || (last.kind === 'none' && last.behind && vehicleBefore(run, sequence)) : last.kind === 'cancelled' && this.#publisherFeeds?.speaks(feedKeyOf(tripRef)) === true;
+      if (!takenBack) return last;
+      this.#lastSaid.delete(key);
+      return null;
+    }
+    if (now.kind === 'cancelled' && last !== null && last.kind !== 'none') now = { kind: 'cancelled', delayS: last.delayS };
+    this.#lastSaid.set(key, { said: now, until: addSeconds(this.#clock.now(), MAX_DELAY_S + DAY_S) });
+    return now;
+  }
+
+  /** Feeds whose live data the alerts of the next minutes need (feed keys). */
+  feedsWanted(): ReadonlySet<string> {
+    return this.#feedsWanted;
+  }
+
   refreshTimetables(force = false): void {
     const source = this.#timetableSource;
     if (!source) return;
@@ -510,22 +563,33 @@ export class AlertDispatcher implements TripObserver {
     try {
       const now = this.#clock.now();
       for (const [key, until] of this.#timetableClaimed) if (until < now) this.#timetableClaimed.delete(key);
+      for (const [key, s] of this.#lastSaid) if (s.until < now) this.#lastSaid.delete(key);
+      const wanted = new Set<string>();
+      this.#feedsWanted = wanted;
       if (this.#timetables.size === 0) return;
+      const publisher = this.#publisher === null ? undefined : this.#said.bind(this);
       for (const sub of this.#subs) {
         if (sub.scope === 'live_trip' || !this.#timetables.has(sub.operatorId)) continue;
         const idx = this.#timetableIndex(sub.operatorId);
         if (idx === undefined) continue;
-        for (const pass of duePasses(sub, idx, now, this.#instanceTrips)) {
-          this.#dispatch({
-            variant: 'approaching', sub, sequence: pass.sequence, instance: null, run: 0, pass,
-            eta: pass.at, delayS: null, expiresAt: pass.at,
-            firstStop: pass.departure !== null, departure: pass.departure, stopped: false,
-          });
+        for (const pass of duePasses(sub, idx, now, this.#instanceTrips, publisher, publisher ? PUBLISHER_AHEAD_S : 0)) {
+          // Also after "cancelled" or "left out": the publisher may take it back while the bus is still to come.
+          if (sub.feedKey !== undefined && publisher && !this.#timetableClaimed.has(passKey(sub, pass, pass.sequence, 'approaching'))) wanted.add(sub.feedKey);
+          if (pass.triggerAt <= now && pass.live?.kind !== 'none' && !this.#awaitsAnswer(sub, pass, now)) this.#dispatch(pendingPass(sub, pass));
         }
       }
+      for (const key of this.#wantedSince.keys()) if (!wanted.has(key)) this.#wantedSince.delete(key);
+      for (const key of wanted) if (!this.#wantedSince.has(key)) this.#wantedSince.set(key, now);
     } catch (err) {
       this.#log.error('timetable alert evaluation failed', { error: errorMessage(err) });
     }
+  }
+
+  /** The timetable would speak, but the feed was only just asked and may know better. */
+  #awaitsAnswer(sub: Subscription, pass: TimetablePass, now: Date): boolean {
+    if (pass.live !== null || sub.feedKey === undefined || this.#publisherFeeds?.awaits(sub.feedKey) !== true) return false;
+    const waitedS = (now.getTime() - (this.#wantedSince.get(sub.feedKey) ?? now).getTime()) / 1000;
+    return waitedS < PUBLISHER_ANSWER_S && pass.at > addSeconds(now, 2 * PUBLISHER_ANSWER_S);
   }
 
   /**
@@ -609,10 +673,11 @@ export class AlertDispatcher implements TripObserver {
     const { pass } = p;
     let claimed: { add(): void; remove(): void; has(): boolean };
     if (pass !== null) {
-      const key = `${p.sub.id}:${pass.tripId}:${pass.serviceDate}:${p.sequence}:${kind}`;
+      const key = passKey(p.sub, pass, p.sequence, kind);
       claimed = {
         // Kept until the pass is over: the database refuses it again anyway.
-        add: () => { this.#timetableClaimed.set(key, p.expiresAt); },
+        // With live data the bus can still become later: until no delay counts any more.
+        add: () => { this.#timetableClaimed.set(key, pass.live === null && this.#publisher === null ? p.expiresAt : addSeconds(pass.at, MAX_DELAY_S)); },
         remove: () => { this.#timetableClaimed.delete(key); },
         has: () => this.#timetableClaimed.has(key),
       };
@@ -657,7 +722,7 @@ export class AlertDispatcher implements TripObserver {
   /** IDs for the log: the trip instance, or the timetable trip and service date. */
   #fields(p: Pending): Record<string, string> {
     return p.pass
-      ? { tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, source: 'timetable' }
+      ? { tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, source: p.pass.live === null ? 'timetable' : 'publisher' }
       : { tripInstanceId: p.instance?.id ?? '' };
   }
 
@@ -690,12 +755,17 @@ export class AlertDispatcher implements TripObserver {
    * your stop" (same key).
    */
   #check(p: Pending, now: Date): Pending | null {
-    if (now > p.expiresAt) return null;
+    // A bus with live data may have become later since: stillDue decides below.
+    if (p.pass === null && now > p.expiresAt) return null;
     const sub = this.#current(p.sub);
     if (sub === undefined) return null;
     if (p.pass !== null) {
       // Timetable alerts: the pass is still in the timetable and still ahead (timetable.ts).
-      return stillDue(p.pass, sub, this.#timetableIndex(sub.operatorId), now) ? { ...p, sub } : null;
+      // What the publisher says now: a new delay, cancelled, or the bus is past the stop.
+      const said = this.#publisher && p.pass.tripRef !== undefined ? this.#said(p.pass.tripRef, p.pass.serviceDate, p.pass.sequence) : null;
+      if (said?.kind === 'none' || (p.variant === 'cancelled') !== (said?.kind === 'cancelled')) return null;
+      const pass = { ...p.pass, live: said };
+      return stillDue(pass, sub, this.#timetableIndex(sub.operatorId), now) ? pendingPass(sub, pass) : null;
     }
     if (p.instance === null || !stillApplies(sub, p.instance, p.sequence)) return null;
     if (isMuted(sub, now) || (p.variant === 'passed' && !sub.notifyPassed)) return null;
@@ -810,7 +880,7 @@ export class AlertDispatcher implements TripObserver {
         route: this.#routes.get(p.pass.routeId) ?? idx?.routes.get(p.pass.routeId) ?? null,
         // A file key, not a pattern the app can look up: none for a follow by ref.
         patternId: p.sub.byRef === true ? null : p.pass.patternId,
-        tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: true, scheduledArrival: p.pass.arrival,
+        tripInstanceId: null, tripId: p.pass.tripId, serviceDate: p.pass.serviceDate, fromTimetable: p.pass.live === null, scheduledArrival: p.pass.arrival,
         ...(p.pass.tripRef === undefined ? {} : { tripRef: p.pass.tripRef }),
         ...(p.pass.routeRef === undefined ? {} : { routeRef: p.pass.routeRef }),
         tripKind: 'scheduled', tripTitle: null, tripStart: p.pass.tripStart,
@@ -832,6 +902,27 @@ export class AlertDispatcher implements TripObserver {
       this.#log.warn('storing an alert result failed', { alertId: id, result, error: errorMessage(err) });
     }
   }
+}
+
+/** The feed key of a ref (`<feed key>:<GTFS id>`). */
+function feedKeyOf(ref: string): string {
+  return ref.slice(0, ref.indexOf(':'));
+}
+
+function passKey(sub: Subscription, pass: TimetablePass, sequence: number, kind: string): string {
+  return `${sub.id}:${pass.tripId}:${pass.serviceDate}:${String(sequence)}:${kind}`;
+}
+
+/** The alert for a pass: from the timetable, or as the publisher's live data says. */
+function pendingPass(sub: Subscription, pass: TimetablePass): Pending {
+  const cancelled = pass.live?.kind === 'cancelled';
+  const at = expectedAt(pass);
+  const firstStop = pass.departure !== null;
+  return {
+    // Cancelled: once per follow and trip, also where a loop passes the stop twice.
+    variant: cancelled ? 'cancelled' : 'approaching', sub, sequence: cancelled ? pass.firstSequence : pass.sequence, instance: null, run: 0, pass,
+    eta: cancelled ? null : at, delayS: null, expiresAt: at, firstStop, departure: pass.departure, stopped: false,
+  };
 }
 
 /** A live trip past visible_until: riders no longer see it, so no alerts. */

@@ -1,0 +1,157 @@
+/**
+ * Timetable alerts with a publisher's live data (server#47), with the real
+ * poller, matcher and dispatcher together, on the ticks of main.ts: the feed
+ * is asked only because an alert may be due, so what one decides changes
+ * what the other knows.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { runId } from '../../src/publisher-rt/match.ts';
+import { PublisherLive } from '../../src/publisher-rt/poller.ts';
+import type { FileTrip, PublisherTimetable } from '../../src/publisher-rt/timetable.ts';
+import { rtFile } from '../publisher-feed.ts';
+import { Scenario, subscription } from './harness.ts';
+import { exampleRoute } from './routes.ts';
+import { timetable } from './timetables.ts';
+
+const FEED = 'feed-1';
+const REF = `${FEED}:T0800`;
+const at = (local: string): Date => new Date(`2026-12-02T${local}+09:00`);
+type Entry = Record<string, unknown>;
+
+const T = timetable();
+const trip: FileTrip = {
+  ref: REF, startTimeS: 8 * 3600, runs: (d) => d === '2026-12-02' || d === '2026-12-01',
+  pattern: {
+    id: 'P1', routeId: `${FEED}:R`,
+    stops: T.patternStops.filter((x) => x.patternId === 'P1').sort((a, b) => a.sequence - b.sequence)
+      .map((x) => ({ sequence: x.sequence, stopId: `${FEED}:S${String(x.sequence)}`, gtfsId: `S${String(x.sequence)}`, arrivalOffsetS: x.arrivalOffsetS, departureOffsetS: x.departureOffsetS })),
+  },
+};
+const file = {
+  feeds: () => new Map([[FEED, { key: FEED, timezone: 'Asia/Tokyo', tripUpdates: 'https://rt.example/tu', vehiclePositions: 'https://rt.example/vp', alerts: null, intervalS: 30 }]]),
+  trip: (_feed: string, id: string) => (id === 'T0800' ? trip : undefined),
+} as unknown as PublisherTimetable;
+
+const late = (delay: number): Entry => ({ trip: { tripId: 'T0800' }, stopTimeUpdate: [{ stopSequence: 2, arrival: { delay } }] });
+const CANCELLED: Entry = { trip: { tripId: 'T0800', scheduleRelationship: 3 } };
+
+interface Sim {
+  /** Trip updates and vehicles the publisher gives at a time; null: it does not answer. */
+  tu: (now: Date) => Entry[] | null;
+  vp?: (now: Date) => Entry[];
+  /** Its clock is ahead (s). */
+  aheadS?: number;
+  restartAt?: string;
+  /** How long the vehicle file takes (s): the evaluations of that time run while it is asked. */
+  vpTakesS?: number;
+}
+
+/** T0800, due at the followed stop at 08:05, "5 minutes before", from 07:30 to 08:40: `<time> <kind> <source>` of each alert. */
+async function sim(o: Sim): Promise<string[]> {
+  const s = await Scenario.create(exampleRoute([]), {}, { subscriptions: [subscription('A', 2, { feedKey: FEED })] });
+  const quiet = (): void => undefined;
+  const held: { until: number; resolve: () => void }[] = [];
+  const connect = (): PublisherLive => {
+    const p = new PublisherLive({
+      timetable: file, feeds: 'all', clock: s.clock, staleAfterS: 180, onChange: quiet, waiting: () => s.alerts.feedsWanted(),
+      log: { debug: quiet, info: quiet, warn: quiet, error: (m: string) => { throw new Error(m); } },
+      fetch: (url) => {
+        const now = s.clock.now();
+        const tu = url.endsWith('tu');
+        const list = tu ? o.tu(now) : o.vp?.(now) ?? [];
+        if (list === null) return Promise.resolve({ kind: 'failed', reason: 'timeout' });
+        const wait = tu || o.vpTakesS === undefined ? Promise.resolve() : new Promise<void>((resolve) => { held.push({ until: now.getTime() + (o.vpTakesS ?? 0) * 1000, resolve }); });
+        return wait.then(() => ({ kind: 'body', validators: {}, body: rtFile(new Date(now.getTime() + (o.aheadS ?? 0) * 1000), list.map((e) => (tu ? { tripUpdate: e } : { vehicle: e }))) }));
+      },
+    });
+    s.alerts.useTimetables(() => [{ ...T, trips: T.trips.filter((x) => x.id === 'T0800').map((x) => ({ ...x, ref: REF })) }]);
+    s.alerts.usePublisher((ref, date) => p.run(runId(ref, date)), p);
+    return p;
+  };
+  s.clock.set(at('07:30:00'));
+  await s.engine.reload();
+  let p = connect();
+  const out: string[] = [];
+  for (let ms = at('07:30:00').getTime(), tick = 0; ms <= at('08:40:00').getTime(); ms += 5000, tick++) {
+    s.clock.set(new Date(ms));
+    if (o.restartAt !== undefined && ms === at(o.restartAt).getTime()) {
+      p.close();
+      await s.restart();
+      p = connect();
+      tick = 0;
+    }
+    for (const h of held) if (h.until <= ms) h.resolve();
+    if (o.vpTakesS !== undefined) await new Promise(setImmediate);
+    if (tick % 6 === 0) s.alerts.evaluateTimetables();
+    p.tick();
+    if (o.vpTakesS === undefined) await p.idle();
+    else await new Promise(setImmediate);
+    await s.alerts.idle();
+    for (const m of s.sender.sent.slice(out.length)) out.push(`${new Date(ms + 9 * 3600_000).toISOString().slice(11, 16)} ${String(m.payload.data.kind)} ${String(m.payload.data.source)}`);
+  }
+  return out;
+}
+
+describe('timetable alerts and the poller together (server#47)', () => {
+  it('a late bus is announced by its delay, however late, and never by the timetable', async () => {
+    for (const [delayS, told] of [[0, '08:00'], [300, '08:05'], [360, '08:06'], [900, '08:15'], [1800, '08:30']] as const) {
+      assert.deepEqual(await sim({ tu: () => [late(delayS)] }), [`${told} approaching live`], `${String(delayS)} s late`);
+    }
+  });
+
+  it('a feed that does not answer: the timetable, on time', async () => {
+    assert.deepEqual(await sim({ tu: () => null }), ['08:00 approaching timetable']);
+  });
+
+  it('a bus still listed from last night, or named at a wrong stop for a moment, does not cost the alert', async () => {
+    const last = trip.pattern.stops[trip.pattern.stops.length - 1]?.sequence;
+    const vehicle = (t: Date): Entry => ({ trip: { tripId: 'T0800' }, currentStopSequence: last, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(t.getTime() / 1000) });
+    assert.deepEqual(await sim({ tu: () => [late(600)], vp: () => [vehicle(new Date(at('19:00:00').getTime() - 24 * 3600_000))] }), ['08:10 approaching live']);
+    assert.deepEqual(await sim({ tu: () => [late(600)], vp: (now) => (now < at('07:56:00') ? [vehicle(now)] : []) }), ['08:10 approaching live']);
+  });
+
+  it('the same with vehicles only, or trip updates that do not list the trip', async () => {
+    const last = trip.pattern.stops[trip.pattern.stops.length - 1]?.sequence;
+    const vp = (now: Date): Entry[] => [{ trip: { tripId: 'T0800' }, currentStopSequence: now < at('07:57:00') ? last : 1, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(now.getTime() / 1000) }];
+    assert.deepEqual(await sim({ tu: () => [], vp }), ['08:00 approaching timetable']);
+    assert.deepEqual(await sim({ tu: () => null, vp }), ['08:00 approaching timetable']);
+  });
+
+  it('a stop left out, then served after all, is announced', async () => {
+    const skipped: Entry = { trip: { tripId: 'T0800' }, stopTimeUpdate: [{ stopSequence: 2, scheduleRelationship: 1 }] };
+    assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [skipped] : [late(0)]) }), ['08:00 approaching live']);
+    assert.deepEqual(await sim({ tu: () => [skipped] }), []);
+    // Left out stays so, also when the vehicle named a later stop meanwhile and is then seen before this one.
+    const last = trip.pattern.stops[trip.pattern.stops.length - 1]?.sequence;
+    const vp = (now: Date): Entry[] => [{ trip: { tripId: 'T0800' }, currentStopSequence: now < at('07:57:00') ? last : 1, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(now.getTime() / 1000) }];
+    assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [skipped] : []), vp }), []);
+  });
+
+  it('a cancellation taken back is not told, whether the entry goes or the trip is listed again', async () => {
+    for (const after of [[], [{ trip: { tripId: 'T0800' } }]]) {
+      assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [CANCELLED] : after) }), ['08:00 approaching timetable']);
+    }
+    // A feed that only falls silent takes nothing back.
+    assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [CANCELLED] : null) }), ['08:00 cancelled live']);
+  });
+
+  it('a late bus cancelled after its scheduled time: told at once', async () => {
+    assert.deepEqual(await sim({ tu: (now) => (now < at('08:10:00') ? [late(1200)] : [CANCELLED]) }), ['08:10 cancelled live']);
+  });
+
+  it('a feed whose clock is hours ahead is not used', async () => {
+    assert.deepEqual(await sim({ tu: () => [CANCELLED], aheadS: 9 * 3600 }), ['08:00 approaching timetable']);
+  });
+
+  it('after a restart the timetable waits for the first answer', async () => {
+    assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:01:00' }), ['08:00 cancelled live']);
+    assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:01:00' }), ['08:20 approaching live']);
+    assert.deepEqual(await sim({ tu: () => null, restartAt: '07:59:55' }), ['08:00 approaching timetable']);
+  });
+
+  it('what is read counts only once the whole round is in: a slow vehicle file opens no gap', async () => {
+    assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:01:00', vpTakesS: 33 }), ['08:00 cancelled live']);
+    assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:01:00', vpTakesS: 33 }), ['08:20 approaching live']);
+  });
+});
