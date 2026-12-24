@@ -1,0 +1,11 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.119.2",
+    "@std/assert": "jsr:@std/assert@1.0.13",
+    "nodemailer": "npm:nodemailer@10.6.10"
+  },
+  "nodeModulesDir": "none",
+  "fmt": {
+    "lineWidth": 120
+  }
+}
