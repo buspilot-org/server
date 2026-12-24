@@ -25,7 +25,7 @@ import type { ImportModel } from './model.ts';
 /**
  * 6: the feed's flat fare (server#111), boarding rules and headsigns per
  * pattern stop (server#114); every feed's file is built again. The engine
- * reads 5 to 7 (engine/src/timetables/file.ts).
+ * reads only 7 (engine/src/timetables/file.ts).
  * 7: the feed's access (server#217). An engine that doesn't know it refuses
  * the file, so it can't show a restricted feed to everyone.
  */

@@ -18,6 +18,7 @@ import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { ManifestAreas } from '../../src/timetables/areas.ts';
+import { SCHEMA_VERSION } from '../../../gtfs/src/sqlite.ts';
 import { AreaFiles, KEEP_REPLACED_MS, parseManifestAreas } from '../../src/timetables/areas.ts';
 import { MANIFEST_KEY, TimetableFile } from '../../src/timetables/file.ts';
 import { FsSource } from '../../src/timetables/source.ts';
@@ -356,8 +357,8 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.equal(areas.loaded, true);
     // A gtfs service from before server#217 (rolled back): its public files may hold any feed, so they are not taken.
     const older = publish(f.bucket, { 'jp-28': 'hyogo', 'jp-13': 'may be restricted' });
-    for (const restrictedAreas of [undefined, null]) {
-      writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...manifest, schema: 6, areas: older, restrictedAreas, build: 'fedcba9876543210' }));
+    for (const [restrictedAreas, schema] of [[undefined, 6], [null, 6], [true, 6], [{}, 6], [undefined, SCHEMA_VERSION]]) {
+      writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...manifest, schema, areas: older, restrictedAreas, build: 'fedcba9876543210' }));
       await file.sync();
       assert.deepEqual(catalogueOf(areas).areas.map((a) => a.id), ['jp-28']);
     }

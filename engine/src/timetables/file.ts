@@ -51,6 +51,9 @@ interface ManifestHead {
   restrictedAreas?: unknown;
 }
 
+/** An area entry of any format version; what this engine reads of it is areas.ts's business. */
+const hasVersion = (a: unknown): boolean => typeof (a as { v?: unknown } | null | undefined)?.v === 'number';
+
 interface Current {
   build: string;
   file: string;
@@ -165,7 +168,7 @@ export class TimetableFile {
       // Synced after the build, also when it is kept: the area files have their own format version.
       // A manifest without `restrictedAreas` is from a gtfs service that knows no access: its
       // `areas` may hold feeds only for signed-in clients (server#217).
-      if (m.restrictedAreas) this.#manifestAreas = { open: m.areas ?? null, restricted: m.restrictedAreas };
+      if (hasVersion(m.restrictedAreas)) this.#manifestAreas = { open: m.areas ?? null, restricted: m.restrictedAreas };
       else this.#log.warn('manifest without restrictedAreas: kept the current area files', { build: m.build, schema: m.schema });
       if (m.schema === undefined || !SCHEMA_VERSIONS.includes(m.schema)) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
