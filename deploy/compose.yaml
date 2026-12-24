@@ -68,21 +68,59 @@ services:
     image: buspilot-gtfs:local
     env_file:
       - gtfs.env
+    depends_on:
+      gtfs-validator:
+        condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 15s
     read_only: true
     tmpfs:
-      # Each feed is unpacked and validated here (largest measured: 8 MB unzipped).
+      # Each feed is written here for the validators' container.
       - /tmp:size=512m
     volumes:
       # Timetable files are built here (GTFS_WORK_DIR): on disk, not in the
       # tmpfs, which would count against mem_limit (server#160).
       - gtfs-work:/var/lib/buspilot-gtfs/work
+      # Read-only: connecting to the validators' socket needs no more.
+      - gtfs-validator-socket:/run/validator:ro
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Node, plus one validator at a time (GTFS_TOOL_MEMORY_MB, default 1536).
+    mem_limit: 2g
+    logging: *logging
+
+  gtfs-validator:
+    # The two validators, third-party programs that read files others wrote
+    # (server#396): no network, no env file, nothing of the host or the gtfs
+    # service but the socket's folder. One feed at a time comes in over the
+    # socket and the findings go back (gtfs/src/validator.ts). Starts with gtfs.
+    profiles: ["gtfs"]
+    build: ../gtfs
+    image: buspilot-gtfs:local
+    command: ["node", "src/validator.ts"]
+    network_mode: none
+    healthcheck:
+      test: ["CMD", "validator-ready.sh"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+    stop_grace_period: 5s
+    read_only: true
+    tmpfs:
+      # Each feed is unpacked and checked here, then the folder is emptied.
+      - /tmp:size=512m
+    volumes:
+      - gtfs-validator-socket:/run/validator
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    # One validator at a time (GTFS_TOOL_MEMORY_MB, default 1536), and a small Node.
     mem_limit: 2g
     logging: *logging
 
@@ -188,3 +226,11 @@ volumes:
   engine-timetables:
   # The gtfs service's work folder, owned by its user (the image's folder).
   gtfs-work:
+  # Only the validators' socket: in memory and small, so nothing the
+  # validators write there can fill the host's disk.
+  gtfs-validator-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,uid=1000,gid=1000,mode=0700"

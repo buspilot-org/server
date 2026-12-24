@@ -1,6 +1,7 @@
 # Checks the gtfs service (server#46) on every pull request and push to main
 # that changes gtfs/: lint, typecheck, unit tests, and that the image builds
-# (with both validators). No image is published yet: the service is built on
+# (with both validators) and keeps the validators in their own container, as
+# deploy/compose.yaml sets it up. No image is published yet: the service is built on
 # the host (deploy/compose.yaml, profile gtfs) until it runs in production.
 
 name: gtfs service
@@ -9,11 +10,13 @@ on:
   pull_request:
     paths:
       - "gtfs/**"
+      - "deploy/compose.yaml"
       - ".github/workflows/gtfs.yml"
   push:
     branches: [main]
     paths:
       - "gtfs/**"
+      - "deploy/compose.yaml"
       - ".github/workflows/gtfs.yml"
 
 permissions: {}
@@ -63,3 +66,5 @@ jobs:
         run: |
           docker run --rm --network none --volume "$PWD/gtfs/test:/app/test:ro" buspilot-gtfs:check \
             node --test test/image/export-validators.test.ts
+      - name: The validators' container reaches nothing, and works over its socket
+        run: gtfs/test/image/isolation.sh buspilot-gtfs:check

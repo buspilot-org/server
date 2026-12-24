@@ -4,6 +4,8 @@
  *
  *   docker run --rm --network none -v "$PWD/test:/app/test:ro" buspilot-gtfs:check \
  *     node --test test/image/export-validators.test.ts
+ *
+ * With TEST_THROUGH_SOCKET they run in their own container (isolation.sh).
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -17,7 +19,7 @@ import type { ExportSource } from '../../src/export/source.ts';
 import { runGtfsJpKit, runMobilityData } from '../../src/validate.ts';
 import { townSource } from '../export-fixture.ts';
 
-const tools = { gtfsJpKit: 'gtfs-jp', mobilityDataJar: '/opt/gtfs-validator/gtfs-validator-cli.jar', java: 'java', timeoutMs: 120_000, memoryMb: 1024 };
+const tools = { gtfsJpKit: 'gtfs-jp', mobilityDataJar: '/opt/gtfs-validator/gtfs-validator-cli.jar', java: 'java', timeoutMs: 120_000, memoryMb: 1024, socket: process.env.TEST_THROUGH_SOCKET ? process.env.GTFS_VALIDATOR_SOCKET : null };
 
 async function check(source: ExportSource): Promise<void> {
   const built = buildFeed(source, 'test');

@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 620,
+    "documented": 621,
     "inferred": 0
   },
   "components": [
@@ -1353,7 +1353,7 @@
       "**Outbound network and logs, `staff-card`**: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the SMTP server the SMTP_* secrets name, for one plain-text notice to the driver after the answer. It logs failures only: the database's error message and code, and for the notice the SMTP error's code, responseCode and command; never the secret, the start code, a name or an address.",
       "**Outbound network and logs, `card-sign-in`**: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the check of a caller's token when a PIN is changed), with the service-role key. It logs failures only: the step and the error's message, code and status; never a secret, a PIN, a code, a token or an address.",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
-      "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:67`). Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
+      "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
       "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes only under `TIMETABLES_DATA_DIR`: the current timetable file and area files, and `engine-lifecycle.json`, how the last process ended.",
       "**Files, gtfs service**: feed copies for the validators under `/tmp`, timetable builds in `GTFS_WORK_DIR`, emptied after each run.",
       "**Environment**: read only in `engine/src/config.ts`.",
@@ -1365,12 +1365,12 @@
     ],
     "does_not": [
       "**Runtime, Engine**: Node.js 26 with type stripping, one process, in a container that runs as the `node` user on a read-only file system with no Linux capabilities, `no-new-privileges` and a 384 MB memory limit. All Engine state (trips, caches, rate-limit buckets, open streams, claimed alerts) is in that one process (the current timetable file, the area files and a note of how the last process ended are kept on a volume); the deployment runs one process; alert claims are made in the database and stay correct even with several processes. Rate limits and stream limits are per process.",
-      "**Runtime, gtfs service**: Node.js 26, one process, in a container that runs as the `node` user on a read-only file system with no capabilities, `no-new-privileges`, a 512 MB tmpfs at `/tmp`, a volume for building timetable files, a 2 GB memory limit and no published port. On GitHub Actions the job runs the same image with 4 GB. The validators run in the same container, as the same user (`D-VALIDATORS-NOT-SANDBOXED`).",
+      "**Runtime, gtfs service**: Node.js 26, one process, in a container that runs as the `node` user on a read-only file system with no capabilities, `no-new-privileges`, a 512 MB tmpfs at `/tmp`, a volume for building timetable files, a 2 GB memory limit and no published port. On GitHub Actions the job runs the same image with 4 GB. The validators run in a second container from the same image, with the same limits but no network, no env file and no volume except the folder of a Unix socket (`P-VALIDATORS-CONTAINED`).",
       "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
       "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`; timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
-      "**Outbound network, gtfs service**: gtfs-data.jp's API and, over https, the storage host its file addresses redirect to (`gtfs/src/gtfsdatajp.ts:236`); ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:229`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators are not kept from the network by the container (`D-VALIDATORS-NOT-SANDBOXED`).",
+      "**Outbound network, gtfs service**: gtfs-data.jp's API and, over https, the storage host its file addresses redirect to (`gtfs/src/gtfsdatajp.ts:236`); ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:229`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators have no network (`P-VALIDATORS-CONTAINED`).",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
       "**Outbound network, `send-auth-email`**: only the SMTP server the `SMTP_*` secrets name (TLS required: port 465 TLS from the start, any other port STARTTLS), through `supabase/functions/_shared/smtp.ts`, with a 3.5-second deadline for the whole send (short SMTP timeouts per step) because Auth waits about 5 seconds; no database, no Auth API, no other host. Search: `grep -rn \"fetch(\\|createTransport\\|Deno.connect\" supabase/functions/send-auth-email supabase/functions/_shared/smtp.ts` — the one transport at `supabase/functions/_shared/smtp.ts:35`.",
       "**Logs, `send-auth-email`**: refusals and failures only, with the email kind and the SMTP error's `code`, `responseCode` and `command`; never the address, the code, a name or the SMTP server's reply text.",
@@ -2058,6 +2058,14 @@
       "source": "engine/README.md \"Timetable file\": \"A build that fails a check is not used; the current one stays\"; \"Area files\""
     },
     {
+      "property": "P-VALIDATORS-CONTAINED",
+      "violation_symptom": "info-leak, integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "the validators' container as deploy/compose.yaml and the daily job set it up; GTFS_VALIDATOR_SOCKET as in the image; not the verdict (D-VALIDATOR-VERDICT)",
+      "provenance": "documented",
+      "source": "gtfs/README.md \"The validators' container\""
+    },
+    {
       "property": "P-IMPORT-ONE-AT-A-TIME",
       "violation_symptom": "bad-data-accepted",
       "severity_tier": "correctness",
@@ -2351,11 +2359,11 @@
       "source": "maintainer ruling, 2026-12"
     },
     {
-      "property": "D-VALIDATORS-NOT-SANDBOXED",
-      "reason": "gtfs-service, gtfs-export; the container has no capabilities, a read-only file system and no port; the README's \"without network\" means that the validator's update check is off. Basis: maintainer ruling",
+      "property": "D-VALIDATOR-VERDICT",
+      "reason": "gtfs-service, gtfs-export; findings do not decide what is imported (the project's own guards do, in the service: P-FEED-GUARDED), but they do decide whether an operator's file is published; and a feed changes only its own operator (P-FEED-CONTAINED)",
       "false_friend": true,
       "provenance": "documented",
-      "source": "maintainer ruling, 2026-12"
+      "source": "gtfs/README.md \"The validators' container\""
     },
     {
       "property": "D-BUCKET-WRITER-DECIDES",

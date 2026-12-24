@@ -2,7 +2,8 @@
 # buspilot-gtfs: imports open GTFS / GTFS-JP feeds (server#46).
 #
 # Node runs the TypeScript sources directly, as in the engine. The image also
-# carries the two validators the service runs as subprocesses:
+# carries the two validators. They run in a container of their own, from this
+# same image, without a network or credentials (src/validator.ts, server#396):
 # - gtfs-jp-kit (Python, MIT, no dependencies), pinned to a commit, which git
 #   checks (fetch-commit.sh);
 # - MobilityData's gtfs-validator (Java), pinned to a release, checked by sha256.
@@ -54,6 +55,13 @@ RUN mkdir -p /var/lib/buspilot-gtfs/work && chown node:node /var/lib/buspilot-gt
 ENV GTFS_WORK_DIR=/var/lib/buspilot-gtfs/work
 # SQLite's own temp files (the merged build's VACUUM copies it) go there too, not to the tmpfs.
 ENV SQLITE_TMPDIR=/var/lib/buspilot-gtfs/work
+
+# The socket of the validators' container, in a volume both mount. Set here, so
+# a service started without that container reports the validators as failed
+# instead of running them beside its credentials.
+RUN mkdir -p /run/validator && chown node:node /run/validator && chmod 0700 /run/validator
+COPY validator-ready.sh /usr/local/bin/
+ENV GTFS_VALIDATOR_SOCKET=/run/validator/validator.sock
 
 USER node
 CMD ["node", "src/main.ts", "run"]
