@@ -51,7 +51,8 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await change();
     await sql`select pg_notify('buspilot_gtfs', 'end')`;
     while (!heard.includes('end')) await new Promise((r) => { setTimeout(r, 5); });
-    return heard.filter((p) => p !== 'end');
+    // Other test files may be at work in the same database.
+    return heard.filter((p) => p === OP || p === '');
   }
 
   before(async () => {

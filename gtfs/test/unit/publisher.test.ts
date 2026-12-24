@@ -13,6 +13,7 @@ describe('Publisher', () => {
   let outcome: (id: string) => Outcome;
   let gone: string[];
   let removalFails: boolean;
+  let hang: number;
   let listenFails: number;
   let change: (payload: string) => void;
   let connect: () => void;
@@ -24,6 +25,7 @@ describe('Publisher', () => {
     outcome = () => 'published';
     gone = [];
     removalFails = false;
+    hang = 0;
     listenFails = 0;
     publisher = new Publisher({
       listen: (onChange, onConnect) => {
@@ -38,7 +40,8 @@ describe('Publisher', () => {
         const rebuild = gone;
         gone = [];
         if (rebuild.length > 0) done.push('removed');
-        return Promise.resolve({ rebuild, failed: removalFails });
+        const answer = { rebuild, failed: removalFails };
+        return hang === 0 ? Promise.resolve(answer) : new Promise((resolve) => { setTimeout(() => { resolve(answer); }, hang * MIN); });
       },
       publish: (id) => {
         done.push(id.slice(-1));
@@ -87,7 +90,7 @@ describe('Publisher', () => {
   it('nor behind the feeds that are still to be built', async () => {
     outcome = (id) => { if (id === A) gone = [A]; return 'published'; };
     await publisher.start();
-    assert.deepEqual((await took()).slice(0, 3), ['a', 'removed', 'b']);
+    assert.deepEqual(await took(), ['a', 'removed', 'b', 'a']);
   });
 
   it('tries a failed removal again', async () => {
@@ -99,7 +102,40 @@ describe('Publisher', () => {
     assert.deepEqual(await after(5), ['a']);
     removalFails = false;
     gone = [A];
-    assert.deepEqual(await after(5), ['removed', 'a', 'a', 'b']);
+    assert.deepEqual(await after(5), ['removed', 'a']);
+  });
+
+  it('does not pile up work while a removal hangs', async () => {
+    await publisher.start();
+    await took();
+    removalFails = true;
+    // Each removal takes longer than the wait for the next try.
+    hang = 12;
+    change(A);
+    let builds = 0;
+    for (let min = 0; min < 600; min += 2) {
+      mock.timers.tick(2 * MIN);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      builds += done.splice(0).filter((x) => x === 'a' || x === 'b').length;
+    }
+    hang = 0;
+    removalFails = false;
+    mock.timers.tick(12 * MIN);
+    assert.ok(builds <= 1, String(builds));
+    assert.ok((await took()).length <= 1);
+  });
+
+  it('builds a removed file once in a round, also with --once', async () => {
+    await publisher.start();
+    await took();
+    gone = [A];
+    assert.equal(await publisher.all(), true);
+    assert.deepEqual(await took(), ['removed', 'a', 'b']);
+    gone = [B];
+    change(A);
+    await took();
+    gone = [A];
+    assert.deepEqual(await after(5), ['removed', 'a']);
   });
 
   it('does not wait for ever while someone keeps editing', async () => {
@@ -146,6 +182,11 @@ describe('Publisher', () => {
     outcome = (id) => { if (id === A) throw new Error('storage down'); return 'published'; };
     assert.equal(await publisher.all(), false);
     assert.deepEqual(await took(), ['a', 'b']);
+    outcome = () => 'published';
+    removalFails = true;
+    assert.equal(await publisher.all(), false);
+    removalFails = false;
+    assert.equal(await publisher.all(), true);
   });
 
   it('listens again when the database is not there at the start', async () => {

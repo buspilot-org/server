@@ -117,7 +117,7 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 **What is stored** ([`publish.ts`](src/export/publish.ts)): `exports/<feed code>/gtfs.zip` in the private bucket, and the result of the last build in `gtfs_feed` for Office.
 
 - Only a good file replaces the stored one. While the timetable has errors (`blocked`) or a validator could not run (`error`, tried again after 10 minutes), the last good file stays.
-- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed at once and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
+- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed as soon as a build in progress is done, usually within seconds, and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
 - Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file. A change of plan rules that touches no operator, or a plan override that runs out, is noticed at the daily build.
 
 `node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits. Run one at a time.

@@ -37,7 +37,11 @@ export class Publisher {
   private readonly times: PublisherTimes;
   private readonly log: Logger;
   private readonly waiting = new Map<string, { timer: NodeJS.Timeout; since: number }>();
+  /** In the queue and not started: once is enough. */
+  private readonly queued = new Set<string>();
   private removalQueued = false;
+  private removalRetry: NodeJS.Timeout | undefined;
+  private failures = 0;
   private queue: Promise<void> = Promise.resolve();
   private daily: NodeJS.Timeout | undefined;
   private relisten: NodeJS.Timeout | undefined;
@@ -61,6 +65,7 @@ export class Publisher {
     this.stopped = true;
     clearTimeout(this.daily);
     clearTimeout(this.relisten);
+    clearTimeout(this.removalRetry);
     for (const w of this.waiting.values()) clearTimeout(w.timer);
     this.waiting.clear();
     await this.unlisten?.().catch(() => undefined);
@@ -78,12 +83,10 @@ export class Publisher {
 
   /** Builds every feed now; false if something failed for a reason of ours. */
   async all(): Promise<boolean> {
-    let good = await this.remove();
-    for (const id of await this.steps.operators()) {
-      if (this.stopped) break;
-      good = (await this.build(id)) && good;
-    }
-    return good;
+    const before = this.failures;
+    this.enqueue(ALL);
+    await this.idle();
+    return this.failures === before;
   }
 
   private async connect(): Promise<void> {
@@ -113,6 +116,10 @@ export class Publisher {
     if (this.stopped || (payload !== ALL && !ID.test(payload))) return;
     const since = this.waiting.get(payload)?.since ?? Date.now();
     this.wait(payload, Math.max(0, Math.min(this.times.delayMs, since + this.times.maxDelayMs - Date.now())));
+    this.enqueueRemoval();
+  }
+
+  private enqueueRemoval(): void {
     if (this.removalQueued) return;
     this.removalQueued = true;
     this.then(ALL, async () => {
@@ -121,12 +128,17 @@ export class Publisher {
     });
   }
 
-  /** Removes what must go; those operators get a new file next. */
-  private async remove(): Promise<boolean> {
+  /** Removes what must go; those operators get a new file next (`building` is about to anyway). */
+  private async remove(building?: string): Promise<void> {
     const { rebuild, failed } = await this.steps.removeWithdrawn();
-    for (const id of rebuild) this.enqueue(id);
-    if (failed) this.retry(ALL);
-    return !failed;
+    for (const id of rebuild) if (id !== building) this.enqueue(id);
+    if (!failed) return;
+    this.failures++;
+    if (this.stopped || this.removalRetry) return;
+    this.removalRetry = setTimeout(() => {
+      this.removalRetry = undefined;
+      this.enqueueRemoval();
+    }, this.times.retryMs);
   }
 
   private wait(id: string, ms: number): void {
@@ -141,7 +153,10 @@ export class Publisher {
   }
 
   private enqueue(id: string): void {
+    if (this.queued.has(id)) return;
+    this.queued.add(id);
     this.then(id, async () => {
+      this.queued.delete(id);
       if (id !== ALL) {
         await this.build(id);
         return;
@@ -163,19 +178,15 @@ export class Publisher {
     });
   }
 
-  private async build(id: string): Promise<boolean> {
-    try {
-      await this.remove();
-      const outcome = await this.steps.publish(id);
-      if (outcome === 'retry') this.retry(id);
-      return outcome !== 'retry';
-    } catch (err) {
-      this.failed(id, err);
-      return false;
-    }
+  private async build(id: string): Promise<void> {
+    await this.remove(id);
+    if (await this.steps.publish(id) !== 'retry') return;
+    this.failures++;
+    this.retry(id);
   }
 
   private failed(id: string, err: unknown): void {
+    this.failures++;
     this.log.error('feed build failed', { operator: id === ALL ? 'all' : id, error: errorMessage(err) });
     this.retry(id);
   }
