@@ -243,6 +243,17 @@ describe('automatic shift end', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(100), lastSeenAt: min(99), lastTripEndedAt: min(-10) }), s), null);
   });
 
+  it('after "Change bus", only a trip that ended since then counts (server#428)', () => {
+    const moved = shift({ vehicleSince: min(240) });
+    const at = (now: number, ended: number) => shiftEndDue(moved, ctx({ now: min(now), lastSeenAt: min(now - 1), lastTripEndedAt: min(ended) }), s);
+    assert.equal(at(241, 180), null, 'another driver\'s, during the shift but before the change');
+    assert.equal(at(600, 239), null);
+    assert.equal(at(329, 300), null);
+    assert.equal(at(330, 300), 'after_last_trip');
+    const planned = { ...moved, plannedEndAt: min(300) };
+    assert.equal(shiftEndDue(planned, ctx({ now: min(330), lastSeenAt: min(329), lastTripEndedAt: min(180) }), s), 'planned_end', 'the other rules stay');
+  });
+
   it('after the planned end plus the margin', () => {
     const planned = shift({ plannedEndAt: min(240) });
     assert.equal(shiftEndDue(planned, ctx({ now: min(269), lastSeenAt: min(268) }), s), null);
@@ -286,8 +297,8 @@ describe('trips left for a shift (server#373)', () => {
     };
   };
   /** Whether a trip is left at `now` for a shift from `from`, as the engine asks. */
-  const left = (from: string, trips: ShiftTrip[], now: string, plannedEnd?: string): boolean => {
-    const s = { id: 's', operatorId: 'op', vehicleId: 'v', deviceId: 'p', startedAt: jst(from), plannedEndAt: plannedEnd === undefined ? null : jst(plannedEnd) };
+  const left = (from: string, trips: ShiftTrip[], now: string, plannedEnd?: string, since?: string): boolean => {
+    const s = { id: 's', operatorId: 'op', vehicleId: 'v', deviceId: 'p', startedAt: jst(from), plannedEndAt: plannedEnd === undefined ? null : jst(plannedEnd), vehicleSince: since === undefined ? null : jst(since) };
     const ended = trips.flatMap((t) => (t.endedAt ? [t.endedAt.getTime()] : []));
     const last = ended.length === 0 ? null : new Date(Math.max(...ended));
     const day = shiftServiceDay(s, trips, TZ);
@@ -339,6 +350,16 @@ describe('trips left for a shift (server#373)', () => {
   it('another driver\'s night trip before the shift does not make it a night shift', () => {
     const trips = [trip(D30, '1T01:00', { endedAt: '1T01:11' }), trip(D1, '1T05:00', { endedAt: '1T05:20' }), trip(D1, '1T15:00')];
     assert.equal(left('1T01:20', trips, '1T12:00'), true, 'the date it started on: 15:00 is left');
+  });
+
+  it('after "Change bus", the time on the new bus counts, not the shift\'s start (server#428)', () => {
+    const night = trip(D30, '1T01:00', { endedAt: '1T01:11' });
+    const day = [night, trip(D1, '1T07:30', { endedAt: '1T07:41' }), trip(D1, '1T15:00')];
+    assert.equal(left('1T00:40', day, '1T08:12', undefined, '1T07:00'), true, 'the 25:00 was another driver\'s');
+    assert.equal(left('1T00:40', day, '1T08:12'), false, 'without a change it was this shift\'s');
+    assert.equal(left('30T20:00', [trip(D1, '1T02:45')], '1T02:31', undefined, '1T00:30'), true);
+    // A forgotten shift still doesn't wait for the morning.
+    assert.equal(left('30T20:00', [trip(D1, '1T07:30')], '1T00:31', undefined, '1T00:30'), false);
   });
 
   it('the planned shift goes on: its trips of the next service day count until it ends', () => {
