@@ -221,11 +221,14 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     if (!access?.allowed) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
     const vehicle = engine.vehicle(id);
+    const asked = c.req.query('shift')?.toLowerCase();
     return c.json({
       v: 1,
       generatedAt: now.toISOString(),
       service: await service(),
       shift: access.openShiftId === null ? null : { id: access.openShiftId },
+      // ?shift=<id>: whether the engine takes positions of that shift's phone (open, or ended within a day).
+      ...(asked === undefined ? {} : { shiftFollowed: engine.followsShift(asked, id) }),
       // Not followed: an inactive vehicle, or the engine has not loaded it yet.
       vehicle: vehicle ? vehicleJson(vehicle, access.openShiftId, now) : { id, followed: false },
     });
@@ -237,7 +240,8 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     const user = c.get('claims').sub;
     if (!await cachedAccess(`operator:${user}:${id}`, () => store.canEditOperator(user, id))) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
-    const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).map((s) => [s.vehicleId, s.id]));
+    // Of two on one vehicle (one started without signal), the first.
+    const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).reverse().map((s) => [s.vehicleId, s.id]));
     return c.json({
       v: 1,
       generatedAt: now.toISOString(),

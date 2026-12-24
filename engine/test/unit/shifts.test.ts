@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { EndedShift, OpenShift, ShiftContext, ShiftTrip } from '../../src/core/shifts.ts';
-import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
+import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, buildRouting, defaultShiftSettings, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from '../../src/core/shifts.ts';
 import type { Vehicle } from '../../src/core/types.ts';
 
 const T0 = new Date('2026-11-30T22:00:00Z'); // 07:00 JST
@@ -76,6 +76,25 @@ describe('vehicle resolution: late positions of a shift that ended (server#348)'
     assert.equal(resolveDevice(routing, 'PHONE-A').kind, 'none', 'without a fix time the phone is not tracking');
   });
 
+  it('after an end the engine made, positions are looked at again; after the driver\'s end they are not (server#374)', () => {
+    const kind = (o: Partial<EndedShift>, at: number, open: OpenShift[] = []) => resolveDevice(buildRouting([signIn], open, [ended(o)], min(90)), 'PHONE-A', min(at)).kind;
+    assert.equal(kind({ automatic: true }, 61), 'after_automatic_end');
+    assert.equal(kind({ automatic: true }, 30), 'ended_shift');
+    assert.equal(kind({ automatic: true }, -1), 'none', 'not before the start');
+    assert.equal(kind({ automatic: false }, 61), 'none');
+    assert.equal(kind({ automatic: true }, 75, [shift({ id: 'shift-1', startedAt: min(70) })]), 'shift', 'the phone\'s next shift wins');
+    // The phone's last shift before the fix decides.
+    const two = buildRouting([signIn], [], [ended({ automatic: true }), ended({ id: 'shift-1', startedAt: min(61), endedAt: min(70) })], min(90));
+    assert.equal(resolveDevice(two, 'PHONE-A', min(75)).kind, 'none');
+  });
+
+  it('two open shifts share a bus only if both phones track', () => {
+    const b = shift({ id: 'shift-b', deviceId: 'PHONE-B' });
+    assert.deepEqual([...sharedVehicles([shift(), b])], ['bus-1']);
+    assert.deepEqual([...sharedVehicles([shift(), { ...b, deviceId: null }])], []);
+    assert.deepEqual([...sharedVehicles([shift(), { ...b, vehicleId: 'bus-2' }])], []);
+  });
+
   it('only for a day after the end', () => {
     const late = (m: number) => resolveDevice(buildRouting([signIn], [], [ended()], min(60 + m)), 'PHONE-A', min(30)).kind;
     assert.equal(late(ENDED_SHIFT_LATE_S / 60 - 1), 'ended_shift');
@@ -109,6 +128,15 @@ describe('automatic shift end', () => {
   it('after the last trip plus the margin', () => {
     assert.equal(shiftEndDue(shift(), ctx({ now: min(89), lastSeenAt: min(88), lastTripEndedAt: min(60) }), s), null);
     assert.equal(shiftEndDue(shift(), ctx({ now: min(90), lastSeenAt: min(89), lastTripEndedAt: min(60) }), s), 'after_last_trip');
+  });
+
+  it('a start that reached the server late counts from then', () => {
+    const late = shift({ receivedAt: min(1000) });
+    assert.equal(shiftEndDue(late, ctx({ now: min(1010), lastSeenAt: null }), s), null, 'its phone gets time to send what it kept');
+    assert.equal(shiftEndDue(late, ctx({ now: min(1031), lastSeenAt: null }), s), 'too_long');
+    const soon = shift({ receivedAt: min(200) });
+    assert.equal(shiftEndDue(soon, ctx({ now: min(231), lastSeenAt: null }), s), null);
+    assert.equal(shiftEndDue(soon, ctx({ now: min(320), lastSeenAt: null }), s), 'idle');
   });
 
   it('not while another trip of the vehicle is left today', () => {

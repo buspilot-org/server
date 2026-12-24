@@ -147,10 +147,10 @@ describe('timetable file sync (server#173)', () => {
     const fs = new FsSource(bucket);
     const slow = {
       get: (key: string) => fs.get(key),
-      download: async (key: string, path: string) => {
+      download: async (key: string, path: string, maxBytes: number) => {
         started();
         await gate;
-        return fs.download(key, path);
+        return fs.download(key, path, maxBytes);
       },
     };
     const f = new TimetableFile({ source: slow, dataDir: data, log: silentLogger });
@@ -169,10 +169,10 @@ describe('timetable file sync (server#173)', () => {
     const fs = new FsSource(bucket);
     const broken = {
       get: (key: string) => fs.get(key),
-      download: (_key: string, path: string) => streamTo(Readable.from((function* () {
+      download: (_key: string, path: string, maxBytes: number) => streamTo(Readable.from((function* () {
         yield Buffer.from('SQLite format 3');
         throw new Error('connection reset');
-      })()), path),
+      })()), path, maxBytes),
     };
     const f = new TimetableFile({ source: broken, dataDir: data, log: silentLogger });
     await f.open();
@@ -181,6 +181,40 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(f.metrics.failures, 1);
     assert.equal(f.build, build);
     assert.deepEqual(readdirSync(data).filter((n) => n.startsWith('3333')), []);
+    f.close();
+  });
+
+  it('a file larger than the manifest says: stopped on the way, nothing kept, the current file stays', async () => {
+    publish(bucket, '4444444444444444', 39_600);
+    const manifest = JSON.parse(readFileSync(join(bucket, MANIFEST_KEY), 'utf8')) as { bytes: number };
+    writeFileSync(join(bucket, MANIFEST_KEY), JSON.stringify({ ...manifest, bytes: 1000 }));
+    const fs = new FsSource(bucket);
+    let sent = 0;
+    let onDisk = -1;
+    const endless = {
+      get: (key: string) => fs.get(key),
+      download: async (_key: string, path: string, maxBytes: number) => {
+        try {
+          return await streamTo(Readable.from((function* () {
+            for (let i = 0; i < 100_000; i++) {
+              sent += 400;
+              yield Buffer.alloc(400);
+            }
+          })()), path, maxBytes);
+        } finally {
+          onDisk = readFileSync(path).length;
+        }
+      },
+    };
+    const f = new TimetableFile({ source: endless, dataDir: data, log: silentLogger });
+    await f.open();
+    const build = f.build;
+    assert.equal(await f.sync(), false);
+    assert.equal(f.metrics.failures, 1);
+    assert.equal(f.build, build);
+    assert.ok(sent < 100_000, `read ${String(sent)} bytes`);
+    assert.ok(onDisk <= 1000, `wrote ${String(onDisk)} bytes`);
+    assert.deepEqual(readdirSync(data).filter((n) => n.startsWith('4444')), []);
     f.close();
   });
 
@@ -232,7 +266,7 @@ describe('S3 source (server#173)', () => {
     }) as typeof fetch;
     const src = new S3Source(config, fake);
     const path = join(root, 's3-download');
-    assert.deepEqual(await src.download('timetables/builds/abc.sqlite', path), {
+    assert.deepEqual(await src.download('timetables/builds/abc.sqlite', path, 15), {
       bytes: 15, sha256: createHash('sha256').update('timetable bytes').digest('hex'),
     });
     assert.equal(readFileSync(path, 'utf8'), 'timetable bytes');
@@ -241,9 +275,27 @@ describe('S3 source (server#173)', () => {
     assert.equal(first.url, 'https://s3.example.test/gtfs-files/timetables/builds/abc.sqlite');
     assert.match(first.auth, /^AWS4-HMAC-SHA256 Credential=AK\//);
     assert.equal(await src.get('timetables/missing.sqlite'), null);
-    assert.equal(await src.download('timetables/missing.sqlite', join(root, 's3-missing')), null);
+    assert.equal(await src.download('timetables/missing.sqlite', join(root, 's3-missing'), 15), null);
     await assert.rejects(src.get('timetables/broken.sqlite'), /HTTP 403/);
     await assert.rejects(src.get('../etc/passwd'), /bad timetable key/);
+  });
+
+  it('stops a body that grows past the stated size, also without a content-length', async () => {
+    let cancelled = 0;
+    const fake = (() => {
+      let left = 100;
+      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (left-- > 0) c.enqueue(new Uint8Array(400));
+          else c.close();
+        },
+        cancel() { cancelled++; },
+      })));
+    }) as typeof fetch;
+    const src = new S3Source(config, fake);
+    await assert.rejects(src.download('timetables/builds/abc.sqlite', join(root, 's3-too-large'), 1000), /^Error: timetables\/.*: larger than the 1000 bytes/);
+    await assert.rejects(src.get('timetables/areas/catalogue.json', 1000), /^Error: timetables\/.*: larger than the 1000 bytes/);
+    assert.equal(cancelled, 2);
   });
 
   it('refuses a plain-http endpoint other than localhost', () => {

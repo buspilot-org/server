@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ShiftRow } from '../../src/store/store.ts';
-import { DEVICE, OPERATOR, Scenario, VEHICLE, VEHICLE_2 } from './harness.ts';
-import { exampleRoute, exampleRun } from './routes.ts';
+import { DEVICE, OPERATOR, Scenario, subscription, Track, VEHICLE, VEHICLE_2, type Fix } from './harness.ts';
+import { EXAMPLE_M, exampleRoute, exampleRun } from './routes.ts';
 
 const DATE = '2026-11-30';
 const PHONE = 'PHONE-TANAKA';
@@ -342,5 +342,166 @@ describe('shifts: late positions after the shift ended (server#348)', () => {
     const late = await s.feed([{ t: new Date(startedAt.getTime() + 30 * 60_000), xy: { x: 0, y: 0 }, speedKmh: 0, deviceId: PHONE }], { latencyS: 6000 });
     assert.deepEqual(late, ['processed']);
     assert.equal(s.engine.metrics.positionsLateShift, 1);
+  });
+});
+
+describe('shifts: positions after the engine ended the shift by itself (server#374)', () => {
+  /** Without signal from `lostAt` on, the bus is slow: 1,600 m at 08:00, the final stop long after the trip's window (08:16). */
+  async function lateDrive(): Promise<{ s: Scenario; before: Fix[]; after: Fix[]; end: Date; finalAt: Date }> {
+    const s = await setup();
+    await startShift(s);
+    const start = s.tripStart('T1');
+    const t = new Track(s.shape, new Date(start.getTime() - 60_000));
+    t.dwell(65).drive(EXAMPLE_M[2] - 2, 30).dwell(30).drive(1000, 30);
+    const before = phone(t.fixes.slice());
+    const n = t.fixes.length;
+    t.drive(EXAMPLE_M[6] - 2, 1.8);
+    const finalAt = t.time;
+    t.dwell(120).goTo({ x: 4000, y: 600 }, 20);
+    const after = phone(t.fixes.slice(n));
+    await s.feed(before);
+    // The trip's window closes, then the shift ends by itself 30 minutes later.
+    await s.tickAt(new Date(start.getTime() + 47 * 60_000));
+    assert.equal(s.store.instance('T1').status, 'completed');
+    const end = new Date(start.getTime() + 80 * 60_000);
+    await s.tickAt(end);
+    assert.deepEqual(s.store.endedShifts.map((e) => e.at), [end]);
+    return { s, before, after, end, finalAt };
+  }
+
+  it('are kept while the bus is on its trip, and the shift ends where they end', async () => {
+    const { s, after, end, finalAt } = await lateDrive();
+    assert.ok(finalAt > new Date(end.getTime() + 10 * 60_000), 'the trip went on after the shift\'s end');
+    const trip = structuredClone(s.store.instance('T1'));
+    const sent = s.sender.sent.length;
+    s.clock.set(new Date(finalAt.getTime() + 3600_000));
+    const outcomes = await s.feed(after, { latencyS: 3600, tickEveryS: 60 });
+    const window = new Date(s.tripStart('T1').getTime() + (960 + 1800) * 1000);
+    const keptAfter = s.store.latePositions.map((r) => r.fixTime);
+    assert.ok(keptAfter.length > 100);
+    assert.ok(keptAfter.every((t) => t > window), 'inside the window they are kept as before');
+    const last = keptAfter.at(-1);
+    assert.ok(last && Math.abs(last.getTime() - finalAt.getTime()) < 120_000, 'up to the final stop, not beyond');
+    assert.equal(s.store.endedShiftRows[0]?.endedAt.getTime(), last.getTime(), 'the shift ended there');
+    assert.ok(s.store.movedEnds.length < 20, `few writes: ${s.store.movedEnds.length}`);
+    assert.deepEqual(s.store.latePositions.map((r) => [r.phase, r.tripInstanceId, r.shiftId]).filter((x) => x.join() !== 'on_trip,T1,shift-1'), []);
+    assert.equal(outcomes.at(-1), 'unknown_device', 'the way to the depot is not the trip');
+    assert.deepEqual(s.store.instance('T1'), trip, 'the trip itself stays as it ended');
+    assert.equal(s.sender.sent.length, sent, 'no alerts');
+  });
+
+  it('are kept for the track up to the driver\'s own later end, if that arrives first', async () => {
+    const { s, after, end, finalAt } = await lateDrive();
+    const own = new Date(finalAt.getTime() - 5 * 60_000);
+    assert.ok(own > end);
+    s.store.endedShiftRows = s.store.endedShiftRows.map((e) => ({ ...e, endedAt: own, automatic: false }));
+    await s.engine.reloadShifts();
+    const trip = structuredClone(s.store.instance('T1'));
+    const sent = s.sender.sent.length;
+    s.clock.set(new Date(finalAt.getTime() + 3600_000));
+    await s.feed(after, { latencyS: 3600, tickEveryS: 60 });
+    const last = s.store.latePositions.at(-1)?.fixTime;
+    assert.ok(last && last > end && last <= own && own.getTime() - last.getTime() < 120_000, 'up to the driver\'s end');
+    assert.deepEqual(s.store.movedEnds, [], 'the driver\'s end stays');
+    assert.deepEqual(s.store.instance('T1'), trip);
+    assert.equal(s.sender.sent.length, sent);
+  });
+
+  it('from before an ordinary end by hand are kept for the track too, once the trip\'s window had closed', async () => {
+    const s = await setup();
+    await startShift(s);
+    const start = s.tripStart('T1');
+    const t = new Track(s.shape, new Date(start.getTime() - 60_000));
+    t.dwell(65).drive(EXAMPLE_M[2] - 2, 30).dwell(30).drive(1000, 30);
+    await s.feed(phone(t.fixes.slice()));
+    const n = t.fixes.length;
+    t.drive(EXAMPLE_M[6] - 2, 1.8);
+    const window = new Date(start.getTime() + (960 + 1800) * 1000);
+    await s.tickAt(new Date(start.getTime() + 47 * 60_000));
+    assert.equal(s.store.instance('T1').status, 'completed');
+    const own = new Date(start.getTime() + 60 * 60_000);
+    const [open] = s.store.rows.shifts;
+    assert.ok(open?.deviceId);
+    s.store.rows.shifts = [];
+    s.store.endedShiftRows.push({ id: open.id, operatorId: open.operatorId, vehicleId: open.vehicleId, deviceId: open.deviceId, startedAt: open.startedAt, endedAt: own });
+    await s.engine.reloadShifts();
+    const sent = s.sender.sent.length;
+    await s.feed(phone(t.fixes.slice(n)), { latencyS: 7200 });
+    const kept = s.store.latePositions.map((r) => r.fixTime);
+    assert.ok(kept.length > 10 && kept.every((x) => x > window && x <= own));
+    assert.deepEqual(s.store.movedEnds, []);
+    assert.equal(s.sender.sent.length, sent);
+  });
+
+  it('are not kept if the bus was parked, nor once it left the route', async () => {
+    const { s, end } = await lateDrive();
+    const at = (min: number) => new Date(end.getTime() + min * 60_000);
+    const parked = Array.from({ length: 40 }, (_, i) => ({ t: at(1 + i), xy: { x: 998, y: 0 }, speedKmh: 0, deviceId: PHONE }));
+    const out = await s.feed(parked, { latencyS: 7200 });
+    assert.ok(out.every((o) => o === 'unknown_device'), out.join());
+    const home = Array.from({ length: 40 }, (_, i) => ({ t: at(50 + i), xy: { x: 998, y: 300 + i * 100 }, speedKmh: 30, deviceId: PHONE }));
+    assert.ok((await s.feed(home, { latencyS: 7200 })).every((o) => o === 'unknown_device'));
+    assert.deepEqual(s.store.movedEnds, []);
+    assert.deepEqual(s.store.latePositions, []);
+  });
+
+  it('are not kept if the driver ended the shift, or another shift had the bus then', async () => {
+    const a = await lateDrive();
+    a.s.store.endedShiftRows = a.s.store.endedShiftRows.map((e) => ({ ...e, automatic: false }));
+    await a.s.engine.reloadShifts();
+    const late = (x: typeof a) => x.after.filter((f) => f.t > x.end);
+    assert.ok((await a.s.feed(late(a), { latencyS: 3600 })).every((o) => o === 'unknown_device'));
+    assert.deepEqual(a.s.store.movedEnds, []);
+    const b = await lateDrive();
+    await startShift(b.s, { id: 'shift-2', deviceId: 'PHONE-SATO', startedAt: b.end });
+    assert.ok((await b.s.feed(late(b), { latencyS: 3600 })).every((o) => o === 'unknown_device'));
+    assert.deepEqual(b.s.store.movedEnds, []);
+  });
+
+  it('a failed write is sent again and loses nothing; a restart goes on', async () => {
+    const { s, after, finalAt } = await lateDrive();
+    const cut = after.findIndex((f) => f.t.getTime() > finalAt.getTime() - 15 * 60_000);
+    await s.feed(after.slice(0, cut), { latencyS: 3600 });
+    s.store.failNext = 1;
+    let next = cut;
+    let failed = 0;
+    for (; next < cut + 4; next++) {
+      const f = after[next];
+      assert.ok(f);
+      await s.feed([f], { latencyS: 3600 }).catch(async () => { failed++; await s.feed([f], { latencyS: 3600 }); });
+    }
+    assert.equal(failed, 1);
+    await s.restart();
+    await s.engine.reloadShifts();
+    await s.feed(after.slice(next), { latencyS: 3600 });
+    const last = s.store.latePositions.at(-1)?.fixTime;
+    assert.ok(last && Math.abs(last.getTime() - finalAt.getTime()) < 120_000);
+    assert.equal(s.store.endedShiftRows[0]?.endedAt.getTime(), last.getTime());
+  });
+
+  it('a trip sent in late is not closed half way by the tick', async () => {
+    const s = await setup();
+    await startShift(s);
+    const fixes = phone(exampleRun(s, 'T1').fixes);
+    await s.feed(fixes, { latencyS: 3600, tickEveryS: 30 });
+    assert.equal(s.store.instance('T1').status, 'completed');
+    assert.equal(s.state('T1', 6), 'departed');
+  });
+});
+
+describe('shifts: late positions never look live', () => {
+  it('no arrival times and no alerts, even if they arrive within seconds of the end', async () => {
+    const s = await setup();
+    s.store.subscriptions = [subscription('f1', 3)];
+    await s.alerts.reloadSubscriptions();
+    const fixes = phone(exampleRun(s, 'T1').fixes);
+    const last = fixes.at(-1);
+    assert.ok(last);
+    s.store.endedShiftRows.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: shiftOf(s).startedAt, endedAt: last.t });
+    await s.engine.reloadShifts();
+    await s.feed(fixes);
+    assert.equal(s.store.instance('T1').status, 'completed');
+    assert.equal(s.store.etaWrites, 0);
+    assert.deepEqual(s.sender.kinds(), []);
   });
 });

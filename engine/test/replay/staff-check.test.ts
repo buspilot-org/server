@@ -44,6 +44,7 @@ interface CheckBody {
   v: number;
   service: { status: string; positions: string; riderData: string; push: string; database: string };
   shift: null | { id: string };
+  shiftFollowed?: boolean;
   vehicle: {
     id: string; followed: boolean;
     position: { status: string; ageS: number | null; from: string | null };
@@ -100,6 +101,23 @@ describe('system check: /v1/staff/vehicles/:id/check', () => {
     assert.ok(body.vehicle.trip.routeName, 'route name from the live directory');
     assert.equal(body.vehicle.riders.status, 'not_visible');
     assert.equal(body.vehicle.riders.reason, 'no_audience');
+  });
+
+  it('?shift=: whether the engine takes that shift\'s phone, open or ended (vehicle-app#186)', async () => {
+    const { s, get } = await setup();
+    const id = '0a000000-0000-4000-8000-0000000000c1';
+    const ask = async (q: string): Promise<boolean | undefined> =>
+      (await (await get(`/v1/staff/vehicles/${VEHICLE}/check${q}`, CREW)).json() as CheckBody).shiftFollowed;
+    assert.equal(await ask(''), undefined);
+    assert.equal(await ask(`?shift=${id}`), false);
+    const row = { id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: 'PHONE-1', startedAt: s.clock.now() };
+    s.store.rows.shifts.push({ ...row, plannedEndAt: null, vehicleActive: true });
+    await s.engine.reloadShifts();
+    assert.equal(await ask(`?shift=${id}`), true);
+    s.store.rows.shifts = [];
+    s.store.endedShiftRows.push({ ...row, endedAt: s.clock.now() });
+    await s.engine.reloadShifts();
+    assert.equal(await ask(`?shift=${id}`), true, 'ended: its positions still count');
   });
 
   it('a test position arrives; with an audience that has members, riders can see the trip', async () => {

@@ -266,7 +266,7 @@ select is(
 );
 insert into t values ('c1', public.change_shift_vehicle((select (val -> 'shift' ->> 'id')::uuid from t where key = 's2'), 'a2110000-0000-4000-8000-000000000001'));
 select is(
-  (select val - 'open_shift' from t where key = 'c1'),
+  (select val - 'open_shift' - 'open_shifts' from t where key = 'c1'),
   '{"status": "conflict", "reason": "vehicle_in_shift"}'::jsonb,
   'B1 is in D2''s shift: ask first'
 );

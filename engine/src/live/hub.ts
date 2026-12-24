@@ -71,6 +71,8 @@ export interface HubOptions {
   trips: () => ReadonlyMap<string, TripRuntime>;
   /** The vehicle waiting at a planned trip's first stop (Engine.atStartStop). */
   atStartStop?: (tripInstanceId: string) => AtStartStop | undefined;
+  /** Two shifts share the vehicle (Engine.withheld). */
+  withheld?: (vehicleId: string) => boolean;
   /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
   patternLine?: (patternId: string) => readonly (readonly [number, number])[] | undefined;
   /** False until the engine has loaded its timetables (Engine.loaded). */
@@ -144,6 +146,7 @@ export class LiveHub implements TripObserver {
   readonly #shifts: () => readonly OpenShift[];
   readonly #imported: ImportedLookup | null;
   readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
+  readonly #withheld: (vehicleId: string) => boolean;
   readonly #patternLine: (patternId: string) => readonly (readonly [number, number])[] | undefined;
   readonly #linesLoaded: () => boolean;
   readonly #staleAfterS: number;
@@ -199,6 +202,7 @@ export class LiveHub implements TripObserver {
     this.#shifts = o.shifts ?? (() => []);
     this.#imported = o.imported ?? null;
     this.#atStartStop = o.atStartStop ?? (() => undefined);
+    this.#withheld = o.withheld ?? (() => false);
     this.#patternLine = o.patternLine ?? (() => undefined);
     this.#linesLoaded = o.linesLoaded ?? (() => true);
     this.#staleAfterS = o.staleAfterS;
@@ -362,6 +366,7 @@ export class LiveHub implements TripObserver {
       runtime: (id) => trips.get(id),
       fix: (vehicleId) => this.#fixes.get(vehicleId),
       atStartStop: (id) => this.#atStartStop(id),
+      withheld: (id) => this.#withheld(id),
       patternLine: (id) => this.#patternLine(id),
       linesLoaded: () => this.#linesLoaded(),
       now: this.#clock.now(),

@@ -19,19 +19,31 @@ export interface Written {
 }
 
 export interface TimetableSource {
-  /** A small object's bytes (the manifest), or null if there is none. */
-  get(key: string): Promise<Buffer | null>;
-  /** Streams an object into `path` (never held in memory whole), or null if there is none. */
-  download(key: string, path: string): Promise<Written | null>;
+  /** A small object's bytes (the manifest, a catalogue), or null if there is none. Fails once it is larger than maxBytes. */
+  get(key: string, maxBytes?: number): Promise<Buffer | null>;
+  /**
+   * Streams an object into `path` (never held in memory whole), or null if
+   * there is none. Stops and fails once it is larger than maxBytes, the size
+   * the manifest names; the caller removes the partial file.
+   */
+  download(key: string, path: string, maxBytes: number): Promise<Written | null>;
 }
 
-/** Streams `from` into `path`, counting and hashing on the way. */
-export async function streamTo(from: Readable, path: string): Promise<Written> {
+function tooLarge(what: string, maxBytes: number): Error {
+  return new Error(`${what}: larger than the ${String(maxBytes)} bytes the manifest names: stopped`);
+}
+
+/** Streams `from` into `path`, counting and hashing on the way; stops before writing more than maxBytes. */
+export async function streamTo(from: Readable, path: string, maxBytes: number, what = 'download'): Promise<Written> {
   const hash = createHash('sha256');
   let bytes = 0;
   const tap = new Transform({
     transform(chunk: Buffer, _enc, done) {
       bytes += chunk.length;
+      if (bytes > maxBytes) {
+        done(tooLarge(what, maxBytes));
+        return;
+      }
       hash.update(chunk);
       done(null, chunk);
     },
@@ -61,16 +73,18 @@ export class FsSource implements TimetableSource {
     return path;
   }
 
-  async get(key: string): Promise<Buffer | null> {
+  async get(key: string, maxBytes = Infinity): Promise<Buffer | null> {
+    const path = this.#path(key);
     try {
-      return await readFile(this.#path(key));
+      if ((await stat(path)).size > maxBytes) throw tooLarge(key, maxBytes);
+      return await readFile(path);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
   }
 
-  async download(key: string, path: string): Promise<Written | null> {
+  async download(key: string, path: string, maxBytes: number): Promise<Written | null> {
     const from = this.#path(key);
     try {
       await stat(from);
@@ -78,7 +92,7 @@ export class FsSource implements TimetableSource {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
-    return streamTo(createReadStream(from), path);
+    return streamTo(createReadStream(from), path, maxBytes, key);
   }
 }
 
@@ -121,14 +135,23 @@ export class S3Source implements TimetableSource {
     return res;
   }
 
-  async get(key: string): Promise<Buffer | null> {
-    const res = await this.#fetchKey(key);
-    return res ? Buffer.from(await res.arrayBuffer()) : null;
-  }
-
-  async download(key: string, path: string): Promise<Written | null> {
+  async get(key: string, maxBytes = Infinity): Promise<Buffer | null> {
     const res = await this.#fetchKey(key);
     if (!res?.body) return null;
-    return streamTo(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), path);
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    // Leaving the loop early cancels the response.
+    for await (const chunk of res.body as WebReadableStream<Uint8Array>) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) throw tooLarge(key, maxBytes);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  async download(key: string, path: string, maxBytes: number): Promise<Written | null> {
+    const res = await this.#fetchKey(key);
+    if (!res?.body) return null;
+    return streamTo(Readable.fromWeb(res.body as WebReadableStream<Uint8Array>), path, maxBytes, key);
   }
 }

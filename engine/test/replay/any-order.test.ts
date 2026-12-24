@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { serviceTime } from '../../src/core/time.ts';
 import type { XY } from '../../src/geo/plane.ts';
-import { Scenario, TZ, Track, liveFollow, type LiveTripDef } from './harness.ts';
+import { OPERATOR, Scenario, TZ, Track, VEHICLE, liveFollow, type Fix, type LiveTripDef } from './harness.ts';
 import { exampleRoute } from './routes.ts';
 
 const DATE = '2026-11-24';
@@ -49,6 +49,58 @@ const alertsOf = (s: Scenario, id: string): (string | undefined)[] =>
 
 const etaOf = (s: Scenario, seq: number): Date | null | undefined =>
   s.engine.trips.get('L')?.progress.stops.find((x) => x.sequence === seq)?.eta;
+
+describe('stops in any order: positions that arrive late (server#374)', () => {
+  const PHONE = 'PHONE-TANAKA';
+
+  it('after the engine closed the trip and ended the shift: kept up to the last stop, whatever the order; nothing for riders', async () => {
+    const s = await scenario();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+    await s.restart();
+    s.store.rows.shifts.push({ id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: local('15:00'), plannedEndAt: null, vehicleActive: true });
+    await s.engine.reloadShifts();
+    const phone = (fixes: readonly Fix[]): Fix[] => fixes.map((f) => ({ ...f, deviceId: PHONE }));
+    const start = drive(s).goTo({ x: 9000, y: 2000 }, 40);
+    await s.feed(phone(start.fixes));
+    const sent = s.sender.sent.length;
+    // No signal for hours; in fact the bus stood in a jam and then went to the ground first.
+    for (let h = 17; h <= 21 && s.store.endedShifts.length === 0; h++) await s.tickAt(local(`${h}:00`));
+    const end = s.store.endedShifts[0]?.at;
+    assert.ok(end);
+    assert.equal(s.store.instance('L').status, 'completed');
+    const on = new Track(s.shape, new Date(end.getTime() + 60_000), { startXY: { x: 9000, y: 2000 }, intervalS: 10 })
+      .goTo(BYPASS, 40).goTo(GROUND, 40).dwell(90).goTo(STATION, 40);
+    const last = on.time;
+    const all = phone(on.dwell(90).goTo(HOME, 40).fixes);
+    await s.feed(all, { latencyS: 3600 });
+    const moved = s.store.endedShiftRows[0]?.endedAt;
+    assert.ok(moved && moved >= last && moved.getTime() - last.getTime() < 180_000, 'the shift ends as the bus leaves the last stop');
+    assert.ok(s.store.latePositions.length > 50);
+    assert.equal(s.sender.sent.length, sent, 'no alerts');
+  });
+
+  it('late while the trip still runs: the stops are recorded, no arrival times stay, no alert', async () => {
+    const s = await scenario();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => (v.id === VEHICLE ? { ...v, deviceId: null, signInRequired: true } : v));
+    await s.restart();
+    const shift = { id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: local('15:00') };
+    s.store.rows.shifts.push({ ...shift, plannedEndAt: null, vehicleActive: true });
+    await s.engine.reloadShifts();
+    const track = drive(s).goTo({ x: 3500, y: 2000 }, 40);
+    await s.feed(track.fixes.map((f) => ({ ...f, deviceId: PHONE })));
+    assert.ok(etaOf(s, 2), 'on its way to the station');
+    const sent = s.sender.sent.length;
+    s.store.rows.shifts = [];
+    const rest = new Track(s.shape, track.time, { startXY: { x: 3500, y: 2000 }, intervalS: 10 }).goTo(BYPASS, 40).goTo(GROUND, 40).dwell(90).fixes;
+    s.store.endedShiftRows.push({ ...shift, endedAt: local('17:00') });
+    await s.engine.reloadShifts();
+    await s.feed(rest.map((f) => ({ ...f, deviceId: PHONE })));
+    assert.equal(s.state('L', 3), 'arrived');
+    assert.equal(etaOf(s, 2), null);
+    assert.equal(s.store.instance('L').stopEvents.find((e) => e.sequence === 2)?.eta, null, 'also in the database');
+    assert.equal(s.sender.sent.length, sent);
+  });
+});
 
 describe('stops in any order: both orders of two drop-off stops', () => {
   it('as planned (station, then ground): one approaching alert each, no stop passed, the trip ends after the last one', async () => {
