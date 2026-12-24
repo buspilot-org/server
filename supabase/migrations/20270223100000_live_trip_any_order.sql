@@ -120,7 +120,8 @@ begin
                   and se.state not in (''upcoming'', ''approaching''))
              and x.stop_sequence > (
                select max(u.stop_sequence) from public.trip_instance_stop u
-                where u.trip_instance_id = v_id and not u.any_order))
+                where u.trip_instance_id = v_id and not u.any_order),
+             false)
       from jsonb_to_recordset(p_stops)
         as x(stop_id uuid, stop_sequence integer, planned_arrival timestamptz, planned_departure timestamptz, any_order boolean)'),
       -- Stops that stay.

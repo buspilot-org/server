@@ -144,9 +144,10 @@ export function dueAlert(input: DueInput, cfg: DueConfig): DueAlert | null {
 
   const rawEta = input.etas.get(input.sequence) ?? null;
   const eta = first ? departureEta(rawEta, input.scheduledDeparture) : rawEta;
-  if (triggerReached(input, eta)) return { variant: 'approaching', eta, delayS: null };
-  const latest = eta === null ? input.latest?.get(input.sequence) : undefined;
-  if (latest !== undefined && sub.trigger === 'minutes' && triggerReached(input, latest)) return { variant: 'approaching', eta: null, delayS: null };
+  const latest = input.latest?.get(input.sequence);
+  // At the same place as the stop the bus is at (stops in any order): it is there.
+  if (triggerReached(input, eta) || (latest !== undefined && latest <= now)) return { variant: 'approaching', eta, delayS: null };
+  if (eta === null && latest !== undefined && sub.trigger === 'minutes' && triggerReached(input, latest)) return { variant: 'approaching', eta: null, delayS: null };
 
   const scheduled = first ? input.scheduledDeparture : input.scheduledArrival;
   if (cfg.delayThresholdS > 0 && eta !== null && scheduled !== null && !input.approachingClaimed) {

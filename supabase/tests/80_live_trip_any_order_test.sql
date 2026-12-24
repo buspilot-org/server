@@ -5,7 +5,7 @@
 -- kept in test.t).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(30);
+select plan(31);
 
 insert into auth.users (id, email, is_anonymous) values
   ('aa200000-0000-4000-8000-0000000000e1', 'editor-any-order@example.test', false),
@@ -136,6 +136,10 @@ select throws_ok(
      values ('a0200000-0000-4000-8000-000000000001', current_setting('test.t')::uuid, 50, 'a2200000-0000-4000-8000-000000000003') $$,
   '23514', 'the bus has already reached one of the stops in any order; their order stays open',
   'nor one added at the end by a direct write');
+select throws_ok(
+  $$ select pg_temp.save(jsonb_build_array(pg_temp.st(3) || '{"stop_sequence": 10}', pg_temp.st(2), pg_temp.st(4))) $$,
+  '23514', 'the bus has already reached one of the stops in any order; their order stays open',
+  'nor can the first stop be replaced then');
 select lives_ok(
   $$ select pg_temp.save(jsonb_build_array(pg_temp.st(1), pg_temp.st(3) || '{"stop_sequence": 20}', pg_temp.st(4))) $$,
   'a client that does not know any_order may replace a stop');

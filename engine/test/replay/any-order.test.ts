@@ -303,3 +303,44 @@ describe('stops in any order: more cases of time', () => {
     assert.equal(s.store.instance('L').status, 'completed');
   });
 });
+
+describe('stops in any order: more stops at the same place', () => {
+  const at = (sequence: number, xy: XY, planned: string | null = null) => ({ sequence, at: xy, plannedArrival: planned === null ? null : local(planned), anyOrder: true });
+  const first = { sequence: 1, at: AWAY, plannedDeparture: local('16:00') };
+  const by = (m: number): XY => ({ x: 2000 - m, y: 2000 });
+
+  it('the second is told once when the bus is at the first, also "1 stop before", without a wrong delay', async () => {
+    // Planned 20 minutes apart although they are 50 m apart; the bus comes long after the first time.
+    const s = await scenario({ stops: [first, at(2, STATION, '16:00'), at(3, by(50), '16:20')] }, [
+      follow('M', 3), follow('N', 3, { trigger: 'stops', triggerValue: 1 }),
+    ]);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(90).goTo(HOME, 40).fixes);
+    assert.deepEqual(alertsOf(s, 'M'), ['approaching']);
+    assert.deepEqual(alertsOf(s, 'N'), ['approaching']);
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+
+  it('a third stop just beside them is arrived at as any other', async () => {
+    const s = await scenario({ stops: [first, at(2, STATION), at(3, by(50)), at(4, by(-110)), at(5, GROUND)] }, []);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(60).goTo(by(-110), 20).dwell(60).goTo(GROUND, 40).dwell(60).goTo(HOME, 40).fixes);
+    for (const seq of [2, 3, 4, 5]) assert.equal(s.state('L', seq), 'departed', `stop ${seq}`);
+    assert.equal(s.store.instance('L').status, 'completed');
+  });
+
+  it('in a row of stops, moving on to one side leaves the other side open', async () => {
+    const s = await scenario({ stops: [first, at(2, STATION), at(3, by(60)), at(4, by(120)), at(5, GROUND)] }, [follow('E', 4)]);
+    const there = drive(s).goTo(by(60), 40).dwell(60).goTo(STATION, 10).dwell(60);
+    await s.feed(there.fixes);
+    assert.deepEqual([3, 2, 4].map((seq) => s.state('L', seq)), ['departed', 'arrived', 'upcoming']);
+    assert.ok(!alertsOf(s, 'E').includes('passed'));
+  });
+
+  it('the way back is not announced while the bus is still near the start', async () => {
+    const s = await scenario({ stops: [first, at(2, STATION), at(3, GROUND), at(4, { x: AWAY.x, y: AWAY.y + 40 }, '18:00')] }, [follow('B', 4)]);
+    const early = drive(s).goTo({ x: 11_400, y: 2000 }, 40).goTo({ x: 12_000, y: 2030 }, 40).dwell(60);
+    await s.feed(early.fixes);
+    assert.deepEqual(alertsOf(s, 'B'), []);
+    await s.feed(new Track(s.shape, early.time, { startXY: { x: 12_000, y: 2030 }, intervalS: 10 }).goTo(STATION, 40).dwell(60).goTo(GROUND, 40).dwell(60).goTo(AWAY, 40).dwell(60).fixes);
+    assert.deepEqual(alertsOf(s, 'B'), ['approaching']);
+  });
+});
