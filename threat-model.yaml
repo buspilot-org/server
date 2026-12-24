@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:275de6213f8b67c4582ce10740ffe2d116362ee091332a9ae9e0ff39e0b9691c
+prose_version: threat-model.md@sha256:271a692c5b71bba3da93cd9fea00b0bd1905c6060cd263aef9a74952306bbe74
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 495
+  documented: 521
   maintainer: 81
   inferred: 0
   assumption: 0
@@ -50,6 +50,13 @@ components:
     kind: documented
     source: supabase/functions/register-shared-phone/handler.ts header; supabase/migrations/20270225100000_shared_phones.sql
       comment on register_shared_phone
+- name: edge-staff-card
+  scope: in
+  reachability_precondition: reachable with any access token; acts only for an owner or editor (not support) of the named
+    operator, for a driver there
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/handler.ts header; supabase/migrations/20270226100000_staff_cards.sql header
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -192,6 +199,24 @@ host_side_effects:
   provenance:
     kind: documented
     source: supabase/functions/register-shared-phone/index.ts comment "No codes or secrets in logs"
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-staff-card
+  conditions: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the
+    SMTP server the SMTP_* secrets name, for one plain-text notice to the driver after the answer
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/index.ts header; supabase/functions/staff-card/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-staff-card
+  conditions: 'failures only: the database''s error message and code, and for the notice the SMTP error''s code, responseCode
+    and command; never the secret, the start code, a name or an address'
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/index.ts comment "No secrets, codes, addresses or names in logs"
 - effect: network-outbound
   stance: conditional
   components:
@@ -1017,6 +1042,70 @@ entry_points:
     provenance:
       kind: documented
       source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts comment on parseRequest
+- component: edge-staff-card
+  id: POST /functions/v1/staff-card body { action, operator_id, user_id }
+  parameters:
+  - name: action, operator id, the driver's user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request;
+      without a valid token of a non-anonymous account 401; the caller a real owner or editor of the operator, not support,
+      else 403; the person a driver there who has signed in themself and has no support, app review or bus account (make_card)
+      or has a card (make_start_code), else 409 without the reason; at most 10 cards and start codes a day per person and
+      operator, then 429'
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/functions/staff-card/handler.ts header
+- component: database
+  id: make_staff_card(operator, user, by), make_staff_card_start_code(operator, user, by)
+  parameters:
+  - name: operator id, user id, the caller's user id
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270226100000_staff_cards.sql grants
+    obligation_id: ob-90a1c4-trusted
+- component: database
+  id: mark_own_sign_in(operator)
+  parameters:
+  - name: operator id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — writes only the caller's own mark, at an operator where they are staff, and only when the
+      token's session still exists in Auth, belongs to them and was not opened with a card; a bus account gets none
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: database
+  id: cancel_staff_card(operator, user), list_staff_cards(operator)
+  parameters:
+  - name: operator id, user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — real owners and editors of the operator, not support, else 42501; the list shows neither
+      roles elsewhere nor whether one keeps a card from working
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: database
+  id: staff_card_log(operator, user, before, limit)
+  parameters:
+  - name: operator id, user id, page
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - size
+    caller_must_enforce: none — real owners and editors of the operator read all of its entries, a driver there only their
+      own, everyone else (support too) 42501; at most 200 entries at a time
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
 - component: database
   id: signup_open()
   parameters:
@@ -1806,6 +1895,74 @@ contract_dimensions:
   provenance:
     kind: documented
     source: 'supabase/functions/register-shared-phone/handler.ts header: "Answers take at least MIN_ANSWER_MS"'
+- component: edge-staff-card
+  dimension: numeric-domain
+  status: claimed
+  conditions: the action comes from a closed set and both ids are UUIDs; anything else is 400 invalid_request
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/handler.ts header
+- component: edge-staff-card
+  dimension: failure-atomicity
+  status: claimed
+  conditions: 'stopping the old card, ending its sessions, storing the new one and the log entry are one transaction; when
+    only the answer gets lost, the old card no longer works and nobody knows the new secret: make another card; the notice
+    is sent after the answer, and when it fails the card stays valid and only the log shows it'
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: 'supabase/functions/staff-card/handler.ts header: "a failed send is logged without the address, the card stays
+      valid"'
+- component: edge-staff-card
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/handler.ts header
+- component: edge-staff-card
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/handler.ts header
+- component: edge-staff-card
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and checked field by field
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: supabase/functions/staff-card/handler.ts header
+- component: edge-staff-card
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a card goes with the role, and so with the operator and a deleted account; there are no foreign keys, a trigger
+    on staff_role does it; when an account is only marked as deleted, the card stays but may open no session
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: 'supabase/tests/84_staff_cards_test.sql: "nothing is left of them"'
+- component: edge-staff-card
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: made under a lock per person, with the caller's and the person's roles checked after it, so there is one card
+    per person and operator and the daily limit holds; at the same moment as the deletion of the operator or the account,
+    Postgres may cancel one of the two
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: 'supabase/migrations/20270226100000_staff_cards.sql header: "nothing is left half done"'
+- component: edge-staff-card
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most 10 cards and start codes, and so 10 notices, a day per person and operator
+  property_id: P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: 'supabase/functions/staff-card/handler.ts header: "10 cards and start codes a day per person"'
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -2835,6 +2992,48 @@ outputs:
     provenance:
       kind: documented
       source: README "Shared phones"
+- channel: staff-card answer
+  component: edge-staff-card
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'README "Staff cards": "all shown only then"'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-staff-card-answer
+    statement: that they can be shown again; that only the driver has seen them (D-STAFF-CARD-MAKER-KNOWS)
+    provenance:
+      kind: documented
+      source: 'README "Staff cards": "all shown only then"'
+- channel: staff card notice (email)
+  component: edge-staff-card
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: supabase/functions/staff-card/notice.ts header; README "Staff cards"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-staff-card-notice
+    statement: 'that it was sent (without SMTP_*, and for accounts with a reserved .invalid address, nobody is told, and
+      a failed send is only logged) or read; that the names are true: staff type them'
+    provenance:
+      kind: documented
+      source: supabase/functions/staff-card/notice.ts header; README "Staff cards"
+- channel: list_staff_cards and staff_card_log results
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: 'README "Staff cards": "Office is not told"'
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-staff-card-list-and-log
+    statement: that an active card opens a session now (a role elsewhere stops it, and the list does not say so); that an
+      empty name in the log means nobody (the person had set none), or that an entry has an account id (it is emptied when
+      that account is deleted, the name stays)
+    provenance:
+      kind: documented
+      source: 'README "Staff cards": "Office is not told"'
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -3097,8 +3296,8 @@ adversaries:
 - name: unauthenticated-internet-client
   scope: in
   capabilities:
-  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, send-auth-email,
-    bus-screen-sign-in and register-shared-phone
+  - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, staff-card,
+    send-auth-email, bus-screen-sign-in and register-shared-phone
   - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
     service)
   excluded_capabilities:
@@ -3224,6 +3423,35 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Shared phones": "phones stay registered until someone removes them"'
+- name: person-who-finds-a-staff-card-or-sees-its-start-code
+  scope: in
+  capabilities:
+  - hold the card's secret, its number or the start code
+  excluded_capabilities:
+  - 'a session or any data: nothing accepts a card or a start code yet'
+  - guessing a secret (130 random bits)
+  - a card that was replaced or cancelled
+  goals:
+  - sign in as the driver once cards can
+  provenance:
+    kind: documented
+    source: 'README "Staff cards": "signing in with one is being built"'
+- name: owner-or-editor-who-makes-a-staff-card
+  scope: in
+  capabilities:
+  - 'see the secret and the start code of every card they make for their drivers, and keep a copy after they left: the secret
+    stays valid as long as the card, the start code until it is used or 7 days old (D-STAFF-CARD-MAKER-KNOWS)'
+  - while they have the role, make a new card or start code, which stops the driver's old one
+  excluded_capabilities:
+  - a card for someone who never signed in themself, or for owners, editors, support, app review and bus accounts
+  - making one without an entry in the log
+  - making or cancelling one after they lost the role
+  - learning that a driver has a role elsewhere from the answers, the list or the log
+  goals:
+  - act in a driver's name
+  provenance:
+    kind: documented
+    source: 'README "Staff cards": "could use it in the driver''s name"'
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -4233,6 +4461,42 @@ properties_claimed:
     kind: documented
     source: 'README "Shared phones"; supabase/migrations/20270225100000_shared_phones.sql header: "A registered phone alone
       opens nothing"'
+- id: P-STAFF-CARD-ISSUE
+  components:
+  - database
+  - edge-staff-card
+  kind: authentication
+  conditions: made only by a real owner or editor of the operator, not support, checked under the locks; a card only for
+    a driver there with a live account who opened the operator in a session of their own, never for a support, app review
+    or bus account; the secret has 130 random bits, the start code 6 digits and 7 days, both returned once and stored only
+    as hashes; one card per person and operator, a new one stops the old one; a new start code needs only an existing card,
+    which opens no session while the account is not allowed one; every card and start code is logged with who made it, for
+    one year; at most 10 a day per person and operator
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql header "Who can have a card"
+- id: P-CARD-SESSION-CONTAINED
+  components:
+  - database
+  kind: authentication
+  conditions: a card session (a row in private.card_session) and its Auth session end together, in one transaction, with
+    a new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account,
+    leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while
+    Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password
+    or phone number set, no second factor added and no confirmed one changed or removed for them (renaming a passkey or
+    factor is not blocked); an access token that was already issued stays valid until it expires; nothing opens a card session
+    yet (buspilot-org/server#392)
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql comment "A card session cannot give
+      itself another way in"
 - id: P-SIGNUP-GATED
   components:
   - edge-sign-up-account
@@ -4313,9 +4577,13 @@ properties_claimed:
   - database
   - edge-sign-up-account
   kind: confidentiality
-  conditions: retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; sign-up-account's
-    request log goes after a day at the next request; the outbox of emails about support access (no addresses) after 7 days;
-    trip_instance, stop_event, scan counts and sign-up records are not purged by time
+  conditions: 'retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; stop events
+    of completed and cancelled trips 30 days after the trip ended; sign-up-account''s request log after a day (hourly job);
+    the outbox of emails about support access (no addresses) after 7 days; expired shared phone codes within an hour; of
+    the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the
+    name of who did it stays that long, also after their account is deleted); ended card sessions from 24 hours after their
+    end; not purged by time: trip_instance, stop events of trips that are not finished, scan counts, sign-up records, shared
+    phones and staff cards'
   tier: security-critical
   violation_symptoms:
   - x-data-retained
@@ -4802,9 +5070,10 @@ properties_disclaimed:
   - database
   - edge-register-shared-phone
   statement: 'proof of who holds a registered phone: the list shows the name staff typed, not the device; a copied secret
-    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner or
-    editor (or support with open access) removes it, also after the person who made its code lost their role; what staff register
-    or remove is not logged, and open codes are not listed'
+    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner
+    or editor (or support with open access) removes it, also after the person who made its code lost their role; registering
+    and removing one shows in the log (staff_card_log), which says who made the code or removed the phone, not who holds
+    it, and open codes are not listed or logged'
   conditions: 'database, edge-register-shared-phone; the phone alone gets no session and no data (P-SHARED-PHONE-REGISTERED).
     Basis: stated'
   tier: security-critical
@@ -4812,6 +5081,33 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Shared phones": "The list does not prove who holds a phone"'
+- id: D-STAFF-CARD-MAKER-KNOWS
+  components:
+  - database
+  - edge-staff-card
+  statement: 'protection of a driver against the owner or editor who makes their card: that person sees the secret and the
+    start code and could use both in the driver''s name; after they left they can still hold the secret, which stays valid
+    as long as the card, the start code until it is used or 7 days old, and a phone they registered (D-SHARED-PHONE-NOT-PROOF);
+    only the notice to the driver (when mail is set up) and, for one year, the log say who made a card or start code; once
+    signing in with a card exists, the log will name the driver for whatever is done with it'
+  conditions: 'database, edge-staff-card; nothing accepts a card yet (buspilot-org/server#392). Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Staff cards": "only the email and the log say who made it"'
+- id: D-CARD-SESSION-RECOVERY-CODES
+  components:
+  - database
+  statement: 'blocking every kind of credential during a card session: Supabase Auth''s recovery codes for second factors
+    are not covered; they stand in for a second factor, not for the sign-in itself'
+  conditions: 'database, Supabase Auth; passkeys, password, phone number and second factors are covered (P-CARD-SESSION-CONTAINED).
+    Basis: stated'
+  tier: security-critical
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'README "Staff cards": "Auth''s recovery codes for second factors are not covered"'
 - id: D-SIGNUP-REPEATS-FLAGGED
   components:
   - edge-create-operator
@@ -5263,16 +5559,28 @@ downstream_responsibilities:
 - id: R-SHARED-PHONE-CODE
   component: database
   statement: 'owners and editors show a shared phone''s code only to the phone it is for, never in a photo, chat or notice,
-    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked
-    code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else
-    may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the
-    phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account
-    id of who made the code.'
+    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a
+    leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered,
+    someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the
+    list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps
+    only the account id of who made the code (the log, for a year, also their name).'
   enforces:
   - P-SHARED-PHONE-REGISTERED
   provenance:
     kind: documented
     source: 'README "Shared phones": "Show the code only to the phone it is for"'
+- id: R-STAFF-CARD-HANDOVER
+  component: database
+  statement: 'owners and editors give a staff card and its start code to the driver in person, never as a photo or in a
+    chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made:
+    the log says who made a card for one year only, and by account id alone if they had set no name; for older cards replace
+    every one whose date falls in the time they had the role; set the SMTP_* and MAIL_FROM secrets, so that drivers are
+    told.'
+  enforces:
+  - P-STAFF-CARD-ISSUE
+  provenance:
+    kind: documented
+    source: 'README "Staff cards": "give card and start code to the driver in person"'
 - id: R-SIGNUP-SETUP
   component: edge-sign-up-account
   statement: before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the
@@ -5364,6 +5672,22 @@ known_misuses:
   provenance:
     kind: documented
     source: threat-model.md §1.14, from README "Shared phones"
+- id: mu-staff-card-shared
+  components:
+  - edge-staff-card
+  pattern: sending a staff card or its start code as a photo or in a chat
+  safer_alternative: give both to the driver in person; if one leaked, make a new card, which stops the old one
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Staff cards"
+- id: mu-card-session-row-deleted
+  components:
+  - database
+  pattern: deleting a row of private.card_session by hand
+  safer_alternative: end the session with private.end_card_sessions()
+  provenance:
+    kind: documented
+    source: threat-model.md §1.14, from README "Staff cards"
 - id: mu-debug-logs
   components:
   - engine-positions
