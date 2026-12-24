@@ -23,6 +23,8 @@ export interface FeedSpec {
   trips: { gtfsId: string; pgId: string; startTime: number }[];
   /** A feed whose rows are gone from Postgres (server#175): no Postgres ids in the file. */
   withoutRows?: boolean;
+  /** The publisher's live data addresses (server#47). */
+  realtime?: Record<string, unknown>;
 }
 
 /** One feed's file at `path`, its rows carrying the given Postgres ids. */
@@ -76,7 +78,7 @@ export function writeMergedFeeds(path: string, feeds: readonly FeedSpec[], extra
   const paths = feeds.map((_, i) => `${path}.feed${String(i)}`);
   try {
     feeds.forEach((f, i) => { writeTimetableFile(paths[i] ?? '', f); });
-    mergeFeedFiles(path, paths.map((p, i) => ({ path: p, attribution, access: typeof access === 'string' ? access : access(feeds[i]?.key ?? ''), prefId: 28 })), { build: 'test' }, extras);
+    mergeFeedFiles(path, paths.map((p, i) => ({ path: p, attribution, access: typeof access === 'string' ? access : access(feeds[i]?.key ?? ''), realtime: feeds[i]?.realtime ?? null, prefId: 28 })), { build: 'test' }, extras);
   } finally {
     for (const p of paths) rmSync(p, { force: true });
   }
