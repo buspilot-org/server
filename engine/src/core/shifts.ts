@@ -6,6 +6,8 @@
  * - A phone tracks only during an open shift: device → open shift → vehicle.
  *   Positions with a fix time before the shift started are not the shift's
  *   (a phone sending buffered positions from before check-in).
+ * - After "Change bus", a position fixed before the change belongs to the bus
+ *   the shift was on then, for the trip history only (server#423).
  * - A shift's phone that had no signal sends its buffered positions after
  *   the shift ended (the driver ended it offline, server#348): a position
  *   fixed during a shift that ended within ENDED_SHIFT_LATE_S is still that
@@ -22,7 +24,7 @@
  * A shift ends automatically (`ended_how = 'automatic'`) when its vehicle
  * runs no trip and
  * - no trip of the vehicle is left for the shift (tripLeftForShift), and it
- *   sent no position for `idleEndS` (since the shift started), or
+ *   sent no position for `idleEndS` (since the shift came to it), or
  * - its last trip ended more than `endMarginS` ago and no other trip is left
  *   for the shift, or
  * - its planned end passed more than `endMarginS` ago and no other trip is
@@ -127,35 +129,70 @@ export interface DeviceRouting {
   endedByDevice: ReadonlyMap<string, readonly EndedShift[]>;
   /** Vehicles without sign-in, by their fixed device ID. */
   fallbackByDevice: ReadonlyMap<string, Vehicle>;
+  /** Buses the shifts have left since, by shift, in order. */
+  leftByShift: ReadonlyMap<string, readonly LeftBus[]>;
   vehiclesById: ReadonlyMap<string, Vehicle>;
 }
 
 export type Resolution =
   | { kind: 'shift'; vehicle: Vehicle; shift: OpenShift }
   | { kind: 'ended_shift'; vehicle: Vehicle; shift: EndedShift }
+  /** Fixed while the shift, open or ended, was on a bus it has left since (server#423). `shift`: its stay on that bus. */
+  | { kind: 'left_bus'; vehicle: Vehicle; shift: EndedShift }
   /** Fixed after the engine ended the shift by itself: the shift's only if the bus was still on its trip (server#374). */
   | { kind: 'after_automatic_end'; vehicle: Vehicle; shift: EndedShift }
   | { kind: 'fixed'; vehicle: Vehicle }
   | { kind: 'none' };
 
 /**
+ * The stay on a bus the shift has left since that a position fixed at `at`
+ * belongs to; null: it belongs to the bus the shift is on (or ended on). A
+ * stay of SHORT_STAY_S or less was the wrong bus: its positions go to the bus
+ * after it, and a shift that came back to its bus after such a stay never
+ * left it. Undefined: which bus it was is not known (deleted since).
+ */
+function leftBusAt(left: readonly LeftBus[], shift: Pick<OpenShift, 'vehicleId' | 'startedAt' | 'vehicleSince'>, at: Date): LeftBus | null | undefined {
+  if (at >= onVehicleSince(shift)) return null;
+  const i = left.findIndex((l) => l.from <= at && at <= l.to);
+  if (i < 0) return undefined;
+  const stays = left.slice(i).filter((l) => l.to.getTime() - l.from.getTime() > SHORT_STAY_S * 1000);
+  return stays.every((l) => l.vehicleId === shift.vehicleId) ? null : stays[0];
+}
+
+/** A position of the shift from a bus it has left since; null: of the bus it is on (or ended on). */
+function resolveLeftBus(routing: DeviceRouting, shift: OpenShift | EndedShift, deviceId: string, at: Date): Resolution | null {
+  const left = leftBusAt(routing.leftByShift.get(shift.id) ?? [], shift, at);
+  if (left === null) return null;
+  const vehicle = left && routing.vehiclesById.get(left.vehicleId);
+  if (!left || !vehicle) return { kind: 'none' };
+  return { kind: 'left_bus', vehicle, shift: { id: shift.id, operatorId: shift.operatorId, vehicleId: vehicle.id, deviceId, startedAt: left.from, endedAt: left.to } };
+}
+
+/**
  * The vehicle a device's position belongs to. An open shift wins over a
  * vehicle's own device ID. With `fixTime`, a position from before the
  * shift started is not the shift's, but the position of a recently ended
  * shift of the phone whose time it lies in (a phone that had no signal,
- * server#348).
+ * server#348). It belongs to the bus the shift was on at that time (server#423).
  */
 export function resolveDevice(routing: DeviceRouting, deviceId: string, fixTime?: Date): Resolution {
   const shift = routing.shiftsByDevice.get(deviceId);
+  const list = routing.endedByDevice.get(deviceId) ?? [];
+  const covering = fixTime ? list.filter((e) => fixTime >= e.startedAt && fixTime <= e.endedAt) : [];
+  // Two only if the phone came to one of them with a change of bus: before that it was on the other.
+  const ended = covering.find((e) => fixTime && fixTime >= onVehicleSince(e)) ?? covering[0];
   if (shift) {
     const vehicle = routing.vehiclesById.get(shift.vehicleId);
-    if (vehicle && (fixTime === undefined || fixTime >= shift.startedAt)) return { kind: 'shift', vehicle, shift };
+    if (vehicle && (fixTime === undefined || fixTime >= shift.startedAt)) {
+      const left = fixTime && resolveLeftBus(routing, shift, deviceId, fixTime);
+      if (!left) return { kind: 'shift', vehicle, shift };
+      // Unless the phone was on another shift then, and came to this one with the change of bus.
+      if (!ended) return left;
+    }
   }
   if (fixTime !== undefined) {
-    const list = routing.endedByDevice.get(deviceId) ?? [];
-    const ended = list.find((e) => fixTime >= e.startedAt && fixTime <= e.endedAt);
     const vehicle = ended && routing.vehiclesById.get(ended.vehicleId);
-    if (ended && vehicle) return { kind: 'ended_shift', vehicle, shift: ended };
+    if (ended && vehicle) return resolveLeftBus(routing, ended, deviceId, fixTime) ?? { kind: 'ended_shift', vehicle, shift: ended };
     // After the phone's last shift before the fix, if the engine ended that one.
     let last: EndedShift | undefined;
     for (const e of list) if (e.endedAt < fixTime && (!last || e.endedAt > last.endedAt)) last = e;
@@ -168,11 +205,13 @@ export function resolveDevice(routing: DeviceRouting, deviceId: string, fixTime?
 }
 
 /**
- * Builds the routing from the active vehicles, the open shifts and the
+ * Builds the routing from the active vehicles, the open shifts, the
  * recently ended shifts (those ended before `now` minus ENDED_SHIFT_LATE_S
- * are left out).
+ * are left out) and the buses shifts have left.
  */
-export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenShift>, ended: Iterable<EndedShift> = [], now?: Date): DeviceRouting {
+export function buildRouting(
+  vehicles: Iterable<Vehicle>, shifts: Iterable<OpenShift>, ended: Iterable<EndedShift> = [], now?: Date, left: readonly LeftBus[] = [],
+): DeviceRouting {
   const vehiclesById = new Map<string, Vehicle>();
   const fallbackByDevice = new Map<string, Vehicle>();
   for (const v of vehicles) {
@@ -191,7 +230,8 @@ export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenS
     if (list) list.push(e);
     else endedByDevice.set(e.deviceId, [e]);
   }
-  return { shiftsByDevice, endedByDevice, fallbackByDevice, vehiclesById };
+  const leftByShift = Map.groupBy([...left].sort((a, b) => a.from.getTime() - b.from.getTime()), (l) => l.shiftId);
+  return { shiftsByDevice, endedByDevice, fallbackByDevice, leftByShift, vehiclesById };
 }
 
 /**
@@ -321,7 +361,8 @@ export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: Shift
   const now = ctx.now.getTime();
   // Started without signal: its phone gets time to send what it kept.
   if (now < received + settings.endMarginS * 1000) return null;
-  const seen = Math.max(shift.startedAt.getTime(), received, ctx.lastSeenAt?.getTime() ?? 0);
+  // On a new bus since "Change bus": what its phone sends from before goes to the old one.
+  const seen = Math.max(onVehicleSince(shift).getTime(), received, ctx.lastSeenAt?.getTime() ?? 0);
   if (ctx.uploading === true) return null;
   // Two shifts share the bus and only the other's phone sends: riders see
   // nothing of the bus until one is left, so the trips do not keep this one.
