@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 667,
+    "documented": 669,
     "inferred": 0
   },
   "components": [
