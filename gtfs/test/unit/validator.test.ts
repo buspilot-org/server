@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer, get } from 'node:http';
 import { createServer as createRawServer } from 'node:net';
 import type { Server } from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
@@ -127,9 +127,10 @@ describe('validators behind a socket', () => {
 
   it('answers whether it is there, also while a feed is checked', async () => {
     await start('exec sleep 3');
-    const running = runGtfsJpKit(zip, service({ timeoutMs: 1500 }));
+    let done = false;
+    const running = runGtfsJpKit(zip, service({ timeoutMs: 1500 })).finally(() => { done = true; });
     const status = await new Promise((resolve, reject) => { get({ socketPath: socket, path: '/healthz', agent: false }, (res) => { resolve(res.resume().statusCode); }).on('error', reject); });
-    assert.equal(status, 200);
+    assert.deepEqual([status, done], [200, false]);
     assert.equal((await running).status, 'failed');
   });
 
@@ -138,6 +139,14 @@ describe('validators behind a socket', () => {
     await mkdir(join(top, 'a', 'b'), { recursive: true });
     await writeFile(join(top, 'keep'), '');
     await chmod(join(top, 'a'), 0);
+    // Deeper than a path may be long: built from the inside out.
+    const name = 'd'.repeat(200);
+    await mkdir(join(top, 'x'));
+    for (let i = 0; i < 30; i++) {
+      await mkdir(join(top, 'y'));
+      await rename(join(top, 'x'), join(top, 'y', name));
+      await rename(join(top, 'y'), join(top, 'x'));
+    }
     await emptyFolder(top, join(top, 'keep'));
     assert.deepEqual(await readdir(top), ['keep']);
   });

@@ -15,8 +15,9 @@
  * tool can write to after each one. If it can't, it ends, and the container
  * starts again.
  */
+import { randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync, lstatSync } from 'node:fs';
-import { chmod, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -49,22 +50,35 @@ async function receive(req: IncomingMessage, path: string, maxBytes: number): Pr
 /** What a container engine leaves writable on a read-only file system, all of it in memory (/var/tmp: Podman). */
 const ALWAYS_WRITABLE = ['/dev/shm', '/dev/mqueue', '/var/tmp'];
 
-/** Empties a folder, also of folders a tool took the rights from; `keep` stays. */
+/**
+ * Empties a folder, whatever a tool left there: folders without rights, or
+ * nested so deep that their path is too long (each is moved up first). `keep` stays.
+ */
 export async function emptyFolder(dir: string, keep?: string): Promise<void> {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (path === keep) continue;
-    if (entry.isDirectory()) {
+  for (;;) {
+    const entries = (await readdir(dir, { withFileTypes: true })).filter((e) => join(dir, e.name) !== keep);
+    if (entries.length === 0) return;
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (!entry.isDirectory()) {
+        await rm(path, { force: true });
+        continue;
+      }
       await chmod(path, 0o700);
-      await emptyFolder(path);
+      for (const child of await readdir(path, { withFileTypes: true })) {
+        const inner = join(path, child.name);
+        if (child.isDirectory()) {
+          await chmod(inner, 0o700);
+          await rename(inner, join(dir, randomUUID()));
+        } else await rm(inner, { force: true });
+      }
+      await rmdir(path);
     }
-    await rm(path, { recursive: true, force: true });
   }
 }
 
 /** Only as the container's first process: elsewhere this would end every process of the user. */
 async function cleanUp(socket: string | undefined, inode: number | undefined): Promise<void> {
-  if (process.pid !== 1) return;
   try {
     try {
       process.kill(-1, 'SIGKILL');
@@ -118,8 +132,9 @@ export function validatorServer({ tools, maxBytes = MAX_ZIP_BYTES, socket }: Val
           memoryMb: limit(req, 'x-memory-mb', tools.memoryMb),
         });
       } finally {
-        await rm(dir, { recursive: true, force: true });
-        await cleanUp(socket, inode);
+        // All of it, with the feed's folder: removing that first could fail and leave a process running.
+        if (process.pid === 1) await cleanUp(socket, inode);
+        else await rm(dir, { recursive: true, force: true });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     });

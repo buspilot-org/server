@@ -24,7 +24,7 @@ let feed = '';
 
 async function write(over: object = {}): Promise<void> {
   const { address } = await lookup(hostname(), 4);
-  await writeFile(feed, JSON.stringify({ host: address, port: (listener.address() as AddressInfo).port, secret, file, break: false, ...over }));
+  await writeFile(feed, JSON.stringify({ host: address, port: (listener.address() as AddressInfo).port, secret, file, break: null, ...over }));
 }
 
 async function seen(socket: string | null | undefined): Promise<string[]> {
@@ -66,8 +66,14 @@ describe('a validator', () => {
     // The first one left a file in each of them and a running process.
     assert.deepEqual(await seen(tools.socket), first);
 
+    // One that locks a folder beside the feed: everything goes all the same.
+    await write({ break: 'own' });
+    await seen(tools.socket);
+    await write();
+    assert.deepEqual(await seen(tools.socket), first);
+
     // One that replaces the socket and takes away rights: its own check fails, the container starts again, clean.
-    await write({ break: true });
+    await write({ break: 'all' });
     const broken = { ...tools, gtfsJpKit: '/app/test/image/probe/probe.py' };
     assert.equal((await runGtfsJpKit(feed, broken)).status, 'failed');
     await write();

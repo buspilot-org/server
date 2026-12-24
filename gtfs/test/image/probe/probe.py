@@ -2,7 +2,8 @@
 """Stands in for gtfs-jp-kit in isolation.test.ts and reports, as findings,
 what a validator could reach from where it runs. The "feed" is JSON:
 {"host", "port", "secret", "file", "break"}. It also leaves files and a process
-behind; with "break" it damages what it can write to, the socket included."""
+behind. "break": "own" locks a folder beside the feed; "all" damages what it can
+write to, the socket included."""
 import json
 import os
 import socket
@@ -53,7 +54,11 @@ for root, dirs, files in os.walk("/"):
 
 # It keeps this program's output open, so waiting for the end of that never ends.
 subprocess.Popen(["sleep", "300"], start_new_session=True)
-if ask["break"]:
+if ask["break"] == "own":
+    locked = os.path.join(os.path.dirname(sys.argv[2]), "locked")
+    os.makedirs(f"{locked}/a")
+    os.chmod(locked, 0)
+if ask["break"] == "all":
     os.makedirs("/tmp/a/b")
     os.chmod("/tmp/a", 0)
     folder = "/run/validator"
@@ -61,5 +66,10 @@ if ask["break"]:
         os.remove(os.path.join(folder, name))
     os.makedirs(f"{folder}/validator.sock/a/b")
     os.chmod(f"{folder}/validator.sock/a", 0)
+    # Deeper than a path may be long.
+    os.chdir(folder)
+    for _ in range(30):
+        os.mkdir("d" * 200)
+        os.chdir("d" * 200)
     os.chmod(folder, 0)
 print(json.dumps({"findings": [{"code": s, "severity": "info"} for s in sorted(set(seen))]}))
