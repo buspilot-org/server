@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:d762c545ab32ae3007878520bcea24e21a84b72f05911c65ffe5d691618f6999
+prose_version: threat-model.md@sha256:5d62d10be03dd65409addd9f93d23d6b2f800bc8aa3d6a2d7f165cc44f22c4f2
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 470
+  documented: 472
   maintainer: 80
   inferred: 0
   assumption: 0
@@ -472,6 +472,19 @@ entry_points:
       source: 'engine/README.md "Polling, caching and streams": "Every 10–30 s while visible is plenty"'
     obligation_id: ob-883874-none-claimed-d-rate-limits
 - component: engine-live
+  id: GET /v1/live/shapes/routes/:route
+  parameters:
+  - name: :route (id or ref), request rate
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - rate
+    caller_must_enforce: 'none — P-LIVE-MIRRORS-RLS: only an imported route the viewer may see, also of a feed only for signed-in
+      clients (server#217), else 404; 1 request/s per user, burst 60 (429)'
+    provenance:
+      kind: documented
+      source: engine/README.md "Endpoints", "Refs and shapes of imported routes"
+- component: engine-live
   id: GET /v1/public/routes/c/:code, /stops/c/:code
   parameters:
   - name: :code
@@ -500,22 +513,11 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; answers only for a public imported route of a feed marked open, from the timetable file; a route of a feed only for signed-in clients answers the same 404 as an unknown one (server#217)
+    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; answers only for a public imported route of a feed marked open,
+      from the timetable file; a route of a feed only for signed-in clients answers the same 404 as an unknown one (server#217)
     provenance:
       kind: documented
       source: engine/README.md "Refs and shapes of imported routes", "Feeds only for signed-in clients"
-- component: engine-live
-  id: GET /v1/live/shapes/routes/:route
-  parameters:
-  - name: ':route (id or ref), request rate'
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    - rate
-    caller_must_enforce: 'none — P-LIVE-MIRRORS-RLS: only an imported route the viewer may see, also of a feed only for signed-in clients (server#217), else 404; 1 request/s per user, burst 60 (429)'
-    provenance:
-      kind: documented
-      source: engine/README.md "Endpoints", "Refs and shapes of imported routes"
 - component: engine-live
   id: GET /v1/public/areas, /v1/public/areas/:id/:version.json
   parameters:
@@ -561,7 +563,10 @@ entry_points:
     control_kinds:
     - serialized-state
     - rate
-    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in, so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
+    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed
+      out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per
+      user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in,
+      so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
     provenance:
       kind: documented
       source: engine/README.md "Area files", "Feeds only for signed-in clients"
@@ -1249,15 +1254,17 @@ entry_points:
 - component: gtfs-service
   id: feed CSV files
   parameters:
-  - name: ids, names, times, coordinates, agency_id
+  - name: ids, names, times, coordinates, agency_id, fares, boarding rules, stop headsigns
     attacker_controllable: true
     control_kinds:
     - data
     caller_must_enforce: none — P-FEED-CONTAINED; a faulty record is repaired or dropped, a file that is wrong as a whole
-      is not imported; that the content is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)
+      is not imported; the feed gets no flat fare unless every ride costs the same whole number of yen, at most 1,000,000
+      (gtfs/src/fares.ts:11), and the fare files can be read; a boarding rule that is not a GTFS value counts as regular boarding
+      (gtfs/src/stop-times.ts:27); that the content is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)
     provenance:
       kind: documented
-      source: gtfs/README.md "Import"
+      source: gtfs/README.md "Import"; gtfs/src/fares.ts header; gtfs/src/stop-times.ts comments
 - component: gtfs-service
   id: validators' reports
   parameters:
@@ -1869,7 +1876,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
-  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:169);
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:204);
     anything else dropped with 200; speed and accuracy have no upper bound
   property_id: P-POSITION-SENDER-BOUND
   provenance:
@@ -1996,7 +2003,8 @@ contract_dimensions:
 - component: engine-live
   dimension: resource-complexity
   status: disclaimed
-  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files and shapes do)
+  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files
+    and shapes do)
   property_id: D-RATE-LIMITS
   provenance:
     kind: documented
@@ -2724,7 +2732,7 @@ outputs:
     source: docs/area-files.md "In short"
   invariants: []
   downstream_must_not_assume:
-  - id: nma-area-files-and-their-catalogue
+  - id: nma-public-area-files-and-their-catalogue
     statement: that the timetable is correct or current (D-FEED-CONTENT-AS-PUBLISHED); that names are safe for HTML (R-ESCAPE-FEED-TEXT)
     provenance:
       kind: documented
@@ -2737,8 +2745,9 @@ outputs:
     source: docs/area-files.md "Signed-in files"
   invariants: []
   downstream_must_not_assume:
-  - id: nma-signed-in-area-files-and-their-catalogue
-    statement: that they may be passed on or cached for others (server#217); that the timetable is correct or current (D-FEED-CONTENT-AS-PUBLISHED); that names are safe for HTML (R-ESCAPE-FEED-TEXT)
+  - id: nma-signed-in-area-files-and-their-catalogue-v1-member
+    statement: that they may be passed on or cached for others (server#217); that the timetable is correct or current (D-FEED-CONTENT-AS-PUBLISHED);
+      that names are safe for HTML (R-ESCAPE-FEED-TEXT)
     provenance:
       kind: documented
       source: docs/area-files.md "Signed-in files"
@@ -3531,6 +3540,14 @@ build_flags:
   provenance:
     kind: documented
     source: 'README "Self-service sign-up": "demo by default; the hosted service sets free when billing starts"'
+- name: private.billing_setting.enforce_limits
+  default: off (every operator gets everything)
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: README "Plans and entitlements"
 - name: max_accounts_per_day, max_accounts_per_client_per_day, max_operators_per_day
   default: 100, 5, 20 per rolling 24 hours
   security_relevant: true
@@ -4168,7 +4185,8 @@ properties_claimed:
   components:
   - gtfs-service
   kind: correctness
-  conditions: 'ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0 (open) or ODPT Basic License (restricted: signed-in clients only)'
+  conditions: 'ODPT feeds listed in sources.json, licence CC BY 4.0 or CC0 1.0 (open) or ODPT Basic License (restricted: signed-in
+    clients only)'
   tier: correctness-only
   violation_symptoms:
   - wrong-output
@@ -4360,9 +4378,9 @@ properties_disclaimed:
   components:
   - engine-positions
   - engine-live
-  statement: limits on route, trip and stop polling and public GETs in the Engine, limits that survive a restart or span several processes,
-    per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map
-    keeps at most 100,000 keys and drops the oldest)
+  statement: limits on route, trip and stop polling and public GETs in the Engine, limits that survive a restart or span several
+    processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the
+    bucket map keeps at most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
     in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
   tier: correctness-only
@@ -4633,8 +4651,9 @@ properties_disclaimed:
   components:
   - gtfs-service
   - engine-live
-  statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop
-    in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written'
+  statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a wrong
+    fare or boarding rule, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth,
+    and shows names as written'
   conditions: 'gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are
     dropped by more than a fifth is not imported. Basis: maintainer ruling'
   tier: correctness-only
@@ -4688,10 +4707,11 @@ properties_disclaimed:
   components:
   - engine-live
   - gtfs-service
-  statement: 'an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or
-    a changed visibility or access (open or only for signed-in clients) reaches the live API and the area files only with the next timetable build, usually daily, later while
-    a feed file fails to build'
-  conditions: 'engine-live, gtfs-service; imported operators only, whose timetables are published data; a feed that becomes restricted stays in the public files until then, and in caches for up to a year (R-RESTRICTED-FEEDS). Basis: stated'
+  statement: 'an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a
+    changed visibility or access (open or only for signed-in clients) reaches the live API and the area files only with the
+    next timetable build, usually daily, later while a feed file fails to build'
+  conditions: 'engine-live, gtfs-service; imported operators only, whose timetables are published data; a feed that becomes
+    restricted stays in the public files until then, and in caches for up to a year (R-RESTRICTED-FEEDS). Basis: stated'
   tier: correctness-only
   false_friend: true
   provenance:
@@ -4730,6 +4750,18 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-PLAN-LIMITS-NOT-ACCESS-RULES
+  components:
+  - database
+  statement: 'plan limits as a protection of data: the trip history limit hides older trip_track and stop_event rows from
+    people who may read them otherwise, and only while limits are enforced; staff can get round it, and trip_instance, the
+    shift log, the alert log and boarding checks stay readable as far back as they are kept'
+  conditions: 'database; who may read a row at all is P-TENANT-RLS and does not depend on the plan. Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270221100000_plan_history_days.sql header; README "Plans and entitlements"
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
@@ -4858,7 +4890,11 @@ downstream_responsibilities:
       for Cloudflare"; maintainer, 2026-12'
 - id: R-RESTRICTED-FEEDS
   component: gtfs-service
-  statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
+  statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service
+    from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make
+    the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted,
+    check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still
+    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
   enforces: []
   provenance:
     kind: documented

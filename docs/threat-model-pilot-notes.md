@@ -232,6 +232,18 @@ silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
 - **Gap left open**: the RPCs for support access, plans and pausing a
   vehicle have no input row yet (stated in §1.7).
 
+## Fares and the plan's trip history (2026-12-24)
+
+buspilot-org/server#381 and #382 landed just before the gtfs part of the
+model was merged and are covered afterwards: the new fields of a feed, the
+switch for plan limits, and `D-PLAN-LIMITS-NOT-ACCESS-RULES`. Everything is
+documented in the repository, so there was no question to ask. (Feeds only
+for signed-in clients, #383, are covered in pull requests of their own.)
+
+A lesson from the line references: the validator sees that a cited line is
+code, not that it is the right line. After a change to a cited file, compare
+the text of the line before and after.
+
 ## Later waves in the pilot: not needed
 
 The topics drafted for later waves in the pilot were covered by the two
