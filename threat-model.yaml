@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:17fad6a276dc14e3ce8d5f4a56b60b226ea902a2aeafcea5ad058ba524449650
+prose_version: threat-model.md@sha256:11f0d3db34cfc309aeb468790c8ce618e39d0fe9e1b632f3fef64a9a53e7bf36
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -4968,8 +4968,8 @@ properties_claimed:
   - engine-alerts
   kind: integrity
   conditions: the text to riders is built by the database from minutes and a reason from a closed set, never from text of
-    the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; only riders of
-    that trip are pushed or shown it
+    the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; whoever can
+    see the trip can read it, only riders who wait for it are pushed it, and the post does not say who sent it
   tier: security-critical
   violation_symptoms:
   - integrity-bypass

@@ -181,6 +181,8 @@ export class LiveHub implements TripObserver {
   readonly #staff = new Map<string, StaffCounters>();
   /** Part reloads: added to every operator's trips counter (the reload may hold any trip change). */
   #staffReloads = 0;
+  /** As `#staffReloads`, for `messages`. */
+  #messageReloads = 0;
   readonly #staffListeners = new Set<StaffListener>();
   #reloading: Promise<void> | null = null;
   /** Parts asked for and not loaded yet. */
@@ -414,7 +416,7 @@ export class LiveHub implements TripObserver {
    */
   staffCounters(operatorId: string): StaffCounters {
     const c = this.#staff.get(operatorId);
-    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0, feed: c?.feed ?? 0, messages: c?.messages ?? 0 };
+    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0, feed: c?.feed ?? 0, messages: (c?.messages ?? 0) + this.#messageReloads };
   }
 
   onStaffChange(l: StaffListener): () => void {
@@ -807,6 +809,12 @@ export class LiveHub implements TripObserver {
   /** Notices, late messages or notes of the operator's crew changed (server#425 to #427). */
   crewMessagesChanged(operatorId: string): void {
     this.#bumpStaff('messages', [operatorId]);
+  }
+
+  /** The engine may have missed changes (its connection was gone): every operator's counter moves. */
+  allCrewMessagesChanged(): void {
+    this.#messageReloads++;
+    this.#tellStaff(null, 'messages');
   }
 
   atStartStopChanged(instance: TripInstance): void {

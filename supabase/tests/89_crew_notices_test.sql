@@ -5,7 +5,7 @@
 -- staff card session. Operator Y: owner U. Support agent S with access to X.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(39);
+select plan(40);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9100000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.s(p text) returns uuid language sql immutable as $$ select ('b9110000-0000-4000-8000-0000000000' || p)::uuid $$;
@@ -137,6 +137,18 @@ select pg_temp.as_user('0c');
 select public.remove_crew_push();
 reset role;
 select is((select string_agg(token, ',' order by token) from private.crew_push_token), 'tok-a,tok-o', 'removed at sign-out');
+
+-- FCM no longer knew the phone; the app registers a new target.
+savepoint before_new_target;
+delete from private.crew_notice_push;
+insert into private.crew_push_token (session_id, user_id, operator_id, token) values (pg_temp.s('0c'), pg_temp.u('0c'), pg_temp.x(), 'tok-c');
+select private.finish_crew_notice_push(notice_id, session_id, 'invalid_token') from private.claim_crew_notice_pushes();
+select private.clear_crew_push_token(pg_temp.s('0c'), 'tok-c');
+select pg_temp.as_user('0c');
+select public.register_crew_push(pg_temp.x(), 'tok-c2', 'ja');
+reset role;
+select isnt((select count(*) from private.claim_crew_notice_pushes() where token = 'tok-c2')::int, 0, 'a new target gets what the old one could not');
+rollback to before_new_target;
 
 -- ---------------------------------------------------------------- leaving, retention
 select private.purge_crew_messages();

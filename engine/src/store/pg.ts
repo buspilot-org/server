@@ -947,6 +947,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
        where post_id = ${postId} and device_id = ${deviceId} and result = 'pending'`;
   }
 
+  /** Late messages of the crew that are due become posts (server#426, migration 20270304140000_late_messages.sql); how many. */
+  async publishLateMessages(): Promise<number> {
+    const [row] = await this.sql<{ n: number }[]>`select private.publish_late_messages() as n`;
+    return row?.n ?? 0;
+  }
+
   /** Pushes about notices from the office (server#425, migration 20270304130000_crew_notices.sql). */
   async claimCrewNoticePushes(limit: number, maxAgeS: number): Promise<CrewNoticePush[]> {
     const rows = await this.sql<{ notice_id: string; session_id: string; operator_id: string; token: string; language: string | null; attempts: number }[]>`

@@ -51,6 +51,31 @@ create trigger notify_crew_change_insert after insert on public.shift_note
 create trigger notify_crew_change_delete after delete on public.shift_note
   referencing old table as changed_rows for each statement execute function private.notify_crew_change();
 
+-- The ids of deleted notes, for as long as a phone may send one again: a
+-- deleted note does not come back.
+create table private.shift_note_deleted (
+  id uuid primary key,
+  deleted_at timestamptz not null default now()
+);
+create index shift_note_deleted_at_idx on private.shift_note_deleted (deleted_at);
+revoke all on private.shift_note_deleted from public, anon, authenticated;
+
+create function private.shift_note_was_deleted()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from private.shift_note_deleted d where d.deleted_at < now() - interval '30 days';
+  insert into private.shift_note_deleted (id) select o.id from changed_rows o on conflict do nothing;
+  return null;
+end;
+$$;
+create trigger shift_note_was_deleted after delete on public.shift_note
+  referencing old table as changed_rows for each statement execute function private.shift_note_was_deleted();
+revoke execute on function private.shift_note_was_deleted() from public, anon, authenticated;
+
 -- For whoever is or was on the shift's crew, until 7 days after its end: a
 -- note can wait on a phone without signal.
 create function public.add_shift_note(p_id uuid, p_shift_id uuid, p_body text, p_written_at timestamptz default now())
@@ -76,6 +101,9 @@ begin
   end if;
   if v_shift.ended_at < now() - interval '7 days' then
     raise exception 'the shift ended more than 7 days ago' using errcode = 'invalid_parameter_value';
+  end if;
+  if exists (select 1 from private.shift_note_deleted d where d.id = p_id) then
+    return jsonb_build_object('status', 'already_saved', 'id', p_id);
   end if;
   insert into public.shift_note (id, operator_id, shift_id, user_id, body, written_at)
   values (p_id, v_shift.operator_id, v_shift.id, v_uid, btrim(p_body),

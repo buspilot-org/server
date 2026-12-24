@@ -9,7 +9,7 @@
 -- t follows trip T1, g is a member of G, n added the route and follows nothing.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(55);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9200000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.i(p text) returns uuid language sql immutable as $$ select ('a9200000-0000-4000-8000-0000000000' || p)::uuid $$;
@@ -18,6 +18,18 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', pg_temp.u(p), 'role', 'authenticated', 'is_anonymous', p_anon)::text, true);
   set local role authenticated;
 end $$;
+-- Its 20 seconds are over.
+create function pg_temp.due(p text, p_ago interval default '1 second') returns integer language plpgsql as $$
+declare v integer;
+begin
+  update public.late_message set goes_out_at = clock_timestamp() - p_ago where id = pg_temp.i(p);
+  v := private.publish_late_messages();
+  -- now() stands still in this test.
+  update public.post set published_at = now() - interval '1 minute' where id = pg_temp.i(p);
+  return v;
+end $$;
+create function pg_temp.how(p text) returns text language sql as $$
+  select case when sent_at is null then '-' else 'sent' end || ' ' || coalesce(ended_how, '-') from public.late_message where id = pg_temp.i(p) $$;
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 
 insert into auth.users (id, email, is_anonymous) select pg_temp.u(k), k || '-92@example.test', false from unnest(array['01', '0a', '0b', '0c']) k;
@@ -82,49 +94,75 @@ select throws_ok($$ select public.send_late_message(pg_temp.i('a1'), pg_temp.i('
 -- ---------------------------------------------------------------- sending
 create temporary table t_sent as select public.send_late_message(pg_temp.i('a1'), pg_temp.i('81'), 10, 'traffic') as r;
 select is((select r ->> 'status' from t_sent), 'sent', 'the driver sends one');
-select is((select (r ->> 'goes_out_at')::timestamptz from t_sent), now() + interval '20 seconds', 'it goes out 20 seconds later');
+select ok((select (r ->> 'goes_out_at')::timestamptz - clock_timestamp() between interval '15 seconds' and interval '20 seconds' from t_sent), 'it goes out 20 seconds later');
 select is((select r -> 'title' from t_sent), '{"ja": "東ルート：約10分遅れ", "en": "East: about 10 minutes late"}'::jsonb, 'title in both languages, with the route');
 select is((select r -> 'body' ->> 'ja' from t_sent), '道路の混雑のため、バスは約10分遅れています。ご迷惑をおかけします。', 'the reason in the text');
 select is(public.send_late_message(pg_temp.i('a1'), pg_temp.i('81'), 10, 'traffic') ->> 'status', 'already_sent', 'sent again: the same one');
 reset role;
-select is((select count(*) from private.claim_post_pushes() c where c.post_id = pg_temp.i('a1'))::int, 0, 'not pushed during the 20 seconds');
+select is(private.publish_late_messages(), 0, 'nothing goes out during the 20 seconds');
 select pg_temp.as_user('f1', true);
-select is((select count(*) from public.post)::int, 0, '… nor shown');
+select is((select count(*) from public.post)::int + (select count(*) from public.late_message)::int, 0, '… nor is it shown');
+select pg_temp.as_user('0c');
+select is((select count(*) from public.late_message)::int, 0, 'a driver of another bus does not see it');
+select pg_temp.as_user('0b');
+select is((select count(*) from public.late_message)::int, 1, 'the crew of the trip does');
 
 -- ---------------------------------------------------------------- undo
 select pg_temp.as_user('0c');
 select throws_ok($$ select public.withdraw_late_message(pg_temp.i('a1')) $$, '42501', null, 'another driver cannot take it back');
 select pg_temp.as_user('0a');
 select is(public.withdraw_late_message(pg_temp.i('a1')) ->> 'status', 'not_sent', 'undone in time');
-select is((select count(*) from public.post where id = pg_temp.i('a1'))::int, 0, '… it is gone');
+select is(public.withdraw_late_message(pg_temp.i('a1')) ->> 'status', 'not_sent', '… asked again: the same answer');
+select is(public.send_late_message(pg_temp.i('a1'), pg_temp.i('81'), 10, 'traffic') ->> 'status', 'taken_back', '… sent again by the phone: it stays taken back');
+reset role;
+select is(pg_temp.due('a1'), 0, '… and never goes out');
 
 -- ---------------------------------------------------------------- out
 select pg_temp.as_user('0b');
 select is(public.send_late_message(pg_temp.i('a2'), pg_temp.i('81'), 15, 'other') ->> 'status', 'sent', 'the assistant sends one');
 reset role;
-update public.post set published_at = now() - interval '1 minute' where id = pg_temp.i('a2');
+select is(pg_temp.due('a2'), 1, 'it goes out');
+select is(private.publish_late_messages(), 0, '… once');
+select is((select row(created_by, send_push, category::text, route_id)::text from public.post where id = pg_temp.i('a2')),
+  row(null::uuid, true, 'delay', pg_temp.i('21'))::text, 'as a post that names no driver');
+select ok(exists (select 1 from public.catalog_change where row_id = pg_temp.i('a2') and table_name = 'post'), 'riders'' apps hear of it at once');
 select is((select recipients from private.claim_post_pushes() c where c.post_id = pg_temp.i('a2')), 3, 'pushed to three');
 select is((select string_agg(d.k, '' order by d.k) from public.post_delivery pd join t_dev d on d.id = pd.device_id where pd.post_id = pg_temp.i('a2')),
-  'frt', 'those that follow the trip today: by stop, by route, by trip; not on another weekday, muted, at another stop, or following nothing');
+  'frt', 'those that wait for the trip today: by stop, by route, by trip; not on another weekday, muted, at another stop, or following nothing');
+insert into public.stop_event (operator_id, trip_instance_id, stop_sequence, state, passed_at) values (pg_temp.i('01'), pg_temp.i('81'), 1, 'passed', now())
+  on conflict (trip_instance_id, stop_sequence) do update set state = 'passed', passed_at = now();
+select is((select string_agg(d.k, '' order by d.k) from t_dev d where private.device_follows_trip(d.id, pg_temp.i('81'))), 'rt', 'not to a stop the bus has left');
 select pg_temp.as_user('f8', true);
 select is((select title ->> 'en' from public.post), 'East: about 15 minutes late', 'shown to a rider of the route who follows nothing');
 
--- A second one replaces the first when it goes out; undone, the first stays.
+-- A newer one replaces it when it goes out, not before.
 select pg_temp.as_user('0a');
 select public.send_late_message(pg_temp.i('a3'), pg_temp.i('81'), 30, 'weather');
-select is((select expires_at from public.post where id = pg_temp.i('a2')), now() + interval '20 seconds', 'the first ends when the second goes out');
-select public.withdraw_late_message(pg_temp.i('a3'));
-select is((select expires_at from public.post where id = pg_temp.i('a2')), now() + interval '12 hours', 'undone: the first stays');
-select public.send_late_message(pg_temp.i('a4'), pg_temp.i('81'), 30, 'weather');
+select public.send_late_message(pg_temp.i('a4'), pg_temp.i('81'), 35, 'weather');
+select public.withdraw_late_message(pg_temp.i('a4'));
+reset role;
+select is(array[pg_temp.how('a2'), pg_temp.how('a3'), pg_temp.how('a4')], '{sent -,- replaced,- undone}', 'two quick ones, the last undone: the first stays');
+select pg_temp.as_user('0a');
+select is(public.send_late_message(pg_temp.i('a3'), pg_temp.i('81'), 30, 'weather') ->> 'status', 'already_sent', 'the replaced one sent again does not come back');
 select public.send_late_message(pg_temp.i('a5'), pg_temp.i('81'), 40, 'weather');
-select is((select string_agg(right(id::text, 2), ',' order by id) from public.post where trip_instance_id = pg_temp.i('81')), 'a2,a5', 'one that waits is replaced at once');
-select public.withdraw_late_message(pg_temp.i('a5'));
+reset role;
+select is(pg_temp.due('a5'), 1, 'a newer one goes out');
+select is(pg_temp.how('a2'), 'sent replaced', '… and ends the one before');
+select is((select string_agg(right(id::text, 2), ',') from public.post where trip_instance_id = pg_temp.i('81') and expires_at > now() + interval '1 second'), 'a5', '… for riders too');
+
+-- Nothing sent it for ten minutes.
+select pg_temp.as_user('0a');
+select public.send_late_message(pg_temp.i('a6'), pg_temp.i('81'), 45, 'weather');
+reset role;
+select is(pg_temp.due('a6', '11 minutes'), 0, 'too late to help: not sent');
+select is(array[pg_temp.how('a5'), pg_temp.how('a6')], '{sent -,- not_sent}', '… and the one before stays');
 
 -- ---------------------------------------------------------------- withdraw
 select pg_temp.as_user('01');
-select is(public.withdraw_late_message(pg_temp.i('a2')) ->> 'status', 'withdrawn', 'the office withdraws it');
-select is(public.withdraw_late_message(pg_temp.i('a2')) ->> 'status', 'already_over', 'twice: nothing more');
-select is((select withdrawn_at from public.post where id = pg_temp.i('a2')), now(), 'the office still sees it, as withdrawn');
+select is(public.withdraw_late_message(pg_temp.i('a2')) ->> 'status', 'already_over', 'a replaced one is over');
+select is(public.withdraw_late_message(pg_temp.i('a5')) ->> 'status', 'withdrawn', 'the office withdraws it');
+select is(public.withdraw_late_message(pg_temp.i('a5')) ->> 'status', 'withdrawn', 'twice: the same');
+select is((select user_id from public.late_message where id = pg_temp.i('a5')), pg_temp.u('0a'), 'the office still sees it, with its sender');
 select pg_temp.as_user('f8', true);
 select is((select count(*) from public.post)::int, 0, 'gone from the rider app');
 
@@ -133,21 +171,24 @@ select pg_temp.as_user('0a');
 select is(public.send_late_message(pg_temp.i('b1'), pg_temp.i('83'), 1, 'road_closed') -> 'title', '{"ja": "遠足：約1分遅れ", "en": "遠足: about 1 minute late"}'::jsonb,
   'the trip''s title, in the language it has');
 reset role;
-update public.post set published_at = now() - interval '1 minute' where id = pg_temp.i('b1');
+select pg_temp.due('b1');
 select is((select string_agg(d.k, '' order by d.k) from t_dev d where private.device_lists_post(d.id, pg_temp.i('b1'))), 'g', 'listed for the audience only');
 select is((select recipients from private.claim_post_pushes() c where c.post_id = pg_temp.i('b1')), 1, '… and pushed to it');
 select pg_temp.as_user('f7', true);
 select is((select count(*) from public.post)::int, 1, 'RLS agrees: a member sees it');
 select pg_temp.as_user('f1', true);
 select is((select count(*) from public.post)::int, 0, '… another rider does not');
+reset role;
+update public.trip_instance set visible_until = now() - interval '1 minute' where id = pg_temp.i('83');
+select is((select count(*) from t_dev d where private.device_lists_post(d.id, pg_temp.i('b1')))::int, 0, 'no push for a trip riders no longer see');
 
 -- ---------------------------------------------------------------- the trip ends
 select pg_temp.as_user('0a');
 select public.send_late_message(pg_temp.i('b2'), pg_temp.i('83'), 5, 'traffic');
 reset role;
 update public.trip_instance set status = 'cancelled', ended_at = now() where id = pg_temp.i('83');
-select is((select string_agg(right(id::text, 2) || (expires_at <= now())::text, ',') from public.post where trip_instance_id = pg_temp.i('83')), 'b1true',
-  'the trip is over: its message ends, one not out yet is gone');
+select is(array[pg_temp.how('b1'), pg_temp.how('b2')], '{sent trip_over,- trip_over}', 'the trip is over: so are its messages');
+select ok((select expires_at <= now() + interval '1 second' from public.post where id = pg_temp.i('b1')), '… and riders no longer see it');
 select pg_temp.as_user('0a');
 select is(public.send_late_message(pg_temp.i('b3'), pg_temp.i('83'), 5, 'traffic') ->> 'status', 'trip_over', 'no message for a trip that is over');
 
@@ -161,6 +202,20 @@ select pg_temp.as_user('0a');
 select is(public.send_late_message(pg_temp.i('b4'), pg_temp.i('81'), 5, 'traffic') ->> 'status', 'switched_off', 'switched off by the owner');
 select throws_ok($$ insert into public.post (operator_id, title, body, trip_instance_id) values (pg_temp.i('01'), '{"en": "x"}', '{"en": "x"}', pg_temp.i('81')) $$,
   '42501', null, 'a driver cannot write a post directly');
+
+-- ---------------------------------------------------------------- how many, how long
+select pg_temp.as_user('01');
+update public.operator set crew_rider_messages = true where id = pg_temp.i('01');
+reset role;
+insert into public.late_message (id, operator_id, trip_instance_id, user_id, minutes, reason, goes_out_at, ended_at, ended_how)
+select gen_random_uuid(), pg_temp.i('01'), pg_temp.i('81'), pg_temp.u('0a'), 5, 'other', now(), now(), 'undone' from generate_series(1, 14);
+select pg_temp.as_user('0a');
+select throws_ok($$ select public.send_late_message(pg_temp.i('b5'), pg_temp.i('81'), 5, 'traffic') $$, '54000', null, 'at most 20 per trip, also counting the undone ones');
+reset role;
+update public.late_message set created_at = now() - interval '400 days' where id = pg_temp.i('a5');
+select private.purge_crew_messages();
+select is((select count(*) from public.post where id = pg_temp.i('a5'))::int + (select count(*) from public.late_message where id = pg_temp.i('a5'))::int, 0,
+  'deleted with the shift log, its post too');
 
 select * from finish();
 rollback;

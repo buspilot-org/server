@@ -432,10 +432,14 @@ async function refreshShifts(): Promise<void> {
 // Notices, late messages and notes (server#425 to #427): Office and the crew's
 // open apps hear of them at once, and the pushes go out.
 const crewTimers = new Set<ReturnType<typeof setTimeout>>();
-function runNewsAfterHold(): void {
+/** Late messages whose 20 seconds are over become posts, then the pushes go out. */
+async function publishLateMessages(): Promise<void> {
+  if (await store.publishLateMessages() > 0) await news?.run();
+}
+function publishAfterHold(): void {
   const t = setTimeout(() => {
     crewTimers.delete(t);
-    news?.run().catch((err: unknown) => { log.warn('news pushes failed', { error: errorMessage(err) }); });
+    publishLateMessages().catch((err: unknown) => { log.warn('late messages failed', { error: errorMessage(err) }); });
   }, LATE_MESSAGE_HOLD_MS);
   crewTimers.add(t);
 }
@@ -450,9 +454,14 @@ async function listenCrew(): Promise<void> {
     const [what, operatorId] = payload.split(':');
     if (operatorId === undefined) return;
     liveHub.crewMessagesChanged(operatorId);
-    if (what === 'post') runNewsAfterHold();
+    if (what === 'late_message') publishAfterHold();
     if (what === 'crew_notice') sendCrewPushes();
-  }, sendCrewPushes);
+  }, () => {
+    // Connected (again): whatever changed meanwhile was not heard.
+    liveHub.allCrewMessagesChanged();
+    publishAfterHold();
+    sendCrewPushes();
+  });
 }
 
 // A trip ended early by the crew or cancelled in Office (server#237): reload
@@ -551,6 +560,11 @@ void started.then(async () => {
   }
   if (news) timers.push(every('news pushes', NEWS_POLL_SECONDS, () => news.run()));
   await listenCrew().catch((err: unknown) => { log.warn('LISTEN for crew messages failed', { error: errorMessage(err) }); });
+  if (crewPushes) timers.push(every('crew push metrics', 600, () => {
+    log.info('crew push metrics', { ...crewPushes.metrics });
+    return Promise.resolve();
+  }));
+  timers.push(every('late messages', NEWS_POLL_SECONDS, publishLateMessages));
   timers.push(every('crew pushes', CREW_POLL_SECONDS, async () => {
     if (!unlistenCrew) await listenCrew().catch((err: unknown) => { log.warn('LISTEN for crew messages failed', { error: errorMessage(err) }); });
     await crewPushes?.run();

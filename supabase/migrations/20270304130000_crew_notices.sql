@@ -217,6 +217,10 @@ begin
   if coalesce(p_token, '') = '' or char_length(p_token) > 1024 then
     raise exception 'token must be 1-1024 characters' using errcode = 'invalid_parameter_value';
   end if;
+  -- A new target: what the old one could not take is due again.
+  delete from private.crew_notice_push p
+   where p.session_id = v_session and p.result = 'invalid_token'
+     and not exists (select 1 from private.crew_push_token t where t.session_id = v_session and t.token = p_token);
   -- The phone's token was another sign-in's: whoever is signed in now has it.
   delete from private.crew_push_token t where t.token = p_token and t.session_id <> v_session;
   insert into private.crew_push_token as t (session_id, user_id, operator_id, token, language)

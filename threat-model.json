@@ -2065,7 +2065,7 @@
       "property": "P-LATE-MESSAGE-TEMPLATE",
       "violation_symptom": "integrity-bypass, info-leak",
       "severity_tier": "security",
-      "conditions": "the text to riders is built by the database from minutes and a reason from a closed set, never from text of the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; only riders of that trip are pushed or shown it",
+      "conditions": "the text to riders is built by the database from minutes and a reason from a closed set, never from text of the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; whoever can see the trip can read it, only riders who wait for it are pushed it, and the post does not say who sent it",
       "provenance": "documented",
       "source": "README \"Telling riders about a delay\": \"there is no free text\""
     },

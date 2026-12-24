@@ -199,7 +199,7 @@ select is(
       and (c.relname = 'operator'
            or exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'operator_id' and not a.attisdropped))
       and not exists (select 1 from pg_trigger tg where tg.tgrelid = c.oid and tg.tgname = 'z_support_change')),
-  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'crew_notice', 'crew_notice_read', 'follow_notice', 'gtfs_feed', 'recent_position',
+  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'crew_notice', 'crew_notice_read', 'follow_notice', 'gtfs_feed', 'late_message', 'recent_position',
         'shift_note', 'stop_event',
         'subscription', 'subscription_route', 'support_access', 'support_change', 'trip_track', 'vehicle_event', 'vehicle_state'],
   'every other table with operator data logs support''s writes');

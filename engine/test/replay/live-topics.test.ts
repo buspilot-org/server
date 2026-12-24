@@ -422,6 +422,9 @@ describe('live API: topic stream (server#253)', () => {
     await r.until(() => (r.events('staff').at(-1) as StaffEvent).messages === last.messages + 1);
     await pause(30);
     assert.deepEqual(r.events('staff').at(-1), { ...last, feed: last.feed + 1, messages: last.messages + 1 });
+    // The engine's connection was gone: every operator reads again.
+    t.hub.allCrewMessagesChanged();
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).messages === last.messages + 2);
     await r.cancel();
   });
 

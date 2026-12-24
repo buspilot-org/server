@@ -4,7 +4,7 @@
 -- C on none. Support agent Z with access to X.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(22);
+select plan(23);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9300000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.i(p text) returns uuid language sql immutable as $$ select ('a9300000-0000-4000-8000-0000000000' || p)::uuid $$;
@@ -47,6 +47,8 @@ select throws_ok($$ select public.add_shift_note(pg_temp.i('a1'), pg_temp.i('91'
 select is((select count(*) from public.shift_note)::int, 4, 'the shift''s crew reads its notes');
 select is_empty($$ delete from public.shift_note where id = pg_temp.i('a1') returning id $$, 'but deletes only their own');
 select isnt_empty($$ delete from public.shift_note where id = pg_temp.i('b1') returning id $$, '… which they can');
+select public.add_shift_note(pg_temp.i('b1'), pg_temp.i('91'), 'from the assistant');
+select is((select count(*) from public.shift_note where id = pg_temp.i('b1'))::int, 0, 'sent again by the phone, a deleted note does not come back');
 
 select pg_temp.as_user('0c');
 select is((select count(*) from public.shift_note)::int, 0, 'another driver reads none');

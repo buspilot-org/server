@@ -105,4 +105,26 @@ describe('crew pushes against the database', () => {
     assert.deepEqual(await results(id), ['invalid_token']);
     assert.equal((await sql`select 1 from private.crew_push_token where token = 'crew-en'`).length, 0);
   });
+
+  it('makes a late message a post once, with two engines, when its 20 seconds are over', async () => {
+    const [trip] = await sql<{ id: string }[]>`
+      insert into public.trip_instance (operator_id, service_date, kind, vehicle_id, status, title)
+      values (${OPERATOR}, current_date, 'live', ${VEHICLE}, 'planned', '{"en": "Outing"}') returning id`;
+    assert.ok(trip);
+    const heard: string[] = [];
+    const unlisten = await a.listenCrewMessages((p) => heard.push(p), () => undefined);
+    const id = crypto.randomUUID();
+    await sql`insert into public.late_message (id, operator_id, trip_instance_id, user_id, minutes, reason, goes_out_at)
+      values (${id}, ${OPERATOR}, ${trip.id}, ${JA}, 10, 'traffic', now() + interval '1 hour')`;
+    for (let i = 0; i < 100 && heard.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    await unlisten();
+    assert.deepEqual(heard, [`late_message:${OPERATOR}`]);
+    await a.publishLateMessages();
+    const posts = async (): Promise<number> => (await sql`select 1 from public.post where id = ${id}`).length;
+    assert.equal(await posts(), 0, 'not before');
+    await sql`update public.late_message set goes_out_at = now() where id = ${id}`;
+    const n = await Promise.all([a.publishLateMessages(), b.publishLateMessages()]);
+    assert.equal(n[0] + n[1], 1);
+    assert.equal(await posts(), 1);
+  });
 });
