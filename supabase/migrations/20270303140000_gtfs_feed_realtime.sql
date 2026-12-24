@@ -6,8 +6,9 @@
 -- So the gtfs service saves an index of the ids with each file it stores
 -- (gtfs/src/export/build.ts, RealtimeIndex), and clears it when the file goes.
 --
--- Files stored before this get their index with the next build, at the
--- latest the daily one.
+-- Files stored before this get their index with the next good build, usually
+-- the daily one. While a new file is uploaded the index is still the old
+-- file's; after an upload without an answer it is cleared until the next build.
 
 alter table public.gtfs_feed
   add column realtime jsonb check (jsonb_typeof(realtime) = 'object');

@@ -123,8 +123,8 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
   await Promise.all(rows.map(async (row) => {
     try {
       if (!row.gone) {
-        // The old file, the new one or none is there, and all may be seen: stored anew by the next build.
-        const settled = await sql`update public.gtfs_feed set status = 'pending', storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
+        // The old file, the new one or none is there, and all may be seen: stored anew by the next build. Nobody knows whose ids it has.
+        const settled = await sql`update public.gtfs_feed set status = 'pending', storage_claim = null, storage_since = null, content_hash = null, realtime = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
         if (settled.count > 0 && row.operator !== null) rebuild.push(row.operator);
       } else if (await remove(deps, row) && row.on && row.operator !== null) {
         rebuild.push(row.operator);
@@ -195,8 +195,8 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
   const realtime = sql.json(result.realtime);
   if (result.unchanged) {
     await sql`update public.gtfs_feed set checked_at = now(), licence = ${result.licence} where feed_code = ${code}`;
-    // The same file, so this build's index is its index too. Not while a claim is open: then another file may be there.
-    await sql`update public.gtfs_feed set realtime = ${realtime} where feed_code = ${code} and storage_claim is null and version is not null and realtime is distinct from ${realtime}`;
+    // Still the same file (another process may have stored one since), so this build's index is its index too.
+    await sql`update public.gtfs_feed set realtime = ${realtime} where feed_code = ${code} and content_hash = ${result.contentHash} and realtime is distinct from ${realtime}`;
     log.debug('feed unchanged', { feed: code });
     return 'unchanged';
   }

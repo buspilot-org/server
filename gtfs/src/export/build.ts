@@ -9,7 +9,7 @@
  */
 import type { ExportSource, Names } from './source.ts';
 import type { Cell } from './write-csv.ts';
-import { writeCsv } from './write-csv.ts';
+import { cellText, writeCsv } from './write-csv.ts';
 
 export type ProblemCode =
   | 'operator-no-japanese-name' | 'no-website' | 'no-trips' | 'no-trips-soon' | 'holidays-missing'
@@ -90,7 +90,7 @@ function tidy(names: Names): Names {
 const isBlank = (names: Names): boolean => Object.values(names).every((v) => v.trim() === '');
 const text = (names: Names | null, language: string): string => names?.[language] ?? '';
 /** The id in the feed: the source's own where there is one. */
-const feedId = (row: { id: string; gtfsId: string | null }): string => row.gtfsId?.trim() || row.id;
+const feedId = (row: { id: string; gtfsId: string | null }): string => cellText(row.gtfsId ?? '') || row.id;
 /** The name staff see: Japanese, else whatever there is. */
 const label = (names: Names): string => text(names, 'ja') || text(names, 'en') || (Object.values(names)[0] ?? '');
 /** Written with Japanese characters, so readers need a reading. */

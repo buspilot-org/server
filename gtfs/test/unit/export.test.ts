@@ -39,7 +39,7 @@ describe('GTFS export: files', () => {
 
   it('indexes the ids as they are in the files, for the realtime feeds', () => {
     const source = changed((s) => {
-      first(s.trips).gtfsId = 'T 1';
+      first(s.trips).gtfsId = 'T\t1 ';
       first(s.routes).gtfsId = 'R1';
       first(s.calendars).gtfsId = 'weekday';
       // Not in the file, so not in the index.
