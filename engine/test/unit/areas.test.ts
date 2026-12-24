@@ -12,11 +12,16 @@ import { after, describe, it } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { Hono } from 'hono';
 import { CACHE_AREA_FILE, CACHE_CATALOGUE, acceptsGzip, registerAreaRoutes, registerMemberAreaRoutes } from '../../src/http/areas.ts';
+import { systemClock } from '../../src/core/engine.ts';
+import { createApp } from '../../src/http/app.ts';
+import { LiveHub } from '../../src/live/hub.ts';
+import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { ManifestAreas } from '../../src/timetables/areas.ts';
 import { AreaFiles, KEEP_REPLACED_MS, parseManifestAreas } from '../../src/timetables/areas.ts';
 import { MANIFEST_KEY, TimetableFile } from '../../src/timetables/file.ts';
 import { FsSource } from '../../src/timetables/source.ts';
+import { Scenario } from '../replay/harness.ts';
 import { TokenSigner } from '../replay/live.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'areas-test-'));
@@ -35,21 +40,22 @@ function folders(): { bucket: string; data: string } {
 }
 
 /** Writes area files with these contents (by area id) and their catalogue into the bucket, as the gtfs service does. */
-function publish(bucket: string, areas: Record<string, string>): ManifestAreas {
+function publish(bucket: string, areas: Record<string, string>, folder = 'areas'): ManifestAreas {
   const files: ManifestAreas['files'] = [];
   const entries = [];
   for (const [id, text] of Object.entries(areas)) {
     const json = JSON.stringify({ v: 1, area: { id }, text });
     const version = sha(Buffer.from(json)).slice(0, 16);
     const gz = gzipSync(json);
-    const key = `timetables/areas/${id}/${version}.json.gz`;
-    mkdirSync(join(bucket, 'timetables', 'areas', id), { recursive: true });
+    const key = `timetables/${folder}/${id}/${version}.json.gz`;
+    mkdirSync(join(bucket, 'timetables', folder, id), { recursive: true });
     writeFileSync(join(bucket, key), gz);
     files.push({ id, version, key, bytes: gz.length, sha256: sha(gz) });
     entries.push({ id, version, url: `/v1/public/areas/${id}/${version}.json`, bytes: gz.length });
   }
   const catalogue = Buffer.from(JSON.stringify({ v: 1, areas: entries, provider: null }));
-  const key = `timetables/areas/catalogue-${sha(catalogue).slice(0, 16)}.json`;
+  mkdirSync(join(bucket, 'timetables', folder), { recursive: true });
+  const key = `timetables/${folder}/catalogue-${sha(catalogue).slice(0, 16)}.json`;
   writeFileSync(join(bucket, key), catalogue);
   return { v: 1, catalogue: { key, bytes: catalogue.length, sha256: sha(catalogue) }, files };
 }
@@ -145,7 +151,7 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.equal(files.catalogue()?.etag, etag, 'the last catalogue keeps answering');
     assert.equal((await app.request(url)).status, 200);
     assert.equal(await files.sync(null), false, 'a manifest without area files changes nothing');
-    assert.throws(() => parseManifestAreas({ v: 1, catalogue: changed.catalogue, files: [{ ...file, key: '../x' }] }), /bad timetable key/);
+    assert.throws(() => parseManifestAreas({ v: 1, catalogue: changed.catalogue, files: [{ ...file, key: '../x' }] }, 'open'), /bad timetable key/);
   });
 
   it('downloads only new files; a replaced file answers for KEEP_REPLACED_MS, then it is deleted', async () => {
@@ -240,7 +246,7 @@ describe('area files: sync and HTTP (server#173)', () => {
     assert.equal((await app.request('/v1/member/areas')).status, 401, 'before the first sync too');
     assert.equal((await app.request('/v1/member/areas', auth(token))).status, 503);
     await open.sync(publish(f.bucket, { 'jp-28': 'open' }));
-    await restricted.sync(publish(f.bucket, { 'jp-28': 'restricted' }));
+    await restricted.sync(publish(f.bucket, { 'jp-28': 'restricted' }, 'restricted-areas'));
     const version = catalogueOf(restricted).areas[0]?.version ?? '';
     const etag = restricted.catalogue()?.etag ?? '';
     const file = `/v1/member/areas/jp-28/${version}.json`;
@@ -297,16 +303,36 @@ describe('area files: sync and HTTP (server#173)', () => {
     const file = new TimetableFile({ source, dataDir: f.data, log: silentLogger, areas, restrictedAreas });
     await file.open();
     const head = { v: 1, schema: 99, build: '0123456789abcdef', file: 'timetables/builds/0123456789abcdef.sqlite', bytes: 1, sha256: 'a'.repeat(64) };
-    const restricted = publish(f.bucket, { 'jp-13': 'restricted' });
+    const restricted = publish(f.bucket, { 'jp-13': 'restricted' }, 'restricted-areas');
     writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...head, areas: publish(f.bucket, { 'jp-28': 'open' }), restrictedAreas: restricted }));
     await file.sync();
     assert.deepEqual(catalogueOf(areas).areas.map((a) => a.id), ['jp-28']);
     assert.deepEqual(catalogueOf(restrictedAreas).areas.map((a) => a.id), ['jp-13']);
+    assert.equal(await areas.sync(restricted), false, 'the public instance refuses restricted keys');
+    assert.deepEqual(catalogueOf(areas).areas.map((a) => a.id), ['jp-28']);
     assert.equal(await areas.file('jp-13', restricted.files[0]?.version ?? ''), null);
     // The last restricted feed is gone: its empty catalogue replaces the old one.
-    writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...head, areas: publish(f.bucket, { 'jp-28': 'open' }), restrictedAreas: publish(f.bucket, {}) }));
+    writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...head, areas: publish(f.bucket, { 'jp-28': 'open' }), restrictedAreas: publish(f.bucket, {}, 'restricted-areas') }));
     await file.sync();
     assert.deepEqual(catalogueOf(restrictedAreas).areas, []);
+
+    // The app itself: each instance at its own address.
+    await restrictedAreas.sync(restricted);
+    const s = await Scenario.create({ shape: [{ x: 0, y: 0 }, { x: 1000, y: 0 }], stops: [
+      { sequence: 1, at: { x: 0, y: 0 }, arrivalOffsetS: 0, departureOffsetS: 0 }, { sequence: 2, at: { x: 1000, y: 0 }, arrivalOffsetS: 300, departureOffsetS: 300 },
+    ], trips: [{ id: 'T1', serviceDate: '2026-11-24', start: '07:30' }] });
+    const signer = new TokenSigner();
+    const hub = new LiveHub({
+      store: { loadLiveSnapshot: () => Promise.reject(new Error('not used')), loadLiveInstances: () => Promise.resolve([]), listenLiveChanges: () => Promise.resolve(() => Promise.resolve()) },
+      clock: systemClock, log: silentLogger, trips: () => new Map(), staleAfterS: 60,
+    });
+    const live = { hub, verifier: signer.verifier(), streams: new StreamRegistry(defaultStreamLimits), log: silentLogger };
+    const app = createApp({ engine: s.engine, log: silentLogger, areas, restrictedAreas, live });
+    const ids = async (path: string, init = {}) => ((await (await app.request(path, init)).json()) as CatalogueBody).areas.map((a) => a.id);
+    assert.deepEqual(await ids('/v1/public/areas'), ['jp-28']);
+    assert.equal((await app.request('/v1/member/areas')).status, 401);
+    assert.deepEqual(await ids('/v1/member/areas', { headers: { Authorization: `Bearer ${signer.token('0f000000-0000-4000-8000-00000000000a')}` } }), ['jp-13']);
+    assert.equal((await createApp({ engine: s.engine, log: silentLogger, areas, restrictedAreas }).request('/v1/member/areas')).status, 503, 'without the live API: no way to check tokens');
     file.close();
   });
 

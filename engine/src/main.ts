@@ -159,7 +159,7 @@ const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
   ...(config.live.jwtIssuer ? { issuer: config.live.jwtIssuer } : {}),
 });
-if (verifier === null) log.warn('SUPABASE_URL is not set: the live API for members (/v1/live) answers 503; public endpoints work');
+if (verifier === null) log.warn('SUPABASE_URL is not set: the endpoints for members (/v1/live, /v1/member) answer 503; public endpoints work');
 const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });

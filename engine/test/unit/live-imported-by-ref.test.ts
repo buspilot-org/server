@@ -56,7 +56,7 @@ function extras(defaultVisibility: 'public' | 'invited_eta' = 'public'): PgExtra
 }
 
 const files: DatabaseSync[] = [];
-function open(x: PgExtras = extras(), feeds: FeedSpec[] = [feed], access: 'open' | 'restricted' = 'open'): ImportedLookup {
+function open(x: PgExtras = extras(), feeds: FeedSpec[] = [feed], access: Parameters<typeof writeMergedFeeds>[4] = 'open'): ImportedLookup {
   const path = join(root, `file-${String(files.length)}.sqlite`);
   writeMergedFeeds(path, feeds, x, null, access);
   const db = new DatabaseSync(path, { readOnly: true });
@@ -204,6 +204,10 @@ describe('a feed without rows over HTTP (server#175)', () => {
       return a.request(path, token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } });
     };
     const restricted = open(extras(), [feed], 'restricted');
+    // One operator with both kinds: decided per feed.
+    const both = open(extras(), [feed, { ...feed, key: `${KEY}-b` }], (key) => (key === KEY ? 'open' : 'restricted'));
+    assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}:R1`)}`)).status, 200);
+    assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}-b:R1`)}`)).status, 404);
     // A file from before the access column (schema 6): every feed is open.
     const older = join(root, 'schema-6.sqlite');
     writeMergedFeeds(older, [feed], extras(), null, 'restricted');

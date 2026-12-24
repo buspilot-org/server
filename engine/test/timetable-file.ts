@@ -69,12 +69,14 @@ export function writeMergedTimetableFile(path: string, f: FeedSpec, extras: PgEx
   writeMergedFeeds(path, [f], extras, attribution);
 }
 
+type Access = 'open' | 'restricted';
+
 /** Several feeds merged into one build, like writeMergedTimetableFile. */
-export function writeMergedFeeds(path: string, feeds: readonly FeedSpec[], extras: PgExtras, attribution: unknown = null, access: 'open' | 'restricted' = 'open'): void {
+export function writeMergedFeeds(path: string, feeds: readonly FeedSpec[], extras: PgExtras, attribution: unknown = null, access: Access | ((feedKey: string) => Access) = 'open'): void {
   const paths = feeds.map((_, i) => `${path}.feed${String(i)}`);
   try {
     feeds.forEach((f, i) => { writeTimetableFile(paths[i] ?? '', f); });
-    mergeFeedFiles(path, paths.map((p) => ({ path: p, attribution, access, prefId: 28 })), { build: 'test' }, extras);
+    mergeFeedFiles(path, paths.map((p, i) => ({ path: p, attribution, access: typeof access === 'string' ? access : access(feeds[i]?.key ?? ''), prefId: 28 })), { build: 'test' }, extras);
   } finally {
     for (const p of paths) rmSync(p, { force: true });
   }

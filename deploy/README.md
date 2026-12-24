@@ -14,7 +14,7 @@ The workflow [Host tools](../.github/workflows/host-tools.yml) looks every six h
 
 ```text
 Crew app (OsmAnd) ───────▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/positions ──▶ Supabase (session pooler)
-Rider app, public pages ─▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/live, /v1/public
+Rider app, public pages ─▶ Cloudflare ──tunnel──▶ cloudflared ──▶ engine:8080 /v1/live, /v1/member, /v1/public
 ```
 
 Phones send their positions straight to the engine (server#41, internal concept `positions.md`); the Traccar server is no longer in the path, and the engine's former Traccar route is gone (server#53).

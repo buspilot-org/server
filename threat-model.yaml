@@ -415,7 +415,7 @@ entry_points:
     control_kinds:
     - serialized-state
     - rate
-    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; feeds that may not be handed out for reuse (server#217) are served only here, never under /v1/public; anonymous rider accounts count as signed in, so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
+    caller_must_enforce: 'none — P-JWT-VERIFIED: the token is checked before any answer; whole feeds that may not be handed out for reuse (server#217) are served only here, their shapes only at /v1/live/shapes/routes/:route (1 request/s per user, burst 60), while single public pages by short code still show them; anonymous rider accounts count as signed in, so the rule keeps them off public addresses, not from someone who takes an account; 0.5 requests/s per user, burst 60'
     provenance:
       kind: documented
       source: engine/README.md "Area files", "Feeds only for signed-in clients"

@@ -76,8 +76,12 @@ const isObject = (o: unknown): o is StoredObject => {
   return typeof x?.key === 'string' && typeof x.bytes === 'number' && typeof x.sha256 === 'string' && SHA256.test(x.sha256);
 };
 
+/** open: for anyone. restricted: only for signed-in clients (server#217). */
+export type AreaKind = 'open' | 'restricted';
+const FOLDERS: Record<AreaKind, string> = { open: 'areas', restricted: 'restricted-areas' };
+
 /** The manifest's `areas` if it is one this engine reads; throws on a malformed one. */
-export function parseManifestAreas(a: unknown): ManifestAreas | null {
+export function parseManifestAreas(a: unknown, kind: AreaKind): ManifestAreas | null {
   if (a === undefined || a === null) return null;
   const m = a as Partial<ManifestAreas>;
   if (m.v !== 1) return null;
@@ -89,16 +93,15 @@ export function parseManifestAreas(a: unknown): ManifestAreas | null {
     checkKey(f.key);
   }
   checkKey(m.catalogue.key);
+  // A mix-up of the two kinds must not put a restricted file at the public address (server#217).
+  const prefix = `timetables/${FOLDERS[kind]}/`;
+  if (![m.catalogue, ...m.files].every((f) => f.key.startsWith(prefix))) throw new Error(`manifest area files outside ${prefix}`);
   return m as ManifestAreas;
 }
 
 const fileName = (id: string, version: string): string => `${id}-${version}.json.gz`;
 const catalogueName = (sha256: string): string => `catalogue-${sha256.slice(0, 16)}.json`;
 const sha256Hex = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
-
-/** open: for anyone. restricted: only for signed-in clients (server#217). */
-export type AreaKind = 'open' | 'restricted';
-const FOLDERS: Record<AreaKind, string> = { open: 'areas', restricted: 'restricted-areas' };
 
 export class AreaFiles {
   readonly #source: TimetableSource;
@@ -156,7 +159,7 @@ export class AreaFiles {
     await mkdir(this.#dir, { recursive: true });
     let current: ManifestAreas | null;
     try {
-      current = parseManifestAreas(JSON.parse(await readFile(join(this.#dir, CURRENT), 'utf8')));
+      current = parseManifestAreas(JSON.parse(await readFile(join(this.#dir, CURRENT), 'utf8')), this.#kind);
     } catch {
       current = null;
     }
@@ -189,7 +192,7 @@ export class AreaFiles {
 
   async #sync(manifestAreas: unknown): Promise<boolean> {
     try {
-      const next = parseManifestAreas(manifestAreas);
+      const next = parseManifestAreas(manifestAreas, this.#kind);
       if (!next) {
         if (!this.#warnedMissing) {
           this.#log.warn(manifestAreas === undefined || manifestAreas === null
