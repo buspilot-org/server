@@ -33,7 +33,7 @@ export class Translations {
       const t = r.table_name ?? '';
       const f = r.field_name ?? '';
       if (t === '' || f === '') continue;
-      if (r.record_id) add(this.byRecord, `${t}\u0000${f}\u0000${r.record_id}\u0000${r.record_sub_id ?? ''}`, lang, text);
+      if (r.record_id) add(this.byRecord, `${t}\u0000${f}\u0000${r.record_id}\u0000${subId(t, r.record_sub_id ?? '')}`, lang, text);
       else if (r.field_value) add(this.byValue, `${t}\u0000${f}\u0000${r.field_value}`, lang, text);
     }
   }
@@ -51,6 +51,11 @@ export class Translations {
   i18n(table: string, field: string, recordId: string, ja: string, recordSubId = ''): Texts {
     return { ja, ...this.of(table, field, recordId, ja, recordSubId) };
   }
+}
+
+/** A stop_sequence as a plain number, as stop_times.txt is read ("01" is 1). */
+function subId(table: string, id: string): string {
+  return table === 'stop_times' && /^\d+$/.test(id) ? String(Number(id)) : id;
 }
 
 function add(map: Map<string, Texts>, key: string, lang: string, text: string): void {

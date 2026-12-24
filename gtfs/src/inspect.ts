@@ -36,7 +36,7 @@ export type Inspection =
 
 /**
  * Heap for reading one file, in MB. The largest feed measured, Toei Bus
- * (1.1 million stop times), reads within 192 MB; the service's own heap
+ * (1.1 million stop times), read within 192 MB before stop headsigns were kept; the service's own heap
  * limit is about 1 GB, in a 2 GB container that also runs the validators.
  */
 export const readHeapMb = 640;

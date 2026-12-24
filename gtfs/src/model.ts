@@ -20,15 +20,16 @@
  * trips, an id over the limit), each with a finding (limits.ts, server#134). Whether the whole
  * feed may be imported is decided by policy.ts from the counts here.
  *
- * Not imported: fares that depend on the route or the distance, office_jp, transfers, pattern_jp, frequencies (none of
- * the measured feeds uses them).
+ * Not imported: fares that depend on the route or the distance (fares.ts), and
+ * office_jp, transfers, pattern_jp, frequencies (none of the measured feeds
+ * uses these).
  */
 import { createHash } from 'node:crypto';
 import type { CsvTable } from './csv.ts';
-import { CsvError, parseCsv } from './csv.ts';
+import { CsvError, eachCsvRow, parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
 import { charLength, cutText, limitLanguages, limits } from './limits.ts';
-import { flatFare } from './fares.ts';
+import { FlatFare } from './fares.ts';
 import { gtfsDate } from './period.ts';
 import type { StopAccess } from './stop-times.ts';
 import { readStopTimes } from './stop-times.ts';
@@ -207,14 +208,15 @@ export function buildModel(feed: FeedFiles): ImportModel {
   };
 
   // skipBadRows: only where rows are independent of each other (server#162).
-  const table = (name: string, required: boolean, skipBadRows = false): CsvTable | null => {
+  // onRow: gets each row instead of keeping it (`rows` stays empty), for files that can be very long.
+  const table = (name: string, required: boolean, skipBadRows = false, onRow?: (row: Record<string, string>) => void): CsvTable | null => {
     const text = feed.text.get(name);
     if (text === undefined) {
       if (required) fatal.add('missing-file', name);
       return null;
     }
     try {
-      const t = parseCsv(text, { skipBadRows });
+      const t = onRow ? { ...eachCsvRow(text, { skipBadRows }, onRow), rows: [] } : parseCsv(text, { skipBadRows });
       if (t.notes.length) for (const n of t.notes) findings.add(`csv-${n}`, name);
       for (const line of t.skippedLines) findings.add('csv-row-skipped', `${name}:${String(line)}`);
       return t;
@@ -235,8 +237,10 @@ export function buildModel(feed: FeedFiles): ImportModel {
   const calendarT = table('calendar.txt', false);
   const datesT = table('calendar_dates.txt', false);
   const shapesT = table('shapes.txt', false);
-  const fareAttributes = table('fare_attributes.txt', false);
-  const fareRules = table('fare_rules.txt', false);
+  const fare = new FlatFare();
+  if (!table('fare_attributes.txt', false, false, (row) => { fare.addAttribute(row); })) fare.reject();
+  // Rules that can't be read may make the price depend on something: no flat fare then.
+  if (fare.possible && feed.text.has('fare_rules.txt') && !table('fare_rules.txt', false, false, (row) => { fare.addRule(row); })) fare.reject();
   if (!calendarT && !datesT) fatal.add('no-calendar');
 
   // Agency name (the operator's name when the feed has one agency).
@@ -371,6 +375,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
 
   // Trips and patterns.
   const patterns = new Map<string, PatternRow>();
+  const stopHeadsigns = new Map<string, Texts>();
   const trips: TripRow[] = [];
   const seenTrips = new Set<string>();
   const usedStops = new Set<string>();
@@ -417,7 +422,11 @@ export function buildModel(feed: FeedFiles): ImportModel {
       if (s.pickup) row.pickup = s.pickup;
       if (s.dropOff) row.dropOff = s.dropOff;
       if (s.headsign !== '') {
-        row.headsign = fitTexts('stop_times.txt', 'stop_headsign', id, tr.i18n('stop_times', 'stop_headsign', id, s.headsign, String(s.seq)));
+        const texts = tr.i18n('stop_times', 'stop_headsign', id, s.headsign, String(s.seq));
+        const key = JSON.stringify(texts);
+        // Once per text, not per stop time: a feed repeats a few texts up to a million times.
+        row.headsign = stopHeadsigns.get(key) ?? fitTexts('stop_times.txt', 'stop_headsign', id, texts);
+        stopHeadsigns.set(key, row.headsign);
       }
       ps.push(row);
     }
@@ -460,13 +469,10 @@ export function buildModel(feed: FeedFiles): ImportModel {
 
   return {
     agencyName,
-    flatFare: flatFare({
-      attributes: fareAttributes?.rows ?? null,
-      // Rules that can't be read may make the price depend on something: no flat fare then.
-      rules: feed.text.has('fare_rules.txt') ? fareRules?.rows ?? null : [],
-      agencies: agencies.map((a) => a.agency_id ?? ''),
-      routes: (routesT?.rows ?? []).flatMap((r) => (usedRoutes.has(r.route_id ?? '') ? [{ id: r.route_id ?? '', agency: r.agency_id ?? '' }] : [])),
-    }),
+    flatFare: fare.result(
+      agencies.map((a) => a.agency_id ?? ''),
+      (routesT?.rows ?? []).flatMap((r) => (usedRoutes.has(r.route_id ?? '') ? [{ id: r.route_id ?? '', agency: r.agency_id ?? '' }] : [])),
+    ),
     // Only what the imported trips use (a stop or route without trips would be a dead end for riders).
     routes: [...routes.values()].filter((r) => usedRoutes.has(r.gtfsId)),
     stops: [...stops.values()].filter((s) => usedStops.has(s.gtfsId)),
