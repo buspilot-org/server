@@ -440,6 +440,14 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/bus-screen-sign-in/index.ts"
 
+# A phone for several drivers registers with Office's one-time code
+# (server#390); there is no session yet, so the function checks the code
+# itself.
+[functions.register-shared-phone]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/register-shared-phone/index.ts"
+
 # Self-service sign-up (server#259): a person without an account gets one
 # (no session yet), then a signed-in person creates an operator. Both check a
 # Turnstile token when TURNSTILE_SECRET_KEY is set; sign-up itself is off
