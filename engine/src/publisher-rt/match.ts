@@ -28,7 +28,8 @@
  *   behind if, with that one's delay, it would have been left by now.
  * - A stop listed after the one a fresh vehicle names is still ahead, even
  *   if its predicted time is just over (true of a quarter of the next stops
- *   in Toyama's feeds). The stop named itself is "on its way to" by the
+ *   in Toyama's feeds), but no longer than MAX_OVERDUE_S: at the end of a trip
+ *   some vehicles go on naming the last stop but one. The stop named itself is "on its way to" by the
  *   standard, but most publishers name the one the bus left last: it is
  *   ahead only if it is the first one listed, with those behind left out.
  */
@@ -46,6 +47,8 @@ export const MAX_AHEAD_S = 120;
 export const PUBLISHER_STALE_S = 180;
 /** Entries of a file looked up in the timetable: ten times the buses of the largest operators, and a fraction of a second. */
 const MAX_ENTRIES = 20_000;
+/** A stop the bus hasn't reached by its vehicle is "due" for this long after its predicted departure (s); then it was missed, or the trip is over. */
+const MAX_OVERDUE_S = 180;
 const DAY_MS = 24 * 3600_000;
 
 export interface PublisherStop {
@@ -74,6 +77,8 @@ export interface PublisherTrip {
   /** Some stop ahead has a predicted time. */
   predicted: boolean;
   position: PublisherPosition | null;
+  /** The place of the stop a fresh vehicle names: the one it left last, or is on its way to; null: none. */
+  vehiclePlace: number | null;
   /** When the publisher worked out the delays or the cancellation; null: only a position. */
   predictedAt: Date | null;
 }
@@ -155,7 +160,7 @@ export class Matcher {
         if (out.trips.size >= MAX_RUNS) return undefined;
         run = {
           ref: trip.ref, serviceDate: day.date, startTimeS: trip.startTimeS, dayStartMs: day.startMs, pattern: trip.pattern, cancelled: false,
-          stops: blankStops(trip.pattern), predicted: false, position: null, predictedAt: null,
+          stops: blankStops(trip.pattern), predicted: false, position: null, vehiclePlace: null, predictedAt: null,
         };
         out.trips.set(id, run);
         out.counts.trips++;
@@ -294,8 +299,14 @@ function applyVehicle(run: PublisherTrip, v: RtVehicle, at: number, now: Date, l
   const i = placeOf(run.pattern, v.currentStopSequence, v.stopId);
   // The stop named is the one the bus is at or on its way to: the ones before it are behind.
   if (i === undefined) return;
+  run.vehiclePlace = i;
   if (listedFrom !== undefined) {
-    const ahead = i > 0 && i === listedFrom ? i : Math.max(i + 1, listedFrom);
+    const missed = run.stops.findLastIndex((s, n) => {
+      const stop = run.pattern.stops[n];
+      return s.passed && stop !== undefined && s.departureDelayS !== null
+        && run.dayStartMs + (run.startTimeS + stop.departureOffsetS + s.departureDelayS + MAX_OVERDUE_S) * 1000 < now.getTime();
+    });
+    const ahead = Math.max(missed + 1, i > 0 && i === listedFrom ? i : Math.max(i + 1, listedFrom));
     run.stops.forEach((s, n) => { if (n >= ahead) s.passed = false; });
   }
   markPassed(run, i - 1);
