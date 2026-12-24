@@ -164,13 +164,13 @@ An open shift wins over a vehicle's own device ID. The database allows one open 
 **Automatic end** (`ended_how = 'automatic'`, checked every tick). Never while the vehicle runs a trip. Otherwise when:
 
 - no trip is left for the shift (see below) and the vehicle sent no position for `operator.shift_idle_end_minutes` (default 120), counted from the shift start, or from when it came to this vehicle, at the earliest (a phone may go quiet while parked between runs);
-- its last trip ended more than `operator.shift_end_margin_minutes` (default 30) ago and no trip is left for the shift. Only a trip that ended since the shift has had this vehicle counts: after "Change bus", not one another driver ran on it before, nor the shift's own last trip on the vehicle it left (server#428);
+- its last trip ended more than `operator.shift_end_margin_minutes` (default 30) ago and no trip is left for the shift. Only a trip that ended since the shift has had this vehicle counts: after "Change bus", not one that ended there before, nor the shift's own last trip on the vehicle it left (server#428). A shift that came back after five minutes or less on other vehicles (the wrong bus) never left it;
 - the planned shift's end passed more than the margin ago and no trip is left for the shift;
 - it has been open for 16 hours (a forgotten shift on a phone that keeps sending).
 
 A trip is left for the shift (`tripLeftForShift`, server#373) while it is planned, set for this vehicle or for none, its window has not closed, and it is one of these. Midnight alone changes nothing:
 
-- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of the vehicle's first own trip (set for it or run by it), if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`). After "Change bus", the time the shift came to this vehicle counts instead of its start, and trips that were over by then don't count;
+- a trip of the shift's service day or before, whatever the pause before it, also after midnight (25:00). The shift's service day is that of the vehicle's first own trip (set for it or run by it), if one is planned within 3 hours of the shift's start, else the date it started on (`shiftServiceDay`). Trips that were over before the shift came to this vehicle ("Change bus") don't count;
 - a trip of a later service day (00:10) planned to start within 3 hours (`NIGHT_PAUSE_S`) of the end of the shift's last trip (or of the shift's start, or of the time it came to this vehicle). A live trip without times counts with its earliest start; one without a planned end counts for 3 hours from its start;
 - a trip of a later service day that may start before the end of the planned shift, until that end.
 

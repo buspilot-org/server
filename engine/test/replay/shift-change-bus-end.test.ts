@@ -105,4 +105,27 @@ describe('shifts: automatic end after "Change bus" (server#428)', () => {
     await s.tickAt(jst(D1, '02:31'));
     assert.deepEqual(s.store.endedShifts, [], 'parked without signal before the trip');
   });
+
+  it('a change before midnight does not make a forgotten evening shift wait for the morning', async () => {
+    const s = await setup([{ id: 'T1', serviceDate: D1, start: '00:10' }, { id: 'T2', serviceDate: D1, start: '07:30' }], jst(D30, '18:00'));
+    await changeBus(s, jst(D30, '22:00'));
+    const endedAt = await drive(s, 'T1', TANAKA);
+    await s.tickAt(plus(endedAt, 30));
+    assert.deepEqual(s.store.endedShifts, [{ id: 'tanaka', at: plus(endedAt, 30) }]);
+  });
+
+  it('the wrong bus for a moment: the shift\'s own last trip still counts', async () => {
+    const s = await setup([{ id: 'T1', serviceDate: D30, start: '10:30' }], jst(D30, '08:00'));
+    await changeBus(s, jst(D30, '08:30'));
+    const endedAt = await drive(s, 'T1', TANAKA);
+    const back = plus(endedAt, 7);
+    s.store.leftBuses.push({ shiftId: 'tanaka', vehicleId: VEHICLE_2, from: jst(D30, '08:30'), to: plus(endedAt, 5) },
+      { shiftId: 'tanaka', vehicleId: VEHICLE, from: plus(endedAt, 5), to: back });
+    s.store.rows.shifts = s.store.rows.shifts.map((r) => ({ ...r, vehicleSince: back }));
+    await s.engine.reloadShifts();
+    await sendAndTick(s, plus(endedAt, 29));
+    assert.equal(s.store.endedShifts.length, 0);
+    await sendAndTick(s, plus(endedAt, 30));
+    assert.deepEqual(s.store.endedShifts, [{ id: 'tanaka', at: plus(endedAt, 30) }]);
+  });
 });

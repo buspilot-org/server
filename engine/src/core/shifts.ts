@@ -256,6 +256,23 @@ export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>)
 }
 
 /**
+ * Since when the shift has had its vehicle, for its trips there (server#428):
+ * as onVehicleSince, but a shift that came back after SHORT_STAY_S or less on
+ * other buses never left it (as in leftBusAt).
+ */
+export function hadVehicleSince(s: Pick<OpenShift, 'id' | 'vehicleId' | 'startedAt' | 'vehicleSince'>, left: readonly LeftBus[]): Date {
+  let since = onVehicleSince(s);
+  let from = since;
+  for (const l of left.filter((x) => x.shiftId === s.id).sort((a, b) => b.from.getTime() - a.from.getTime())) {
+    if (l.to.getTime() !== from.getTime()) break; // a bus deleted since: not known where it was
+    from = l.from;
+    if (l.vehicleId === s.vehicleId) since = from;
+    else if (since.getTime() - from.getTime() > SHORT_STAY_S * 1000) break;
+  }
+  return since;
+}
+
+/**
  * Another shift had the shift's bus at `at`, or, after the shift's end, at
  * any time between that end and `at`: once another shift had the bus, the
  * ended one does not get it back (as Store.extendShift).
@@ -290,6 +307,8 @@ export interface ShiftContext {
   otherPhoneSends?: boolean;
   /** Two shifts share the vehicle, and this one's phone is sending positions it kept without signal: once it ended, they would be lost. */
   uploading?: boolean;
+  /** Since when the shift has had the vehicle (hadVehicleSince). */
+  vehicleSince: Date;
   /** When the vehicle's last trip ended, in whichever shift. */
   lastTripEndedAt: Date | null;
   /** A trip the vehicle may run (its own, or one any vehicle of the operator may run) is left for the shift (tripLeftForShift). */
@@ -317,13 +336,12 @@ function plannedStart(i: ShiftTrip['instance']): Date | null {
  * first own trip (not one any vehicle may run: another bus may), if one is
  * planned within NIGHT_PAUSE_S of the shift's start, else the date it started
  * on. So a shift started at 00:40 for a trip at 25:00 belongs to the day
- * before, one started at 23:50 for a trip at 00:10 to the next day. After
- * "Change bus", the time it came to the vehicle counts instead of its start:
- * trips over by then were another shift's (server#428).
+ * before, one started at 23:50 for a trip at 00:10 to the next day. Trips over
+ * before the shift had the vehicle (`since`, hadVehicleSince) were another
+ * shift's (server#428).
  */
-export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, timezone: string): string {
-  const since = onVehicleSince(shift);
-  const latest = since.getTime() + NIGHT_PAUSE_S * 1000;
+export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, timezone: string, since: Date): string {
+  const latest = shift.startedAt.getTime() + NIGHT_PAUSE_S * 1000;
   let first: { at: number; day: string } | undefined;
   for (const t of trips) {
     if (!t.own) continue;
@@ -342,11 +360,11 @@ export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, ti
  * - trips of the shift's service day (`day`, shiftServiceDay) or before,
  *   whatever the pause before them, also those after midnight (25:00);
  * - trips of a later service day (00:10) planned to start within
- *   NIGHT_PAUSE_S of the shift's last trip (or its start, or when it came to
- *   the vehicle), or that may start before the planned shift's end, until
+ *   NIGHT_PAUSE_S of the shift's last trip (or its start, or `since`, when
+ *   it came to the vehicle), or that may start before the planned shift's end, until
  *   that end. So a forgotten shift doesn't wait for the morning's first trip.
  */
-export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string, lastTripEndedAt: Date | null, now: Date): boolean {
+export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string, lastTripEndedAt: Date | null, now: Date, since: Date): boolean {
   if (trip.status !== 'planned' || now > trip.window.to) return false;
   if (trip.instance.serviceDate <= day) return true;
   if (shift.plannedEndAt !== null && now < shift.plannedEndAt && trip.window.from < shift.plannedEndAt) return true;
@@ -355,8 +373,7 @@ export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string,
   const pauseMs = NIGHT_PAUSE_S * 1000;
   // Without a planned end its window lasts the whole day: it is not waited for that long.
   if (!trip.instance.timedEnd && now.getTime() > start.getTime() + pauseMs) return false;
-  const since = Math.max(onVehicleSince(shift).getTime(), lastTripEndedAt?.getTime() ?? 0);
-  return start.getTime() - since <= pauseMs;
+  return start.getTime() - Math.max(since.getTime(), lastTripEndedAt?.getTime() ?? 0) <= pauseMs;
 }
 
 /** Why the shift should end now, or null to keep it open. */
@@ -378,7 +395,7 @@ export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: Shift
   if (now - seen >= settings.idleEndS * 1000) return 'idle';
   const margin = settings.endMarginS * 1000;
   // Before the shift came to the bus, it was another shift's trip (server#428).
-  if (ctx.lastTripEndedAt !== null && ctx.lastTripEndedAt >= onVehicleSince(shift) && now >= ctx.lastTripEndedAt.getTime() + margin) {
+  if (ctx.lastTripEndedAt !== null && ctx.lastTripEndedAt >= ctx.vehicleSince && now >= ctx.lastTripEndedAt.getTime() + margin) {
     return 'after_last_trip';
   }
   if (shift.plannedEndAt !== null && now >= shift.plannedEndAt.getTime() + margin) return 'planned_end';
