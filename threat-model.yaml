@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:5d62d10be03dd65409addd9f93d23d6b2f800bc8aa3d6a2d7f165cc44f22c4f2
+prose_version: threat-model.md@sha256:f3ef5fa811d02f422bb0b570d8e9d012528052d1172adfc5f4eaa5cfe2eca3a0
 model_status: accepted
 triage_policy: strict
 confidence:
   documented: 472
-  maintainer: 80
+  maintainer: 81
   inferred: 0
   assumption: 0
 generation:
@@ -4353,8 +4353,7 @@ properties_disclaimed:
   components:
   - database
   - engine-live
-  statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per
-    hour, 10 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
+  statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per hour, 10 streams, 50 public routes, downloads of signed-in area files and shapes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
     Engine''s per-IP limits bound it; there is no CAPTCHA'
   conditions: 'database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)'
   tier: security-critical
@@ -4762,6 +4761,16 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: supabase/migrations/20270221100000_plan_history_days.sql header; README "Plans and entitlements"
+- id: D-RESTRICTED-FEED-ANY-ACCOUNT
+  components:
+  - engine-live
+  statement: 'keeping feeds only for signed-in clients (server#217) from someone who takes an account: any anonymous account, which anyone can create, may download their area files and shapes in bulk; the rule keeps them off public addresses and out of shared caches, and limits the requests per account'
+  conditions: 'engine-live; who may read is settled by the token check (P-JWT-VERIFIED); a way to get them in bulk without a token stays a vulnerability (P-AREA-FILES-PUBLIC-DATA). Basis: maintainer decision in server#217'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
@@ -4894,7 +4903,7 @@ downstream_responsibilities:
     from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make
     the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted,
     check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still
-    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
+    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed''s file fails is not published, so the feed stays public until that is fixed.'
   enforces: []
   provenance:
     kind: documented

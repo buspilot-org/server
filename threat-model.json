@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 552,
+    "documented": 553,
     "inferred": 0
   },
   "components": [
@@ -2167,6 +2167,13 @@
       "false_friend": true,
       "provenance": "documented",
       "source": "supabase/migrations/20270221100000_plan_history_days.sql header; README \"Plans and entitlements\""
+    },
+    {
+      "property": "D-RESTRICTED-FEED-ANY-ACCOUNT",
+      "reason": "engine-live; who may read is settled by the token check (P-JWT-VERIFIED); a way to get them in bulk without a token stays a vulnerability (P-AREA-FILES-PUBLIC-DATA). Basis: maintainer decision in server#217",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer, 2026-12"
     }
   ],
   "attack_classes": [
@@ -2219,7 +2226,7 @@
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string.",
     "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….",
-    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.",
+    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed's file fails is not published, so the feed stays public until that is fixed.",
     "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off.",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand.",
     "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone.",
