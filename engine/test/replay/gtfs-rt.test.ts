@@ -9,7 +9,7 @@ import type { LiveInstanceRow } from '../../src/live/types.ts';
 import { OPERATOR, PATTERN, ROUTE, Track, VEHICLE, type Scenario } from './harness.ts';
 import { CODE, rtSetup, type Decoded, type RtSetup } from './gtfs-rt.ts';
 import { stopId } from './live.ts';
-import { STOP_M, germanSchool, normalRun } from './routes.ts';
+import { STOP_M, germanSchool, loopRoute, normalRun } from './routes.ts';
 
 const DATE = '2026-11-27';
 const NIGHT = '2026-11-26';
@@ -115,6 +115,35 @@ describe('GTFS-Realtime: a replayed drive', () => {
     assert.equal(times(await t.read('trip-updates'))[1]?.[2], Math.floor(t.s.clock.now().getTime() / 1000));
   });
 
+  it('a stop still ahead is never in the past', async () => {
+    const t = await setup();
+    await drive(t, firstHalf(t.s).fixes);
+    const eta = Number(t.s.engine.trips.get(TRIP)?.progress.stops[2]?.eta);
+    const at = t.s.clock.now().getTime() + 100_000;
+    assert.ok(eta < at);
+    t.s.clock.set(new Date(at));
+    const f = await t.read('trip-updates');
+    matchesFile(t, f);
+    assert.deepEqual(times(f)[2]?.slice(0, 2), ['SCHEDULED', Math.floor(at / 1000)]);
+  });
+
+  it('a loop that serves one stop twice', async () => {
+    const t = await rtSetup(loopRoute([{ id: TRIP, serviceDate: DATE, start: '07:30' }]), FROM);
+    const track = new Track(t.s.shape, new Date(t.s.tripStart(TRIP).getTime() - 60_000)).dwell(120);
+    for (const stop of t.s.def.stops.slice(1)) track.drive(Math.max(0, (stop.distM ?? 0) - 2), 30).dwell(30);
+    let seen = 0;
+    for (const fix of track.fixes) {
+      await t.s.feed([fix]);
+      if (seen === 0) await t.hub.reload();
+      const [v, u] = [await t.read('vehicle-positions'), await t.read('trip-updates')];
+      matchesFile(t, v);
+      matchesFile(t, u);
+      seen += v.entity.length;
+    }
+    assert.ok(seen > 50);
+    assert.equal(new Set((updates(await t.read('trip-updates'))[0]?.stopTimeUpdate ?? []).map((x) => x.stopSequence)).size, 6);
+  });
+
   it('a trip after midnight keeps the day it belongs to', async () => {
     const t = await setup('25:10', NIGHT);
     await drive(t, firstHalf(t.s).fixes);
@@ -149,6 +178,12 @@ describe('GTFS-Realtime: a replayed drive', () => {
     await t.changed();
     const u = updates(await t.read('trip-updates'));
     assert.deepEqual(u.map((x) => [x?.trip.tripId, x?.trip.startDate, x?.trip.scheduleRelationship, x?.stopTimeUpdate?.length]), [[`trip-${TRIP}`, '20261128', 3, 0]]);
+    // Also when the stops were changed since the file.
+    const feed = t.store.feeds[0];
+    assert.ok(feed);
+    t.store.feeds = [{ ...feed, row: 'stops', index: { ...feed.index, patterns: { [PATTERN]: (feed.index.patterns[PATTERN] ?? []).slice(1) } } }];
+    await t.feeds.reload();
+    assert.equal((await t.read('trip-updates')).entity.length, 1);
     t.s.clock.set(new Date('2026-11-28T01:00:00Z'));
     assert.equal((await t.read('trip-updates')).entity.length, 0, 'over');
   });
@@ -172,6 +207,14 @@ describe('GTFS-Realtime: what must not get out', () => {
     await t.changed();
     t.s.clock.set(new Date(t.s.clock.now().getTime() + 5_000));
     assert.deepEqual(await both(t), [1, 1]);
+  });
+
+  it('the position of a bus that staff took off the trip', async () => {
+    const t = await setup();
+    await drive(t, firstHalf(t.s).fixes);
+    t.s.store.instance(TRIP).vehicleId = 'another bus';
+    await t.changed();
+    assert.equal((await t.read('vehicle-positions')).entity.length, 0);
   });
 
   it('live trips, also on a public route', async () => {
@@ -267,6 +310,19 @@ describe('GTFS-Realtime: over HTTP', () => {
     t.s.clock.set(new Date(t.s.clock.now().getTime() + 8 * 24 * 3600_000));
     const res = await t.get(`${URL}/trip-updates.pb`);
     assert.deepEqual([res.status, res.headers.get('cache-control')], [503, 'no-store']);
+  });
+
+  it('no feed rather than the ids of an earlier file', async () => {
+    const t = await setup();
+    const feed = t.store.feeds[0];
+    assert.ok(feed);
+    t.store.feeds = [{ ...feed, row: '2', version: 'v2' }];
+    t.store.failIndex = true;
+    await assert.rejects(t.feeds.reload(), /too slow/);
+    assert.equal((await t.get(`${URL}/trip-updates.pb`)).status, 404);
+    t.store.failIndex = false;
+    await t.feeds.reload();
+    assert.equal((await t.read('trip-updates')).header.feedVersion, 'v2');
   });
 
   it('reads an index again only when it changed, and none it does not know', async () => {

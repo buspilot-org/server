@@ -932,12 +932,12 @@ Where buses are and when they come, for route search services such as Google Map
 | Address | |
 |---|---|
 | `GET /v1/public/gtfs-rt/:feedCode/vehicle-positions.pb` | The buses on public trips that are running now |
-| `GET /v1/public/gtfs-rt/:feedCode/trip-updates.pb` | Arrival and departure times of running trips, trips that ended in the last 10 minutes, and cancelled trips |
+| `GET /v1/public/gtfs-rt/:feedCode/trip-updates.pb` | Arrival and departure times of running trips, trips that are over until 10 minutes after their real or planned end, whichever is later, and cancelled trips until then |
 | the same with `.json` | The same content to look at, not for consumers |
 
 `:feedCode` is the code in the static file's address. A feed is built at most every 5 seconds, and only when someone asks; `Cache-Control: public, max-age=5, s-maxage=5` and `ETag`. `404` without a published file, `503` while the engine cannot tell what may be shown (as in the live API).
 
-**Ids are those of the published file, not of the database.** The file can be older than the timetable in the database (it is built minutes after an edit, and a timetable with errors leaves the last good file online). So the gtfs service saves the ids of each stored file with it (`gtfs_feed.realtime`), and the engine reads them (`src/gtfs-rt/feeds.ts`). A trip is named by `trip_id`, `route_id` and `start_date`, the service date: a trip at 25:10 belongs to the day before. Left out until the next file: trips that are not in it, days it doesn't cover, and trips whose stops have changed since.
+**Ids are those of the published file, not of the database.** The file can be older than the timetable in the database (it is built minutes after an edit, and a timetable with errors leaves the last good file online). So the gtfs service saves the ids of each stored file with it (`gtfs_feed.realtime`), and the engine reads them (`src/gtfs-rt/feeds.ts`). A trip is named by `trip_id`, `route_id` and `start_date`, the service date: a trip at 25:10 belongs to the day before. Left out until the next file: trips that are not in it, days it doesn't cover, and trips whose stops have changed since (their cancellation is still sent).
 
 **Never in a feed:** live trips (they have no trip in the file), routes that are not public now (whatever the file says), crew, the vehicle's name or row id. A bus is shown as on the public pages: only during its trip, on its route and with a fresh position. `vehicle.id` tells the buses of a day apart and changes every service day, so nobody can follow one bus, and who drives it, for weeks.
 

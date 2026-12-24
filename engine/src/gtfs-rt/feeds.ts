@@ -66,7 +66,14 @@ export class PgFeedStore implements FeedStore {
   async listenFeedChanges(onChange: () => void): Promise<() => Promise<void>> {
     // The switch, the plan and the timetable; and the stored file.
     const settings = await this.#sql.listen('buspilot_gtfs', onChange, onChange);
-    const files = await this.#sql.listen('buspilot_live', (payload) => { if (payload.startsWith('gtfs_feed:')) onChange(); }, onChange);
+    let files: typeof settings;
+    try {
+      files = await this.#sql.listen('buspilot_live', (payload) => { if (payload.startsWith('gtfs_feed:')) onChange(); }, onChange);
+    } catch (err) {
+      // The caller tries both again.
+      await settings.unlisten().catch(() => undefined);
+      throw err;
+    }
     return async () => { await settings.unlisten(); await files.unlisten(); };
   }
 }
@@ -120,13 +127,19 @@ export class PublishedFeeds {
     this.#feeds = new Map([...this.#feeds].filter(([code]) => on.has(code)));
     this.#loadedAt = startedAt;
     if (changed.length === 0) return;
-    const loaded = new Map((await this.#o.store.loadFeeds(changed)).map((f) => [f.code, f]));
-    const next = new Map(this.#feeds);
+    // The ids of an earlier file must not go on: no feed until the index is read.
+    const next = new Map([...this.#feeds].filter(([code]) => !changed.includes(code)));
+    let loaded: Map<string, PublishedFeed>;
+    try {
+      loaded = new Map((await this.#o.store.loadFeeds(changed)).map((f) => [f.code, f]));
+    } catch (err) {
+      this.#feeds = next;
+      throw err;
+    }
     for (const code of changed) {
       const feed = loaded.get(code);
       // An index of a later version of the gtfs service: no feed rather than a wrong one.
       if (feed?.index.v === 1) next.set(code, feed);
-      else next.delete(code);
       if (feed && (feed.index.v as number) !== 1) this.#o.log.warn('realtime feed off: its index has an unknown version', { feed: code, v: feed.index.v });
     }
     this.#feeds = next;

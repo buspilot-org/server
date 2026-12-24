@@ -27,7 +27,7 @@ const FEED_AGE_MS = 5_000;
 const CACHE = 'public, max-age=5, s-maxage=5';
 const CACHE_MISS = 'public, max-age=30, s-maxage=30';
 
-interface Built { feed: PublishedFeed; at: number; message: FeedMessage; pb: Buffer; tag: string }
+interface Built { feed: PublishedFeed; at: number; message: FeedMessage; json?: string; pb: Buffer; tag: string }
 
 export function registerGtfsRtRoutes(app: Hono, deps: GtfsRtDeps): void {
   const { hub, feeds } = deps;
@@ -51,9 +51,12 @@ export function registerGtfsRtRoutes(app: Hono, deps: GtfsRtDeps): void {
       return c.json({ error: 'temporarily unavailable' }, 503);
     }
     const feed = feeds.get(c.req.param('code'));
-    if (!feed) return notFound(c);
+    const key = `${c.req.param('code')}/${kind}`;
+    if (!feed) {
+      built.delete(key);
+      return notFound(c);
+    }
 
-    const key = `${feed.code}/${kind}`;
     const now = ctx.now.getTime();
     let b = built.get(key);
     if (b?.feed !== feed || now - b.at >= FEED_AGE_MS || now < b.at) {
@@ -66,7 +69,10 @@ export function registerGtfsRtRoutes(app: Hono, deps: GtfsRtDeps): void {
     c.header('Cache-Control', CACHE);
     c.header('ETag', tag);
     if (c.req.header('If-None-Match')?.split(',').some((t) => t.trim().replace(/^W\//, '') === tag)) return c.body(null, 304);
-    if (format === 'json') return c.json(b.message);
+    if (format === 'json') {
+      c.header('Content-Type', 'application/json');
+      return c.body(b.json ??= JSON.stringify(b.message));
+    }
     c.header('Content-Type', 'application/x-protobuf');
     return c.body(new Uint8Array(b.pb));
   });

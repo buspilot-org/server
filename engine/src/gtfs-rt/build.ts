@@ -1,13 +1,14 @@
 /**
  * An operator's GTFS-Realtime feeds from the engine's live state (server#45).
  *
- * What may be shown is what a visitor without an account gets from the
- * public live API (tripView with no uid), so its privacy rules hold here too.
+ * What may be shown is decided by the view of a trip that a visitor without
+ * an account gets (tripView with no uid), so its privacy rules hold here too.
  * On top of that only trips of the published file, with the ids of that file
  * (feeds.ts): live trips never, and a trip whose stops changed since not
- * until the next file.
+ * until the next file, unless it is cancelled.
  */
 import { createHash } from 'node:crypto';
+import { serviceTime } from '../core/time.ts';
 import type { LiveInstanceRow } from '../live/types.ts';
 import type { StopVisitView, TripView, ViewContext, Viewer } from '../live/views.ts';
 import { tripView } from '../live/views.ts';
@@ -41,9 +42,10 @@ function inFile(ctx: ViewContext, feed: PublishedFeed, i: LiveInstanceRow): Pick
   const stops = feed.index.patterns[patternRow];
   if (routeId === undefined || stops === undefined || routeRow !== i.routeId) return null;
   if (feed.index.calendars[calendarRow]?.includes(i.serviceDate) !== true) return null;
-  // The bus is followed along the stops of today's timetable; they have to be the file's.
+  // The bus is followed along the stops of today's timetable; they have to be
+  // the file's. A cancelled trip is named without its stops.
   const now = ctx.dir.visits(i);
-  if (now.length !== stops.length || !stops.every(([sequence, , row], n) => now[n]?.sequence === sequence && now[n].stopId === row)) return null;
+  if (i.status !== 'cancelled' && (now.length !== stops.length || !stops.every(([sequence, , row], n) => now[n]?.sequence === sequence && now[n].stopId === row))) return null;
   return {
     // The service date, also after midnight: a trip at 25:10 belongs to the day before.
     trip: { tripId, startDate: i.serviceDate.replaceAll('-', ''), scheduleRelationship: 'SCHEDULED', routeId },
@@ -51,10 +53,27 @@ function inFile(ctx: ViewContext, feed: PublishedFeed, i: LiveInstanceRow): Pick
   };
 }
 
-function publishedTrips(ctx: ViewContext, feed: PublishedFeed): PublishedTrip[] {
+/**
+ * Whether the feed can have anything about this trip, before its whole view
+ * is worked out: most trips in memory are planned or long over.
+ */
+function hasNews(ctx: ViewContext, i: LiveInstanceRow, kind: FeedKind): boolean {
+  const known = ctx.runtime(i.id)?.progress.status ?? i.status;
+  if (i.status === 'active' || known === 'active') return true;
+  if (kind === 'vehicle-positions' || (i.status === 'planned' && known === 'planned')) return false;
+  const start = i.tripId === null ? undefined : ctx.dir.trip(i.tripId)?.startTimeS;
+  const tz = ctx.dir.operators.get(i.operatorId)?.timezone;
+  if (start === undefined || tz === undefined) return false;
+  const plannedEnd = serviceTime(i.serviceDate, start + (ctx.dir.visits(i).at(-1)?.arrivalOffsetS ?? 0), tz).getTime();
+  const end = Math.max(plannedEnd, (ctx.runtime(i.id)?.progress.endedAt ?? i.endedAt)?.getTime() ?? 0);
+  return ctx.now.getTime() <= end + ENDED_MS;
+}
+
+function publishedTrips(ctx: ViewContext, feed: PublishedFeed, kind: FeedKind): PublishedTrip[] {
   const out: PublishedTrip[] = [];
   for (const routeRow of Object.keys(feed.index.routes)) {
     for (const instance of ctx.dir.instancesOfRoute(routeRow)) {
+      if (!hasNews(ctx, instance, kind)) continue;
       const known = inFile(ctx, feed, instance);
       if (!known) continue;
       const view = tripView(ctx, ANYONE, instance);
@@ -106,7 +125,8 @@ function stopTimes({ view: t, stopIds }: PublishedTrip, now: number): StopTimeUp
     let departure: number | null = null;
     if (isAhead(s)) {
       if (!uncertain && s.eta !== null) {
-        arrival = seconds(s.eta);
+        // Not yet there, so not in the past: the last position can be two minutes old.
+        arrival = Math.max(seconds(s.eta), now);
         const dwell = s.scheduledArrival !== null && s.scheduledDeparture !== null ? seconds(s.scheduledDeparture) - seconds(s.scheduledArrival) : 0;
         departure = arrival + Math.max(0, dwell);
       }
@@ -134,13 +154,11 @@ function stopTimes({ view: t, stopIds }: PublishedTrip, now: number): StopTimeUp
 
 function tripUpdate(p: PublishedTrip, feed: PublishedFeed, now: number): TripUpdate | null {
   const { instance: i, view: t, trip } = p;
-  const end = Math.max(t.endedAt === null ? 0 : Date.parse(t.endedAt), t.scheduledEnd === null ? 0 : Date.parse(t.scheduledEnd));
-  const over = now * 1000 > end + ENDED_MS;
   if (t.status === 'cancelled') {
-    return over ? null : { trip: { ...trip, scheduleRelationship: 'CANCELED' }, stopTimeUpdate: [], timestamp: now };
+    return { trip: { ...trip, scheduleRelationship: 'CANCELED' }, stopTimeUpdate: [], timestamp: now };
   }
   // Not started: nothing is known that the timetable doesn't say.
-  if (t.status === 'planned' || (t.status === 'completed' && over) || (t.status === 'active' && !t.tracked)) return null;
+  if (t.status === 'planned' || (t.status === 'active' && !t.tracked)) return null;
   const stopTimeUpdate = stopTimes(p, now);
   if (!stopTimeUpdate.some((s) => s.scheduleRelationship === 'SCHEDULED')) return null;
   const seen = t.status === 'active' ? t.lastSeenAt : t.endedAt;
@@ -154,7 +172,7 @@ function tripUpdate(p: PublishedTrip, feed: PublishedFeed, now: number): TripUpd
 export function buildRealtime(ctx: ViewContext, feed: PublishedFeed, kind: FeedKind): FeedMessage {
   const now = Math.floor(ctx.now.getTime() / 1000);
   const entity: FeedEntity[] = [];
-  for (const p of publishedTrips(ctx, feed)) {
+  for (const p of publishedTrips(ctx, feed, kind)) {
     const id = `${p.trip.startDate}/${p.trip.tripId}`;
     if (kind === 'vehicle-positions') {
       const vehicle = vehiclePosition(p, feed, now);
