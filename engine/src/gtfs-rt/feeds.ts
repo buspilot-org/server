@@ -36,6 +36,9 @@ export interface PublishedFeed {
   index: RealtimeIndex;
 }
 
+/** News of a delay without an end counts this long: "10 minutes late" is not true for ever (ms). */
+export const DELAY_MS = 24 * 3600_000;
+
 /** News of an operator that says a route's buses are cancelled or late, for everyone who sees the route. */
 export interface RoutePost {
   id: string;
@@ -86,7 +89,8 @@ export class PgFeedStore implements FeedStore {
         from public.post p
        where p.operator_id = any(${[...operatorIds]}::uuid[]) and p.category in ('cancellation', 'delay')
          and p.audience_id is null and p.route_id is not null
-         and p.published_at is not null and (p.expires_at is null or p.expires_at > now())`];
+         and p.published_at is not null
+         and coalesce(p.expires_at, case p.category when 'delay' then p.published_at + ${DELAY_MS / 1000} * interval '1 second' else 'infinity' end) > now()`];
   }
 
   async listenFeedChanges(onChange: () => void): Promise<() => Promise<void>> {
@@ -118,7 +122,10 @@ export interface FeedsOptions {
 export class PublishedFeeds {
   readonly #o: FeedsOptions;
   #feeds: ReadonlyMap<string, PublishedFeed> = new Map();
+  /** Published, but their index is not read yet. */
+  #pending: ReadonlySet<string> = new Set();
   #posts: readonly RoutePost[] = [];
+  #postsAt: Date | null = null;
   #loadedAt: Date | null = null;
   #loading: Promise<void> | null = null;
   #again = false;
@@ -127,12 +134,20 @@ export class PublishedFeeds {
 
   constructor(o: FeedsOptions) { this.#o = o; }
 
-  /** Loaded, and recently enough to trust the switch and the posts. */
-  get fresh(): boolean {
-    return this.#loadedAt !== null && (this.#o.now().getTime() - this.#loadedAt.getTime()) / 1000 <= this.#o.maxAgeS;
+  /** Loaded, and recently enough to trust the switch. */
+  get fresh(): boolean { return this.#recent(this.#loadedAt); }
+
+  /** The same for the posts. */
+  get postsFresh(): boolean { return this.#recent(this.#postsAt); }
+
+  #recent(at: Date | null): boolean {
+    return at !== null && (this.#o.now().getTime() - at.getTime()) / 1000 <= this.#o.maxAgeS;
   }
 
   get(code: string): PublishedFeed | undefined { return this.#feeds.get(code); }
+
+  /** Published, but its ids are not known yet. */
+  pending(code: string): boolean { return this.#pending.has(code); }
 
   /** The posts of an operator with a feed, also those to be published later. */
   posts(operatorId: string): RoutePost[] { return this.#posts.filter((p) => p.operatorId === operatorId); }
@@ -153,28 +168,34 @@ export class PublishedFeeds {
     const startedAt = this.#o.now();
     const heads = await this.#o.store.publishedFeeds();
     const changed = heads.filter((h) => this.#feeds.get(h.code)?.row !== h.row).map((h) => h.code);
-    // Those switched off go first: reading an index must not hold that up.
-    const on = new Set(heads.map((h) => h.code));
-    this.#feeds = new Map([...this.#feeds].filter(([code]) => on.has(code)));
-    this.#posts = heads.length === 0 ? [] : await this.#o.store.routePosts(heads.map((h) => h.operatorId));
+    // Those switched off go first, and those of an earlier file: its ids must
+    // not go on while the new index is read, or cannot be.
+    const same = new Set(heads.map((h) => h.code).filter((code) => !changed.includes(code)));
+    this.#feeds = new Map([...this.#feeds].filter(([code]) => same.has(code)));
+    this.#pending = new Set(changed);
     this.#loadedAt = startedAt;
-    if (changed.length === 0) return;
-    // The ids of an earlier file must not go on: no feed until the index is read.
-    const next = new Map([...this.#feeds].filter(([code]) => !changed.includes(code)));
-    let loaded: Map<string, PublishedFeed>;
-    try {
-      loaded = new Map((await this.#o.store.loadFeeds(changed)).map((f) => [f.code, f]));
-    } catch (err) {
-      this.#feeds = next;
-      throw err;
-    }
-    for (const code of changed) {
-      const feed = loaded.get(code);
+    // Each on its own: without the posts the other feeds go on, and the other way round.
+    const [indexes, posts] = await Promise.allSettled([this.#loadIndexes(changed), this.#loadPosts(heads.map((h) => h.operatorId), startedAt)]);
+    if (indexes.status === 'rejected') throw indexes.reason;
+    if (posts.status === 'rejected') throw posts.reason;
+  }
+
+  async #loadIndexes(codes: readonly string[]): Promise<void> {
+    if (codes.length === 0) return;
+    const loaded = await this.#o.store.loadFeeds(codes);
+    const next = new Map(this.#feeds);
+    for (const feed of loaded) {
       // An index of a later version of the gtfs service: no feed rather than a wrong one.
-      if (feed?.index.v === 1) next.set(code, feed);
-      if (feed && (feed.index.v as number) !== 1) this.#o.log.warn('realtime feed off: its index has an unknown version', { feed: code, v: feed.index.v });
+      if ((feed.index.v as number) === 1) next.set(feed.code, feed);
+      else this.#o.log.warn('realtime feed off: its index has an unknown version', { feed: feed.code, v: feed.index.v });
     }
     this.#feeds = next;
+    this.#pending = new Set();
+  }
+
+  async #loadPosts(operatorIds: readonly string[], startedAt: Date): Promise<void> {
+    this.#posts = operatorIds.length === 0 ? [] : await this.#o.store.routePosts(operatorIds);
+    this.#postsAt = startedAt;
   }
 
   /** Every minute, and once at the start; also sets up LISTEN when it is missing. */

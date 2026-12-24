@@ -62,10 +62,11 @@ export class MemoryFeedStore implements FeedStore {
   fail = false;
   /** The index cannot be read. */
   failIndex = false;
+  failPosts = false;
   #changed: (() => void) | null = null;
   publishedFeeds(): Promise<Omit<PublishedFeed, 'index'>[]> { return this.fail ? Promise.reject(new Error('down')) : Promise.resolve([...this.feeds]); }
   loadFeeds(codes: readonly string[]): Promise<PublishedFeed[]> { this.loads.push([...codes]); return this.failIndex ? Promise.reject(new Error('too slow')) : Promise.resolve(this.feeds.filter((f) => codes.includes(f.code))); }
-  routePosts(operatorIds: readonly string[]): Promise<RoutePost[]> { return Promise.resolve(this.posts.filter((p) => operatorIds.includes(p.operatorId))); }
+  routePosts(operatorIds: readonly string[]): Promise<RoutePost[]> { return this.failPosts ? Promise.reject(new Error('no posts')) : Promise.resolve(this.posts.filter((p) => operatorIds.includes(p.operatorId))); }
   listenFeedChanges(onChange: () => void): Promise<() => Promise<void>> { this.#changed = onChange; return Promise.resolve(() => Promise.resolve()); }
   notify(): void { this.#changed?.(); }
 }

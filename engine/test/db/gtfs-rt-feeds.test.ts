@@ -76,10 +76,26 @@ describe('published feeds (database)', () => {
       await add('later', { published: '30 minutes' });
       await add('no end', { category: 'delay', expires: null });
       await add('now');
-      const end = Date.now() + 5_000;
-      while (feeds.posts(OP).length < 3 && Date.now() < end) await new Promise((r) => { setTimeout(r, 10); });
-      assert.deepEqual(feeds.posts(OP).map((p) => p.title.en).sort(), ['later', 'no end', 'now']);
+      await add('old delay', { category: 'delay', published: '-25 hours', expires: null });
+      const shown = async (titles: string[]): Promise<void> => {
+        const end = Date.now() + 5_000;
+        const now = (): string => feeds.posts(OP).map((p) => p.title.en).sort().join();
+        while (now() !== titles.join() && Date.now() < end) await new Promise((r) => { setTimeout(r, 10); });
+        assert.equal(now(), titles.join());
+      };
+      await shown(['later', 'no end', 'now']);
       assert.ok(feeds.posts(OP).every((p) => p.publishedAt instanceof Date && p.routeId === route));
+      // Taken back, one way each; the database tells, nothing is asked for here.
+      await sql`update public.post set published_at = null, expires_at = null where operator_id = ${OP} and title ->> 'en' = 'later'`;
+      await shown(['no end', 'now']);
+      await sql`update public.post set audience_id = ${audience} where operator_id = ${OP} and title ->> 'en' = 'no end'`;
+      await shown(['now']);
+      await sql`update public.post set route_id = null where operator_id = ${OP} and title ->> 'en' = 'now'`;
+      await shown([]);
+      await sql`update public.post set route_id = ${route} where operator_id = ${OP} and title ->> 'en' = 'now'`;
+      await shown(['now']);
+      await sql`delete from public.post where operator_id = ${OP} and title ->> 'en' = 'now'`;
+      await shown([]);
     } finally {
       await feeds.close();
     }

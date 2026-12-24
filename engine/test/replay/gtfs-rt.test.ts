@@ -222,6 +222,14 @@ describe('GTFS-Realtime: alerts', () => {
     assert.equal((await t.read('trip-updates')).entity.length, 0);
   });
 
+  it('times no feed can say', async () => {
+    const t = await setup();
+    const open = (await show(t, { expiresAt: new Date(NaN) })).entity[0]?.alert;
+    assert.equal(Number(open?.activePeriod?.[0]?.end ?? 0), 0);
+    assert.equal((await show(t, { publishedAt: new Date(NaN) })).entity.length, 0);
+    assert.equal((await show(t, { publishedAt: new Date('1960-01-01') })).entity.length, 0);
+  });
+
   it('only while it is published, on time without a reload', async () => {
     const t = await setup();
     const now = t.s.clock.now().getTime();
@@ -377,10 +385,26 @@ describe('GTFS-Realtime: over HTTP', () => {
     t.store.feeds = [{ ...feed, row: '2', version: 'v2' }];
     t.store.failIndex = true;
     await assert.rejects(t.feeds.reload(), /too slow/);
-    assert.equal((await t.get(`${URL}/trip-updates.pb`)).status, 404);
+    assert.equal((await t.get(`${URL}/trip-updates.pb`)).status, 503);
     t.store.failIndex = false;
     await t.feeds.reload();
     assert.equal((await t.read('trip-updates')).header.feedVersion, 'v2');
+  });
+
+  it('without the posts only the alerts stop, and a new file is still read', async () => {
+    const t = await setup();
+    const feed = t.store.feeds[0];
+    assert.ok(feed);
+    t.store.failPosts = true;
+    t.store.feeds = [{ ...feed, row: '2', version: 'v2' }];
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 8 * 24 * 3600_000));
+    await t.hub.reload();
+    await assert.rejects(t.feeds.reload(), /no posts/);
+    assert.equal((await t.read('trip-updates')).header.feedVersion, 'v2');
+    assert.equal((await t.get(`${URL}/alerts.pb`)).status, 503);
+    t.store.failPosts = false;
+    await t.feeds.reload();
+    assert.equal((await t.get(`${URL}/alerts.pb`)).status, 200);
   });
 
   it('reads an index again only when it changed, and none it does not know', async () => {

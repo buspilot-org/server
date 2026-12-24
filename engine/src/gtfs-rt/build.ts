@@ -14,6 +14,7 @@ import type { LiveInstanceRow } from '../live/types.ts';
 import type { StopVisitView, TripView, ViewContext, Viewer } from '../live/views.ts';
 import { tripView } from '../live/views.ts';
 import type { PublishedFeed, RoutePost } from './feeds.ts';
+import { DELAY_MS } from './feeds.ts';
 import type { Alert, FeedEntity, FeedMessage, StopTimeUpdate, TripDescriptor, TranslatedString, TripUpdate, VehiclePosition } from './proto.ts';
 
 export type FeedKind = 'vehicle-positions' | 'trip-updates' | 'alerts';
@@ -21,9 +22,6 @@ export const FEED_KINDS: readonly FeedKind[] = ['vehicle-positions', 'trip-updat
 
 /** A trip stays in the feed this long after its end, the planned or the real one, whichever is later (ms). */
 const ENDED_MS = 10 * 60_000;
-
-/** News of a delay without an end counts this long: "10 minutes late" is not true for ever (ms). */
-const DELAY_MS = 24 * 3600_000;
 
 const ANYONE: Viewer = { uid: null, follows: false };
 
@@ -185,7 +183,10 @@ function translated(text: I18nText): TranslatedString | null {
 function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | null {
   const routeId = feed.index.routes[p.routeId];
   if (routeId === undefined || ctx.dir.access.routeAccess(null, p.routeId) < 2) return null;
-  const until = p.expiresAt ?? (p.category === 'delay' ? new Date(p.publishedAt.getTime() + DELAY_MS) : null);
+  // The database also takes 'infinity' and years before 1970, which no feed can say.
+  if (!(p.publishedAt.getTime() >= 0)) return null;
+  const expiresAt = p.expiresAt !== null && Number.isFinite(p.expiresAt.getTime()) ? p.expiresAt : null;
+  const until = expiresAt ?? (p.category === 'delay' ? new Date(p.publishedAt.getTime() + DELAY_MS) : null);
   if (p.publishedAt > ctx.now || (until !== null && until <= ctx.now)) return null;
   const headerText = translated(p.title);
   if (!headerText) return null;
