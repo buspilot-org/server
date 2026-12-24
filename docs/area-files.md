@@ -13,7 +13,7 @@ The rider app finds buses without sending the rider's position or search terms a
 | Area | One prefecture, id `jp-<JIS code>` (`jp-28` Hyogo, `jp-16` Toyama) |
 | Version | First 16 hex characters of the SHA-256 of the uncompressed file. Same data, same version |
 | Who | Anyone, no account, no token, no query parameters. Nothing in a request depends on the rider. Feeds whose licence doesn't allow that are only in the signed-in files ("Signed-in files" below) |
-| Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions |
+| Contents | Public data only: in `v: 1` the open GTFS-JP timetables Buspilot imports (server#46). Never invite-only or private routes, rider data or vehicle positions. Routes that operators run with Buspilot are in a third set ("Listed files" below), only when the operator chose to be found |
 | Size | Measured 2026-12-02: Toyama 335 KB, Hyogo 400 KB gzipped ("Sizes" below). Budget: under 1 MB gzipped per area; the catalogue grows by about 120 bytes gzipped per operator (attribution included) |
 
 `<engine>` is the engine address the app already uses for the live API.
@@ -44,6 +44,28 @@ What an app does:
 - Keep the files only in the app's own storage. Don't export or share them.
 - Without a session, or on `401`, `429` or `503`: go on with the public files and the copies the app has, and try again later (`Retry-After`).
 - For each of these operators show that the data comes from the Public Transportation Open Data Center (`attribution.provider`), that its accuracy isn't guaranteed, our contact address, and when we fetched it (`obtainedAt`).
+
+## Listed files
+
+Public routes of operators that work in Office, when the operator switched on "listed in search" (server#113). `public` alone means "anyone with the link"; being found by people who don't know the operator is a choice of its own, off by default. A third catalogue in the same format:
+
+| | |
+|---|---|
+| Catalogue | `GET <engine>/v1/public/listed-areas` |
+| Area file | the catalogue's `url`: `/v1/public/listed-areas/<id>/<version>.json` |
+| Who | Anyone, no token |
+| Contents | Active `public` routes of operators with `listed_in_search`, except routes with `hide_from_search`; their stops, patterns in use, calendars and trips. One definition, in the database: `private.search_scope()` |
+
+What is different from the open files:
+
+- `source` is `"office"` and `realtime` is `true`: Buspilot shows these buses live. `id` is the row id that the live API and follows use; there is no `feedKey`, `ref`, `gtfsId`, `attribution`, `provider` or `processedBy`, and no licence note is needed. In the catalogue an operator has `id`, `name`, `source` and `realtime`; `validFrom` and `validTo` are `null`.
+- **Area:** the prefecture most of the operator's listed stops are in (of two with as many, the lower code). An operator is in one area.
+- **Holidays:** the national holidays a calendar skips are in `removed`. An `added` date still wins.
+- **`fare`:** a number only when every listed route has the same flat fare, `0` when all are free. A trip without a headsign gets its last stop, except on a loop.
+- **A withdrawn route is gone within seconds.** The engine builds these files itself, in memory, as soon as an operator's data changes (the catalog versions, `engine/README.md`), and serves only the current version: a replaced one answers `404` at once, with `no-store`. Answers are `Cache-Control: public, no-cache` with an `ETag`: a copy may be kept, but must be checked before it is used. Never add an edge cache rule for this path that ignores that. `503` while the engine can't tell what is listed.
+- The topic `search` of the topic stream sends the catalogue's version (its `ETag`) on connect and when it changes. An app with an open stream then fetches the catalogue again; others do so when they start or search. An area that is no longer in the catalogue: delete the stored file.
+
+An operator's own published GTFS-JP file (server#44) is never imported back, so it can't bring an unlisted operator into search (`gtfs/README.md`, "Our own files").
 
 ## Catalogue
 
@@ -94,7 +116,7 @@ References between lists are **indexes** into the lists of the same file (0-base
     "slug": "gtfs-toyamacity-maidohayabus",
     "name": { "ja": "富山市", "en": "Toyama City" },
     "timeZone": "Asia/Tokyo",
-    "source": "import",              // "import" (open data); "office" reserved for Buspilot operators
+    "source": "import",              // "import" (open data); "office" in the listed files
     "realtime": false,               // Buspilot shows live status for this operator; false: label everything "timetable"
     "publisherHasRealtime": true,    // the publisher lists GTFS-RT (server#47), not shown by Buspilot yet
     "fare": 200,                     // yen per ride when the whole feed has exactly one price; 0: free; null: unknown, or it varies ("Flat fare" below)
@@ -151,7 +173,7 @@ References between lists are **indexes** into the lists of the same file (0-base
 ### Rules
 
 - **Service day and times.** A trip runs on a service date when its calendar runs on that date: an `added` range covers it, or the date is within `start`…`end`, its weekday bit is set and no `removed` range covers it. Its stop times are that date's midnight (in the operator's `timeZone`) + `start` + the pattern's offset. Times past 24:00 belong to the previous service date: look at yesterday's trips after midnight too.
-- **Holidays** are already in the calendars: GTFS-JP feeds list them as `added`/`removed` dates themselves. The app needs no holiday table. (Should Buspilot operators' routes join later, the server expands national holidays into `removed` for their calendars that skip them.)
+- **Holidays** are already in the calendars: GTFS-JP feeds list them as `added`/`removed` dates themselves. The app needs no holiday table. In the listed files the server has expanded national holidays into `removed` for calendars that skip them.
 - **Only what the import kept.** A trip whose times go backwards or that refers to something missing is dropped by the import (server#46) and is not in the file. Only active routes of feeds that are neither excluded nor gone, and only routes, stops, patterns, calendars and trips that belong to them.
 - **Pole groups.** In these feeds a stop with two poles is usually two stops with the same name and no parent station. `group` is the same number for stops of the same operator with the same `name.ja`; it is unique within the file. Search lists a group once (「のりば 2か所」); the next stop of each departure tells the poles apart.
 - **Names** always carry `ja`; stop names also `ja-Hrkt` (reading) and `en`, operator and route names and headsigns `en`, when the feed has them. A name the feed has only in English shows that under `ja` too. Missing reading: show the kanji and match romaji from `en`.
@@ -160,7 +182,6 @@ References between lists are **indexes** into the lists of the same file (0-base
 - **Boarding and alighting** (server#114). `noPickup` and `noDropOff` list the positions (0-based, in the pattern's `stops`; a loop has the same stop at two positions) with GTFS `pickup_type` / `drop_off_type` 1. Never plan a trip that boards at a `noPickup` position or alights at a `noDropOff` one. The last stop is never for boarding and the first never for alighting, listed or not. Types 2 and 3 (phone the operator first, ask the driver) count as allowed and are not marked. Each list is left out when empty.
 - **Stop headsigns** (server#114). `headsigns` has one entry per position, or is left out when no stop of the pattern has one. An entry replaces the trip's `headsign` at that stop; `null` means the trip's applies. Loops use it to show the direction (アピア方面, then グランドプラザ方面) while the trip's headsign is the terminal.
 - **Pole groups** need a Japanese name: a stop without one in the feed is a group of its own.
-- **Calendars that would need a holiday table** (Buspilot calendars that skip national holidays) are never shipped as they are; their trips are left out until the server expands the holidays.
 - **Stable ids** (server#171). `id` is a database row id and goes away when imported timetables move to SQLite files (server#159). `ref` doesn't: `<feedKey>:<GTFS id>`, the GTFS id encoded like `encodeURIComponent`, the feed key `<corporate number>-<feed name>` (the datamodels.jp convention). Store `ref` for anything kept across versions (follows, favourites); a ref is missing while the feed has no key yet, and for a row without a GTFS id (e.g. a trip the feed gives no trip_id). The same refs are in the live views (`operator.feedKey`, `route.ref`, `stop.ref`).
 - **Live status** is not in this file. `realtime: false` means: label times as 時刻表 (timetable), also in alerts. Live data per operator is server#47.
 - Unknown fields must be ignored. A breaking change raises `v` (and the path, if needed).
@@ -216,7 +237,7 @@ Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama fe
 ## Decisions (maintainer, 2026-12-02)
 
 - **Area = prefecture**, v1 = imported open data only.
-- **Buspilot operators' public routes** join only through a "listed in search" switch, off by default for existing operators (server#113). The format already has `source`.
+- **Buspilot operators' public routes** join only through a "listed in search" switch, off by default for existing operators (server#113). Decided 2026-12-25: one switch per operator, and single routes can be left out; publishing GTFS-JP doesn't list an operator; search results show timetable times, the page of one bus its live status.
 - **Flat fare:** one value per feed when it has exactly one price, else `null` (server#111, in the files since 2026-12-24).
 - **Shapes:** not in v1; later a separate, optional, simplified download (server#112).
 - **Edge caching** is an optional host setting (above); nothing depends on it.

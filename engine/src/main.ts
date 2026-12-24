@@ -34,6 +34,8 @@ import { SubscriptionChanges } from './alerts/subscription-changes.ts';
 import { operatorTimetables } from './timetables/alerts.ts';
 import { ImportedLookup } from './timetables/directory.ts';
 import { AreaFiles } from './timetables/areas.ts';
+import { ListedAreas } from './timetables/listed.ts';
+import { loadListedOperators } from './store/listed.ts';
 import { TimetableFile } from './timetables/file.ts';
 import { FsSource, S3Source } from './timetables/source.ts';
 import { SmtpSender } from './mail/smtp.ts';
@@ -165,6 +167,9 @@ const liveHub = new LiveHub({
 });
 // An operator's visibility or time zone (catalog versions move with them).
 liveHub.onVersionsChange(() => { subscriptionChanges?.request(); });
+// Public routes of Office operators that are listed in the rider app's search (server#113).
+const listedAreas = new ListedAreas({ load: (ids) => loadListedOperators(store.sql, ids), versions: () => liveHub.catalogVersions(), log });
+liveHub.onVersionsChange(() => { void listedAreas.changed(); });
 timetableFile?.onChange(() => { liveHub.importedChanged(); });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({
   supabaseUrl: config.live.supabaseUrl,
@@ -260,8 +265,8 @@ const publishedFeeds = config.gtfsRt ? new PublishedFeeds({ store: new PgFeedSto
 if (publishedFeeds) log.info('GTFS-Realtime feeds are on');
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
-  ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}),
-  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
+  ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
+  live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}),
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
@@ -590,6 +595,7 @@ function shutdown(signal: string): void {
   stopping = true;
   for (const t of timers) clearInterval(t);
   memory.stop();
+  listedAreas.stop();
   // News first: no new sends, waiting retries cut short and queued again.
   const newsStopped = news?.stop() ?? Promise.resolve();
   for (const t of crewTimers) clearTimeout(t);

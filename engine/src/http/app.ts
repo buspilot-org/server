@@ -12,12 +12,13 @@
 import { Hono } from 'hono';
 import type { AlertMetrics } from '../alerts/dispatcher.ts';
 import type { AreaFiles } from '../timetables/areas.ts';
+import type { ListedAreas } from '../timetables/listed.ts';
 import type { Engine } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
 import type { LastExit } from '../lifecycle.ts';
 import type { MemoryState } from '../memory.ts';
 import { errorMessage } from '../log.ts';
-import { registerAreaRoutes, registerMemberAreaRoutes } from './areas.ts';
+import { registerAreaRoutes, registerListedAreaRoutes, registerMemberAreaRoutes } from './areas.ts';
 import type { GtfsRtDeps } from './gtfs-rt.ts';
 import { registerGtfsRtRoutes } from './gtfs-rt.ts';
 import type { LiveDeps } from './live.ts';
@@ -48,6 +49,8 @@ export interface AppDeps {
   areas?: AreaFiles;
   /** Area files of feeds only signed-in clients get (absent: no /v1/member/areas routes; server#217). */
   restrictedAreas?: AreaFiles;
+  /** Area files of listed Office operators (absent: no /v1/public/listed-areas routes; server#113). */
+  listedAreas?: ListedAreas;
   /** GTFS-Realtime feeds (absent, or no live API: no /v1/public/gtfs-rt routes). */
   gtfsRt?: GtfsRtDeps['feeds'];
   /** The system check for staff (absent: no /v1/staff routes). */
@@ -118,6 +121,7 @@ export function createApp(deps: AppDeps): Hono {
       } : null,
       areas: deps.areas ? { loaded: deps.areas.loaded, ...deps.areas.metrics } : null,
       restrictedAreas: deps.restrictedAreas ? { loaded: deps.restrictedAreas.loaded, ...deps.restrictedAreas.metrics } : null,
+      listedAreas: deps.listedAreas ? { loaded: deps.listedAreas.loaded, ...deps.listedAreas.metrics } : null,
       // When this process started, whether the one before it stopped cleanly
       // (lifecycle.ts), and whether its memory stayed above 80 % of its limit
       // (memory.ts). No figures: public.
@@ -129,6 +133,7 @@ export function createApp(deps: AppDeps): Hono {
   if (deps.restrictedAreas) {
     registerMemberAreaRoutes(app, deps.restrictedAreas, { verifier: deps.live?.verifier ?? null, log, ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) });
   }
+  if (deps.listedAreas) registerListedAreaRoutes(app, deps.listedAreas);
   if (deps.live && deps.gtfsRt) registerGtfsRtRoutes(app, { hub: deps.live.hub, feeds: deps.gtfsRt });
   if (deps.live) registerLiveRoutes(app, deps.live);
   if (deps.staff) {

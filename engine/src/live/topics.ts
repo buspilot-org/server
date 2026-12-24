@@ -22,7 +22,10 @@
  * - `shift:<shift id>` (server#286): a short hash of an open shift's state
  *   (bus, phone, crew, planned end, and the operator's crew messages) for its crew, its bus's screen and the
  *   operator's owners and editors, so Crew re-reads its shift when it
- *   changes; `gone` when the shift is no longer open (ended).
+ *   changes; `gone` when the shift is no longer open (ended);
+ * - `search` (server#113): the version of the listed area files' catalogue
+ *   (`GET /v1/public/listed-areas`), so an app fetches it again as soon as a
+ *   route is listed or withdrawn. The same for everyone.
  *
  * Access is checked for every topic on every rebuild: a topic the viewer may
  * no longer see gets one `event: gone` (`not_found`, or `trip_ended` for a
@@ -59,6 +62,7 @@ export const MAX_VIEW_TOPICS = 20;
 
 export type Topic =
   | { kind: 'me'; name: 'me' }
+  | { kind: 'search'; name: 'search' }
   | { kind: 'operator'; name: string; id: string }
   | { kind: 'route'; name: string; raw: string }
   | { kind: 'trip'; name: string; id: string }
@@ -88,6 +92,9 @@ export function parseTopics(raw: string | undefined): Topic[] | string {
       case 'me':
         if (id === null) topic = { kind: 'me', name: 'me' };
         break;
+      case 'search':
+        if (id === null) topic = { kind: 'search', name: 'search' };
+        break;
       case 'operator':
         if (id !== null && OPERATOR_ID.test(id.toLowerCase())) topic = { kind: 'operator', name: `operator:${id.toLowerCase()}`, id: id.toLowerCase() };
         break;
@@ -107,7 +114,7 @@ export function parseTopics(raw: string | undefined): Topic[] | string {
         if (id !== null && isUuid(id.toLowerCase())) topic = { kind: 'shift', name: `shift:${id.toLowerCase()}`, id: id.toLowerCase() };
         break;
       default:
-        return `topics: unknown kind ${JSON.stringify(kind.slice(0, 20))} (me, operator:<id>, staff:<id>, shift:<id>, route:<id or ref>, trip:<id>)`;
+        return `topics: unknown kind ${JSON.stringify(kind.slice(0, 20))} (me, search, operator:<id>, staff:<id>, shift:<id>, route:<id or ref>, trip:<id>)`;
     }
     if (topic === null) return `topics: malformed ${JSON.stringify(part.slice(0, 80))}`;
     topics.set(topic.name, topic);
@@ -115,6 +122,13 @@ export function parseTopics(raw: string | undefined): Topic[] | string {
   const views = [...topics.values()].filter((t) => t.kind === 'route' || t.kind === 'trip').length;
   if (views > MAX_VIEW_TOPICS) return `topics: at most ${String(MAX_VIEW_TOPICS)} route and trip topics`;
   return [...topics.values()];
+}
+
+/** The listed area files as the `search` topic needs them (timetables/listed.ts). */
+export interface SearchCatalogue {
+  /** Null until it is loaded, and while it can't be served. */
+  catalogue(): { etag: string } | null;
+  onChange(l: () => void): () => void;
 }
 
 interface TopicState {
@@ -126,7 +140,7 @@ interface TopicState {
   operatorId?: string;
   /** shift: seen open on this stream (before that, nothing is sent). */
   seen?: boolean;
-  /** operator and staff: the counters last sent; me and shift: the hashes last sent. */
+  /** operator and staff: the counters last sent; me and shift: the hashes last sent; search: the version. */
   last: string | null;
   dirty: boolean;
 }
@@ -156,6 +170,7 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
   readonly #byTrip = new Map<string, TopicState[]>();
   readonly #shared: SharedViews | null;
   readonly #routePart: 'all' | 'live';
+  readonly #search: SearchCatalogue | null;
 
   /**
    * `ctx` resolves route refs once, as the single route stream does.
@@ -164,8 +179,9 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
    */
   constructor(
     hub: LiveHub, viewer: Viewer & { uid: string }, topics: readonly Topic[], ctx: ViewContext, log: Logger, shared: SharedViews | null = null,
-    routePart: 'all' | 'live' = 'all',
+    routePart: 'all' | 'live' = 'all', search: SearchCatalogue | null = null,
   ) {
+    this.#search = search;
     this.#hub = hub;
     this.#shared = shared;
     this.#routePart = routePart;
@@ -242,7 +258,12 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
       }
       if (marked) wake();
     }) : () => undefined;
-    return () => { offChange(); offVersions(); offStaff(); };
+    const searches = [...this.#states.values()].filter((s) => s.topic.kind === 'search');
+    const offSearch = searches.length > 0 ? this.#search?.onChange(() => {
+      for (const s of searches) s.dirty = true;
+      wake();
+    }) : undefined;
+    return () => { offChange(); offVersions(); offStaff(); offSearch?.(); };
   }
 
   #drop(state: TopicState): void {
@@ -315,6 +336,12 @@ export class TopicSource implements Pick<SseSource, 'pull' | 'subscribe'> {
         if (key === state.last) return null;
         state.last = key;
         return { event: 'shift', data: { topic: topic.name, v: FORMAT_VERSION, state: key } };
+      }
+      case 'search': {
+        const version = this.#search?.catalogue()?.etag.replaceAll('"', '');
+        if (version === undefined || version === state.last) return null;
+        state.last = version;
+        return { event: 'search', data: { topic: 'search', v: FORMAT_VERSION, catalogue: version } };
       }
       case 'me': {
         const keys = ctx.dir.access.viewerKeys(uid);

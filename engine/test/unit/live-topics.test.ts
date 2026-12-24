@@ -21,6 +21,11 @@ describe('parseTopics', () => {
     ]);
   });
 
+  it('reads the search topic (server#113), which takes no id', () => {
+    assert.deepEqual(names(parseTopics('search,me,search')), ['search', 'me']);
+    assert.equal(typeof parseTopics('search:jp-28'), 'string');
+  });
+
   it('accepts up to MAX_TOPICS entries', () => {
     const list = Array.from({ length: MAX_TOPICS }, (_, i) => `operator:op-${String(i)}`).join(',');
     assert.equal(names(parseTopics(list)).length, MAX_TOPICS);
