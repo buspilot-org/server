@@ -12,7 +12,7 @@
  * those routes.
  */
 import { createHash } from 'node:crypto';
-import type { AreaOperatorRows, Attribution, I18nText } from './rows.ts';
+import type { AreaOperatorRows, AreaPatternStop, Attribution, I18nText } from './rows.ts';
 import { stableRef } from './rows.ts';
 import { prefectureAreaId, prefectureName } from './prefectures.ts';
 
@@ -23,7 +23,7 @@ export const AREA_FORMAT = 1;
  * raise it when a change here or in rows.ts changes the files, so the next
  * run builds them again although no feed changed. Not the format (`v`).
  */
-export const AREA_BUILD = 2;
+export const AREA_BUILD = 3;
 
 export const PROCESSED_BY: I18nText = { ja: 'Buspilot が加工して作成', en: 'Processed by Buspilot' };
 
@@ -40,7 +40,8 @@ interface FileOperator {
   source: 'import';
   realtime: boolean;
   publisherHasRealtime: boolean;
-  fare: null;
+  /** The fare of every ride in yen when the feed has exactly one price (server#111), 0 when free; null: unknown or it varies. */
+  fare: number | null;
   /** With its own provider (server#161): an area can mix gtfs-data.jp and ODPT feeds. */
   attribution: Attribution;
 }
@@ -51,7 +52,11 @@ interface FileRoute {
 interface FileStop {
   id: string; ref?: string; op: number; gtfsId?: string; name: Text; lon: number; lat: number; platform?: string; group: number;
 }
-interface FilePattern { route: number; direction?: number; stops: number[]; times: number[] }
+interface FilePattern {
+  route: number; direction?: number; stops: number[]; times: number[];
+  /** Positions in `stops` where riders can't board / alight, and each position's own headsign (server#114). */
+  noPickup?: number[]; noDropOff?: number[]; headsigns?: (Text | null)[];
+}
 interface FileCalendar { op: number; weekdays: number; start: string; end: string; added?: DateRange[]; removed?: DateRange[] }
 interface FileTrip { id: string; ref?: string; gtfsId?: string; pattern: number; calendar: number; start: number; headsign?: Text }
 
@@ -135,7 +140,7 @@ function shownRows(rows: AreaOperatorRows) {
   // than shipped with wrong service days.
   const calendars = new Map(rows.calendars.filter((c) => !c.skipNationalHolidays).map((c) => [c.id, c]));
   const patterns = new Map(rows.patterns.filter((p) => !p.archived && routes.has(p.routeId)).map((p) => [p.id, p]));
-  const stopsOf = new Map<string, { sequence: number; stopId: string; arrivalS: number; departureS: number }[]>();
+  const stopsOf = new Map<string, AreaPatternStop[]>();
   for (const ps of rows.patternStops) {
     if (!patterns.has(ps.patternId)) continue;
     let list = stopsOf.get(ps.patternId);
@@ -197,7 +202,7 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
     const operator: FileOperator = {
       id: o.id, slug: o.slug, name: nameOf(o.name, SHORT_LANGS), timeZone: o.timezone, source: 'import',
       // Live status for imported feeds comes with server#47.
-      realtime: false, publisherHasRealtime: o.publisherHasRealtime, fare: null, attribution,
+      realtime: false, publisherHasRealtime: o.publisherHasRealtime, fare: o.flatFare, attribution,
     };
     if (o.feedKey) operator.feedKey = o.feedKey;
     body.operators.push(sortKeys(operator, ['id', 'feedKey', 'slug', 'name', 'timeZone', 'source', 'realtime', 'publisherHasRealtime', 'fare', 'attribution']));
@@ -245,7 +250,13 @@ function buildArea(prefId: number, members: { rows: AreaOperatorRows; shown: Non
         times: list.flatMap((ps) => [ps.arrivalS, ps.departureS]),
       };
       if (p.direction !== null) pattern.direction = p.direction;
-      body.patterns.push(sortKeys(pattern, ['route', 'direction', 'stops', 'times']));
+      const noPickup = list.flatMap((ps, i) => (ps.noPickup ? [i] : []));
+      const noDropOff = list.flatMap((ps, i) => (ps.noDropOff ? [i] : []));
+      const headsigns = list.map((ps) => pick(ps.headsign, SHORT_LANGS));
+      if (noPickup.length > 0) pattern.noPickup = noPickup;
+      if (noDropOff.length > 0) pattern.noDropOff = noDropOff;
+      if (headsigns.some((h) => h !== null)) pattern.headsigns = headsigns;
+      body.patterns.push(sortKeys(pattern, ['route', 'direction', 'stops', 'times', 'noPickup', 'noDropOff', 'headsigns']));
     }
 
     const ranges = (calendarId: string, type: 'added' | 'removed'): DateRange[] => shown.exceptions

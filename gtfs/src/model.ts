@@ -10,7 +10,9 @@
  * | calendar.txt                 | service_calendar (holidays come from the feed)   |
  * | calendar_dates.txt           | calendar_exception, consecutive dates merged     |
  * | trips.txt + stop_times.txt   | trip on a trip_pattern per distinct route,       |
- * |                              | direction, shape, stops and times (import_key)   |
+ * |                              | direction, shape, stops, times, boarding rules   |
+ * |                              | and stop headsigns (import_key)                  |
+ * | fare_attributes.txt          | one flat fare, when the feed has one (fares.ts)  |
  *
  * Lenient where a single record is wrong (decided 2026-12-02): it is repaired
  * (a bad colour is dropped, a name over the database's limit is cut) or
@@ -18,15 +20,18 @@
  * trips, an id over the limit), each with a finding (limits.ts, server#134). Whether the whole
  * feed may be imported is decided by policy.ts from the counts here.
  *
- * Not imported: fares, office_jp, transfers, pattern_jp, frequencies (none of
- * the measured feeds uses them).
+ * Not imported: fares that depend on the route or the distance (fares.ts), and
+ * office_jp, transfers, pattern_jp, frequencies (none of the measured feeds
+ * uses these).
  */
 import { createHash } from 'node:crypto';
 import type { CsvTable } from './csv.ts';
-import { CsvError, parseCsv } from './csv.ts';
+import { CsvError, eachCsvRow, parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
 import { charLength, cutText, limitLanguages, limits } from './limits.ts';
+import { FlatFare } from './fares.ts';
 import { gtfsDate } from './period.ts';
+import type { StopAccess } from './stop-times.ts';
 import { readStopTimes } from './stop-times.ts';
 import type { Texts } from './translations.ts';
 import { Translations } from './translations.ts';
@@ -58,12 +63,24 @@ export interface StopRow { gtfsId: string; name: Texts; lat: number; lon: number
 export interface ShapeRow { gtfsId: string; points: [number, number][] }
 export interface CalendarRow { gtfsId: string; name: string; weekdays: number; startDate: string; endDate: string }
 export interface ExceptionRow { calendarGtfsId: string; startDate: string; endDate: string; type: 'added' | 'removed' }
-export interface PatternStopRow { stopSequence: number; stopGtfsId: string; arrival: number; departure: number }
+export interface PatternStopRow {
+  stopSequence: number;
+  stopGtfsId: string;
+  arrival: number;
+  departure: number;
+  /** GTFS pickup_type and drop_off_type; left out when regular (0) (server#114). */
+  pickup?: Exclude<StopAccess, 0>;
+  dropOff?: Exclude<StopAccess, 0>;
+  /** What the bus shows at this stop, where the feed says so (stop_headsign); left out: the trip's headsign. */
+  headsign?: Texts;
+}
 export interface PatternRow { key: string; routeGtfsId: string; shapeGtfsId: string | null; direction: 0 | 1 | null; name: string; stops: PatternStopRow[] }
 export interface TripRow { gtfsId: string; patternKey: string; calendarGtfsId: string; startTime: number; headsign: Texts | null }
 
 export interface ImportModel {
   agencyName: Texts | null;
+  /** The fare of every ride in yen, when the feed has exactly one price for all of them (server#111); 0: free. */
+  flatFare: number | null;
   routes: RouteRow[];
   stops: StopRow[];
   shapes: ShapeRow[];
@@ -141,7 +158,12 @@ export function fillTimes(raw: [number | null, number | null][]): { list: [numbe
 }
 
 export function patternKey(p: Omit<PatternRow, 'key' | 'name'>): string {
-  const json = JSON.stringify([p.routeGtfsId, p.direction, p.shapeGtfsId, p.stops.map((s) => [s.stopSequence, s.stopGtfsId, s.arrival, s.departure])]);
+  // Boarding rules and headsigns only where a stop has them, so other patterns keep their key.
+  const json = JSON.stringify([p.routeGtfsId, p.direction, p.shapeGtfsId, p.stops.map((s) => {
+    const base = [s.stopSequence, s.stopGtfsId, s.arrival, s.departure];
+    if (!s.pickup && !s.dropOff && !s.headsign) return base;
+    return [...base, s.pickup ?? 0, s.dropOff ?? 0, s.headsign ? Object.entries(s.headsign).sort(([a], [b]) => (a < b ? -1 : 1)) : null];
+  })]);
   return createHash('sha256').update(json).digest('hex').slice(0, 32);
 }
 
@@ -186,14 +208,15 @@ export function buildModel(feed: FeedFiles): ImportModel {
   };
 
   // skipBadRows: only where rows are independent of each other (server#162).
-  const table = (name: string, required: boolean, skipBadRows = false): CsvTable | null => {
+  // onRow: gets each row instead of keeping it (`rows` stays empty), for files that can be very long.
+  const table = (name: string, required: boolean, skipBadRows = false, onRow?: (row: Record<string, string>) => void): CsvTable | null => {
     const text = feed.text.get(name);
     if (text === undefined) {
       if (required) fatal.add('missing-file', name);
       return null;
     }
     try {
-      const t = parseCsv(text, { skipBadRows });
+      const t = onRow ? { ...eachCsvRow(text, { skipBadRows }, onRow), rows: [] } : parseCsv(text, { skipBadRows });
       if (t.notes.length) for (const n of t.notes) findings.add(`csv-${n}`, name);
       for (const line of t.skippedLines) findings.add('csv-row-skipped', `${name}:${String(line)}`);
       return t;
@@ -214,6 +237,10 @@ export function buildModel(feed: FeedFiles): ImportModel {
   const calendarT = table('calendar.txt', false);
   const datesT = table('calendar_dates.txt', false);
   const shapesT = table('shapes.txt', false);
+  const fare = new FlatFare();
+  if (!table('fare_attributes.txt', false, false, (row) => { fare.addAttribute(row); })) fare.reject();
+  // Rules that can't be read may make the price depend on something: no flat fare then.
+  if (fare.possible && feed.text.has('fare_rules.txt') && !table('fare_rules.txt', false, false, (row) => { fare.addRule(row); })) fare.reject();
   if (!calendarT && !datesT) fatal.add('no-calendar');
 
   // Agency name (the operator's name when the feed has one agency).
@@ -348,6 +375,7 @@ export function buildModel(feed: FeedFiles): ImportModel {
 
   // Trips and patterns.
   const patterns = new Map<string, PatternRow>();
+  const stopHeadsigns = new Map<string, Texts>();
   const trips: TripRow[] = [];
   const seenTrips = new Set<string>();
   const usedStops = new Set<string>();
@@ -390,7 +418,17 @@ export function buildModel(feed: FeedFiles): ImportModel {
       const [a, d] = time;
       if (a < prev || d < a) backwards = true;
       prev = d;
-      ps.push({ stopSequence: s.seq, stopGtfsId: s.stop, arrival: a - start, departure: d - start });
+      const row: PatternStopRow = { stopSequence: s.seq, stopGtfsId: s.stop, arrival: a - start, departure: d - start };
+      if (s.pickup) row.pickup = s.pickup;
+      if (s.dropOff) row.dropOff = s.dropOff;
+      if (s.headsign !== '') {
+        const texts = tr.i18n('stop_times', 'stop_headsign', id, s.headsign, String(s.seq));
+        const key = JSON.stringify(texts);
+        // Once per text, not per stop time: a feed repeats a few texts up to a million times.
+        row.headsign = stopHeadsigns.get(key) ?? fitTexts('stop_times.txt', 'stop_headsign', id, texts);
+        stopHeadsigns.set(key, row.headsign);
+      }
+      ps.push(row);
     }
     if (backwards) { findings.add('trip-times-backwards', id); continue; }
     let shapeId = nonEmpty(t.shape_id);
@@ -431,6 +469,10 @@ export function buildModel(feed: FeedFiles): ImportModel {
 
   return {
     agencyName,
+    flatFare: fare.result(
+      agencies.map((a) => a.agency_id ?? ''),
+      (routesT?.rows ?? []).flatMap((r) => (usedRoutes.has(r.route_id ?? '') ? [{ id: r.route_id ?? '', agency: r.agency_id ?? '' }] : [])),
+    ),
     // Only what the imported trips use (a stop or route without trips would be a dead end for riders).
     routes: [...routes.values()].filter((r) => usedRoutes.has(r.gtfsId)),
     stops: [...stops.values()].filter((s) => usedStops.has(s.gtfsId)),

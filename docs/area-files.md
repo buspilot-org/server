@@ -79,7 +79,7 @@ References between lists are **indexes** into the lists of the same file (0-base
     "source": "import",              // "import" (open data); "office" reserved for Buspilot operators
     "realtime": false,               // Buspilot shows live status for this operator; false: label everything "timetable"
     "publisherHasRealtime": true,    // the publisher lists GTFS-RT (server#47), not shown by Buspilot yet
-    "fare": null,                    // flat fare in yen when the feed has exactly one price; always null in v1 (not imported yet)
+    "fare": 200,                     // yen per ride when the whole feed has exactly one price; 0: free; null: unknown, or it varies ("Flat fare" below)
     "attribution": {
       "publisherName": "富山市", "publisherUrl": "https://…",
       "feedName": "まいどはやバス", "feedPageUrl": "https://gtfs-data.jp/…",
@@ -108,7 +108,10 @@ References between lists are **indexes** into the lists of the same file (0-base
     "route": 0,                      // index into routes
     "direction": 0,                  // GTFS direction_id, when the feed has one
     "stops": [3, 4, 9],              // indexes into stops, in order (a loop can visit a stop twice)
-    "times": [0, 0, 120, 120, 300, 300]   // arrival and departure of each stop, seconds from the trip's start
+    "times": [0, 0, 120, 120, 300, 300],  // arrival and departure of each stop, seconds from the trip's start
+    "noPickup": [2],                 // positions in `stops` where riders can't board
+    "noDropOff": [0],                // positions in `stops` where riders can't alight
+    "headsigns": [{ "ja": "アピア方面" }, { "ja": "アピア方面" }, null]   // what the bus shows at each stop; null: the trip's headsign
   }],
   "calendars": [{
     "op": 0,
@@ -135,6 +138,9 @@ References between lists are **indexes** into the lists of the same file (0-base
 - **Pole groups.** In these feeds a stop with two poles is usually two stops with the same name and no parent station. `group` is the same number for stops of the same operator with the same `name.ja`; it is unique within the file. Search lists a group once (「のりば 2か所」); the next stop of each departure tells the poles apart.
 - **Names** always carry `ja`; stop names also `ja-Hrkt` (reading) and `en`, operator and route names and headsigns `en`, when the feed has them. A name the feed has only in English shows that under `ja` too. Missing reading: show the kanji and match romaji from `en`.
 - **Ordering** is stable, so the same data always gives the same file and the same version: operators by slug; within an operator, routes by sort order, feed id, row id; stops and calendars by feed id, row id; patterns by route, row id; trips by pattern, start, feed id, row id.
+- **Flat fare** (server#111). `fare` is a number only when every ride in the feed costs the same: all prices in `fare_attributes.txt` are the same whole number of yen, no rule in `fare_rules.txt` depends on where riders board or alight or names a fare without a price, and every route in the file has a fare. In every other case it is `null`: don't say anything about the price then. It is `price` as the publisher gives it, the adult fare paid in cash; an IC card may cost less (`ic_price`, not read); whether a transfer costs again is not in the file.
+- **Boarding and alighting** (server#114). `noPickup` and `noDropOff` list the positions (0-based, in the pattern's `stops`; a loop has the same stop at two positions) with GTFS `pickup_type` / `drop_off_type` 1. Never plan a trip that boards at a `noPickup` position or alights at a `noDropOff` one. The last stop is never for boarding and the first never for alighting, listed or not. Types 2 and 3 (phone the operator first, ask the driver) count as allowed and are not marked. Each list is left out when empty.
+- **Stop headsigns** (server#114). `headsigns` has one entry per position, or is left out when no stop of the pattern has one. An entry replaces the trip's `headsign` at that stop; `null` means the trip's applies. Loops use it to show the direction (アピア方面, then グランドプラザ方面) while the trip's headsign is the terminal.
 - **Pole groups** need a Japanese name: a stop without one in the feed is a group of its own.
 - **Calendars that would need a holiday table** (Buspilot calendars that skip national holidays) are never shipped as they are; their trips are left out until the server expands the holidays.
 - **Stable ids** (server#171). `id` is a database row id and goes away when imported timetables move to SQLite files (server#159). `ref` doesn't: `<feedKey>:<GTFS id>`, the GTFS id encoded like `encodeURIComponent`, the feed key `<corporate number>-<feed name>` (the datamodels.jp convention). Store `ref` for anything kept across versions (follows, favourites); a ref is missing while the feed has no key yet, and for a row without a GTFS id (e.g. a trip the feed gives no trip_id). The same refs are in the live views (`operator.feedKey`, `route.ref`, `stop.ref`).
@@ -190,13 +196,14 @@ Measured on 2026-12-02 from a local import of the 55 current Hyogo and Toyama fe
 
 - **Area = prefecture**, v1 = imported open data only.
 - **Buspilot operators' public routes** join only through a "listed in search" switch, off by default for existing operators (server#113). The format already has `source`.
-- **Flat fare:** `fare` stays `null` in v1; the import will store one value per feed when it has exactly one price (server#111).
+- **Flat fare:** one value per feed when it has exactly one price, else `null` (server#111, in the files since 2026-12-24).
 - **Shapes:** not in v1; later a separate, optional, simplified download (server#112).
 - **Edge caching** is an optional host setting (above); nothing depends on it.
 - **Row ids** stay in the file, although they are about 45 % of its size.
 
 ## Not in v1
 
-- **Boarding and alighting rules, stop headsigns** (`pickup_type`, `drop_off_type`, `stop_headsign`): the import does not keep them yet (server#114). Planned as optional pattern fields `noPickup`, `noDropOff` (positions in the pattern's `stops`) and `headsigns` (`{ja, en}` or `null` per position), additive within `v: 1`. Until then the app treats every stop as boardable except a pattern's last and alightable except its first.
+- **Stops by arrangement** (`pickup_type` / `drop_off_type` 2 and 3): the timetable files keep them, the area files don't mark them yet.
+- **Fares** by distance, route or passenger.
 - **Places** (stations, hospitals, sights) for destination search: source and licence still open.
 - **Notices** per area or operator: server#91. **Live snapshots** per realtime operator: server#47.

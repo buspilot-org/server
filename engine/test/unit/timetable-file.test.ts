@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
 import { after, describe, it } from 'node:test';
 import { silentLogger } from '../../src/log.ts';
 import { timetablesForStops } from '../../src/timetables/alerts.ts';
-import { SCHEMA_VERSION as GTFS_SCHEMA_VERSION } from '../../../gtfs/src/sqlite.ts';
-import { MANIFEST_KEY, SCHEMA_VERSION, TimetableFile } from '../../src/timetables/file.ts';
+import { SCHEMA_VERSION } from '../../../gtfs/src/sqlite.ts';
+import { MANIFEST_KEY, SCHEMA_VERSIONS, TimetableFile } from '../../src/timetables/file.ts';
 import { FsSource, S3Source, checkKey, streamTo } from '../../src/timetables/source.ts';
 import type { FeedSpec } from '../timetable-file.ts';
 import { writeTimetableFile } from '../timetable-file.ts';
@@ -29,13 +30,19 @@ const spec = (startTime: number): FeedSpec => ({
 });
 
 /** A bucket folder with a build of `spec` and a manifest naming it. */
-function publish(bucket: string, build: string, startTime: number, override: Record<string, unknown> = {}): void {
+function publish(bucket: string, build: string, startTime: number, override: Record<string, unknown> = {}, schema: number = SCHEMA_VERSION): void {
   mkdirSync(join(bucket, 'timetables', 'builds'), { recursive: true });
   const path = join(bucket, 'timetables', 'builds', `${build}.sqlite`);
   writeTimetableFile(path, spec(startTime));
+  if (schema < 6) {
+    const db = new DatabaseSync(path);
+    db.exec(`alter table feed drop column flat_fare; alter table pattern_stop drop column pickup_type;
+             alter table pattern_stop drop column drop_off_type; alter table pattern_stop drop column headsign; pragma user_version = ${String(schema)}`);
+    db.close();
+  }
   const body = readFileSync(path);
   writeFileSync(join(bucket, MANIFEST_KEY), JSON.stringify({
-    v: 1, schema: SCHEMA_VERSION, build, file: `timetables/builds/${build}.sqlite`, bytes: body.length,
+    v: 1, schema, build, file: `timetables/builds/${build}.sqlite`, bytes: body.length,
     sha256: createHash('sha256').update(body).digest('hex'), ...override,
   }));
 }
@@ -46,8 +53,9 @@ const startOf = (f: TimetableFile): number | undefined => {
 };
 
 describe('timetable schema', () => {
-  it('matches the gtfs service\'s schema version (server#204)', () => {
-    assert.equal(SCHEMA_VERSION, GTFS_SCHEMA_VERSION);
+  it('reads the gtfs service\'s schema version (server#204) and the one before it', () => {
+    assert.equal(SCHEMA_VERSIONS.at(-1), SCHEMA_VERSION);
+    assert.ok(SCHEMA_VERSIONS.includes(SCHEMA_VERSION - 1), 'the engine is updated before the gtfs service');
   });
 });
 
@@ -85,6 +93,11 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(await f.sync(), false, 'a file outside timetables/ is refused');
     assert.equal(f.build, 'aaaaaaaaaaaaaaaa');
     assert.equal(startOf(f), 28_800);
+
+    // The build of a gtfs service not updated yet (schema 5: without the columns of server#111 and server#114).
+    publish(bucket, '5555555555555555', 30_000, {}, 5);
+    assert.equal(await f.sync(), true);
+    assert.equal(startOf(f), 30_000);
 
     publish(bucket, 'eeeeeeeeeeeeeeee', 32_400);
     assert.equal(await f.sync(), true);

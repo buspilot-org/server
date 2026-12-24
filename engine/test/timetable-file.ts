@@ -32,7 +32,7 @@ export function writeTimetableFile(path: string, f: FeedSpec): void {
     ...(f.calendar.removed ?? []).map(([startDate, endDate]) => ({ calendarGtfsId: f.calendar.gtfsId, startDate, endDate, type: 'removed' as const })),
   ];
   const model: ImportModel = {
-    agencyName: null,
+    agencyName: null, flatFare: null,
     routes: [{ gtfsId: f.route.gtfsId, name: f.route.name, shortName: f.route.shortName, color: null, textColor: null, routeType: 3 }],
     stops: f.stops.map((s) => ({ gtfsId: s.gtfsId, name: s.name, lat: s.lat, lon: s.lon, platformCode: null })),
     shapes: f.shape ? [{ gtfsId: f.shape.gtfsId, points: f.shape.points }] : [],

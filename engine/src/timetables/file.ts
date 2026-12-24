@@ -29,8 +29,12 @@ import type { TimetableSource } from './source.ts';
 import type { Written } from './source.ts';
 import { checkKey } from './source.ts';
 
-/** The schema version this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION). */
-export const SCHEMA_VERSION = 5;
+/**
+ * The schema versions this engine reads (gtfs/src/sqlite.ts SCHEMA_VERSION).
+ * The gtfs service is updated separately, so the version before stays
+ * readable: 6 only adds columns the engine doesn't use (server#111, server#114).
+ */
+export const SCHEMA_VERSIONS: readonly number[] = [5, 6];
 export const MANIFEST_KEY = 'timetables/manifest.json';
 const CURRENT = 'current.json';
 
@@ -151,7 +155,7 @@ export class TimetableFile {
       }
       // Synced after the build, also when it is kept: the area files have their own format version.
       this.#manifestAreas = m.areas ?? null;
-      if (m.schema !== SCHEMA_VERSION) {
+      if (m.schema === undefined || !SCHEMA_VERSIONS.includes(m.schema)) {
         this.#log.warn('timetable build of another schema: kept the current one', { build: m.build, schema: m.schema });
         return false;
       }
@@ -262,7 +266,7 @@ function openChecked(path: string, quickCheck: boolean): DatabaseSync {
   const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
   try {
     const { user_version: version } = db.prepare('pragma user_version').get() as { user_version: number };
-    if (version !== SCHEMA_VERSION) throw new Error(`schema ${String(version)}, expected ${String(SCHEMA_VERSION)}`);
+    if (!SCHEMA_VERSIONS.includes(version)) throw new Error(`schema ${String(version)}, expected ${SCHEMA_VERSIONS.join(' or ')}`);
     if (quickCheck) {
       const ok = db.prepare('pragma quick_check').get() as { quick_check: string };
       if (ok.quick_check !== 'ok') throw new Error(`quick_check: ${ok.quick_check}`);

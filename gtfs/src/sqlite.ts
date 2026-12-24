@@ -22,8 +22,12 @@ import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { ImportModel } from './model.ts';
 
-/** 5: imported rows without Postgres ids (server#175); every feed's file is built again. */
-export const SCHEMA_VERSION = 5;
+/**
+ * 6: the feed's flat fare (server#111), boarding rules and headsigns per
+ * pattern stop (server#114); every feed's file is built again. The engine
+ * reads 5 and 6 (engine/src/timetables/file.ts).
+ */
+export const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 create table build (
@@ -42,6 +46,7 @@ create table feed (
   name text not null,
   timezone text not null,
   operator_pg_id text,
+  flat_fare integer,
   attribution text,
   operator_slug text,
   operator_name text,
@@ -129,6 +134,9 @@ create table pattern_stop (
   stop integer not null references stop (id),
   arrival integer not null,
   departure integer not null,
+  pickup_type integer not null default 0,
+  drop_off_type integer not null default 0,
+  headsign text,
   primary key (pattern, seq)
 ) without rowid;
 create index pattern_stop_stop on pattern_stop (stop);
@@ -234,9 +242,9 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
   try {
     createSchema(db);
     db.exec('begin');
-    db.prepare(`insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id)
-                values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.timezone, meta.operatorPgId);
+    db.prepare(`insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, flat_fare)
+                values (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(meta.key, meta.organizationId, meta.feedId, meta.prefId, meta.versionId, meta.fileUid, JSON.stringify(meta.name), meta.timezone, meta.operatorPgId, model.flatFare);
 
     const routeId = new Map<string, number>();
     const insRoute = db.prepare(`insert into route (feed, gtfs_id, pg_id, name, short_name, color, text_color, route_type)
@@ -274,7 +282,7 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
 
     const patternId = new Map<string, number>();
     const insPattern = db.prepare('insert into pattern (feed, key, pg_id, route, shape, direction, name) values (1, ?, ?, ?, ?, ?, ?)');
-    const insPatternStop = db.prepare('insert into pattern_stop (pattern, seq, stop, arrival, departure) values (?, ?, ?, ?, ?)');
+    const insPatternStop = db.prepare('insert into pattern_stop (pattern, seq, stop, arrival, departure, pickup_type, drop_off_type, headsign) values (?, ?, ?, ?, ?, ?, ?, ?)');
     for (const p of model.patterns) {
       const route = routeId.get(p.routeGtfsId);
       if (route === undefined) throw new Error(`pattern ${p.key}: unknown route ${p.routeGtfsId}`);
@@ -284,7 +292,7 @@ export function writeFeedFile(path: string, meta: FeedMeta, model: ImportModel, 
       for (const s of p.stops) {
         const stop = stopId.get(s.stopGtfsId);
         if (stop === undefined) throw new Error(`pattern ${p.key}: unknown stop ${s.stopGtfsId}`);
-        insPatternStop.run(id, s.stopSequence, stop, s.arrival, s.departure);
+        insPatternStop.run(id, s.stopSequence, stop, s.arrival, s.departure, s.pickup ?? 0, s.dropOff ?? 0, json(s.headsign));
       }
     }
 

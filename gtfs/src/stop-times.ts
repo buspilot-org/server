@@ -11,11 +11,20 @@ export function parseTime(s: string): number | null {
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
-/** One stop time of a trip, as read: times in seconds, null when empty, NaN when unreadable. */
-export interface StopTime { seq: number; stop: string; arr: number | null; dep: number | null }
+/** GTFS pickup_type / drop_off_type: 0 regular, 1 none, 2 phone the operator, 3 ask the driver. */
+export type StopAccess = 0 | 1 | 2 | 3;
+
+/**
+ * One stop time of a trip, as read: times in seconds, null when empty, NaN
+ * when unreadable; `headsign` '' when the stop has none of its own.
+ */
+export interface StopTime { seq: number; stop: string; arr: number | null; dep: number | null; pickup: StopAccess; dropOff: StopAccess; headsign: string }
 
 const NO_TIME = -1;
 const BAD_TIME = -2;
+
+/** Empty, or not a value of GTFS: regular, as the spec says for empty. */
+const access = (v: string | undefined): StopAccess => (v === '1' ? 1 : v === '2' ? 2 : v === '3' ? 3 : 0);
 
 /**
  * stop_times.txt read row by row into typed arrays, a few bytes a row:
@@ -38,9 +47,15 @@ export function readStopTimes(text: string | undefined, findings: { add(code: st
   const stopOf = new Int32Array(lines);
   const arrs = new Int32Array(lines);
   const deps = new Int32Array(lines);
+  // pickup_type in the low two bits, drop_off_type in the next two.
+  const accesses = new Uint8Array(lines);
+  const headsignOf = new Int32Array(lines);
   const tripIndex = new Map<string, number>();
   const stopIndex = new Map<string, number>();
   const stopIds: string[] = [];
+  // Index 0: no headsign.
+  const headsignIndex = new Map<string, number>([['', 0]]);
+  const headsigns: string[] = [''];
   let n = 0;
   // Empty: allowed (filled in later). Present but unreadable: dropped with its trip.
   const time = (v: string | undefined): number => (v === undefined || v === '' ? NO_TIME : (parseTime(v) ?? BAD_TIME));
@@ -58,6 +73,11 @@ export function readStopTimes(text: string | undefined, findings: { add(code: st
       stopOf[n] = si;
       arrs[n] = time(r.arrival_time);
       deps[n] = time(r.departure_time);
+      accesses[n] = access(r.pickup_type) | (access(r.drop_off_type) << 2);
+      const headsign = r.stop_headsign ?? '';
+      let hi = headsignIndex.get(headsign);
+      if (hi === undefined) { hi = headsigns.length; headsignIndex.set(headsign, hi); headsigns.push(headsign); }
+      headsignOf[n] = hi;
       n++;
     });
     for (const note of t.notes) findings.add(`csv-${note}`, 'stop_times.txt');
@@ -88,7 +108,11 @@ export function readStopTimes(text: string | undefined, findings: { add(code: st
       const out: StopTime[] = [];
       for (let j = start[k] ?? 0; j < (start[k + 1] ?? 0); j++) {
         const i = order[j] ?? 0;
-        out.push({ seq: seqs[i] ?? Number.NaN, stop: stopIds[stopOf[i] ?? 0] ?? '', arr: value(arrs[i] ?? NO_TIME), dep: value(deps[i] ?? NO_TIME) });
+        const a = accesses[i] ?? 0;
+        out.push({
+          seq: seqs[i] ?? Number.NaN, stop: stopIds[stopOf[i] ?? 0] ?? '', arr: value(arrs[i] ?? NO_TIME), dep: value(deps[i] ?? NO_TIME),
+          pickup: (a & 3) as StopAccess, dropOff: (a >> 2) as StopAccess, headsign: headsigns[headsignOf[i] ?? 0] ?? '',
+        });
       }
       return out;
     },

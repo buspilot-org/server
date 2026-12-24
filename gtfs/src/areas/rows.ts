@@ -86,6 +86,8 @@ export interface AreaOperator {
   /** Null: not shown. */
   attribution: Attribution | null;
   publisherHasRealtime: boolean;
+  /** The fare of every ride in yen, when the feed has exactly one (server#111). */
+  flatFare: number | null;
 }
 
 export interface AreaRoute {
@@ -123,6 +125,11 @@ export interface AreaPatternStop {
   stopId: string;
   arrivalS: number;
   departureS: number;
+  /** Riders can't board / alight here (GTFS type 1; 2 and 3, by arrangement, count as allowed) (server#114). */
+  noPickup?: boolean;
+  noDropOff?: boolean;
+  /** The stop's own headsign; null: the trip's. */
+  headsign?: I18nText | null;
 }
 
 export interface AreaCalendar {
@@ -172,6 +179,7 @@ interface FeedRow {
   pref_id: number | null;
   timezone: string;
   operator_pg_id: string;
+  flat_fare: number | null;
   attribution: string | null;
   operator_slug: string;
   operator_name: string;
@@ -198,7 +206,7 @@ export function areaPrefectures(db: DatabaseSync): (number | null)[] {
  * and its routes are shown when its operator is public.
  */
 export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<string, AreaOperatorRows> {
-  const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, attribution, operator_slug, operator_name, default_visibility from feed
+  const feeds = db.prepare(`select id, key, pref_id, timezone, operator_pg_id, flat_fare, attribution, operator_slug, operator_name, default_visibility from feed
                              where operator_pg_id is not null and operator_slug is not null and pref_id is ? order by id`).all(prefId) as unknown as FeedRow[];
   const q = {
     hasRows: db.prepare('select exists (select 1 from stop where feed = ? and pg_id is not null) as yes'),
@@ -207,7 +215,8 @@ export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<strin
     stops: db.prepare('select pg_id, gtfs_id, name, lon, lat, platform_code from stop where feed = ?'),
     patterns: db.prepare(`select p.id, p.pg_id, r.pg_id as route_pg_id, r.gtfs_id as route_gtfs_id, p.direction from pattern p join route r on r.id = p.route
                            where p.feed = ?`),
-    patternStops: db.prepare(`select ps.pattern, ps.seq, s.pg_id as stop_pg_id, s.gtfs_id as stop_gtfs_id, ps.arrival, ps.departure
+    patternStops: db.prepare(`select ps.pattern, ps.seq, s.pg_id as stop_pg_id, s.gtfs_id as stop_gtfs_id, ps.arrival, ps.departure,
+                                     ps.pickup_type, ps.drop_off_type, ps.headsign
                                 from pattern p join pattern_stop ps on ps.pattern = p.id join stop s on s.id = ps.stop
                                where p.feed = ? order by ps.pattern, ps.seq`),
     calendars: db.prepare('select id, pg_id, gtfs_id, weekdays, start_date, end_date from calendar where feed = ?'),
@@ -223,6 +232,7 @@ export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<strin
     rows.operator ??= {
       id: f.operator_pg_id, slug: f.operator_slug, name: text(f.operator_name) ?? {}, timezone: f.timezone, prefId: f.pref_id, feedKey: f.key,
       attribution: a ? attributionOf(a) : null, publisherHasRealtime: a?.publisher_has_realtime === true,
+      flatFare: f.flat_fare,
     };
     const byRef = (q.hasRows.get(f.id) as { yes: number }).yes !== 1;
     // A row's id: its ref in a feed without rows, else its Postgres id (none: left out).
@@ -256,10 +266,18 @@ export function readAreaRows(db: DatabaseSync, prefId: number | null): Map<strin
       patternIds.set(p.id, id);
       rows.patterns.push({ id, routeId, direction: p.direction, archived: false });
     }
-    for (const ps of q.patternStops.all(f.id) as { pattern: number; seq: number; stop_pg_id: string | null; stop_gtfs_id: string; arrival: number; departure: number }[]) {
+    for (const ps of q.patternStops.all(f.id) as {
+      pattern: number; seq: number; stop_pg_id: string | null; stop_gtfs_id: string; arrival: number; departure: number;
+      pickup_type: number; drop_off_type: number; headsign: string | null;
+    }[]) {
       const id = patternIds.get(ps.pattern);
       // A stop without an id: the pattern can't be shown (build.ts drops patterns with unknown stops).
-      if (id !== undefined) rows.patternStops.push({ patternId: id, sequence: ps.seq, stopId: idOf(ps.stop_pg_id, ps.stop_gtfs_id) ?? '', arrivalS: ps.arrival, departureS: ps.departure });
+      if (id !== undefined) {
+        rows.patternStops.push({
+          patternId: id, sequence: ps.seq, stopId: idOf(ps.stop_pg_id, ps.stop_gtfs_id) ?? '', arrivalS: ps.arrival, departureS: ps.departure,
+          noPickup: ps.pickup_type === 1, noDropOff: ps.drop_off_type === 1, headsign: text(ps.headsign),
+        });
+      }
     }
     const calendarIds = new Map<number, string>();
     for (const c of q.calendars.all(f.id) as { id: number; pg_id: string | null; gtfs_id: string; weekdays: number; start_date: string; end_date: string }[]) {

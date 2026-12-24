@@ -219,6 +219,20 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.deepEqual((await readManifest(storage))?.previous, []);
   });
 
+  it('carries a feed\'s flat fare, boarding rules and stop headsigns to the area file (server#111, server#114)', async () => {
+    await receiveAndApply('two', minimalFeed({
+      'fare_attributes.txt': 'fare_id,price,currency_type,payment_method,transfers\nF,200,JPY,0,0\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign,pickup_type,drop_off_type\n'
+        + 'T1,08:00:00,08:00:00,S1,1,市役所方面,0,1\nT1,08:10:00,08:10:00,S2,2,,1,0\n',
+    }));
+    assert.ok((await build()).build);
+    const area = await toyama();
+    assert.deepEqual(area.operators.map((o) => [o.feedKey, o.fare]), [[KEYS.one, null], [KEYS.two, 200]]);
+    const op = area.operators.findIndex((o) => o.feedKey === KEYS.two);
+    const patterns = area.patterns.filter((p) => area.routes[p.route]?.op === op);
+    assert.deepEqual(patterns.map((p) => [p.noPickup, p.noDropOff, p.headsigns]), [[[1], [0], [{ ja: '市役所方面' }, null]]]);
+  });
+
   it('builds again when an operator is no longer public, and leaves it out of the area file', async () => {
     const before = await readManifest(storage);
     await sql`update public.operator set default_visibility = 'invited_eta'
