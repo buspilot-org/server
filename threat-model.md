@@ -39,8 +39,8 @@
   (buspilot-org/server#382) were added the same day, bound to
   `2ce71f9d51524ccb0216ae225c5c872f47ed4b4c`.
   Registered shared phones (buspilot-org/server#390, pull request #403)
-  were added on 2026-12-24 (`P-SHARED-PHONE-REGISTERED`), as that pull request
-  stood at `27be3a8ddf830ff02d2dfe0aeadb43ab519711d9`: only making a code,
+  were added on 2026-12-24 (`P-SHARED-PHONE-REGISTERED`), bound to
+  `09ad7c3adaf0b30c81d303fb36e063556fcc582c`: only making a code,
   registering and removing a phone. Signing in with a staff card is not built
   yet.
   Supabase Auth's Send Email hook (the Edge Function `send-auth-email`,
