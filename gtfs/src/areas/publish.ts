@@ -15,7 +15,7 @@
 import { promisify } from 'node:util';
 import { constants, gzip as gzipCb } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import type { FeedAccess } from '../config.ts';
+import type { FeedAccess } from '../access.ts';
 import type { Logger } from '../log.ts';
 import type { Storage } from '../storage.ts';
 import { checkKey, sha256Hex } from '../storage.ts';

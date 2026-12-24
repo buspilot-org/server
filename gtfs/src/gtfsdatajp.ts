@@ -18,7 +18,7 @@
  *   downloads and compares the hash instead.
  */
 
-import type { FeedAccess } from './config.ts';
+import type { FeedAccess } from './access.ts';
 
 export const apiBase = 'https://api.gtfs-data.jp/v2';
 export const userAgent = 'Buspilot gtfs import (+https://buspilot.org)';

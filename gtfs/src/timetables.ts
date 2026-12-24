@@ -34,7 +34,7 @@ import { openFeed } from './feed.ts';
 import { AREA_BUILD, AREA_FORMAT } from './areas/build.ts';
 import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
-import type { FeedAccess } from './config.ts';
+import type { FeedAccess } from './access.ts';
 import { extrasKey } from './extras.ts';
 import { endRefFollows } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';

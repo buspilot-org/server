@@ -8,7 +8,7 @@
  * server#175), else the Postgres ids (`pg_id`) of an older file.
  */
 import type { DatabaseSync } from 'node:sqlite';
-import type { FeedAccess } from '../config.ts';
+import type { FeedAccess } from '../access.ts';
 import { refOf } from '../refs.ts';
 
 export type I18nText = Record<string, string>;

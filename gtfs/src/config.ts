@@ -5,6 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import type { FeedAccess } from './access.ts';
 import { isFeedKey } from './feedkey.ts';
 import type { LogLevel } from './log.ts';
 import { addSecrets } from './log.ts';
@@ -46,13 +47,6 @@ export interface OdptFeed {
   feed_key?: string;
   reason: string;
 }
-
-/**
- * Who gets a feed's timetable in bulk (server#217, `gtfs_source.access`).
- * open: anyone, in the public area files. restricted: only signed-in app
- * clients.
- */
-export type FeedAccess = 'open' | 'restricted';
 
 /**
  * The licences of ODPT feeds we can use, and the access each allows. The

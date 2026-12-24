@@ -15,7 +15,7 @@
  * those routes.
  */
 import { createHash } from 'node:crypto';
-import type { FeedAccess } from '../config.ts';
+import type { FeedAccess } from '../access.ts';
 import type { AreaOperatorRows, AreaPatternStop, Attribution, I18nText } from './rows.ts';
 import { stableRef } from './rows.ts';
 import { prefectureAreaId, prefectureName } from './prefectures.ts';

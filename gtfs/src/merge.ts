@@ -6,7 +6,7 @@
  */
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import type { FeedAccess } from './config.ts';
+import type { FeedAccess } from './access.ts';
 import type { PgExtras } from './extras.ts';
 import { gtfsIdOf } from './refs.ts';
 import { SCHEMA_VERSION, createSchema } from './sqlite.ts';
