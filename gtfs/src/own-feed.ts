@@ -7,16 +7,22 @@
  * chose not to be listed. Its live routes come from Office; whether they are
  * in search is decided by `operator.listed_in_search` only.
  *
- * A file is ours when an operator publishes with Buspilot, the file has its
- * agency id (its corporate number, else its id; export/build.ts) and at
- * least one of its route ids (the route's GTFS id, else its row id). The
- * agency id alone is not enough: a town may publish other lines itself under
- * the same corporate number.
+ * A file is ours when
+ * - one of its route ids is the row id of an Office operator's route: a
+ *   random id nobody else gives, also after the operator stopped publishing
+ *   or changed its corporate number; or
+ * - its only agency is an operator that publishes with Buspilot (its
+ *   corporate number, else its id; export/build.ts writes one agency) and
+ *   more than half of its route ids are the GTFS ids of that operator's
+ *   routes. GTFS ids can be as short as `1`, and a town may publish other
+ *   lines itself under the same corporate number: one in common says nothing.
  */
 import type postgres from 'postgres';
 import { parseCsv } from './csv.ts';
 import type { FeedFiles } from './feed.ts';
 import { agencyIdsOf, corporateNumberOf } from './feedkey.ts';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const OWN_FEED = 'own-feed';
 
@@ -30,20 +36,26 @@ function routeIdsOf(feed: FeedFiles): string[] {
   }
 }
 
-/** The slug of the Office operator that publishes this file with Buspilot, or null. */
+/** The slug of the Office operator whose timetable this file is, made by Buspilot; or null. */
 export async function ownFeedOf(sql: postgres.Sql, feed: FeedFiles): Promise<string | null> {
-  const ids = agencyIdsOf(feed);
-  const agencies = [...new Set([...ids, ...ids.map(corporateNumberOf).filter((n) => n !== null)])];
   const routes = [...new Set(routeIdsOf(feed))];
-  if (agencies.length === 0 || routes.length === 0) return null;
+  const rowIds = routes.filter((id) => UUID.test(id));
+  if (rowIds.length > 0) {
+    const [own] = await sql<{ slug: string }[]>`
+      select o.slug from public.route r join public.operator o on o.id = r.operator_id
+       where o.source = 'office' and r.id = any(${rowIds}::uuid[]) order by o.slug limit 1`;
+    if (own) return own.slug;
+  }
+  const [agency, ...others] = new Set(agencyIdsOf(feed));
+  if (agency === undefined || others.length > 0 || routes.length === 0) return null;
   const [own] = await sql<{ slug: string }[]>`
     select o.slug
       from public.operator o
       join public.gtfs_publication g on g.operator_id = o.id
      where o.source = 'office'
-       and coalesce(g.corporate_number, o.id::text) = any(${agencies}::text[])
+       and coalesce(g.corporate_number, o.id::text) in (${agency}, ${corporateNumberOf(agency) ?? agency})
        and private.gtfs_publishing_on(o.id)
-       and exists (select 1 from public.route r where r.operator_id = o.id and coalesce(r.gtfs_id, r.id::text) = any(${routes}::text[]))
+       and 2 * (select count(distinct r.gtfs_id) from public.route r where r.operator_id = o.id and r.gtfs_id = any(${routes}::text[])) > ${routes.length}::int
      order by o.slug limit 1`;
   return own?.slug ?? null;
 }

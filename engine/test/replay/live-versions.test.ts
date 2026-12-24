@@ -20,7 +20,7 @@ const EDITOR = '0f000000-0000-4000-8000-00000000000e';
 const UNKNOWN = '00000000-0000-4000-8000-00000000dead';
 const PATH = `/v1/live/catalog-versions?operators=${OPERATOR}`;
 
-async function setup(extras: Partial<LiveExtras> = {}, opts: { failVersions?: boolean; maxAgeS?: number } = {}): Promise<{
+async function setup(extras: Partial<LiveExtras> = {}, opts: { failVersions?: boolean; maxAgeS?: number; versionsRetryMs?: number } = {}): Promise<{
   s: Scenario; live: MemoryLiveStore; hub: LiveHub; changes: Change[];
   get(path: string, uid?: string | null, headers?: Record<string, string>): Promise<Response>;
 }> {
@@ -33,6 +33,7 @@ async function setup(extras: Partial<LiveExtras> = {}, opts: { failVersions?: bo
   const hub = new LiveHub({
     store: live, clock: s.clock, log: silentLogger, trips: () => s.engine.trips, staleAfterS: s.thresholds.staleAfterS,
     debounceMs: 0, minReloadIntervalMs: 0, maxAgeS: opts.maxAgeS ?? 7 * 24 * 3600, slowReloadS: 900,
+    ...(opts.versionsRetryMs === undefined ? {} : { versionsRetryMs: opts.versionsRetryMs }),
   });
   if (opts.failVersions) live.failPart = 'versions';
   await hub.reload();
@@ -70,6 +71,24 @@ describe('live API: catalog versions (server#253)', () => {
     assert.deepEqual(t.live.partsLoaded, [['versions']]);
     assert.deepEqual(t.changes, [], 'streams do not show versions');
     assert.deepEqual((await body(await t.get(PATH))).operators[OPERATOR], { timetable: 3, places: 1, posts: 7 });
+  });
+
+  it('a failed load after a notification is tried again on its own, and known as behind until then (server#113)', async () => {
+    const t = await setup({}, { versionsRetryMs: 20 });
+    assert.equal(t.hub.versionsBehindSince, null);
+    let told = 0;
+    t.hub.onVersionsChange(() => { told++; });
+    t.live.extras.catalogVersions = [{ operatorId: OPERATOR, timetable: 3, places: 1, posts: 7 }];
+    t.live.failPart = 'versions';
+    t.live.notify('catalog_version');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(told, 0);
+    assert.ok(t.hub.versionsBehindSince);
+    t.live.failPart = null;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(told, 1);
+    assert.equal(t.hub.versionsBehindSince, null);
+    await t.hub.close();
   });
 
   it('answers 304 while nothing changed, 200 with a new ETag after a change', async () => {

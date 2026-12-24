@@ -168,7 +168,10 @@ const liveHub = new LiveHub({
 // An operator's visibility or time zone (catalog versions move with them).
 liveHub.onVersionsChange(() => { subscriptionChanges?.request(); });
 // Public routes of Office operators that are listed in the rider app's search (server#113).
-const listedAreas = new ListedAreas({ load: (ids) => loadListedOperators(store.sql, ids), versions: () => liveHub.catalogVersions(), log });
+const listedAreas = new ListedAreas({
+  load: (ids) => loadListedOperators(store.sql, ids), versions: () => liveHub.catalogVersions(), versionsBehindSince: () => liveHub.versionsBehindSince,
+  maxAgeMs: (config.live.maxAgeS + config.live.slowReloadS) * 1000, log,
+});
 liveHub.onVersionsChange(() => { void listedAreas.changed(); });
 timetableFile?.onChange(() => { liveHub.importedChanged(); });
 const verifier = config.live.supabaseUrl === null ? null : new TokenVerifier({

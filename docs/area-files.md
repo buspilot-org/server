@@ -47,7 +47,7 @@ What an app does:
 
 ## Listed files
 
-Public routes of operators that work in Office, when the operator switched on "listed in search" (server#113). `public` alone means "anyone with the link"; being found by people who don't know the operator is a choice of its own, off by default. A third catalogue in the same format:
+Public routes of operators that work in Office, when the operator switched on "listed in search" (server#113). `public` alone means "anyone with the link"; being found by people who don't know the operator is a choice of its own, off by default. (Imported operators are listed from the start; one that moves to Office keeps that until its owner switches it off.) A third catalogue in the same format:
 
 | | |
 |---|---|
@@ -62,10 +62,10 @@ What is different from the open files:
 - **Area:** the prefecture most of the operator's listed stops are in (of two with as many, the lower code). An operator is in one area.
 - **Holidays:** the national holidays a calendar skips are in `removed`. An `added` date still wins.
 - **`fare`:** a number only when every listed route has the same flat fare, `0` when all are free. A trip without a headsign gets its last stop, except on a loop.
-- **A withdrawn route is gone within seconds.** The engine builds these files itself, in memory, as soon as an operator's data changes (the catalog versions, `engine/README.md`), and serves only the current version: a replaced one answers `404` at once, with `no-store`. Answers are `Cache-Control: public, no-cache` with an `ETag`: a copy may be kept, but must be checked before it is used. Never add an edge cache rule for this path that ignores that. `503` while the engine can't tell what is listed.
+- **A withdrawn route is gone within seconds.** The engine builds these files itself, in memory, as soon as an operator's data changes (the catalog versions, `engine/README.md`), and serves only the current version: a replaced one answers `404` at once, with `no-store`. Answers are `Cache-Control: public, no-cache` with an `ETag`: a copy may be kept, but must be checked before it is used. Never add an edge cache rule for this path that ignores that. `503` while the engine can't tell what is listed: when a change it knows of could not be read for a minute, or after a long outage.
 - The topic `search` of the topic stream sends the catalogue's version (its `ETag`) on connect and when it changes. An app with an open stream then fetches the catalogue again; others do so when they start or search. An area that is no longer in the catalogue: delete the stored file.
 
-An operator's own published GTFS-JP file (server#44) is never imported back, so it can't bring an unlisted operator into search (`gtfs/README.md`, "Our own files").
+An operator's own published GTFS-JP file (server#44) is not imported back, so it can't bring an unlisted operator into search; how it is recognised: `gtfs/README.md`, "Our own files".
 
 ## Catalogue
 

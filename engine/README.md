@@ -917,11 +917,11 @@ The rider app searches and plans trips on the phone over the timetable of a whol
 
 ### Listed Office operators
 
-Public routes of Office operators that chose to be found in search (`operator.listed_in_search`, off by default; `route.hide_from_search` leaves one out; server#113). `GET /v1/public/listed-areas` and its files, in the same format ([docs/area-files.md](../docs/area-files.md), "Listed files"). Code: `src/store/listed.ts`, `src/timetables/listed.ts`, `src/timetables/listed-build.ts`.
+Public routes of Office operators that chose to be found in search (`operator.listed_in_search`, off by default, on for imported operators, also when one moves to Office later; `route.hide_from_search` leaves one out; server#113). `GET /v1/public/listed-areas` and its files, in the same format ([docs/area-files.md](../docs/area-files.md), "Listed files"). Code: `src/store/listed.ts`, `src/timetables/listed.ts`, `src/timetables/listed-build.ts`.
 
 - **What is listed** is decided in one place, `private.search_scope()` in the database. Every query starts from it, so nothing of an unlisted, hidden, inactive or non-public route is ever read.
-- **Built here, in memory,** without `TIMETABLES_SOURCE` and without the bucket. After each load of the [catalog versions](#catalog-versions) the engine reads the listed operators whose `timetable` or `places` counter moved, and only those. A change is in the files well under a second after the versions are loaded; the live API's regular reload covers a lost notification. A failed read is tried again after 5 seconds.
-- **Withdrawn means gone:** only the current version answers, `no-cache` with an `ETag`. `503` before the first load, when the catalog versions are too old, and when a change could not be read for a minute.
+- **Built here, in memory,** without `TIMETABLES_SOURCE` and without the bucket. After each load of the [catalog versions](#catalog-versions) the engine reads the listed operators whose `timetable` or `places` counter moved, and only those. A change is in the files well under a second after the versions are loaded; a notification lost while `LISTEN` works is made up for by the regular reload, at most `LIVE_SLOW_RELOAD_SECONDS` later (a lost connection reloads everything at once). A failed read, of the versions or of an operator, is tried again after 5 seconds, and one that hangs is given up after 45.
+- **Withdrawn means gone:** only the current version answers, `no-cache` with an `ETag`. `503` before the first load, when the catalog versions are too old (then until the first good read), and when a known change could not be read for a minute, for whichever operator: better no listed files than one too many.
 - **Prefecture:** from outlines in `src/timetables/prefectures.json` (Natural Earth, public domain; the same as in the rider app).
 - Open apps hear of a new catalogue through the topic `search` ([Topic stream](#topic-stream)).
 

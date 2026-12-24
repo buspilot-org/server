@@ -183,17 +183,30 @@ function buildArea(id: string, operators: readonly ListedOperator[]): BuiltArea 
   };
 }
 
+interface Placed { operator: ListedOperator; area: string }
+/** By the rows as read: the ones that did not change since the last build are not worked out again. */
+const placed = new WeakMap<ListedOperator, Placed | 'skipped'>();
+
+function place(o: ListedOperator): Placed | null {
+  let p = placed.get(o);
+  if (p === undefined) {
+    const s = shown(o);
+    const area = s && areaOf(s.stops);
+    placed.set(o, p = s && area ? { operator: s, area } : 'skipped');
+  }
+  return p === 'skipped' ? null : p;
+}
+
 /** One file per area with something to show, sorted by id; `skipped`: operators with nothing to show or no stop in Japan. */
 export function buildListedAreas(operators: Iterable<ListedOperator>): { areas: BuiltArea[]; skipped: string[] } {
   const byArea = new Map<string, ListedOperator[]>();
   const skipped: string[] = [];
   for (const o of operators) {
-    const s = shown(o);
-    const id = s && areaOf(s.stops);
-    if (!s || !id) { skipped.push(o.id); continue; }
-    const list = byArea.get(id);
-    if (list) list.push(s);
-    else byArea.set(id, [s]);
+    const p = place(o);
+    if (!p) { skipped.push(o.id); continue; }
+    const list = byArea.get(p.area);
+    if (list) list.push(p.operator);
+    else byArea.set(p.area, [p.operator]);
   }
   return { areas: [...byArea].sort((a, b) => cmp(a[0], b[0])).map(([id, list]) => buildArea(id, list)), skipped };
 }

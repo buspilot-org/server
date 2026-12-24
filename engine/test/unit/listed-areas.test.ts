@@ -165,14 +165,18 @@ class World {
   versions: Map<string, CatalogVersions> | null = new Map();
   reads: (readonly string[] | null)[] = [];
   fail = false;
+  hang = false;
   now = 0;
+  behindSince: Date | null = null;
   readonly listed = new ListedAreas({
     load: (ids) => {
       this.reads.push(ids);
+      if (this.hang) return new Promise(() => undefined);
       if (this.fail) return Promise.reject(new Error('database gone'));
       return Promise.resolve([...this.operators.values()].filter((o) => ids === null || ids.includes(o.id)));
     },
-    versions: () => this.versions, log: silentLogger, retryMs: 10, now: () => this.now,
+    versions: () => this.versions, versionsBehindSince: () => this.behindSince, maxAgeMs: 1_200_000,
+    log: silentLogger, retryMs: 10, loadTimeoutMs: 20, now: () => this.now,
   });
   set(id: string, places: number, o: ListedOperator | null, posts = 0): Promise<void> {
     this.versions = new Map([...(this.versions ?? []), [id, { timetable: 1, places, posts }]]);
@@ -248,6 +252,65 @@ describe('ListedAreas', () => {
     w.versions = null;
     assert.equal(w.listed.loaded, false, 'the versions are too old');
     w.listed.stop();
+  });
+
+  it('a read that hangs counts like one that fails, and is given up and tried again', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator());
+    w.hang = true;
+    const read = w.set('op-1', 2, null);
+    w.now = 61_000;
+    assert.equal(w.listed.loaded, false, 'a known change is a minute old');
+    await read;
+    assert.equal(w.listed.metrics.failures, 1);
+    w.hang = false;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(w.listed.loaded, true);
+    assert.deepEqual(w.areas(), []);
+    w.listed.stop();
+  });
+
+  it('serves nothing when the versions themselves could not be read for a minute', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator());
+    w.behindSince = new Date(0);
+    w.now = 60_000;
+    assert.equal(w.listed.loaded, true);
+    w.now = 60_001;
+    assert.equal(w.listed.loaded, false);
+    w.behindSince = null;
+    assert.equal(w.listed.loaded, true);
+  });
+
+  it('after a long outage: nothing from before it, not until the first good read', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator());
+    w.now = 1_300_000;
+    assert.equal(w.listed.loaded, false, 'the versions are back, nothing was looked at yet');
+    w.fail = true;
+    await w.set('op-1', 2, null);
+    assert.equal(w.listed.loaded, false);
+    w.fail = false;
+    await w.listed.changed();
+    assert.equal(w.listed.loaded, true);
+    assert.deepEqual(w.areas(), []);
+    w.listed.stop();
+  });
+
+  it('a change of an operator that is not listed builds nothing', async () => {
+    const w = new World();
+    let built = 0;
+    const held = operator();
+    Object.defineProperty(held, 'routes', { enumerable: true, value: operator().routes });
+    const pub = new Proxy(held, { get: (t, k, r) => { if (k === 'patterns') built++; return Reflect.get(t, k, r) as unknown; } });
+    await w.set('op-1', 1, pub);
+    assert.ok(built > 0);
+    // Placed again only if the rows were read again.
+    built = 0;
+    await w.set('op-9', 1, null);
+    assert.deepEqual(w.reads.at(-1), ['op-9']);
+    assert.equal(built, 0);
+    assert.equal(w.areas().length, 1);
   });
 });
 

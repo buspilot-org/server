@@ -11,8 +11,9 @@
  *   A phone that asks for one just replaced gets a 404 and fetches the
  *   catalogue again.
  * - While the engine can't tell whether a route is still listed (the
- *   versions are too old, or a change could not be read for a minute),
- *   nothing is served.
+ *   versions are too old, or a change it knows of could not be read for a
+ *   minute, whether the read fails or hangs), nothing is served; after that
+ *   not before the first good read.
  */
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -26,15 +27,22 @@ import { buildListedAreas } from './listed-build.ts';
 
 const gzip = promisify(gzipCb);
 const RETRY_MS = 5000;
-const MAX_FAILING_MS = 60_000;
+const MAX_BEHIND_MS = 60_000;
+/** A read that never answers (a dead connection); the database gives up after 30 s itself. */
+const LOAD_TIMEOUT_MS = 45_000;
 
 export interface ListedAreasDeps {
   /** Listed operators among these ids (null: all). */
   load(operatorIds: readonly string[] | null): Promise<ListedOperator[]>;
   /** The catalog versions by operator; null while they are missing or too old. */
   versions(): ReadonlyMap<string, CatalogVersions> | null;
+  /** Since when a change of the versions is known but not loaded (LiveHub.versionsBehindSince). */
+  versionsBehindSince?(): Date | null;
+  /** The files are at most this long without a good look at the versions. */
+  maxAgeMs?: number;
   log: Logger;
   retryMs?: number;
+  loadTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -54,13 +62,18 @@ export class ListedAreas {
   /** The counters each operator was last read at; null before the first load. */
   #seen: Map<string, string> | null = null;
   readonly #operators = new Map<string, ListedOperator>();
+  /** `#operators` changed and the files were not built from it yet. */
+  #unbuilt = false;
   #files = new Map<string, AreaFile>();
   #catalogue: Catalogue | null = null;
   #running: Promise<void> | null = null;
   #again = false;
   #retry: NodeJS.Timeout | undefined;
   #stopped = false;
-  #failingSince: number | null = null;
+  /** Since when an operator's change is known and not in the files. */
+  #behindSince: number | null = null;
+  /** The last time the files were brought up to date (or were). */
+  #currentAt = -Infinity;
   readonly #now: () => number;
   readonly #listeners = new Set<() => void>();
   readonly metrics: ListedAreasMetrics = { catalogue: null, areas: 0, operators: 0, failures: 0, lastSwitchAt: null };
@@ -71,8 +84,9 @@ export class ListedAreas {
   }
 
   get loaded(): boolean {
-    const failing = this.#failingSince !== null && this.#now() - this.#failingSince > MAX_FAILING_MS;
-    return this.#catalogue !== null && !failing && this.#deps.versions() !== null;
+    const now = this.#now();
+    const since = Math.min(this.#behindSince ?? Infinity, this.#deps.versionsBehindSince?.()?.getTime() ?? Infinity);
+    return this.#catalogue !== null && now - since <= MAX_BEHIND_MS && now - this.#currentAt <= (this.#deps.maxAgeMs ?? Infinity) && this.#deps.versions() !== null;
   }
 
   catalogue(): Catalogue | null {
@@ -98,10 +112,8 @@ export class ListedAreas {
         this.#again = false;
         try {
           await this.#update();
-          this.#failingSince = null;
         } catch (err) {
           this.metrics.failures++;
-          this.#failingSince ??= this.#now();
           this.#deps.log.error('listed area files not updated', { error: errorMessage(err) });
           clearTimeout(this.#retry);
           this.#retry = setTimeout(() => { void this.changed(); }, this.#deps.retryMs ?? RETRY_MS);
@@ -121,18 +133,41 @@ export class ListedAreas {
   async #update(): Promise<void> {
     const versions = this.#deps.versions();
     if (versions === null) return;
+    const lookedAt = this.#now();
     // Taken before the read: a change that comes during it is read again.
     const now = new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
     const seen = this.#seen;
     const moved = seen === null ? null
       : [...new Set([...now.keys(), ...seen.keys()])].filter((id) => now.get(id) !== seen.get(id));
-    if (moved?.length === 0) return;
-    const read = await this.#deps.load(moved);
-    for (const id of moved ?? [...this.#operators.keys()]) this.#operators.delete(id);
-    for (const o of read) this.#operators.set(o.id, o);
-    await this.#build();
-    // Last: if building failed, they are read and built again.
-    this.#seen = now;
+    if (moved?.length !== 0) {
+      this.#behindSince ??= lookedAt;
+      const read = await this.#load(moved);
+      // Most changes are of operators that are not listed: nothing to build.
+      if (moved === null || read.length > 0 || moved.some((id) => this.#operators.has(id)) || this.#unbuilt) {
+        this.#unbuilt = true;
+        for (const id of moved ?? [...this.#operators.keys()]) this.#operators.delete(id);
+        for (const o of read) this.#operators.set(o.id, o);
+        await this.#build();
+        this.#unbuilt = false;
+      }
+      // Last: if building failed, they are read and built again.
+      this.#seen = now;
+    }
+    this.#behindSince = null;
+    this.#currentAt = lookedAt;
+  }
+
+  async #load(ids: readonly string[] | null): Promise<ListedOperator[]> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { reject(new Error('reading the listed operators took too long')); }, this.#deps.loadTimeoutMs ?? LOAD_TIMEOUT_MS);
+      timer.unref();
+    });
+    try {
+      return await Promise.race([this.#deps.load(ids), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async #build(): Promise<void> {

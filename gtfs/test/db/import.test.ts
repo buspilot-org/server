@@ -32,6 +32,10 @@ interface FeedSpec {
   agencyId?: string;
   /** route_id of the one route (default R1). */
   routeId?: string;
+  /** More routes of the agency, without trips. */
+  moreRoutes?: string[];
+  /** A second agency. */
+  otherAgency?: string;
 }
 
 /** A feed with one route, stops on a line, trips every weekday. */
@@ -50,9 +54,9 @@ function feed(spec: FeedSpec): Buffer {
   const agency = spec.agencyId ?? 'A';
   const route = spec.routeId ?? 'R1';
   const files: Record<string, string> = {
-    'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\n${agency},テスト町,https://example.org,Asia/Tokyo\n`,
+    'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\n${agency},テスト町,https://example.org,Asia/Tokyo\n${spec.otherAgency ? `${spec.otherAgency},となり町,https://example.org,Asia/Tokyo\n` : ''}`,
     'stops.txt': `stop_id,stop_name,stop_lat,stop_lon\n${stops.join('\n')}\n`,
-    'routes.txt': `route_id,agency_id,route_long_name,route_type,route_color,route_text_color\n${route},${agency},循環線,3,1B6EC2,FFFFFF\n`,
+    'routes.txt': `route_id,agency_id,route_long_name,route_type,route_color,route_text_color\n${route},${agency},循環線,3,1B6EC2,FFFFFF\n${(spec.moreRoutes ?? []).map((r) => `${r},${agency},別の線,3,1B6EC2,FFFFFF\n`).join('')}`,
     'trips.txt': `route_id,service_id,trip_id\n${Object.keys(spec.trips).map((t) => `${route},平日,${t}`).join('\n')}\n`,
     'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${st.join('\n')}\n`,
     'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n平日,1,1,1,1,1,0,0,${starts},20270331\n`,
@@ -227,8 +231,8 @@ describe('import of a feed (database)', { skip: databaseUrl ? false : 'DATABASE_
     const source = async (feedId: string): Promise<string> => (await sql<{ id: string }[]>`
       insert into public.gtfs_source (organization_id, feed_id, pref_id) values ('test-import', ${feedId}, 28) returning id`)[0]?.id ?? '';
     /** A file of the feed, received and settled; its status after that. */
-    async function settle(id: string, agencyId: string, routeId?: string): Promise<{ status: string | undefined; blocking: unknown }> {
-      const zip = feed({ stops: twelve, trips: trips(2 + (++k)), agencyId, ...(routeId ? { routeId } : {}) });
+    async function settle(id: string, agencyId: string, routeId?: string, more: Partial<FeedSpec> = {}): Promise<{ status: string | undefined; blocking: unknown }> {
+      const zip = feed({ stops: twelve, trips: trips(2 + (++k)), agencyId, ...more, ...(routeId ? { routeId } : {}) });
       const uid = `own-${String(k)}`;
       const key = `gtfs-data.jp/test-import/own/${uid}.zip`;
       const sha = sha256Hex(zip);
@@ -262,13 +266,32 @@ describe('import of a feed (database)', { skip: databaseUrl ? false : 'DATABASE_
       await sql`update public.route set gtfs_id = null where id = ${ROUTE}`;
     });
 
-    it('another line of the same town, and a feed of an operator that no longer publishes here, are imported', async () => {
+    it('GTFS ids that happen to be the same do not make a file ours', async () => {
+      await sql`update public.gtfs_publication set corporate_number = ${NUMBER} where operator_id = ${OWN}`;
+      await sql`update public.route set gtfs_id = '1' where id = ${ROUTE}`;
+      const town = await source('own-town');
+      assert.equal((await settle(town, NUMBER, '1', { moreRoutes: ['2', '3'] })).status, 'active', 'other lines of the town');
+      const joint = await source('own-joint');
+      // Two agencies give no feed key, so it waits for one like any other joint feed.
+      assert.deepEqual(await settle(joint, NUMBER, '1', { otherAgency: 'neighbour' }), { status: 'received', blocking: null }, 'a joint feed');
+      await sql`update public.route set gtfs_id = null where id = ${ROUTE}`;
+    });
+
+    it('is recognised by a route\'s row id also after publishing ended and the number changed', async () => {
+      await sql`update public.gtfs_publication set corporate_number = null, enabled = false where operator_id = ${OWN}`;
+      const id = await source('own-ended');
+      assert.equal((await settle(id, NUMBER, ROUTE)).status, 'rejected');
+      await sql`update public.gtfs_publication set enabled = true where operator_id = ${OWN}`;
+    });
+
+    it('another line of the same town, and a file made elsewhere after the operator stopped publishing here, are imported', async () => {
       await sql`update public.gtfs_publication set corporate_number = ${NUMBER} where operator_id = ${OWN}`;
       const other = await source('own-other');
       assert.equal((await settle(other, NUMBER, 'ferry')).status, 'active');
       await sql`update public.gtfs_publication set enabled = false where operator_id = ${OWN}`;
+      await sql`update public.route set gtfs_id = 'main' where id = ${ROUTE}`;
       const moved = await source('own-moved');
-      assert.equal((await settle(moved, NUMBER, ROUTE)).status, 'active');
+      assert.equal((await settle(moved, NUMBER, 'main')).status, 'active');
     });
   });
 

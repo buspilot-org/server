@@ -33,7 +33,11 @@ const REACH_M = 10_000;
 const METRES_PER_DEGREE = 111_320;
 
 /** Rings of [lon, lat, lon, lat, …] in hundredths of a degree, by area id. */
-const RINGS = Object.entries(OUTLINES as Record<string, number[][]>);
+const RINGS = Object.entries(OUTLINES as Record<string, number[][]>).map(([id, rings]) => {
+  // Degrees, wider by REACH_M (a degree of longitude is at least 77 km up to 46° N): outside it no distance is worked out.
+  const lon = rings.flatMap((r) => r.filter((_, i) => i % 2 === 0)), lat = rings.flatMap((r) => r.filter((_, i) => i % 2 === 1));
+  return { id, rings, west: Math.min(...lon) / 100 - 0.14, east: Math.max(...lon) / 100 + 0.14, south: Math.min(...lat) / 100 - 0.1, north: Math.max(...lat) / 100 + 0.1 };
+});
 
 /** Metres to the outline, 0 inside it (flat around the point, exact enough for a few kilometres). */
 function distance(rings: readonly number[][], at: Place): number {
@@ -60,7 +64,8 @@ function distance(rings: readonly number[][], at: Place): number {
 export function areaAt(at: Place): string | null {
   let found: string | null = null;
   let best = REACH_M;
-  for (const [id, rings] of RINGS) {
+  for (const { id, rings, west, east, south, north } of RINGS) {
+    if (at.lon < west || at.lon > east || at.lat < south || at.lat > north) continue;
     const d = distance(rings, at);
     if (d === 0) return id;
     if (d < best) { best = d; found = id; }
