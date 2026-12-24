@@ -173,10 +173,19 @@ create trigger weekly_shift_trip_limit_ins after insert on public.weekly_shift_t
 create function private.planned_shift_by_hand()
 returns trigger
 language plpgsql
+security definer
 set search_path = ''
 as $$
 begin
-  if tg_op = 'INSERT' then
+  if tg_op = 'INSERT' or (old.weekly_shift_id is not null and new.service_date <> old.service_date) then
+    -- Moved to another day: an ordinary shift there, and its own day stays
+    -- free, as if deleted.
+    if tg_op = 'UPDATE' then
+      insert into private.weekly_shift_skip (weekly_shift_id, service_date)
+      select ws.id, old.service_date from public.weekly_shift ws where ws.id = old.weekly_shift_id
+      on conflict do nothing;
+      delete from public.planned_shift_timetable_trip tt where tt.planned_shift_id = old.id;
+    end if;
     new.weekly_shift_id := null;
     new.changed_by_hand := false;
   else
@@ -319,6 +328,7 @@ as $$
 declare
   v_today date;
   v_days private.weekly_shift_day[];
+  v_gone uuid[];
 begin
   select (p_now at time zone o.timezone)::date into v_today from public.operator o where o.id = p_operator_id;
   if not found then
@@ -331,13 +341,22 @@ begin
   select coalesce(array_agg(d), '{}') into v_days
     from private.weekly_shift_days(p_operator_id, v_today - 1, v_today + 13) d;
 
-  -- Days the plan no longer has.
-  delete from public.planned_shift ps
-   where ps.operator_id = p_operator_id
-     and ps.service_date >= v_today - 1
-     and private.follows_weekly_plan(ps, p_now)
-     and not exists (select 1 from unnest(v_days) d
-                      where d.weekly_shift_id = ps.weekly_shift_id and d.service_date = ps.service_date);
+  -- Days the plan no longer has. Locked first, then looked at again: someone
+  -- may be starting work on one right now.
+  select coalesce(array_agg(x.id), '{}') into v_gone
+    from (select ps.id from public.planned_shift ps
+           where ps.operator_id = p_operator_id
+             and ps.service_date >= v_today - 1
+             and private.follows_weekly_plan(ps, p_now)
+             and not exists (select 1 from unnest(v_days) d
+                              where d.weekly_shift_id = ps.weekly_shift_id and d.service_date = ps.service_date)
+           order by ps.id
+             for update) x;
+  delete from public.planned_shift ps where ps.id = any (v_gone) and private.follows_weekly_plan(ps, p_now);
+
+  -- A day whose hours in the plan have begun is left alone: today's
+  -- afternoon shift does not move to this morning.
+  select coalesce(array_agg(d), '{}') into v_days from unnest(v_days) d where d.starts_at > p_now;
 
   update public.planned_shift ps
      set starts_at = d.starts_at, ends_at = d.ends_at, user_id = d.user_id, vehicle_id = d.vehicle_id, note = d.note
@@ -349,14 +368,21 @@ begin
      and (ps.starts_at, ps.ends_at, ps.user_id, ps.vehicle_id, ps.note)
          is distinct from (d.starts_at, d.ends_at, d.user_id, d.vehicle_id, d.note);
 
-  -- New days, never one that has begun or that somebody deleted.
+  -- New days, never one that somebody deleted.
   insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at, note, weekly_shift_id)
   select p_operator_id, d.service_date, d.user_id, d.vehicle_id, d.starts_at, d.ends_at, d.note, d.weekly_shift_id
     from unnest(v_days) d
-   where d.starts_at > p_now
-     and not exists (select 1 from private.weekly_shift_skip k
+   where not exists (select 1 from private.weekly_shift_skip k
                       where k.weekly_shift_id = d.weekly_shift_id and k.service_date = d.service_date)
   on conflict (weekly_shift_id, service_date) where weekly_shift_id is not null do nothing;
+  -- The insert waits for someone deleting that very day and then puts it
+  -- back; what they deleted is only visible to the next statement.
+  delete from public.planned_shift ps
+   using private.weekly_shift_skip k
+   where ps.operator_id = p_operator_id
+     and k.weekly_shift_id = ps.weekly_shift_id
+     and k.service_date = ps.service_date
+     and private.follows_weekly_plan(ps, p_now);
 
   -- Trips no longer meant for the shift.
   delete from public.planned_shift_trip pst
@@ -393,13 +419,26 @@ begin
         where ti.service_date = ps.service_date and ti.trip_id = x.trip_id)
   on conflict do nothing;
 
+  -- Before trips get the bus of their shift: a person changing that bus
+  -- right now goes first, or waits and then takes these trips along.
+  perform 1
+     from public.planned_shift ps
+    where ps.operator_id = p_operator_id
+      and ps.service_date >= v_today - 1
+      and (exists (select 1 from public.planned_shift_trip pst where pst.planned_shift_id = ps.id and ps.weekly_shift_id is not null)
+           or exists (select 1 from public.planned_shift_timetable_trip tt
+                        join public.trip_instance ti on ti.service_date = ps.service_date and ti.trip_id = tt.trip_id
+                       where tt.planned_shift_id = ps.id))
+    order by ps.id
+      for no key update;
+
   -- The day's trip instances exist: link them, also for shifts a person
   -- changed. Two weekly shifts with the same trip: the older one gets it.
   -- A trip whose usual bus is another one runs on the bus of the shift.
   with due as (
     select distinct on (ti.id)
-           ps.operator_id, ps.id as planned_shift_id, ti.id as trip_instance_id, ps.vehicle_id,
-           coalesce(ti.vehicle_id is null and ti.status = 'planned' and t.vehicle_id <> ps.vehicle_id, false) as sets_vehicle
+           ps.operator_id, ps.id as planned_shift_id, ti.id as trip_instance_id,
+           case when ti.vehicle_id is null and ti.status = 'planned' and t.vehicle_id <> ps.vehicle_id then ps.vehicle_id end as plan_vehicle_id
       from public.planned_shift_timetable_trip tt
       join public.planned_shift ps on ps.id = tt.planned_shift_id
       join public.trip_instance ti on ti.service_date = ps.service_date and ti.trip_id = tt.trip_id
@@ -409,16 +448,39 @@ begin
      order by ti.id, w.created_at nulls last, ps.id
   ),
   linked as (
-    insert into public.planned_shift_trip (operator_id, planned_shift_id, trip_instance_id, sets_vehicle)
-    select due.operator_id, due.planned_shift_id, due.trip_instance_id, due.sets_vehicle from due
+    insert into public.planned_shift_trip (operator_id, planned_shift_id, trip_instance_id, plan_vehicle_id)
+    select due.operator_id, due.planned_shift_id, due.trip_instance_id, due.plan_vehicle_id from due
     on conflict do nothing
-    returning planned_shift_id, trip_instance_id, sets_vehicle
+    returning trip_instance_id, plan_vehicle_id
   )
   update public.trip_instance ti
-     set vehicle_id = due.vehicle_id
+     set vehicle_id = linked.plan_vehicle_id
     from linked
-    join due on due.trip_instance_id = linked.trip_instance_id
-   where ti.id = linked.trip_instance_id and linked.sets_vehicle;
+   where ti.id = linked.trip_instance_id and linked.plan_vehicle_id is not null;
+
+  -- The same for trips linked before whose usual bus changed since then. Not
+  -- again where the plan has set a bus: a person may have taken it back.
+  with other_bus as (
+    update public.trip_instance ti
+       set vehicle_id = ps.vehicle_id
+      from public.planned_shift_trip pst
+      join public.planned_shift ps on ps.id = pst.planned_shift_id
+      join public.trip_instance x on x.id = pst.trip_instance_id
+      join public.trip t on t.id = x.trip_id
+     where ps.operator_id = p_operator_id
+       and ps.service_date >= v_today - 1
+       and private.follows_weekly_plan(ps, p_now)
+       and pst.plan_vehicle_id is null
+       and t.vehicle_id <> ps.vehicle_id
+       and ti.id = x.id
+       and ti.vehicle_id is null
+       and ti.status = 'planned'
+    returning ti.id, ti.vehicle_id
+  )
+  update public.planned_shift_trip pst
+     set plan_vehicle_id = o.vehicle_id
+    from other_bus o
+   where pst.trip_instance_id = o.id;
 
   delete from public.planned_shift_timetable_trip tt
    using public.planned_shift ps
@@ -531,6 +593,8 @@ begin
   if not coalesce(private.can_edit(p_operator_id), false) then
     raise exception 'only owners and editors change the weekly plan' using errcode = 'insufficient_privilege';
   end if;
+  -- Before any row, as the job and the delete do.
+  perform pg_advisory_xact_lock(hashtextextended('weekly_shift:' || p_operator_id::text, 0));
 
   if p_id is null then
     insert into public.weekly_shift (operator_id, weekdays, user_id, vehicle_id, start_time, end_time, start_date, end_date,
@@ -587,7 +651,7 @@ begin
     -- The same answer for "not yours" and "gone".
     raise exception 'the weekly shift was changed meanwhile' using errcode = 'BP409';
   end if;
-  -- Before the row lock, as the fill does.
+  -- Before any row, as the job and a save do.
   perform pg_advisory_xact_lock(hashtextextended('weekly_shift:' || v_operator::text, 0));
   perform 1 from public.weekly_shift w where w.id = p_id and w.updated_at = p_updated_at for update;
   if not found then
@@ -598,6 +662,8 @@ begin
     from public.planned_shift ps
     join public.operator o on o.id = ps.operator_id
    where ps.weekly_shift_id = p_id and ps.changed_by_hand and ps.service_date >= (now() at time zone o.timezone)::date;
+  -- Locked first, then looked at: someone may be starting work on one now.
+  perform 1 from public.planned_shift ps where ps.weekly_shift_id = p_id order by ps.id for update;
   delete from public.planned_shift ps where ps.weekly_shift_id = p_id and private.follows_weekly_plan(ps, now());
   delete from public.weekly_shift w where w.id = p_id;
   return jsonb_build_object('kept_days', v_kept);

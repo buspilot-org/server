@@ -4,7 +4,7 @@
 -- 23rd is a national holiday.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(68);
+select plan(81);
 
 create function pg_temp.i(n integer) returns uuid language sql immutable as
   $$ select ('a9000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid $$;
@@ -196,6 +196,67 @@ set local client_min_messages = notice;
 select is((select count(*)::int from public.trip_instance where trip_id = pg_temp.i(804) and service_date = '2026-11-26'), 1, '… which still makes the trips');
 select ok(not (8 = any (pg_temp.days(7))), '… (the plan was really not filled)');
 alter table public.planned_shift drop constraint test_break;
+
+-- ---------------------------------------------------------------------------
+-- What the review found (an operator of its own, same Monday 06:00)
+-- ---------------------------------------------------------------------------
+insert into public.operator (id, slug, name, timezone) values (pg_temp.i(3), 'weekly-review', '{"ja": "R"}', 'Asia/Tokyo');
+insert into public.staff_role (operator_id, user_id, role) values (pg_temp.i(3), pg_temp.i(91), 'editor');
+insert into public.vehicle (id, operator_id, name) values
+  (pg_temp.i(731), pg_temp.i(3), 'B1'), (pg_temp.i(732), pg_temp.i(3), 'B2'), (pg_temp.i(733), pg_temp.i(3), 'B3');
+insert into public.route (id, operator_id, name) values (pg_temp.i(131), pg_temp.i(3), '{"ja": "線"}');
+insert into public.trip_pattern (id, operator_id, route_id, name) values (pg_temp.i(331), pg_temp.i(3), pg_temp.i(131), 'p');
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays) values
+  (pg_temp.i(531), pg_temp.i(3), 'daily', 127, '2026-04-01', '2028-03-31', false);
+insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, vehicle_id) values
+  (pg_temp.i(831), pg_temp.i(3), pg_temp.i(331), pg_temp.i(531), 45000, pg_temp.i(731)),
+  (pg_temp.i(832), pg_temp.i(3), pg_temp.i(331), pg_temp.i(531), 50000, pg_temp.i(731));
+insert into public.weekly_shift (id, operator_id, weekdays, start_time, end_time, vehicle_id, with_trips) values
+  (pg_temp.i(31), pg_temp.i(3), 127, 43200, 64800, null, true), (pg_temp.i(32), pg_temp.i(3), 127, 43200, 64800, pg_temp.i(731), true);
+insert into public.weekly_shift_trip (operator_id, weekly_shift_id, trip_id) values
+  (pg_temp.i(3), pg_temp.i(31), pg_temp.i(831)), (pg_temp.i(3), pg_temp.i(32), pg_temp.i(832));
+create function pg_temp.fill3(t text default '2026-11-16 06:00') returns void language sql as
+  $$ select private.fill_planned_shifts(pg_temp.i(3), pg_temp.at(t)) $$;
+select private.create_trip_instances('2026-11-16', '2026-11-17', pg_temp.i(3));
+select pg_temp.fill3();
+select is(pg_temp.bus(831, '2026-11-16'), null, 'no bus in the weekly plan yet: the usual one');
+update public.weekly_shift set vehicle_id = pg_temp.i(732) where id = pg_temp.i(31);
+select pg_temp.fill3();
+select is(array[pg_temp.bus(831, '2026-11-16'), pg_temp.bus(831, '2026-11-17')], array[pg_temp.i(732), pg_temp.i(732)],
+  'the weekly plan gets a bus: trips linked before run on it too');
+
+update public.trip set vehicle_id = pg_temp.i(733) where id = pg_temp.i(832);
+select pg_temp.fill3();
+select is(pg_temp.bus(832, '2026-11-17'), pg_temp.i(731), 'the usual bus changed in the timetable: the trip stays with its shift');
+update public.trip_instance set vehicle_id = null where trip_id = pg_temp.i(832) and service_date = '2026-11-17';
+select pg_temp.fill3();
+select is(pg_temp.bus(832, '2026-11-17'), null, 'a person gives it back to the usual bus: the job does not insist');
+
+update public.trip_instance set vehicle_id = pg_temp.i(733) where trip_id = pg_temp.i(831) and service_date = '2026-11-17';
+update public.weekly_shift set weekdays = 127 - 2 where id = pg_temp.i(31);
+select pg_temp.fill3();
+select is((pg_temp.ps(31, '2026-11-17')).id, null, 'no longer on Tuesdays');
+select is(pg_temp.bus(831, '2026-11-17'), pg_temp.i(733), '… and the bus a person gave the trip stays');
+
+-- Today at 11:00: from 12–18 to 6–10 and back.
+update public.weekly_shift set start_time = 21600, end_time = 36000 where id = pg_temp.i(31);
+select pg_temp.fill3('2026-11-16 11:00');
+select is((pg_temp.ps(31, '2026-11-16')).starts_at, pg_temp.at('2026-11-16 12:00'), 'hours that have passed do not replace today''s shift');
+select is(pg_temp.linked(31, '2026-11-16'), array[831], '… nor its trips');
+select is((pg_temp.ps(31, '2026-11-18')).starts_at, pg_temp.at('2026-11-18 06:00'), '… later days get them');
+
+-- Moved to another day by hand.
+create temporary table moved as select (pg_temp.ps(31, '2026-11-20')).id as id;
+grant select on moved to authenticated;
+select pg_temp.as_user(91);
+set local role authenticated;
+select lives_ok($$ update public.planned_shift set service_date = '2026-11-21', starts_at = pg_temp.at('2026-11-21 06:00'), ends_at = pg_temp.at('2026-11-21 10:00')
+  where id = (select id from moved) $$, 'a filled day can move to one that is filled too');
+reset role;
+select pg_temp.fill3();
+select is((pg_temp.ps(31, '2026-11-20')).id, null, 'the day it left does not fill again');
+select is((select weekly_shift_id from public.planned_shift where id = (select id from moved)), null, '… it is an ordinary shift now');
+select isnt((pg_temp.ps(31, '2026-11-21')).id, null, '… next to the one of the weekly plan');
 
 -- ---------------------------------------------------------------------------
 -- The RPCs, at the real time
