@@ -566,7 +566,7 @@ A notice from the office is pushed to the crew's phones (Buspilot Crew), code `s
 }
 ```
 
-No sound. In Japanese (also when the app gave no language): 「会社からお知らせがあります。」
+No sound. In Japanese (also when the app gave no language): 「事務所からお知らせがあります。」
 
 ### Emails about support access (server#198)
 

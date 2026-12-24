@@ -32,7 +32,7 @@ function setup(store: Store, script: SendResult[] = []): { pusher: CrewPusher; s
 describe('pushes to the crew (server#425)', () => {
   it('says that a notice came, in the phone\'s language, without a sound of its own', () => {
     const ja = buildCrewNoticePayload(push(1));
-    assert.equal(ja.notification.body, '会社からお知らせがあります。');
+    assert.equal(ja.notification.body, '事務所からお知らせがあります。');
     assert.equal(buildCrewNoticePayload(push(1, { language: 'en-GB' })).notification.body, 'There is a notice from the office.');
     assert.deepEqual(ja.data, { v: '1', type: 'crew_notice', notice_id: 'n1', operator_id: 'op' });
     assert.deepEqual(ja.android.notification, { channel_id: 'office_notices', tag: 'crew_notice' });

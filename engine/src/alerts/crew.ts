@@ -23,7 +23,7 @@ const RETRY_S = [60, 300, 900];
 const CONCURRENT = 4;
 
 const TEXT = {
-  ja: { title: 'Buspilot Crew', body: '会社からお知らせがあります。' },
+  ja: { title: 'Buspilot Crew', body: '事務所からお知らせがあります。' },
   en: { title: 'Buspilot Crew', body: 'There is a notice from the office.' },
 } as const;
 
