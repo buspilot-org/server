@@ -330,7 +330,8 @@ export interface ShiftTrip {
 
 /**
  * The trip was over before `since`, when the shift came to the vehicle, so
- * another shift ran it: it had ended, or had reached its final stop. A bus
+ * it does not count for the shift: it had ended, or had reached its final
+ * stop. Another shift ran it, or this one before it was on other vehicles. A bus
  * parked there completes its trip only later, maybe in the next driver's
  * shift (server#436). A trip taken over on the way is the new shift's.
  */

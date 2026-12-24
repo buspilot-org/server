@@ -155,6 +155,47 @@ describe('taking over a bus parked at its final stop (server#436)', () => {
     });
   }
 
+  it('after a restart, also a bus last seen still rolling into the final stop', async () => {
+    const s = await setup([T1]);
+    const { toMiddle, toEnd } = parts(s, 'T1');
+    const near = toEnd.findIndex((f) => f.xy.x > 3975);
+    await s.feed(by([...toMiddle, ...toEnd.slice(0, near + 1)], SATO));
+    assert.equal(s.state('T1', FINAL_STOP), 'upcoming');
+    const at = plus(toEnd[near]?.t ?? new Date(NaN), 1);
+    await startOnBus2(s, at);
+    await s.tickAt(plus(at, 0.5));
+    endOf(s, 'T1');
+    await s.restart();
+    await s.engine.reloadShifts();
+    await staysOpen(s, at);
+  });
+
+  it('the wrong bus for a moment: the trip still waits for its driver to leave the final stop', async () => {
+    const s = await setup([T1]);
+    const parked = await satoParks(s, 'T1');
+    const [sato] = s.store.rows.shifts;
+    assert.ok(sato);
+    s.store.leftBuses = [
+      { shiftId: 'sato', vehicleId: VEHICLE_2, from: sato.startedAt, to: plus(parked, 1) },
+      { shiftId: 'sato', vehicleId: VEHICLE, from: plus(parked, 1), to: plus(parked, 2) },
+    ];
+    await setShifts(s, [{ ...sato, vehicleSince: plus(parked, 2) }]);
+    await s.tickAt(plus(parked, 2.5));
+    assert.equal(s.store.instance('T1').status, 'active');
+  });
+
+  it('the pause before a trip of the next service day counts from the bus\'s last trip, whoever ran it', async () => {
+    const s = await setup([{ id: 'T1', serviceDate: D30, start: '23:20' }, { id: 'T2', serviceDate: D1, start: '03:30' }], { signIn: false });
+    const at = plus(await satoParks(s, 'T1'), 1);
+    assert.ok(at < jst(D1, '00:00'));
+    await startOnBus2(s, at);
+    await s.feed(by(parts(s, 'T1').leaving, TANAKA, 60));
+    const endedAt = endOf(s, 'T1');
+    assert.ok(endedAt > jst(D1, '00:30'));
+    await s.tickAt(plus(endedAt, 125));
+    assert.deepEqual(s.store.endedShifts, [], 'parked without signal before the trip');
+  });
+
   it('the driver who drove it keeps the rule: the shift ends 30 minutes after its own last trip', async () => {
     const s = await setup([T1]);
     await satoParks(s, 'T1');
@@ -177,7 +218,10 @@ describe('taking over a bus parked at its final stop (server#436)', () => {
     ]);
     const at = plus(await satoParks(s, 'T1'), 1);
     await startOnBus2(s, at);
-    await s.tickAt(plus(at, 0.5));
+    await s.feed(by(parts(s, 'T1').leaving, TANAKA, 3));
+    endOf(s, 'T1');
+    await s.restart();
+    await s.engine.reloadShifts();
     await s.feed(by(exampleRun(s, 'T2').fixes, TANAKA));
     await s.tickAt(plus(endOf(s, 'T2'), 31));
     assert.deepEqual(s.store.endedShifts, []);

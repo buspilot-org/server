@@ -1158,7 +1158,7 @@ export class Engine {
       // Its own trips, and trips any vehicle of the operator may run.
       const runner = tr.progress.vehicleId ?? tr.scheduledVehicleId;
       if (runner !== null && runner !== vehicleId) continue;
-      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, reachedEndAt: reachedEndAt(tr.progress), own: runner !== null });
+      trips.push({ instance: tr.instance, window: tripWindow(tr, this.#t), status: tr.progress.status, endedAt: tr.progress.endedAt, reachedEndAt: this.#reachedEndAt(tr, tr.progress), own: runner !== null });
     }
     // The pause before the next trip counts from the bus's last trip, whoever ran it.
     const busTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
@@ -1251,6 +1251,17 @@ export class Engine {
     return ranked.map((x) => x.tr);
   }
 
+  /**
+   * When the trip reached its end (stops.ts, reachedEndAt). After a restart a
+   * bus last seen still rolling into its final stop has no arrival there: its
+   * stored progress tells.
+   */
+  #reachedEndAt(tr: TripRuntime, p: TripProgress): Date | null {
+    const at = reachedEndAt(p);
+    const last = tr.instance.pattern?.stops.at(-1);
+    return at ?? (last !== undefined && p.progressM >= last.distM - this.#t.arrivedRadiusM ? p.progressAt : null);
+  }
+
   /** When the vehicle's last trip ended, as far as memory knows; with `since`, without trips over before it (tripOverBefore). */
   #lastTripEnded(vehicleId: string, updates: ReadonlyMap<TripRuntime, PendingUpdate>, since?: Date): Date | null {
     let last: Date | null = null;
@@ -1258,7 +1269,7 @@ export class Engine {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.vehicleId !== vehicleId || p.startedAt === null || p.endedAt === null) continue;
       if (p.status !== 'completed' && p.status !== 'cancelled') continue;
-      if (since && tripOverBefore({ endedAt: p.endedAt, reachedEndAt: reachedEndAt(p) }, since)) continue;
+      if (since && tripOverBefore({ endedAt: p.endedAt, reachedEndAt: this.#reachedEndAt(tr, p) }, since)) continue;
       if (!last || p.endedAt > last) last = p.endedAt;
     }
     return last;
