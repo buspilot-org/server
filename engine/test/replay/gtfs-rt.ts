@@ -5,7 +5,7 @@
  */
 import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
 import { buildFeed, type BuiltFeed } from '../../../gtfs/src/export/build.ts';
-import type { ExportSource } from '../../../gtfs/src/export/source.ts';
+import type { ExportSource } from '../../../gtfs/src/export/timetable.ts';
 import type { FeedStore, PublishedFeed } from '../../src/gtfs-rt/feeds.ts';
 import { PublishedFeeds } from '../../src/gtfs-rt/feeds.ts';
 import { createApp } from '../../src/http/app.ts';
