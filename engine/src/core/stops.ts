@@ -12,7 +12,7 @@
  * arrival-alerts.md).
  */
 import type { Thresholds } from '../config.ts';
-import type { PatternStop, StopProgress, StopState } from './types.ts';
+import type { PatternStop, StopProgress, StopState, TripProgress } from './types.ts';
 import { isFinalStopState, stopStateRank } from './types.ts';
 
 export interface StopInput {
@@ -100,6 +100,22 @@ export function lastConfirmedStop(stops: readonly StopProgress[]): number | null
     if (s.state === 'arrived' || isFinalStopState(s.state)) best = best === null ? s.sequence : Math.max(best, s.sequence);
   }
   return best;
+}
+
+/**
+ * When the bus had reached the trip's final stop, or, for planned stops
+ * without a route, the last of its stops; null: not yet, or not known. Also
+ * for a completed trip, and after a restart (from the stop events).
+ */
+export function reachedEndAt(p: Pick<TripProgress, 'reachedFinalStopAt' | 'stops'>): Date | null {
+  if (p.reachedFinalStopAt !== null) return p.reachedFinalStopAt;
+  let last: Date | null = null;
+  for (const s of p.stops) {
+    const at = s.arrivedAt ?? s.passedAt;
+    if (at === null) return null;
+    if (last === null || at > last) last = at;
+  }
+  return last;
 }
 
 export function allStopsFinal(stops: readonly StopProgress[]): boolean {
