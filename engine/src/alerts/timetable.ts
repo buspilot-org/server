@@ -32,10 +32,18 @@
  *   server#47, or an office timetable) is left to live alerts. The delivery
  *   key also covers both (trip and service date), so a pass alerted from the
  *   timetable is not alerted again when live alerts take over.
+ *
+ * With the publisher's live data (server#47, `PublisherLookup`), a pass
+ * counts to the time the bus is expected there instead: trigger and end move
+ * by its delay, and the alert is a live one. A pass the bus has behind it, or
+ * leaves out, gives none; a cancelled run gives "cancelled" at the trigger.
+ * Without data, or once it is too old, the timetable counts as before.
  */
 import { localDate, serviceDayStart, serviceTime } from '../core/time.ts';
 import type { CalendarRow, ImportedTimetable, TimetableStopRow } from '../store/store.ts';
 import { isMuted } from './due.ts';
+import type { PublisherTrip } from '../publisher-rt/match.ts';
+import { MAX_DELAY_S, MIN_DELAY_S } from '../publisher-rt/match.ts';
 import { onSchedule, weekdayBit } from './follows.ts';
 import type { I18nText, RouteInfo, Subscription } from './types.ts';
 
@@ -131,6 +139,36 @@ export function indexTimetable(t: ImportedTimetable): TimetableIndex {
   };
 }
 
+/** A run's live data from its publisher, by trip ref and service date, while it counts (publisher-rt/poller.ts). */
+export type PublisherLookup = (tripRef: string, serviceDate: string) => PublisherTrip | undefined;
+
+/** What is known of a pass now; null: nothing, the timetable counts. */
+export type PassLookup = (tripRef: string, serviceDate: string, sequence: number) => LivePass | null;
+
+/** The feeds behind the live data, by feed key (publisher-rt/poller.ts). */
+export interface PublisherFeeds {
+  /** Its trip updates are fresh: what they don't mention any more no longer holds. */
+  speaks(feedKey: string): boolean;
+  /** It is asked, and has not answered yet. */
+  awaits(feedKey: string): boolean;
+}
+
+/** What the publisher says about a pass. Cancelled: `delayS` is how late the bus was before (0: not known). */
+export type LivePass = { kind: 'expected'; delayS: number } | { kind: 'cancelled'; delayS: number } | { kind: 'none' };
+
+/** Null: nothing, the timetable counts. `none`: the bus is past the stop or leaves it out. */
+export function livePass(run: PublisherTrip | undefined, sequence: number): LivePass | null {
+  if (!run) return null;
+  if (run.cancelled) return { kind: 'cancelled', delayS: 0 };
+  const place = run.pattern.stops.findIndex((s) => s.sequence === sequence);
+  const stop = run.stops[place];
+  if (!stop) return null;
+  if (stop.passed || stop.skipped) return { kind: 'none' };
+  // At the first stop the bus leaves: never told earlier than the timetable, it waits.
+  const delayS = place === 0 ? (stop.departureDelayS === null ? null : Math.max(0, stop.departureDelayS)) : stop.arrivalDelayS;
+  return delayS === null ? null : { kind: 'expected', delayS };
+}
+
 /** One scheduled pass of a trip at a followed stop that is due for an alert. */
 export interface TimetablePass {
   sub: Subscription;
@@ -149,10 +187,19 @@ export interface TimetablePass {
   arrival: Date;
   /** Scheduled departure, at the trip's first stop only (server#123); else null. */
   departure: Date | null;
-  /** The time the alert counts to: the departure at the first stop, else the arrival. */
+  /** The time the alert counts to by the timetable: the departure at the first stop, else the arrival. */
   at: Date;
   /** When the alert is due. */
   triggerAt: Date;
+  /** The first pass of the stop in the pattern: a cancelled loop is told once (server#47). */
+  firstSequence: number;
+  /** The publisher's live data for the pass (server#47); null: from the timetable. `none`: nothing to tell, but it may change its mind. */
+  live: LivePass | null;
+}
+
+/** When the bus is expected (a cancelled one: was expected), by the live data if there is any. */
+export function expectedAt(p: Pick<TimetablePass, 'at' | 'live'>): Date {
+  return p.live !== null && p.live.kind !== 'none' ? new Date(p.at.getTime() + p.live.delayS * 1000) : p.at;
 }
 
 /** `trip_id:service_date`: a trip on a date (also the key of a trip instance that runs it). */
@@ -181,9 +228,12 @@ export function triggerAt(sub: Subscription, stops: readonly TimetableStopRow[],
  * Passes of the follow's stop that are due now: between their trigger and
  * the time the alert counts to, on a service date the trip runs and the follow is
  * on, of a route (and trip) the follow may alert for, not left to live
- * alerts (`live`: trip_id:service_date of trip instances).
+ * alerts (`live`: trip_id:service_date of trip instances). `aheadS`: also
+ * those due within this time, by the timetable or by the live data: a late
+ * bus stays in the list from its scheduled trigger on, so its feed is asked
+ * until it is told.
  */
-export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>): TimetablePass[] {
+export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>, publisher?: PassLookup, aheadS = 0): TimetablePass[] {
   if (sub.scope === 'live_trip' || sub.scope === 'audience' || sub.operatorId !== idx.operatorId || isMuted(sub, now)) return [];
   const at = idx.byStop.get(sub.stopId);
   if (at === undefined) return [];
@@ -209,10 +259,17 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
       for (const { date, startMs } of days) {
         const arrivalMs = startMs + (trip.startTimeS + stop.arrivalOffsetS) * 1000;
         const atMs = startMs + (trip.startTimeS + targetOffsetS(stop, index)) * 1000;
-        if (atMs <= nowMs) continue;
+        // Without live data only what is still to come; with it a late bus too.
+        if (atMs <= nowMs - (publisher && trip.ref !== undefined ? MAX_DELAY_S * 1000 : 0)) continue;
         const time = (sec: number): Date => new Date(startMs + sec * 1000);
-        const trigger = triggerAt(sub, pattern.stops, index, time, trip.startTimeS);
-        if (trigger.getTime() > nowMs) continue;
+        const scheduledTrigger = triggerAt(sub, pattern.stops, index, time, trip.startTimeS);
+        // An early bus is at most MIN_DELAY_S early: nothing further ahead can be due.
+        if (scheduledTrigger.getTime() > nowMs + (aheadS - (publisher ? MIN_DELAY_S : 0)) * 1000) continue;
+        const said = publisher && trip.ref !== undefined ? publisher(trip.ref, date, stop.sequence) : null;
+        const delayMs = said === null || said.kind === 'none' ? 0 : said.delayS * 1000;
+        // That a late bus is cancelled is told at once, not as late as the bus was.
+        const trigger = said?.kind === 'expected' ? new Date(scheduledTrigger.getTime() + delayMs) : scheduledTrigger;
+        if (atMs + delayMs <= nowMs || Math.min(trigger.getTime(), scheduledTrigger.getTime()) > nowMs + aheadS * 1000) continue;
         const key = `${cal.id}:${date}`;
         let running = runs.get(key);
         if (running === undefined) runs.set(key, running = runsOn(cal, date, idx.holidays));
@@ -222,7 +279,8 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
           ...(trip.ref === undefined ? {} : { tripRef: trip.ref }),
           ...(pattern.routeRef === undefined ? {} : { routeRef: pattern.routeRef }),
           tripStart: time(trip.startTimeS), arrival: new Date(arrivalMs),
-          departure: index === 0 ? new Date(atMs) : null, at: new Date(atMs), triggerAt: trigger,
+          departure: index === 0 ? new Date(atMs) : null, at: new Date(atMs), triggerAt: trigger, live: said,
+          firstSequence: pattern.stops.find((s) => s.stopId === sub.stopId)?.sequence ?? stop.sequence,
         });
       }
     }
@@ -239,7 +297,7 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
  * would use for the same pass, so they would not send it.
  */
 export function stillDue(p: TimetablePass, sub: Subscription, idx: TimetableIndex | undefined, now: Date): boolean {
-  if (idx === undefined || p.at <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
+  if (idx === undefined || expectedAt(p) <= now || isMuted(sub, now) || sub.scope === 'live_trip' || sub.scope === 'audience') return false;
   if (sub.stopId !== p.sub.stopId || !mayAlertRoute(sub, p.routeId) || (sub.scope === 'trip' && sub.tripId !== p.tripId)) return false;
   if (!onSchedule(sub, p.serviceDate)) return false;
   if (idx.tripPattern.get(p.tripId) !== p.patternId) return false;

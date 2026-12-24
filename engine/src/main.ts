@@ -22,6 +22,7 @@ import { TokenVerifier } from './live/auth.ts';
 import { CentrifugoPublisher } from './live/centrifugo.ts';
 import { SharedViews } from './live/shared-views.ts';
 import { fetchFeed } from './publisher-rt/fetch.ts';
+import { runId } from './publisher-rt/match.ts';
 import { PUBLISHER_STALE_S, PUBLISHER_TICK_MS, PublisherLive } from './publisher-rt/poller.ts';
 import { PublisherTimetable } from './publisher-rt/timetable.ts';
 import { LiveHub } from './live/hub.ts';
@@ -140,7 +141,9 @@ const publisherLive = config.publisherRealtime === null || timetableFile === nul
   log,
   staleAfterS: PUBLISHER_STALE_S,
   onChange: (routeIds) => { liveHub.publisherChanged(routeIds); },
+  waiting: () => alerts?.feedsWanted() ?? [],
 });
+if (publisherLive) alerts?.usePublisher((tripRef, date) => publisherLive.run(runId(tripRef, date)), publisherLive);
 if (publisherLive) log.info('live data of publishers is on', { feeds: config.publisherRealtime === 'all' ? 'all' : [...config.publisherRealtime ?? []].join(',') });
 else if (config.publisherRealtime !== null) log.warn('PUBLISHER_REALTIME has no effect without TIMETABLES_SOURCE');
 // Alert subscriptions follow the change log, the timetable and catalog
