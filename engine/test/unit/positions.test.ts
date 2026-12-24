@@ -11,7 +11,7 @@ import { defaultPositionLimits } from '../../src/http/positions.ts';
 import { RateLimiter } from '../../src/http/rate-limit.ts';
 import { createLogger } from '../../src/log.ts';
 import { osmandDeviceId, parseOsmAnd } from '../../src/osmand.ts';
-import { Scenario } from '../replay/harness.ts';
+import { OPERATOR, Scenario, VEHICLE } from '../replay/harness.ts';
 
 /** A dedicated phone's fixed device ID, as the crew app makes them. */
 const DEVICE = `bpv-${'0f'.repeat(16)}`;
@@ -222,5 +222,18 @@ describe('POST /v1/positions', () => {
     const { app } = await setup();
     const r = await app.request(`/v1/traccar/positions/${'a'.repeat(40)}`, { method: 'POST', body: '{}' });
     assert.equal(r.status, 404);
+  });
+
+  it('takes a phone\'s positions of a shift that has ended (server#348)', async () => {
+    const { s, app } = await setup();
+    s.store.rows.vehicles = s.store.rows.vehicles.map((v) => ({ ...v, deviceId: null, signInRequired: true }));
+    s.store.endedShiftRows.push({
+      id: 'shift-1', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: DEVICE,
+      startedAt: new Date(FIX_S * 1000 - 600_000), endedAt: new Date(FIX_S * 1000 + 30_000),
+    });
+    await s.engine.reloadShifts();
+    assert.equal((await post(app, sdkForm())).status, 200);
+    assert.equal(s.engine.metrics.positionsLateShift, 1);
+    assert.equal(s.engine.metrics.positionsProcessed, 1);
   });
 });

@@ -1,12 +1,12 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "ceab82cb5afdf68533c63bc206b5bceac6a16e76",
+  "commit": "a565dcbba3fbe88c21f7a06438c8b06869bc7b89",
   "date": "2026-12-24",
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 552,
+    "documented": 553,
     "inferred": 0
   },
   "components": [
@@ -371,7 +371,7 @@
       "parameter": "body size; fields in the query string",
       "attacker_controllable": "yes",
       "component": "engine-positions",
-      "caller_must_enforce": "none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)",
+      "caller_must_enforce": "none — 8 KiB body limit (413) at engine/src/http/positions.ts:81; query-string senders put the ID in proxy logs (R-DEVICE-ID-SECRET)",
       "provenance": "documented",
       "source": "deploy/README.md \"What reaches the logs\""
     },
@@ -1028,9 +1028,9 @@
       "parameter": "dates, storage address",
       "attacker_controllable": "yes",
       "component": "gtfs-service",
-      "caller_must_enforce": "none — P-FEED-CONTAINED; a redirect only to the expected storage hosts, over https (gtfs/src/odpt.ts:67); gtfs-data.jp's redirects are followed to whatever host the repository names",
+      "caller_must_enforce": "none — P-FEED-CONTAINED; a redirect only to the expected storage hosts, over https (gtfs/src/odpt.ts:67); gtfs-data.jp's likewise, or to the API itself (gtfs/src/gtfsdatajp.ts:236)",
       "provenance": "documented",
-      "source": "gtfs/README.md \"Second source: ODPT\""
+      "source": "gtfs/README.md \"What it does\", \"Second source: ODPT\""
     },
     {
       "entry_point": "feed zip",
@@ -1191,7 +1191,7 @@
       "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:204`).",
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:112`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:67`). Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
@@ -1212,7 +1212,7 @@
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
       "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`; timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
       "**Concurrency, gtfs service**: runs of the import are not locked against each other (`D-IMPORT-RUNS-NOT-LOCKED`); uploads and removals of an operator's feed are, by a claim on its row \")*.",
-      "**Outbound network, gtfs service**: gtfs-data.jp's API and wherever its file addresses redirect; ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:223`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators are not kept from the network by the container (`D-VALIDATORS-NOT-SANDBOXED`).",
+      "**Outbound network, gtfs service**: gtfs-data.jp's API and, over https, the storage host its file addresses redirect to (`gtfs/src/gtfsdatajp.ts:236`); ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:229`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators are not kept from the network by the container (`D-VALIDATORS-NOT-SANDBOXED`).",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
       "**Outbound network, `send-auth-email`**: only the SMTP server the `SMTP_*` secrets name (TLS required: port 465 TLS from the start, any other port STARTTLS), through `supabase/functions/_shared/smtp.ts`, with a 3.5-second deadline for the whole send (short SMTP timeouts per step) because Auth waits about 5 seconds; no database, no Auth API, no other host. Search: `grep -rn \"fetch(\\|createTransport\\|Deno.connect\" supabase/functions/send-auth-email supabase/functions/_shared/smtp.ts` — the one transport at `supabase/functions/_shared/smtp.ts:35`.",
       "**Logs, `send-auth-email`**: refusals and failures only, with the email kind and the SMTP error's `code`, `responseCode` and `command`; never the address, the code, a name or the SMTP server's reply text.",
@@ -2167,6 +2167,13 @@
       "false_friend": true,
       "provenance": "documented",
       "source": "supabase/migrations/20270221100000_plan_history_days.sql header; README \"Plans and entitlements\""
+    },
+    {
+      "property": "D-RESTRICTED-FEED-ANY-ACCOUNT",
+      "reason": "engine-live; who may read is settled by the token check (P-JWT-VERIFIED); a way to get the area files or shapes in bulk without a valid token stays a vulnerability (P-AREA-FILES-PUBLIC-DATA for the files, P-JWT-VERIFIED for the token check, and for shapes the 404 at /v1/public/shapes/routes/:route). Basis: maintainer decision in server#217",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
     }
   ],
   "attack_classes": [
@@ -2219,7 +2226,7 @@
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string.",
     "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….",
-    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.",
+    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed's file fails is not published, so a newly restricted feed stays public until the failing one is fixed or excluded.",
     "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off.",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand.",
     "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone.",

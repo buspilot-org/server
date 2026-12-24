@@ -8,7 +8,8 @@
  *
  * - `200 {"result":"ok"}` for every position the engine took or dropped on
  *   purpose: processed, duplicate (same fix time), no usable fix, older than
- *   `maxPastFixS`, before the shift started, and a device that is no
+ *   `maxPastFixS`, before the shift started or after it ended (except
+ *   server#374), and a device that is no
  *   Buspilot vehicle now (or whose ID is shorter than MIN_DEVICE_ID_LENGTH). The same answer for known and unknown IDs, so
  *   IDs cannot be probed. Nothing about an unknown device is stored or
  *   logged, not even its ID.
@@ -95,7 +96,7 @@ export function registerPositionRoutes(app: Hono, deps: PositionDeps): void {
       const wait = byDevice.take(deviceId, t);
       if (wait > 0) return tooMany(c, wait);
       // Unknown devices are dropped before the position is even parsed.
-      if (deviceId.length < MIN_DEVICE_ID_LENGTH || !engine.vehicleForDevice(deviceId)) {
+      if (deviceId.length < MIN_DEVICE_ID_LENGTH || !engine.knowsDevice(deviceId)) {
         engine.noteUnknownDevice();
         return ok(c);
       }

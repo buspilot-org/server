@@ -21,6 +21,8 @@
 import type { FeedAccess } from './access.ts';
 
 export const apiBase = 'https://api.gtfs-data.jp/v2';
+/** Where the API's redirects to a file may lead (its storage, 2026-12); anything else is refused. */
+export const fileHosts: readonly string[] = ['prodgtfsdatareposharedinfrasta-filebucketcdfcd6de-1qqhtsxlwh6la.s3.amazonaws.com'];
 export const userAgent = 'Buspilot gtfs import (+https://buspilot.org)';
 
 export interface RepoFile {
@@ -217,11 +219,25 @@ export class GtfsDataJp {
     }
   }
 
-  /** Downloads a feed file (following the redirect), at most maxDownloadBytes. */
+  /**
+   * Downloads a feed file, at most maxDownloadBytes. The API answers with a
+   * redirect to its storage, which is followed once: over https to one of
+   * fileHosts, or on the API's own origin.
+   */
   async download(url: string): Promise<Buffer> {
-    const u = new URL(url);
-    if (u.origin !== new URL(this.base).origin) throw new RepoError('bad-url', 'downloads only from the repository API');
-    return readLimited(await this.request(url, { redirect: 'follow' }), this.maxDownloadBytes);
+    const origin = new URL(this.base).origin;
+    if (new URL(url).origin !== origin) throw new RepoError('bad-url', 'downloads only from the repository API');
+    const res = await this.request(url, { redirect: 'manual' });
+    const location = res.headers.get('location');
+    if (res.status < 300 || res.status >= 400 || !location) return readLimited(res, this.maxDownloadBytes);
+    await res.body?.cancel();
+    const target = URL.parse(location, url);
+    if (!target) throw new RepoError('bad-url', 'download: redirect to an unreadable address');
+    if (target.origin !== origin && !(target.protocol === 'https:' && target.port === '' && fileHosts.includes(target.hostname))) {
+      throw new RepoError('bad-url', `download: redirect to an unexpected host (${target.protocol}//${target.host}); if the repository moved its files, add it to fileHosts`);
+    }
+    // Not followed again: a second redirect fails as "HTTP 302".
+    return readLimited(await this.request(target.toString(), { redirect: 'manual' }), this.maxDownloadBytes);
   }
 }
 

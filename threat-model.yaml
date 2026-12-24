@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:5d62d10be03dd65409addd9f93d23d6b2f800bc8aa3d6a2d7f165cc44f22c4f2
+prose_version: threat-model.md@sha256:b06690c8ecdedf96d1bf6f5e88a0eddc7066a3acb22914e31bac9c112b472968
 model_status: accepted
 triage_policy: strict
 confidence:
   documented: 472
-  maintainer: 80
+  maintainer: 81
   inferred: 0
   assumption: 0
 generation:
@@ -330,7 +330,7 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - size
-    caller_must_enforce: none — 8 KiB body limit (413) at engine/src/http/positions.ts:80; query-string senders put the ID
+    caller_must_enforce: none — 8 KiB body limit (413) at engine/src/http/positions.ts:81; query-string senders put the ID
       in proxy logs (R-DEVICE-ID-SECRET)
     provenance:
       kind: documented
@@ -1235,10 +1235,10 @@ entry_points:
     - data
     - resource-name
     caller_must_enforce: none — P-FEED-CONTAINED; a redirect only to the expected storage hosts, over https (gtfs/src/odpt.ts:67);
-      gtfs-data.jp's redirects are followed to whatever host the repository names
+      gtfs-data.jp's likewise, or to the API itself (gtfs/src/gtfsdatajp.ts:236)
     provenance:
       kind: documented
-      source: 'gtfs/README.md "Second source: ODPT"'
+      source: 'gtfs/README.md "What it does", "Second source: ODPT"'
 - component: gtfs-service
   id: feed zip
   parameters:
@@ -1932,7 +1932,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: resource-complexity
   status: claimed
-  conditions: per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:80)
+  conditions: per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81)
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -2848,6 +2848,7 @@ adversaries:
   - join public routes
   - follow stops
   - poll and stream the live API
+  - download the area files and shapes of feeds only for signed-in clients (D-RESTRICTED-FEED-ANY-ACCOUNT)
   excluded_capabilities:
   - no staff role (a trigger refuses it)
   - no service-role key
@@ -4354,8 +4355,8 @@ properties_disclaimed:
   - database
   - engine-live
   statement: 'limits per person: anonymous accounts cost nothing, so every limit counted per account (invite failures 10 per
-    hour, 10 streams, 50 public routes) can be multiplied by signing in again; only Supabase''s per-IP sign-in limit and the
-    Engine''s per-IP limits bound it; there is no CAPTCHA'
+    hour, 10 streams, 50 public routes, downloads of signed-in area files and shapes) can be multiplied by signing in again;
+    only Supabase''s per-IP sign-in limit and, for streams, the Engine''s per-IP limit bound it; there is no CAPTCHA'
   conditions: 'database, engine-live. Basis: stated, and kept by maintainer ruling until CAPTCHA (buspilot-org/server#10)'
   tier: security-critical
   false_friend: false
@@ -4682,8 +4683,8 @@ properties_disclaimed:
   - engine-alerts
   statement: 'protection against someone who can write the private bucket: the manifest is not signed and its hashes sit next
     to the files, so a writer decides what the Engine answers for imported operators and what riders download as area files,
-    and can make the Engine download a file of any size; the service does not check the hash of its own feed copies when it
-    reads them again, so a writer also decides what it imports from them (names, the end of follows)'
+    and can make the Engine download a file of any size, by naming that size; the service does not check the hash of its own
+    feed copies when it reads them again, so a writer also decides what it imports from them (names, the end of follows)'
   conditions: 'gtfs-service, engine-live, engine-alerts; operators that work in Office are not read from the bucket. Basis:
     maintainer ruling'
   tier: security-critical
@@ -4762,6 +4763,20 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: supabase/migrations/20270221100000_plan_history_days.sql header; README "Plans and entitlements"
+- id: D-RESTRICTED-FEED-ANY-ACCOUNT
+  components:
+  - engine-live
+  statement: 'keeping feeds only for signed-in clients (server#217) from someone who takes an account: any anonymous account,
+    which anyone can create, may download their area files and shapes in bulk; the rule keeps them off public addresses and
+    out of shared caches, and limits the requests per account'
+  conditions: 'engine-live; who may read is settled by the token check (P-JWT-VERIFIED); a way to get the area files or shapes
+    in bulk without a valid token stays a vulnerability (P-AREA-FILES-PUBLIC-DATA for the files, P-JWT-VERIFIED for the token
+    check, and for shapes the 404 at /v1/public/shapes/routes/:route). Basis: maintainer decision in server#217'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
 downstream_responsibilities:
 - id: R-MAIN-IS-PRODUCTION
   component: release-path
@@ -4894,7 +4909,8 @@ downstream_responsibilities:
     from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make
     the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted,
     check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still
-    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
+    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which
+    a feed''s file fails is not published, so a newly restricted feed stays public until the failing one is fixed or excluded.'
   enforces: []
   provenance:
     kind: documented
