@@ -1,4 +1,4 @@
--- Drivers without an email address (20270301100000_card_only_drivers.sql,
+-- Drivers without an email address (20270302100000_card_only_drivers.sql,
 -- server#393): who may add one, what the account never has, the made-up address
 -- for a sign-in, the access token hook, leaving, and the purge.
 --
