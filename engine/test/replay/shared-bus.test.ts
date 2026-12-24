@@ -94,6 +94,63 @@ const elsewhere = (fixes: readonly Fix[]): Fix[] => fixes.map((f) => ({ t: new D
 const inOrder = (...lists: Fix[][]): Fix[] => lists.flat().sort((a, b) => a.t.getTime() - b.t.getTime());
 
 describe('two shifts share a bus', () => {
+  it('tries again to clear the stored position when that write failed', async () => {
+    const { s } = await setup();
+    const { first } = run(s);
+    await s.feed(from(first, A));
+    s.store.failNext = 1;
+    await open(s, { receivedAt: s.clock.now() });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.store.failNext, 0, 'the write failed');
+    assert.ok(s.store.vehicleState.get(VEHICLE)?.position, 'still stored');
+    await s.engine.tick();
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.position, null);
+    const writes = s.store.persistCalls;
+    await s.engine.tick();
+    assert.equal(s.store.persistCalls, writes, 'cleared once');
+  });
+
+  it('also when one shift is left before that', async () => {
+    const { s } = await setup();
+    const { first } = run(s);
+    await s.feed(from(first, A));
+    s.store.failNext = 1;
+    await open(s, { receivedAt: s.clock.now() });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(s.store.vehicleState.get(VEHICLE)?.position, 'still stored');
+    await end(s, 'shift-a');
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.position, null, 'no position of the phone that may not have been on the bus');
+  });
+
+  it('also when a position was being saved as the second shift arrived', async () => {
+    const { s } = await setup();
+    const { first } = run(s);
+    await s.feed(from(first.slice(0, -20), A));
+    const persist = s.store.persist.bind(s.store);
+    let finish = (): void => undefined;
+    const waiting = new Promise<void>((resolve) => { finish = resolve; });
+    let started = false;
+    s.store.persist = async (w) => {
+      s.store.persist = persist;
+      started = true;
+      await waiting;
+      const res = await persist(w);
+      s.store.failNext = 1; // the clearing, next in the vehicle's queue
+      return res;
+    };
+    const saving = s.feed(from(first.slice(-1), A));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(started, 'the position is being saved');
+    await open(s, { receivedAt: s.clock.now() });
+    finish();
+    await saving;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.store.failNext, 0, 'the clearing failed');
+    assert.ok(s.store.vehicleState.get(VEHICLE)?.position, 'still stored');
+    await end(s, 'shift-a');
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.position, null);
+  });
+
   it('riders get no position and no arrival times from then on, and no alert', async () => {
     const { s, trip } = await setup();
     const { first, second } = run(s);
