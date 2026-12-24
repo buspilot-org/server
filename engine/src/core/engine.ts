@@ -33,8 +33,10 @@ import { itineraryEtas, latestArrivals, undecidedStops, updateItinerary } from '
 import { matchPosition } from './matcher.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
+import type { LateTrip } from './late.ts';
+import { advanceLateTrip, lateTripOf, SHIFT_END_WRITE_S, startLateTrip } from './late.ts';
 import type { DeviceRouting, EndedShift, OpenShift, ShiftTrip } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
 import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -61,9 +63,10 @@ export const systemClock: Clock = { now: () => new Date() };
 /**
  * unknown_device: neither the phone of an open shift nor a vehicle's own
  * tracker; outside_shift: the phone of an open shift, but fixed before the
- * shift started.
+ * shift started; held: kept in memory while two shifts share the bus
+ * (Engine.withheld).
  */
-export type PositionOutcome = 'unknown_device' | 'outside_shift' | 'duplicate' | 'invalid' | 'processed';
+export type PositionOutcome = 'held' | 'unknown_device' | 'outside_shift' | 'duplicate' | 'invalid' | 'processed';
 
 export interface EngineMetrics {
   positionsProcessed: number;
@@ -73,6 +76,8 @@ export interface EngineMetrics {
   positionsOutsideShift: number;
   /** Positions of a shift's phone that arrived after the shift ended, fixed during it (server#348). */
   positionsLateShift: number;
+  /** Positions kept back because two shifts shared the bus. */
+  positionsHeld: number;
   /** Shifts the engine ended (after the last trip, the planned end, or without positions). */
   shiftsEndedAutomatically: number;
   /** Open shifts with a tracking phone. */
@@ -129,6 +134,13 @@ interface PhaseOf {
   atStopSequence: number | null;
 }
 
+/** A position kept back while two shifts share the bus. */
+interface HeldPosition {
+  p: PositionInput;
+  /** null: the vehicle's own tracker. */
+  shiftId: string | null;
+}
+
 interface StateWritten {
   vehicleId: string;
   at: Date;
@@ -162,6 +174,14 @@ export class Engine {
   readonly #lastFix = new Map<string, Date>();
   /** The last position received per vehicle, for the system check (check.ts); memory only. */
   readonly #received = new Map<string, Received>();
+  /** The same per open shift. */
+  readonly #receivedByShift = new Map<string, Received>();
+  /** Vehicles two shifts share (sharedVehicles), and their positions until one shift is left. Memory only. */
+  #shared: ReadonlySet<string> = new Set();
+  readonly #held = new Map<string, HeldPosition[]>();
+  /** Vehicles whose held positions are being processed. */
+  readonly #draining = new Map<string, Promise<void>>();
+  readonly #startedAt: Date;
   /** Start streaks per vehicle, by trip instance. */
   readonly #streaks = new Map<string, Map<string, StartStreak>>();
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -205,6 +225,10 @@ export class Engine {
   #endedShifts: EndedShift[] = [];
   /** Shifts this engine ended, by the shift load counter when it ended them: a load started before keeps them. */
   readonly #endedHere = new Map<string, number>();
+  /** Trips followed with the late positions of shifts this or another engine ended, by shift (server#374, late.ts). */
+  readonly #lateTrips = new Map<string, LateTrip>();
+  /** When a vehicle's last position was processed (not its fix time): a phone sending what it kept is not cut off (tick). */
+  readonly #arrived = new Map<string, Date>();
   /** Device → vehicle routing from the cached vehicles and #shifts. */
   #routing: DeviceRouting = buildRouting([], []);
   /** Shift loads started / the newest applied: an older load never replaces a newer one. */
@@ -223,6 +247,7 @@ export class Engine {
     positionsUnknownDevice: 0,
     positionsOutsideShift: 0,
     positionsLateShift: 0,
+    positionsHeld: 0,
     shiftsEndedAutomatically: 0,
     trackingShifts: 0,
     positionsDuplicate: 0,
@@ -241,6 +266,7 @@ export class Engine {
     this.#observers = [...(opts.observer ? [opts.observer] : []), ...(opts.observers ?? [])];
     this.#t = opts.thresholds;
     this.#clock = opts.clock ?? systemClock;
+    this.#startedAt = this.#clock.now();
     this.#log = opts.log;
   }
 
@@ -597,7 +623,9 @@ export class Engine {
     if (load > this.#shiftLoadApplied) {
       const changed = changedShiftOperators(this.#shifts, shifts);
       this.#shiftLoadApplied = load;
+      const before = this.#shifts;
       this.#shifts = shifts;
+      this.#updateShared(before);
       if (changed.length > 0) {
         for (const o of this.#observers) {
           try {
@@ -609,6 +637,107 @@ export class Engine {
       }
     }
     this.#rebuildRouting();
+  }
+
+  /**
+   * Two open shifts whose phones track share the vehicle: one was started
+   * without signal and reached the server after the other (vehicle-app#186).
+   * Nobody knows which phone is on the bus, so riders get no live data of it
+   * (no position, no arrival times; the timetable stays), rather than a
+   * position that may be wrong. From the moment the second shift is known
+   * until one is left.
+   */
+  withheld(vehicleId: string): boolean {
+    return this.#shared.has(vehicleId);
+  }
+
+  /** After the open shifts changed (`before`: as they were). */
+  #updateShared(before: readonly OpenShift[]): void {
+    const prev = this.#shared;
+    this.#shared = sharedVehicles(this.#shifts);
+    const open = new Set(this.#shifts.map((s) => s.id));
+    for (const id of this.#receivedByShift.keys()) if (!open.has(id)) this.#receivedByShift.delete(id);
+    for (const vehicleId of this.#shared) if (!prev.has(vehicleId)) this.#hideVehicle(vehicleId);
+    for (const vehicleId of prev) {
+      if (this.#shared.has(vehicleId)) continue;
+      this.#log.info('one shift left on the vehicle', { vehicleId });
+      this.#keepHeldOf(vehicleId, before);
+      void this.#drain(vehicleId).catch((err: unknown) => {
+        this.#log.error('held positions not processed yet; tried again', { vehicleId, error: errorMessage(err) });
+      });
+      this.#liveChanged(vehicleId);
+    }
+  }
+
+  /** Riders' views of the vehicle's trip are built again. */
+  #liveChanged(vehicleId: string): void {
+    const trip = activeTrip(this.#trips.values(), vehicleId);
+    if (trip) this.#notify((o) => { o.tripUpdated({ instance: trip.instance, progress: trip.progress, etas: new Map(), fixAt: NOT_LIVE }); });
+  }
+
+  #hideVehicle(vehicleId: string): void {
+    this.#log.info('two shifts share the vehicle: no live data of it', { vehicleId });
+    this.#notify((o) => o.vehicleCleared?.(vehicleId));
+    const waiting = this.#atStart.get(vehicleId);
+    if (waiting) {
+      this.#atStart.delete(vehicleId);
+      this.#notifyAtStart(waiting.tripInstanceId);
+    }
+    this.#liveChanged(vehicleId);
+  }
+
+  /**
+   * Which held positions count, now that one shift is left on the vehicle
+   * (or the last of them ended): all of that shift's and of the vehicle's
+   * own tracker; of the others only those from before it started.
+   */
+  #keepHeldOf(vehicleId: string, before: readonly OpenShift[]): void {
+    const held = this.#held.get(vehicleId);
+    if (!held) return;
+    const endOf = (id: string): number => this.#endedShifts.find((e) => e.id === id)?.endedAt.getTime() ?? 0;
+    const left = this.#shifts.find((s) => s.vehicleId === vehicleId && s.deviceId !== null)
+      ?? before.filter((s) => s.vehicleId === vehicleId && s.deviceId !== null).sort((a, b) => endOf(b.id) - endOf(a.id))[0];
+    this.#held.set(vehicleId, held
+      .filter((h) => h.shiftId === null || h.shiftId === left?.id || (left !== undefined && h.p.fixTime < left.startedAt))
+      .sort((a, b) => a.p.fixTime.getTime() - b.p.fixTime.getTime()));
+  }
+
+  #hold(vehicleId: string, h: HeldPosition): PositionOutcome {
+    const list = this.#held.get(vehicleId) ?? [];
+    list.push(h);
+    // A whole day of one phone fits. Beyond that the oldest go.
+    if (list.length > MAX_HELD) list.shift();
+    this.#held.set(vehicleId, list);
+    this.metrics.positionsHeld++;
+    return 'held';
+  }
+
+  /** Processes the held positions, oldest first; those that arrive meanwhile wait their turn. After a failed write the tick tries again. */
+  #drain(vehicleId: string): Promise<void> {
+    const running = this.#draining.get(vehicleId);
+    if (running || !this.#held.has(vehicleId)) return running ?? Promise.resolve();
+    const run = this.#enqueue(vehicleId, async () => {
+      try {
+        for (;;) {
+          const list = this.#held.get(vehicleId) ?? [];
+          const next = list[0];
+          const vehicle = this.#vehicleById(vehicleId);
+          if (this.#shared.has(vehicleId)) return;
+          if (!next || !vehicle) {
+            this.#held.delete(vehicleId);
+            return;
+          }
+          const late = next.shiftId !== null && !this.#shifts.some((s) => s.id === next.shiftId);
+          await this.#process(vehicle, next.p, next.shiftId, late);
+          const i = list.indexOf(next); // -1: dropped meanwhile (MAX_HELD).
+          if (i >= 0) list.splice(i, 1);
+        }
+      } finally {
+        this.#draining.delete(vehicleId);
+      }
+    });
+    this.#draining.set(vehicleId, run);
+    return run;
   }
 
   #rebuildRouting(): void {
@@ -638,6 +767,11 @@ export class Engine {
   vehicleForDevice(deviceId: string): Vehicle | undefined {
     const r = resolveDevice(this.#routing, deviceId);
     return r.kind === 'none' ? undefined : r.vehicle;
+  }
+
+  /** The device's positions may be used: it sends for a vehicle now, or for a shift that ended recently (server#348). */
+  knowsDevice(deviceId: string): boolean {
+    return this.vehicleForDevice(deviceId) !== undefined || this.#routing.endedByDevice.has(deviceId);
   }
 
   /** An active vehicle the engine follows, by ID. */
@@ -671,7 +805,7 @@ export class Engine {
     if (timezone === undefined) return null;
     const now = this.#clock.now();
     return {
-      position: positionCheck(this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
+      position: positionCheck((openShiftId === null ? undefined : this.#receivedByShift.get(openShiftId)) ?? this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
       trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t),
     };
   }
@@ -695,23 +829,110 @@ export class Engine {
   async handlePosition(p: PositionInput): Promise<PositionOutcome> {
     const r = resolveDevice(this.#routing, p.deviceId, p.fixTime);
     if (r.kind === 'none') {
-      if (this.#routing.shiftsByDevice.has(p.deviceId)) {
-        this.metrics.positionsOutsideShift++;
-        return 'outside_shift';
-      }
-      this.noteUnknownDevice();
-      return 'unknown_device';
+      return this.#notOfAShift(p.deviceId);
     }
     const vehicle = r.vehicle;
-    const shiftId = r.kind === 'shift' || r.kind === 'ended_shift' ? r.shift.id : null;
-    if (r.kind === 'ended_shift') {
-      this.metrics.positionsLateShift++;
+    const shiftId = r.kind === 'shift' ? r.shift.id : null;
+    if (r.kind === 'ended_shift' || r.kind === 'after_automatic_end') {
+      const { shift } = r;
+      if (this.#otherShiftAt(shift, p.fixTime)) return this.#notOfAShift(p.deviceId);
+      return this.#enqueue(vehicle.id, () => this.#processLate(vehicle, p, shift, r.kind === 'ended_shift'));
     } else {
       // The phone reached Buspilot (system check), also for a duplicate (the
       // SDK's heartbeat repeats the last fix). Not for a shift that has ended.
-      this.#received.set(vehicle.id, { receivedAt: this.#clock.now(), fixAt: p.fixTime, shiftId });
+      const received: Received = { receivedAt: this.#clock.now(), fixAt: p.fixTime, shiftId };
+      this.#received.set(vehicle.id, received);
+      if (shiftId !== null) this.#receivedByShift.set(shiftId, received);
+      if (this.#shared.has(vehicle.id) || this.#held.has(vehicle.id)) return this.#hold(vehicle.id, { p, shiftId });
     }
     return this.#enqueue(vehicle.id, () => this.#process(vehicle, p, shiftId));
+  }
+
+  /** Counts a position that belongs to no shift: of a phone on a shift now, or of one that is not. */
+  #notOfAShift(deviceId: string): PositionOutcome {
+    if (this.#routing.shiftsByDevice.has(deviceId)) {
+      this.metrics.positionsOutsideShift++;
+      return 'outside_shift';
+    }
+    this.noteUnknownDevice();
+    return 'unknown_device';
+  }
+
+  /** Another shift on the same vehicle with a tracking phone covers that time: whose phone was on the bus is not known. */
+  #otherShiftAt(shift: EndedShift, at: Date): boolean {
+    return this.#shifts.some((s) => s.vehicleId === shift.vehicleId && s.deviceId !== null && s.id !== shift.id && s.startedAt < at)
+      || this.#endedShifts.some((s) => s.vehicleId === shift.vehicleId && s.id !== shift.id && s.startedAt < at && s.endedAt > at);
+  }
+
+  /**
+   * One position of a shift that has ended: for the trip history only.
+   * During the shift (server#348) it runs the vehicle's trips as if it had
+   * arrived in time, without times for riders or alerts. If the engine ended
+   * the shift, it may also belong to a trip whose window closed before the
+   * position arrived (server#374, late.ts).
+   */
+  async #processLate(vehicle: Vehicle, p: PositionInput, shift: EndedShift, during: boolean): Promise<PositionOutcome> {
+    const outcome = during ? await this.#process(vehicle, p, shift.id, true) : null;
+    if (outcome === 'invalid') return outcome;
+    const kept = shift.automatic === true && await this.#followLateTrip(vehicle, p, shift.id, outcome === 'processed');
+    if (during || kept) this.metrics.positionsLateShift++;
+    if (kept) return 'processed';
+    return outcome ?? this.#notOfAShift(p.deviceId);
+  }
+
+  /**
+   * Follows the trip the shift's vehicle was on when its window closed, on a
+   * copy, with one late position. If the bus was still on that trip, the
+   * position is kept for the track and the shift's end moves. False: the
+   * position does not show that.
+   */
+  async #followLateTrip(vehicle: Vehicle, p: PositionInput, shiftId: string, processed: boolean): Promise<boolean> {
+    const t = this.#t;
+    const at = p.fixTime;
+    // As loaded now: its end may have moved, or the driver's own end replaced it.
+    const shift = this.#endedShifts.find((e) => e.id === shiftId);
+    const plane = this.#cache?.operators.get(vehicle.operatorId)?.plane;
+    if (shift?.automatic !== true || !plane || !p.valid || secondsBetween(this.#clock.now(), at) > t.maxFutureFixS) return false;
+    const trip = lateTripOf(this.#trips.values(), vehicle.id, at, t);
+    if (!trip) return false;
+    const known = this.#lateTrips.get(shift.id);
+    // Changed on a copy, kept once the writes succeeded (a failed one is sent again).
+    if (known?.tripInstanceId === trip.instance.id && known.finished) return false;
+    const l: LateTrip = known?.tripInstanceId === trip.instance.id ? { ...known } : startLateTrip(shift.id, vehicle.id, trip);
+    if (l.progress.lastFixAt !== null && at <= l.progress.lastFixAt) return false;
+    const xy = plane.toXY(p);
+    const copy: TripRuntime = { ...trip, progress: l.progress };
+    const r = trip.instance.pattern !== null
+      ? this.#followShape(copy, { ...l.progress }, xy, at, p, false)
+      : this.#followItinerary(copy, { ...l.progress }, xy, at, p);
+    const onTrip = advanceLateTrip(l, r.progress, at, t.tripWindowAfterS);
+    // Inside the trip's window #process has kept it already.
+    const keep = onTrip && !(processed && windowOpen(trip, at, t));
+    if (keep && (l.finished || l.keptAt === null || secondsBetween(l.keptAt, at) >= t.recentPositionIntervalS)) {
+      await this.#store.keepLatePosition({
+        operatorId: vehicle.operatorId, vehicleId: vehicle.id, fixTime: at, shiftId: shift.id, deviceId: p.deviceId,
+        phase: 'on_trip', tripInstanceId: trip.instance.id,
+        lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM,
+      });
+      l.keptAt = at;
+    }
+    if (l.finished || (l.endAt !== null && secondsBetween(l.endWritten ?? shift.endedAt, l.endAt) >= SHIFT_END_WRITE_S)) await this.#moveShiftEnd(l);
+    this.#lateTrips.set(shift.id, l);
+    return onTrip;
+  }
+
+  /** Writes the shift's end as its late positions show it, if that is later. */
+  async #moveShiftEnd(l: LateTrip): Promise<void> {
+    const shift = this.#endedShifts.find((e) => e.id === l.shiftId);
+    if (shift?.automatic !== true || l.endAt === null || l.endAt <= (l.endWritten ?? shift.endedAt)) return;
+    const end = l.endAt;
+    const endedAt = end > shift.endedAt ? await this.#store.extendShift(l.shiftId, end) : null;
+    l.endWritten = end;
+    if (endedAt === null) return;
+    this.#endedShifts = this.#endedShifts.map((e) => (e.id === l.shiftId ? { ...e, endedAt } : e));
+    this.#endedHere.set(l.shiftId, this.#shiftLoads);
+    this.#rebuildRouting();
+    this.#log.info('shift end moved by late positions', { shiftId: l.shiftId, vehicleId: l.vehicleId });
   }
 
   /**
@@ -724,7 +945,7 @@ export class Engine {
     const jobs: Promise<unknown>[] = [];
     const closeReason = (tr: TripRuntime): 'window_closed' | 'drive_ended_at_final_stop' | null => {
       if (tr.progress.status !== 'active' || tr.progress.vehicleId === null) return null;
-      if (!windowOpen(tr, now, this.#t)) return 'window_closed';
+      if (!windowOpen(tr, now, this.#t)) return this.#catchingUp(tr, now) ? null : 'window_closed';
       return this.#driveEndedAtFinalStop(tr) ? 'drive_ended_at_final_stop' : null;
     };
     for (const tr of this.#trips.values()) {
@@ -767,6 +988,16 @@ export class Engine {
       }));
     }
     this.#endShifts(now, jobs);
+    for (const vehicleId of this.#held.keys()) if (!this.#shared.has(vehicleId)) jobs.push(this.#drain(vehicleId));
+    for (const [shiftId, l] of this.#lateTrips) {
+      if (!this.#endedShifts.some((e) => e.id === shiftId && e.automatic === true)) this.#lateTrips.delete(shiftId);
+      else if (l.endAt !== null) {
+        jobs.push(this.#enqueue(l.vehicleId, async () => {
+          const cur = this.#lateTrips.get(shiftId);
+          if (cur) await this.#moveShiftEnd(cur);
+        }));
+      }
+    }
     // "At the first stop" goes once its last fix no longer counts or the trip is no longer planned.
     for (const [vehicleId, a] of this.#atStart) {
       if (this.#stillAtStart(a, now)) continue;
@@ -800,15 +1031,17 @@ export class Engine {
         const reason = due(shift);
         if (reason === null) return;
         const ended = await this.#store.endShift(shift.id, now);
+        const before = this.#shifts;
         this.#shifts = this.#shifts.filter((s) => s.id !== shift.id);
         // Its phone may still send positions it could not send before (no signal).
         if (ended && shift.deviceId !== null) {
           const endedAt = new Date(Math.max(now.getTime(), shift.startedAt.getTime()));
           this.#endedShifts = [...this.#endedShifts.filter((e) => e.id !== shift.id),
-            { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt }];
+            { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt, automatic: true }];
           this.#endedHere.set(shift.id, this.#shiftLoads);
         }
         this.#rebuildRouting();
+        this.#updateShared(before);
         if (ended) {
           this.metrics.shiftsEndedAutomatically++;
           this.#log.info('shift ended automatically', { shiftId: shift.id, vehicleId: shift.vehicleId, reason });
@@ -834,6 +1067,14 @@ export class Engine {
     return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && s.startedAt.getTime() <= reachedAt);
   }
 
+  /** The vehicle's phone is sending what it kept without signal, and has not come to the end of the trip's window yet. */
+  #catchingUp(tr: TripRuntime, now: Date): boolean {
+    const vehicleId = tr.progress.vehicleId ?? '';
+    const arrived = this.#arrived.get(vehicleId);
+    const last = this.#lastFix.get(vehicleId);
+    return arrived !== undefined && last !== undefined && secondsBetween(arrived, now) < CATCHING_UP_S && windowOpen(tr, last, this.#t);
+  }
+
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
     const vehicleId = shift.vehicleId;
     const trips: ShiftTrip[] = [];
@@ -848,7 +1089,10 @@ export class Engine {
     const day = shiftServiceDay(shift, trips, timezone);
     return {
       now,
-      lastSeenAt: this.#lastFix.get(vehicleId) ?? null,
+      // On a shared bus each shift counts by its own phone.
+      lastSeenAt: this.#shared.has(vehicleId)
+        ? this.#receivedByShift.get(shift.id)?.fixAt ?? this.#startedAt
+        : this.#lastFix.get(vehicleId) ?? null,
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
       lastTripEndedAt,
       tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now)),
@@ -1050,7 +1294,8 @@ export class Engine {
     tr.progress = u.next;
   }
 
-  async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null): Promise<PositionOutcome> {
+  /** `late`: the shift has ended; the position is for the trip history only, never for riders' times or alerts. */
+  async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null, late = false): Promise<PositionOutcome> {
     const t = this.#t;
     const last = this.#lastFix.get(vehicle.id);
     if (last && p.fixTime <= last) {
@@ -1150,8 +1395,10 @@ export class Engine {
           ? this.#followItinerary(trip, progress, xy, at, p)
           : { progress, changes: [], etas: new Map<number, Date>(), logs: [] };
       progress = r.progress;
-      etas = r.etas;
-      latest = r.latest;
+      if (!late) {
+        etas = r.etas;
+        latest = r.latest;
+      }
       logs.push(...r.logs);
       // One write per change, in order (a replayed dwell can arrive and
       // depart a stop within one fix).
@@ -1347,15 +1594,18 @@ export class Engine {
         const tripEtas = tr === released ? new Map<number, Date>() : etas;
         const tripLatest = tr === released ? undefined : latest;
         this.#notify((o) => {
-          o.tripUpdated({ instance: tr.instance, progress, etas: tripEtas, fixAt: at, ...(tripLatest === undefined ? {} : { latest: tripLatest }) });
+          o.tripUpdated({ instance: tr.instance, progress, etas: tripEtas, fixAt: late ? NOT_LIVE : at, ...(tripLatest === undefined ? {} : { latest: tripLatest }) });
         });
       }
     }
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, at);
-    this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#noteStay(vehicle.id, xy, p));
-    if (ph.phase === 'on_trip') {
+    this.#arrived.set(vehicle.id, this.#clock.now());
+    if (!late) this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#noteStay(vehicle.id, xy, p));
+    if (late && ph.phase === 'on_trip') {
+      // For the trip history only.
+    } else if (ph.phase === 'on_trip') {
       // Only a position on a trip reaches the live API (it shows it only
       // for that trip, active, on route and fresh).
       const fix = {
@@ -1603,6 +1853,15 @@ interface FollowResult {
   /** Until when the bus is at each of them (latestArrivals). */
   latest?: ReadonlyMap<number, Date>;
 }
+
+/** The fix time observers get for a change that says nothing about where the bus is now: no alert goes out for it. */
+const NOT_LIVE = new Date(0);
+
+/** Most positions held per vehicle while two shifts share it. */
+const MAX_HELD = 20_000;
+
+/** A phone is still sending kept positions if the last one arrived within this time (s). */
+const CATCHING_UP_S = 60;
 
 /** "At the first stop" ends only this far beyond atStartStopM (m), so GPS jitter at the edge does not flip it. */
 const AT_START_EXIT_MARGIN_M = 25;

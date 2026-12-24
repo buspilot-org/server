@@ -135,6 +135,7 @@ const liveHub = new LiveHub({
   log,
   trips: () => engineRef?.trips ?? new Map(),
   atStartStop: (id) => engineRef?.atStartStop(id),
+  withheld: (id) => engineRef?.withheld(id) ?? false,
   patternLine: (id) => engineRef?.patternLine(id),
   linesLoaded: () => engineRef?.loaded ?? false,
   shifts: () => engineRef?.openShifts ?? [],

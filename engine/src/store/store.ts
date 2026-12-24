@@ -2,7 +2,7 @@
  * Persistence boundary. `PgStore` (pg.ts) is the real one; tests use an
  * in-memory store with the same semantics.
  */
-import type { I18nText, StartedBy, StopState, TripKind, TripStatus, VehiclePhase, Writes } from '../core/types.ts';
+import type { I18nText, RecentPositionWrite, StartedBy, StopState, TripKind, TripStatus, VehiclePhase, Writes } from '../core/types.ts';
 
 export interface OperatorRow {
   id: string;
@@ -144,6 +144,8 @@ export interface EndedShiftRow {
   deviceId: string;
   startedAt: Date;
   endedAt: Date;
+  /** `ended_how` is `automatic`: the engine ended it. */
+  automatic?: boolean;
 }
 
 /** An open shift (`shift` with `ended_at` null). */
@@ -156,6 +158,8 @@ export interface ShiftRow {
   startedAt: Date;
   /** `planned_shift.ends_at` of the plan it follows. */
   plannedEndAt: Date | null;
+  /** Started without signal (`started_offline`): when the start arrived (`created_at`). */
+  receivedAt?: Date | null;
   /** The vehicle is active (a shift on an inactive vehicle routes no positions, but still ends automatically). */
   vehicleActive: boolean;
   /** Who is on the shift now (user, role, tracking), as one string: compared only, to tell staff streams of crew changes (server#286). */
@@ -277,6 +281,15 @@ export interface Store {
    * its crew leave. Idempotent: false if it had ended already.
    */
   endShift(shiftId: string, at: Date): Promise<boolean>;
+  /**
+   * Moves the end of a shift the engine ended to `at` (server#374), only
+   * later, never past now or the start of the next shift on the same vehicle
+   * or phone; crew who left with the shift move too. Returns the new end, or
+   * null if nothing changed (the driver's own end came meanwhile).
+   */
+  extendShift(shiftId: string, at: Date): Promise<Date | null>;
+  /** Keeps a late position (recent_position) of a trip that is over, for its track (server#374). Changes nothing else. Idempotent. */
+  keepLatePosition(position: RecentPositionWrite): Promise<void>;
   /** Creates trip instances and their stop events for today and tomorrow (operator-local). Returns the number created. */
   createTripInstances(now: Date): Promise<number>;
   ping(): Promise<void>;
@@ -286,7 +299,7 @@ export interface Store {
 /** Who may ask for a vehicle's system check (server#31, src/http/staff.ts). */
 export interface VehicleAccess {
   operatorId: string;
-  /** The vehicle's open shift, if any. */
+  /** The vehicle's open shift, if any; of several (one started without signal) the user's own, else the oldest. */
   openShiftId: string | null;
   /** Owners and editors of the operator, the crew of the open shift, and drivers set for the vehicle. */
   allowed: boolean;

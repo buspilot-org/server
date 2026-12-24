@@ -80,7 +80,7 @@ describe('PgStore: shifts', () => {
       const open = (await store.loadShifts()).find((s) => s.id === shift.id);
       assert.deepEqual(open, {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE,
-        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), vehicleActive: true,
+        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), receivedAt: null, vehicleActive: true,
         // Who is on the shift (user, role, tracking; server#286).
         crewKey: `${USER}:driver:true`,
       });
@@ -98,6 +98,7 @@ describe('PgStore: shifts', () => {
       // Its phone's late positions still count (server#348).
       assert.deepEqual((await store.loadEndedShifts()).find((s) => s.id === shift.id), {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: new Date('2027-02-28T22:05:00Z'), endedAt: at,
+        automatic: true,
       });
       await sql`update public.shift set started_at = now() - interval '3 days', ended_at = now() - interval '25 hours' where id = ${shift.id}`;
       assert.equal((await store.loadEndedShifts()).some((s) => s.id === shift.id), false, 'not after a day');
@@ -111,6 +112,74 @@ describe('PgStore: shifts', () => {
     } finally {
       await unlisten();
     }
+  });
+
+  it('moves the end of a shift the engine ended, never past the next shift or a driver\'s own end (server#374)', async () => {
+    const ago = (m: number): Date => new Date(Math.floor(Date.now() / 1000) * 1000 - m * 60_000);
+    const add = async (start: number, end: number, how: string, phone: string): Promise<string> => {
+      const [r] = await sql<{ id: string }[]>`
+        insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, ended_at, ended_how, started_by)
+        values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${phone}, ${ago(start)}, ${ago(end)}, ${how}, ${USER}) returning id`;
+      assert.ok(r);
+      return r.id;
+    };
+    await sql`delete from public.shift where vehicle_id = ${VEHICLE}`;
+    const id = await add(300, 200, 'automatic', PHONE);
+    await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at, left_at)
+              values (${OPERATOR}, ${id}, ${USER}, 'driver', true, ${ago(300)}, ${ago(200)}),
+                     (${OPERATOR}, ${id}, ${ASSISTANT}, 'assistant', false, ${ago(300)}, ${ago(250)})`;
+    assert.deepEqual(await store.extendShift(id, ago(180)), ago(180));
+    assert.equal(await store.extendShift(id, ago(190)), null, 'only later');
+    const crew = await sql<{ left_at: Date }[]>`select left_at from public.shift_crew where shift_id = ${id} order by user_id`;
+    assert.deepEqual(crew.map((c) => c.left_at), [ago(180), ago(250)], 'who left earlier stays so');
+    const next = await add(150, 100, 'by_hand', 'PHONE-DB-TEST-0000001');
+    assert.deepEqual(await store.extendShift(id, ago(120)), ago(150), 'up to the next shift on the bus');
+    assert.equal(await store.extendShift(next, ago(50)), null, 'the driver ended that one');
+    await sql`update public.shift set ended_how = 'by_hand' where id = ${id}`;
+    assert.equal((await store.loadEndedShifts()).find((s) => s.id === id)?.automatic, false);
+    await sql`delete from public.shift where id in ${sql([id, next])}`;
+  });
+
+  it('two open shifts on one bus: both are loaded, and each driver gets their own (vehicle-app#186)', async () => {
+    const first = new Date(Date.now() - 3 * 3600_000);
+    const ids: string[] = [];
+    for (const [user, phone, offline] of [[USER, PHONE, false], [ASSISTANT, 'PHONE-DB-TEST-0000001', true]] as const) {
+      const [r] = await sql<{ id: string }[]>`
+        insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, started_by, started_offline)
+        values (${OPERATOR}, ${VEHICLE}, 'Shift test bus', ${phone}, ${offline ? new Date(first.getTime() + 60_000) : first}, ${user}, ${offline}) returning id`;
+      assert.ok(r);
+      ids.push(r.id);
+      await sql`insert into public.staff_role (operator_id, user_id, role) values (${OPERATOR}, ${user}, 'driver') on conflict do nothing`;
+      await sql`insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking) values (${OPERATOR}, ${r.id}, ${user}, 'driver', true)`;
+    }
+    const open = (await store.loadShifts()).filter((s) => s.vehicleId === VEHICLE);
+    assert.deepEqual(open.map((s) => s.id), ids);
+    assert.equal(open[0]?.receivedAt, null);
+    assert.ok(open[1]?.receivedAt && open[1].receivedAt > first, 'when the start arrived');
+    assert.equal((await store.vehicleAccess(USER, VEHICLE))?.openShiftId, ids[0]);
+    assert.deepEqual(await store.vehicleAccess(ASSISTANT, VEHICLE), { operatorId: OPERATOR, openShiftId: ids[1], allowed: true });
+    assert.equal((await store.vehicleAccess(LEFT, VEHICLE))?.openShiftId, ids[0], 'anyone else: the older one');
+    await sql`delete from public.shift where id in ${sql(ids)}`;
+    await sql`delete from public.staff_role where operator_id = ${OPERATOR} and user_id in ${sql([USER, ASSISTANT])}`;
+  });
+
+  it('keeps a late position only for a trip of this bus that is over (server#374)', async () => {
+    const [ti] = await sql<{ id: string }[]>`
+      insert into public.trip_instance (operator_id, service_date, kind, title, vehicle_id, status, started_at, ended_at)
+      values (${OPERATOR}, '2027-03-01', 'live', '{"en": "Late test"}', ${VEHICLE}, 'completed', now() - interval '3 hours', now() - interval '2 hours') returning id`;
+    assert.ok(ti);
+    const p = {
+      operatorId: OPERATOR, vehicleId: VEHICLE, fixTime: new Date(Date.now() - 3600_000), shiftId: null, deviceId: PHONE, phase: 'on_trip' as const,
+      tripInstanceId: ti.id, lon: 135.19, lat: 34.69, speedKmh: 20, heading: null, accuracyM: 5,
+    };
+    const count = async (): Promise<number> => (await sql`select 1 from public.recent_position where vehicle_id = ${VEHICLE}`).length;
+    await store.keepLatePosition(p);
+    await store.keepLatePosition(p);
+    assert.equal(await count(), 1, 'once');
+    await store.keepLatePosition({ ...p, vehicleId: DEMO_BUS, fixTime: new Date(p.fixTime.getTime() + 1000) });
+    assert.equal((await sql`select 1 from public.recent_position where trip_instance_id = ${ti.id}`).length, 1, 'not for another bus');
+    await sql`delete from public.recent_position where trip_instance_id = ${ti.id}`;
+    await sql`delete from public.trip_instance where id = ${ti.id}`;
   });
 
   it('builds the crew key from members who have not left, as user:role:tracking, ordered by user id (#330)', async () => {

@@ -74,7 +74,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
                 where dv.operator_id = v.operator_id and dv.vehicle_id = v.id and dv.user_id = ${userId}::uuid
              ) as allowed
         from public.vehicle v
-        left join public.shift s on s.vehicle_id = v.id and s.ended_at is null
+        left join lateral (
+          select o.id from public.shift o
+           where o.vehicle_id = v.id and o.ended_at is null
+           order by exists (select 1 from public.shift_crew oc
+                             where oc.shift_id = o.id and oc.user_id = ${userId}::uuid and oc.left_at is null) desc, o.started_at, o.id
+           limit 1
+        ) s on true
        where v.id = ${vehicleId}::uuid`;
     return row ? { operatorId: row.operator_id, openShiftId: row.shift_id, allowed: row.allowed } : null;
   }
@@ -112,27 +118,30 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
   async loadShifts(): Promise<ShiftRow[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; vehicle_id: string; tracking_device_id: string | null; started_at: Date; planned_end_at: Date | null;
-      vehicle_active: boolean; crew_key: string | null;
+      received_at: Date | null; vehicle_active: boolean; crew_key: string | null;
     }[]>`
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, ps.ends_at as planned_end_at,
+             case when s.started_offline then s.created_at end as received_at,
              v.active as vehicle_active,
              (select string_agg(c.user_id::text || ':' || c.role::text || ':' || c.tracking::text, ',' order by c.user_id)
                 from public.shift_crew c where c.shift_id = s.id and c.left_at is null) as crew_key
         from public.shift s
         join public.vehicle v on v.id = s.vehicle_id
         left join public.planned_shift ps on ps.id = s.planned_shift_id
-       where s.ended_at is null`;
+       where s.ended_at is null
+       order by s.started_at, s.id`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
-      plannedEndAt: r.planned_end_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
+      plannedEndAt: r.planned_end_at, receivedAt: r.received_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
     }));
   }
 
   async loadEndedShifts(): Promise<EndedShiftRow[]> {
     const rows = await this.sql<{
-      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string; started_at: Date; ended_at: Date;
+      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string; started_at: Date; ended_at: Date; automatic: boolean;
     }[]>`
-      select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, s.ended_at
+      select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, s.ended_at,
+             s.ended_how is not distinct from 'automatic' as automatic
         from public.shift s
        where s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S})
          and s.tracking_device_id is not null
@@ -141,6 +150,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
               or exists (select 1 from public.bus_screen b where b.device_id = s.tracking_device_id))`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at, endedAt: r.ended_at,
+      automatic: r.automatic,
     }));
   }
 
@@ -165,6 +175,34 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
       )
       select id from ended`;
     return rows.length > 0;
+  }
+
+  async extendShift(shiftId: string, at: Date): Promise<Date | null> {
+    const [row] = await this.sql<{ ended_at: Date }[]>`
+      with old as (
+        select s.id, s.started_at, s.ended_at,
+               least(${at}::timestamptz, now(), (
+                 select min(n.started_at) from public.shift n
+                  where n.id <> s.id and n.started_at >= s.ended_at
+                    and (n.vehicle_id = s.vehicle_id or n.tracking_device_id = s.tracking_device_id))) as new_end
+          from public.shift s
+         where s.id = ${shiftId} and s.ended_how = 'automatic'
+           for update
+      ), moved as (
+        update public.shift s set ended_at = old.new_end
+          from old where s.id = old.id and old.ended_at < old.new_end
+        returning s.id, s.ended_at
+      ), crew as (
+        update public.shift_crew c set left_at = moved.ended_at
+          from moved join old on old.id = moved.id
+         where c.shift_id = moved.id and c.left_at = old.ended_at
+      )
+      select ended_at from moved`;
+    return row?.ended_at ?? null;
+  }
+
+  async keepLatePosition(rp: RecentPositionWrite): Promise<void> {
+    await recentPositionQuery(this.sql, rp, rp.vehicleId, true);
   }
 
   /** LISTEN for shift changes (channel buspilot_shift, 20261130100000_shifts.sql). */
@@ -939,12 +977,15 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
  * A kept position (recent_position), only with the trip linked as for
  * vehicle_state: on_trip, a trip this vehicle runs; after_trip, a trip it
  * ran. Without that link (another vehicle runs the trip) nothing is written,
- * as vehicle_state is then written off_duty without coordinates.
+ * as vehicle_state is then written off_duty without coordinates. `late`: a
+ * position on a trip whose window had closed before it arrived (server#374).
  */
-function recentPositionQuery(sql: postgres.TransactionSql, rp: RecentPositionWrite, v: string): postgres.PendingQuery<postgres.Row[]> {
-  const cond = rp.phase === 'on_trip'
-    ? sql`ti.vehicle_id = ${v} and ti.status in ('planned', 'active')`
-    : sql`ti.vehicle_id = ${v}`;
+function recentPositionQuery(sql: postgres.ISql, rp: RecentPositionWrite, v: string, late = false): postgres.PendingQuery<postgres.Row[]> {
+  const cond = late
+    ? sql`ti.vehicle_id = ${v} and ti.status = 'completed'`
+    : rp.phase === 'on_trip'
+      ? sql`ti.vehicle_id = ${v} and ti.status in ('planned', 'active')`
+      : sql`ti.vehicle_id = ${v}`;
   return sql`
     insert into public.recent_position
       (operator_id, vehicle_id, fix_time, shift_id, device_id, phase, trip_instance_id, location, speed_kmh, heading, accuracy_m)

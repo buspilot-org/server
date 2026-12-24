@@ -225,7 +225,9 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
       v: 1,
       generatedAt: now.toISOString(),
       service: await service(),
-      shift: access.openShiftId === null ? null : { id: access.openShiftId },
+      // followed: the engine knows the shift, so its phone's positions count from now on.
+      shift: access.openShiftId === null ? null
+        : { id: access.openShiftId, followed: engine.openShifts.some((s) => s.id === access.openShiftId) },
       // Not followed: an inactive vehicle, or the engine has not loaded it yet.
       vehicle: vehicle ? vehicleJson(vehicle, access.openShiftId, now) : { id, followed: false },
     });
@@ -237,7 +239,8 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     const user = c.get('claims').sub;
     if (!await cachedAccess(`operator:${user}:${id}`, () => store.canEditOperator(user, id))) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
-    const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).map((s) => [s.vehicleId, s.id]));
+    // Of two on one vehicle (one started without signal), the first.
+    const shifts = new Map(engine.openShifts.filter((s) => s.operatorId === id).reverse().map((s) => [s.vehicleId, s.id]));
     return c.json({
       v: 1,
       generatedAt: now.toISOString(),

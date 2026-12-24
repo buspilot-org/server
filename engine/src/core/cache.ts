@@ -151,7 +151,7 @@ export function buildCache(rows: SnapshotRows): Cache {
 export function openShift(r: ShiftRow): OpenShift {
   return {
     id: r.id, operatorId: r.operatorId, vehicleId: r.vehicleId, deviceId: r.deviceId, startedAt: r.startedAt, plannedEndAt: r.plannedEndAt,
-    crewKey: r.crewKey ?? '',
+    receivedAt: r.receivedAt ?? null, crewKey: r.crewKey ?? '',
   };
 }
 
