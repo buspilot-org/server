@@ -1,8 +1,9 @@
 /**
  * When feeds are built (server#44): some minutes after the last change to an
  * operator's timetable (channel buspilot_gtfs), every feed when the service
- * starts and once a day, which moves the 90 days on. One at a time. A route
- * that is no longer public and a switch turned off don't wait.
+ * starts and once a day, which moves the 90 days on. One at a time. Files
+ * that must go (a route no longer public, publishing switched off) don't
+ * wait: they are looked for at each change and before every build.
  */
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
@@ -16,14 +17,15 @@ export interface PublisherSteps {
   /** Calls onChange per notification, onConnect whenever it (re)connects; returns a stop function. */
   listen(onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>>;
   operators(): Promise<string[]>;
-  withdrawEnded(): Promise<void>;
-  showsPrivateRoute(operatorId: string): Promise<boolean>;
+  removeWithdrawn(): Promise<{ rebuild: string[]; failed: boolean }>;
   publish(operatorId: string): Promise<Outcome>;
 }
 
 export interface PublisherTimes {
   /** Wait after the last change. */
   delayMs: number;
+  /** At most this long after the first one, however often something changes. */
+  maxDelayMs: number;
   /** Wait after a failure of ours. */
   retryMs: number;
   /** Until the next daily build. */
@@ -34,8 +36,8 @@ export class Publisher {
   private readonly steps: PublisherSteps;
   private readonly times: PublisherTimes;
   private readonly log: Logger;
-  private readonly waiting = new Map<string, NodeJS.Timeout>();
-  private readonly checking = new Set<string>();
+  private readonly waiting = new Map<string, { timer: NodeJS.Timeout; since: number }>();
+  private removalQueued = false;
   private queue: Promise<void> = Promise.resolve();
   private daily: NodeJS.Timeout | undefined;
   private relisten: NodeJS.Timeout | undefined;
@@ -59,7 +61,7 @@ export class Publisher {
     this.stopped = true;
     clearTimeout(this.daily);
     clearTimeout(this.relisten);
-    for (const t of this.waiting.values()) clearTimeout(t);
+    for (const w of this.waiting.values()) clearTimeout(w.timer);
     this.waiting.clear();
     await this.unlisten?.().catch(() => undefined);
     await this.queue;
@@ -74,10 +76,9 @@ export class Publisher {
     } while (seen !== this.queue);
   }
 
-  /** Builds every feed now; false if one failed for a reason of ours. */
+  /** Builds every feed now; false if something failed for a reason of ours. */
   async all(): Promise<boolean> {
-    await this.steps.withdrawEnded();
-    let good = true;
+    let good = await this.remove();
     for (const id of await this.steps.operators()) {
       if (this.stopped) break;
       good = (await this.build(id)) && good;
@@ -89,7 +90,7 @@ export class Publisher {
     try {
       this.unlisten = await this.steps.listen((payload) => { this.changed(payload); }, () => {
         // Changes were missed while the connection was down. Unchanged feeds cost little.
-        if (this.connected) this.wait(ALL, this.times.delayMs);
+        if (this.connected) this.changed(ALL);
         else this.enqueue(ALL);
         this.connected = true;
       });
@@ -109,29 +110,45 @@ export class Publisher {
   }
 
   private changed(payload: string): void {
-    if (this.stopped) return;
-    if (payload !== ALL && !ID.test(payload)) return;
-    this.wait(payload, this.times.delayMs);
-    if (payload === ALL || this.checking.has(payload)) return;
-    this.checking.add(payload);
-    this.then(payload, async () => {
-      this.checking.delete(payload);
-      await this.steps.withdrawEnded();
-      if (await this.steps.showsPrivateRoute(payload)) await this.build(payload);
+    if (this.stopped || (payload !== ALL && !ID.test(payload))) return;
+    const since = this.waiting.get(payload)?.since ?? Date.now();
+    this.wait(payload, Math.max(0, Math.min(this.times.delayMs, since + this.times.maxDelayMs - Date.now())));
+    if (this.removalQueued) return;
+    this.removalQueued = true;
+    this.then(ALL, async () => {
+      this.removalQueued = false;
+      await this.remove();
     });
+  }
+
+  /** Removes what must go; those operators get a new file next. */
+  private async remove(): Promise<boolean> {
+    const { rebuild, failed } = await this.steps.removeWithdrawn();
+    for (const id of rebuild) this.enqueue(id);
+    if (failed) this.retry(ALL);
+    return !failed;
   }
 
   private wait(id: string, ms: number): void {
     if (this.stopped) return;
-    clearTimeout(this.waiting.get(id));
-    this.waiting.set(id, setTimeout(() => {
+    const before = this.waiting.get(id);
+    clearTimeout(before?.timer);
+    const timer = setTimeout(() => {
       this.waiting.delete(id);
       this.enqueue(id);
-    }, ms));
+    }, ms);
+    this.waiting.set(id, { timer, since: before?.since ?? Date.now() });
   }
 
   private enqueue(id: string): void {
-    this.then(id, async () => { await (id === ALL ? this.all() : this.build(id)); });
+    this.then(id, async () => {
+      if (id !== ALL) {
+        await this.build(id);
+        return;
+      }
+      await this.remove();
+      for (const operator of await this.steps.operators()) this.enqueue(operator);
+    });
   }
 
   /** Adds a step to the queue; one that throws is tried again later. */
@@ -148,6 +165,7 @@ export class Publisher {
 
   private async build(id: string): Promise<boolean> {
     try {
+      await this.remove();
       const outcome = await this.steps.publish(id);
       if (outcome === 'retry') this.retry(id);
       return outcome !== 'retry';

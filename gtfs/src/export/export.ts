@@ -35,7 +35,7 @@ export interface ExportResult {
   /** First and last day. */
   from: string;
   to: string;
-  /** The public routes it was built from. */
+  /** The routes in the file. */
   routeIds: string[];
 }
 
@@ -93,6 +93,6 @@ export async function exportOperator(sql: postgres.Sql, operatorId: string, tool
     findings: results.flatMap((t) => t.findings).filter((f) => f.severity !== 'info' && !expected(f, built.withoutFares)),
     from: source.from,
     to: source.to,
-    routeIds: source.routes.map((r) => r.id),
+    routeIds: built.routeIds,
   };
 }

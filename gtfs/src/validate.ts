@@ -156,10 +156,13 @@ export function parseMobilityData(reportJson: string): Finding[] {
   return out;
 }
 
-// One validator at a time: the container's memory is sized for one, and the
-// daily import and a feed build (export/publisher.ts) can fall together.
 let last: Promise<unknown> = Promise.resolve();
-function alone<T>(run: () => Promise<T>): Promise<T> {
+/**
+ * One memory-hungry job at a time: the container is sized for one, and the
+ * daily import and a feed build (export/publisher.ts) can fall together. For
+ * the validators and the timetable merge (main.ts); never one inside another.
+ */
+export function alone<T>(run: () => Promise<T>): Promise<T> {
   const next = last.then(run);
   last = next.catch(() => undefined);
   return next;

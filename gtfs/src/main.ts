@@ -21,13 +21,14 @@ import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
 import postgres from 'postgres';
 import { Publisher } from './export/publisher.ts';
-import { publishOperator, publishingOperators, showsPrivateRoute, withdrawEnded } from './export/publish.ts';
+import { publishOperator, publishingOperators, removeWithdrawn } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
 import { buildTimetables } from './timetables.ts';
 import type { Logger } from './log.ts';
 import { createLogger, errorMessage } from './log.ts';
+import { alone } from './validate.ts';
 import type { Storage } from './storage.ts';
 import { FsStorage, S3Storage } from './storage.ts';
 
@@ -66,7 +67,7 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
 /** Timetable files after a run (server#172); false if a feed's file failed or the build did. */
 async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger): Promise<boolean> {
   try {
-    const t = await buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir });
+    const t = await alone(() => buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir }));
     log.info('timetable files done', { ...t });
     return t.feedFilesFailed === 0;
   } catch (err) {
@@ -99,10 +100,9 @@ function publisherFor(config: Config, log: Logger): { publisher: Publisher; clos
       return () => req.unlisten();
     },
     operators: () => publishingOperators(sql),
-    withdrawEnded: () => withdrawEnded(deps),
-    showsPrivateRoute: (id) => showsPrivateRoute(sql, id),
+    removeWithdrawn: () => removeWithdrawn(deps),
     publish: (id) => publishOperator(deps, id),
-  }, { delayMs: config.publishDelayMs, retryMs: 30 * 60_000, untilDaily: () => msUntilHourJst(PUBLISH_HOUR_JST) }, log);
+  }, { delayMs: config.publishDelayMs, maxDelayMs: 6 * config.publishDelayMs, retryMs: 10 * 60_000, untilDaily: () => msUntilHourJst(PUBLISH_HOUR_JST) }, log);
   return { publisher, close: () => sql.end({ timeout: 5 }) };
 }
 
@@ -179,7 +179,8 @@ async function main(): Promise<void> {
   process.on('SIGINT', stop);
   if (publishing) {
     log.info('building the operators\' own feeds', { delay_s: config.publishDelayMs / 1000 });
-    await publishing.publisher.start();
+    // Not waited for: the import must not depend on it, nor a stop meanwhile.
+    void publishing.publisher.start();
   }
   if (command === 'publish') return;
   log.info('gtfs service started', { daily_hour_jst: config.dailyHourJst, prefectures: config.sources.prefectures.join(','), odpt_feeds: config.sources.odpt.length });

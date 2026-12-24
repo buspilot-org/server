@@ -11,17 +11,19 @@ const MIN = 60_000;
 describe('Publisher', () => {
   let done: string[];
   let outcome: (id: string) => Outcome;
-  let privateRoute: boolean;
+  let gone: string[];
+  let removalFails: boolean;
   let listenFails: number;
   let change: (payload: string) => void;
   let connect: () => void;
   let publisher: Publisher;
 
   beforeEach(() => {
-    mock.timers.enable({ apis: ['setTimeout'] });
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     done = [];
     outcome = () => 'published';
-    privateRoute = false;
+    gone = [];
+    removalFails = false;
     listenFails = 0;
     publisher = new Publisher({
       listen: (onChange, onConnect) => {
@@ -32,13 +34,17 @@ describe('Publisher', () => {
         return Promise.resolve(() => { done.push('unlisten'); return Promise.resolve(); });
       },
       operators: () => Promise.resolve([A, B]),
-      withdrawEnded: () => { done.push('withdraw'); return Promise.resolve(); },
-      showsPrivateRoute: () => Promise.resolve(privateRoute),
+      removeWithdrawn: () => {
+        const rebuild = gone;
+        gone = [];
+        if (rebuild.length > 0) done.push('removed');
+        return Promise.resolve({ rebuild, failed: removalFails });
+      },
       publish: (id) => {
         done.push(id.slice(-1));
         return new Promise((resolve) => { resolve(outcome(id)); });
       },
-    }, { delayMs: 5 * MIN, retryMs: 30 * MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger);
+    }, { delayMs: 5 * MIN, maxDelayMs: 30 * MIN, retryMs: 10 * MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger);
   });
   afterEach(async () => {
     await publisher.stop();
@@ -49,17 +55,16 @@ describe('Publisher', () => {
 
   it('builds everything at the start and once a day', async () => {
     await publisher.start();
-    assert.deepEqual(await took(), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await took(), ['a', 'b']);
     assert.deepEqual(await after(24 * 60 - 1), []);
-    assert.deepEqual(await after(1), ['withdraw', 'a', 'b']);
-    assert.deepEqual(await after(24 * 60), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await after(1), ['a', 'b']);
+    assert.deepEqual(await after(24 * 60), ['a', 'b']);
   });
 
   it('builds one operator five minutes after its last change', async () => {
     await publisher.start();
     await took();
     change(A);
-    assert.deepEqual(await took(), ['withdraw']);
     await after(4);
     change(A);
     change(A);
@@ -69,39 +74,78 @@ describe('Publisher', () => {
     assert.deepEqual(await after(60), []);
   });
 
-  it('does not wait when a route is no longer public', async () => {
+  it('does not wait with a file that must go, each time', async () => {
     await publisher.start();
     await took();
-    privateRoute = true;
-    change(B);
-    assert.deepEqual(await took(), ['withdraw', 'b']);
+    for (let i = 0; i < 2; i++) {
+      gone = [B];
+      change(B);
+      assert.deepEqual(await took(), ['removed', 'b']);
+    }
+  });
+
+  it('nor behind the feeds that are still to be built', async () => {
+    outcome = (id) => { if (id === A) gone = [A]; return 'published'; };
+    await publisher.start();
+    assert.deepEqual((await took()).slice(0, 3), ['a', 'removed', 'b']);
+  });
+
+  it('tries a failed removal again', async () => {
+    await publisher.start();
+    await took();
+    removalFails = true;
+    change(A);
+    await took();
+    assert.deepEqual(await after(5), ['a']);
+    removalFails = false;
+    gone = [A];
+    assert.deepEqual(await after(5), ['removed', 'a', 'a', 'b']);
+  });
+
+  it('does not wait for ever while someone keeps editing', async () => {
+    await publisher.start();
+    await took();
+    const built: number[] = [];
+    for (let min = 0; min < 60; min++) {
+      if ((await took()).length > 0) built.push(min);
+      change(A);
+      mock.timers.tick(MIN);
+    }
+    assert.deepEqual(built, [30]);
   });
 
   it('builds every feed after a change for all or a lost connection, and ignores anything else', async () => {
     await publisher.start();
     await took();
-    change('');
-    connect();
     change('nonsense');
+    change('');
     assert.deepEqual(await took(), []);
-    assert.deepEqual(await after(5), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await after(5), ['a', 'b']);
+    connect();
+    assert.deepEqual(await after(5), ['a', 'b']);
+    gone = [B];
+    connect();
+    assert.deepEqual(await took(), ['removed', 'b'], 'what must go was missed too');
   });
 
   it('tries again when our checks fail or a build throws, not when the timetable has errors', async () => {
     outcome = (id) => (id === A ? 'retry' : 'blocked');
     await publisher.start();
-    assert.deepEqual(await took(), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await took(), ['a', 'b']);
     outcome = () => { throw new Error('storage down'); };
-    assert.deepEqual(await after(30), ['a']);
+    assert.deepEqual(await after(10), ['a']);
+    change(A);
+    assert.deepEqual(await after(5), ['a'], 'a change is not held back by the retry');
+    change(A);
     outcome = () => 'published';
-    assert.deepEqual(await after(30), ['a']);
+    assert.deepEqual(await after(5), ['a']);
     assert.deepEqual(await after(60), []);
   });
 
   it('a failed build does not stop the next one, and all() says so', async () => {
     outcome = (id) => { if (id === A) throw new Error('storage down'); return 'published'; };
     assert.equal(await publisher.all(), false);
-    assert.deepEqual(await took(), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await took(), ['a', 'b']);
   });
 
   it('listens again when the database is not there at the start', async () => {
@@ -110,7 +154,34 @@ describe('Publisher', () => {
     assert.deepEqual(await took(), []);
     mock.timers.tick(MIN);
     await new Promise((r) => { setImmediate(r); });
-    assert.deepEqual(await took(), ['withdraw', 'a', 'b']);
+    assert.deepEqual(await took(), ['a', 'b']);
+  });
+
+  it('a retry does not hold back a change made during the build', async () => {
+    await publisher.start();
+    await took();
+    outcome = () => { change(A); return 'retry'; };
+    change(A);
+    assert.deepEqual(await after(5), ['a']);
+    outcome = () => 'published';
+    assert.deepEqual(await after(5), ['a']);
+  });
+
+  it('stop waits for the step that is running', async () => {
+    let finish = (): void => undefined;
+    let finished = false;
+    outcome = () => 'published';
+    const slow = new Publisher({
+      listen: (_c, onConnect) => { onConnect(); return Promise.resolve(() => Promise.resolve()); },
+      operators: () => Promise.resolve([A]),
+      removeWithdrawn: () => Promise.resolve({ rebuild: [], failed: false }),
+      publish: () => new Promise((resolve) => { finish = () => { finished = true; resolve('published'); }; }),
+    }, { delayMs: 1, maxDelayMs: 1, retryMs: 1, untilDaily: () => 24 * 60 * MIN }, silentLogger);
+    await slow.start();
+    await new Promise((r) => { setImmediate(r); });
+    const stopped = slow.stop().then(() => finished);
+    setImmediate(() => { finish(); });
+    assert.equal(await stopped, true);
   });
 
   it('starts nothing after stop', async () => {

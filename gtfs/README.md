@@ -112,13 +112,13 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 - **Checks**: first our own, with codes Office can put in plain words (`build.ts`, `ProblemCode`), then gtfs-jp-kit and MobilityData's validator. An error, or a tool that didn't run or crashed, means the file is not publishable. GTFS has no field for the licence, so it is returned next to the file.
 - The same timetable on the same day gives the same `contentHash`: an unchanged file is neither checked nor stored again.
 
-**When it builds** ([`publisher.ts`](src/export/publisher.ts)): five minutes after the last change to an operator's timetable or settings (`GTFS_PUBLISH_DELAY_S`), every feed at the start of the service and daily at 02:00 JST, which moves the 90 days on. The database says what changed on the channel `buspilot_gtfs`, only for operators with publishing on. Missed notifications don't matter: after a lost connection every feed is built again.
+**When it builds** ([`publisher.ts`](src/export/publisher.ts)): five minutes after the last change to an operator's timetable or settings (`GTFS_PUBLISH_DELAY_S`; at most six times that after the first change), every feed at the start of the service and daily at 02:00 JST, which moves the 90 days on. The database says what changed on the channel `buspilot_gtfs`, only for operators with publishing on. Missed notifications don't matter: after a lost connection every feed is built again.
 
 **What is stored** ([`publish.ts`](src/export/publish.ts)): `exports/<feed code>/gtfs.zip` in the private bucket, and the result of the last build in `gtfs_feed` for Office.
 
-- Only a good file replaces the stored one. While the timetable has errors (`blocked`) or a validator could not run (`error`, tried again after 30 minutes), the last good file stays.
-- **Except when it shows a route that is no longer public or was deleted.** Then a new file is built right away, and if that fails the old one is removed.
-- Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file. A change of plan rules that touches no operator is noticed at the daily build.
+- Only a good file replaces the stored one. While the timetable has errors (`blocked`) or a validator could not run (`error`, tried again after 10 minutes), the last good file stays.
+- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed at once and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
+- Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file. A change of plan rules that touches no operator, or a plan override that runs out, is noticed at the daily build.
 
 `node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits. Run one at a time.
 
@@ -153,7 +153,7 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_TOOL_TIMEOUT_S` | `300` | per tool and file |
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
-| `GTFS_PUBLISH` | `on` | `off`: `run` doesn't build the operators' own feeds |
+| `GTFS_PUBLISH` | `on` | `off`: `run` neither builds nor removes the operators' own feeds. Files already stored stay, also when a route in them becomes private |
 | `GTFS_PUBLISH_DELAY_S` | `300` | wait after the last change |
 | `GTFS_REQUEST_PAUSE_MS` | `2000` | between two requests to the repository |
 | `GTFS_WORK_DIR` | system temp folder (image: `/var/lib/buspilot-gtfs/work`) | where timetable files are built |

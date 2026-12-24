@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
 import type { PublishDeps } from '../../src/export/publish.ts';
-import { exportKey, publishOperator, publishingOperators, showsPrivateRoute, withdrawEnded } from '../../src/export/publish.ts';
+import { exportKey, publishOperator, publishingOperators, removeWithdrawn } from '../../src/export/publish.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 
@@ -40,6 +40,9 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await sql`delete from public.operator_slug_history where slug = 'gtfs-publish-test'`;
   }
   const publish = (): ReturnType<typeof publishOperator> => publishOperator(deps, OP);
+  const remove = (): ReturnType<typeof removeWithdrawn> => removeWithdrawn(deps);
+  /** The deps with a storage that fails in one call. */
+  const broken = (calls: Partial<PublishDeps['storage']>): PublishDeps => ({ ...deps, storage: Object.assign(Object.create(deps.storage) as PublishDeps['storage'], calls) });
   const stored = (): Promise<Buffer | null> => deps.storage.get(exportKey(code));
   const feed = async (): Promise<Record<string, unknown>> => (await sql`select * from public.gtfs_feed where feed_code = ${code}`)[0] ?? {};
   /** The payloads a change sends. */
@@ -85,8 +88,8 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
 
   it('edits send nothing until publishing is on', async () => {
     assert.deepEqual(await sends(() => sql`update public.stop set notes = notes where operator_id = ${OP}`), []);
-    const [row] = await sql<{ feed_code: string }[]>`insert into public.gtfs_publication (operator_id, website) values (${OP}, 'https://example.org/') returning feed_code`;
-    code = row?.feed_code ?? '';
+    assert.deepEqual(await sends(() => sql`insert into public.gtfs_publication (operator_id, website) values (${OP}, 'https://example.org/')`), [OP]);
+    code = (await sql<{ feed_code: string }[]>`select feed_code from public.gtfs_publication where operator_id = ${OP}`)[0]?.feed_code ?? '';
     assert.deepEqual(await sends(() => sql`update public.route set sort_order = 1 where operator_id = ${OP}`), []);
     assert.equal(await publish(), 'off');
     assert.deepEqual([await stored(), await feed()], [null, {}]);
@@ -95,7 +98,11 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
   it('then every table of the timetable does, once per statement', async () => {
     assert.deepEqual(await sends(() => sql`update public.gtfs_publication set enabled = true where operator_id = ${OP}`), [OP]);
     assert.ok((await publishingOperators(sql)).includes(OP));
-    for (const table of ['route', 'stop', 'trip_pattern', 'pattern_stop', 'trip', 'service_calendar']) {
+    const shape = (): Promise<unknown> => sql`insert into public.shape (id, operator_id, geom, source) values (${id(4, 1)}, ${OP}, 'SRID=4326;LINESTRING(135.1953 34.7067, 135.1915 34.6995)', 'drawn')`;
+    assert.deepEqual(await sends(shape), [OP]);
+    const override = (): Promise<unknown> => sql`insert into public.operator_entitlement_override (operator_id, key, value, reason) values (${OP}, 'gtfs_publishing', 'true', 'test')`;
+    assert.deepEqual(await sends(override), [OP]);
+    for (const table of ['route', 'stop', 'shape', 'operator_entitlement_override', 'trip_pattern', 'pattern_stop', 'trip', 'service_calendar']) {
       assert.deepEqual(await sends(() => sql`update public.${sql(table)} set operator_id = operator_id where operator_id = ${OP}`), [OP], table);
     }
     const exception = (): Promise<unknown> => sql`insert into public.calendar_exception (operator_id, calendar_id, start_date, end_date, type) values (${OP}, ${id(5, 1)}, '2027-01-01', '2027-01-01', 'removed')`;
@@ -135,26 +142,68 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.deepEqual(await stored(), good);
   });
 
-  it('but not once a route in it is private', async () => {
-    assert.equal(await showsPrivateRoute(sql, OP), false);
-    await sql`update public.route set active = false where id = ${id(1, 2)}`;
-    assert.equal(await showsPrivateRoute(sql, OP), false, 'only switched off');
-    await sql`update public.route set active = true, visibility = 'invited_eta' where id = ${id(1, 2)}`;
-    assert.equal(await showsPrivateRoute(sql, OP), true);
-    assert.equal(await publish(), 'blocked');
-    const row = await feed();
-    assert.deepEqual([await stored(), row.status, row.version, row.storage_key], [null, 'blocked', null, null]);
-    await sql`update public.route set visibility = null where id = ${id(1, 2)}`;
+  it('and is good again when the change is undone', async () => {
     await sql`update public.route set fare_kind = 'flat', fare_yen = 200 where id = ${id(1, 1)}`;
+    assert.equal(await publish(), 'published');
+    assert.equal((await feed()).status, 'ok');
+  });
+
+  it('a route that goes private takes the file with it at once, whatever the next build says', async () => {
+    assert.deepEqual(await remove(), { rebuild: [], failed: false });
+    await sql`update public.route set active = false where id = ${id(1, 2)}`;
+    assert.deepEqual(await remove(), { rebuild: [], failed: false }, 'only switched off');
+    await sql`update public.route set active = true, visibility = 'invited_eta' where id = ${id(1, 2)}`;
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    const row = await feed();
+    assert.deepEqual([await stored(), row.status, row.version, row.storage_key, row.route_ids], [null, 'pending', null, null, []]);
+    assert.deepEqual(await remove(), { rebuild: [], failed: false });
+    assert.equal(await publish(), 'published');
+    assert.deepEqual((await feed()).route_ids, [id(1, 1)]);
+    await sql`update public.route set visibility = null where id = ${id(1, 2)}`;
     assert.equal(await publish(), 'published');
   });
 
-  it('notices a deleted route too', async () => {
-    await sql.begin(async (tx) => {
-      await tx`update public.gtfs_feed set route_ids = route_ids || ${id(1, 9)}::uuid where feed_code = ${code}`;
-      assert.equal(await showsPrivateRoute(tx as unknown as postgres.Sql, OP), true);
-      throw new Error('undo');
-    }).catch((err: unknown) => { assert.equal((err as Error).message, 'undo'); });
+  it('so does a deleted one', async () => {
+    await sql`update public.gtfs_feed set route_ids = route_ids || ${id(1, 9)}::uuid where feed_code = ${code}`;
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    assert.equal(await publish(), 'published');
+  });
+
+  it('a route without a bus in the file\'s days is not in it', async () => {
+    await sql`insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values (${id(5, 2)}, ${OP}, '来年度', 127, '2028-04-01', '2029-03-31')`;
+    await sql`update public.trip set service_calendar_id = ${id(5, 2)} where id = ${id(6, 2)}`;
+    assert.equal(await publish(), 'published');
+    assert.deepEqual((await feed()).route_ids, [id(1, 1)]);
+    await sql`update public.trip set service_calendar_id = ${id(5, 1)} where id = ${id(6, 2)}`;
+  });
+
+  it('an upload whose answer is lost is not taken for the old file', async () => {
+    // Route 2 is back and gets uploaded, but nobody hears that it worked.
+    const lost = broken({
+      put: async (...args) => {
+        await deps.storage.put(...args);
+        const row = await feed();
+        assert.deepEqual([[...new Set(row.route_ids as string[])].sort(), row.content_hash], [[id(1, 1), id(1, 2)], null]);
+        throw new Error('timeout');
+      },
+    });
+    await assert.rejects(publishOperator(lost, OP), /timeout/);
+    // Undone before the next build: the timetable is the old one again.
+    await sql`update public.route set visibility = 'invited_eta' where id = ${id(1, 2)}`;
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    assert.equal(await stored(), null);
+    assert.equal(await publish(), 'published');
+    await sql`update public.route set visibility = null where id = ${id(1, 2)}`;
+    assert.equal(await publish(), 'published');
+  });
+
+  it('nor does a failed upload forget what the old file shows', async () => {
+    await sql`update public.route set active = false where id = ${id(1, 2)}`;
+    await assert.rejects(publishOperator(broken({ put: () => Promise.reject(new Error('down')) }), OP), /down/);
+    await sql`update public.route set active = true, visibility = 'invited_eta' where id = ${id(1, 2)}`;
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    await sql`update public.route set visibility = null where id = ${id(1, 2)}`;
+    assert.equal(await publish(), 'published');
   });
 
   it('a finding blocks, a check that did not run is tried again', async () => {
@@ -172,21 +221,28 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.notDeepEqual(await stored(), good);
   });
 
-  it('switching off removes the file; a failed removal is tried again', async () => {
+  it('switching off removes the file; a failed removal is tried again and does not leave a gap', async () => {
     await sql`update public.gtfs_publication set enabled = false where operator_id = ${OP}`;
-    const broken = { ...deps, storage: Object.assign(Object.create(deps.storage) as typeof deps.storage, { delete: () => Promise.reject(new Error('down')) }) };
-    await assert.rejects(withdrawEnded(broken), /down/);
+    assert.deepEqual(await removeWithdrawn(broken({ delete: () => Promise.reject(new Error('down')) })), { rebuild: [], failed: true });
     assert.ok((await feed()).storage_key);
+    // The file is deleted, but the row is not: switched on again, it is stored again.
+    const half = broken({ delete: async (key) => { await deps.storage.delete(key); throw new Error('stopped'); } });
+    assert.equal((await removeWithdrawn(half)).failed, true);
+    await sql`update public.gtfs_publication set enabled = true where operator_id = ${OP}`;
+    assert.equal(await publish(), 'published');
+    assert.ok(await stored());
+    await sql`update public.gtfs_publication set enabled = false where operator_id = ${OP}`;
     assert.equal(await publish(), 'off');
+    assert.deepEqual(await remove(), { rebuild: [], failed: false });
     assert.deepEqual([await stored(), await feed()], [null, {}]);
   });
 
-  it('so does deleting the operator', async () => {
+  it('deleting the operator does too', async () => {
     await sql`update public.gtfs_publication set enabled = true where operator_id = ${OP}`;
     assert.equal(await publish(), 'published');
     assert.ok((await sends(() => sql`delete from public.operator where id = ${OP}`)).includes(OP));
     assert.ok(await stored());
-    await withdrawEnded(deps);
+    await remove();
     assert.deepEqual([await stored(), await feed()], [null, {}]);
   });
 });
