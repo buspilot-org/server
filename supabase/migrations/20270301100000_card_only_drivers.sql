@@ -9,9 +9,11 @@
 -- address. So such an account has a made-up one at a reserved domain, new and
 -- random each time, for two moments only: while it is made (the add-driver
 -- Edge Function; add_card_only_driver takes it away) and while a card sign-in
--- runs (lend_card_only_address gives one, recording the card session takes it
--- away again). In between the account has no address at all: Auth has nothing to
--- send a code, link or password reset to, and nothing to show to the phone.
+-- runs (lend_card_only_address gives one, recording the card session or a
+-- failure takes it away again). In between the account has no address at all:
+-- Auth has nothing to send a code, link or password reset to, and nothing to
+-- show to the phone. Only another phone where the same driver is signed in
+-- could see it from Auth, in the second or so that a sign-in runs.
 --
 -- What keeps every other way in closed
 --   * The access token hook: such an account gets a token only for a card
@@ -218,9 +220,10 @@ comment on function public.add_card_only_driver(uuid, uuid, uuid, text) is
 -- An address for the moment of a card sign-in
 -- -----------------------------------------------------------------------------
 
--- Called after card_sign_in() said ok without an address. Null: no such
--- account, or the card changed in between. A second sign-in at the same moment
--- takes the first one's address away; that one answers "busy".
+-- Called after card_sign_in() said ok for an account without an address of its
+-- own. Null: no such account, the card changed in between, or another sign-in
+-- of the person is running (a minute at most): replacing its address would
+-- make Auth create a new account for the old one.
 create function public.lend_card_only_address(p_user_id uuid, p_card_id uuid, p_pin_version uuid)
 returns text
 language plpgsql
@@ -241,7 +244,8 @@ begin
     select 1 from private.staff_card c
      where c.id = p_card_id and c.user_id = p_user_id and c.operator_id = v_operator
        and c.locked_at is null and c.pin_hash is not null and c.pin_version = p_pin_version
-  ) or not private.card_person_ok(v_operator, p_user_id) then
+  ) or not private.card_person_ok(v_operator, p_user_id)
+     or private.card_only_sign_in_open(p_user_id) then
     return null;
   end if;
   update auth.users u set email = v_address where u.id = p_user_id;
@@ -253,15 +257,37 @@ $$;
 comment on function public.lend_card_only_address(uuid, uuid, uuid) is
   'A made-up address for a driver without one, until the card sign-in is recorded (server#393). Service role only (card-sign-in Edge Function); it must never leave the server.';
 
+-- For a sign-in that failed: the next one need not wait for the minute. Only
+-- the address given, not one lent since.
+create function public.return_card_only_address(p_user_id uuid, p_address text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  perform 1 from auth.users u where u.id = p_user_id and u.email = p_address for no key update;
+  if found then
+    perform private.take_back_card_only_address(p_user_id);
+  end if;
+end;
+$$;
+
+comment on function public.return_card_only_address(uuid, text) is
+  'Takes a lent address away after a failed card sign-in (server#393). Service role only (card-sign-in Edge Function).';
+
 revoke execute on function
   public.may_add_card_only_driver(uuid, uuid, text),
   public.add_card_only_driver(uuid, uuid, uuid, text),
-  public.lend_card_only_address(uuid, uuid, uuid)
+  public.lend_card_only_address(uuid, uuid, uuid),
+  public.return_card_only_address(uuid, text)
 from public, anon, authenticated;
 grant execute on function
   public.may_add_card_only_driver(uuid, uuid, text),
   public.add_card_only_driver(uuid, uuid, uuid, text),
-  public.lend_card_only_address(uuid, uuid, uuid)
+  public.lend_card_only_address(uuid, uuid, uuid),
+  public.return_card_only_address(uuid, text)
 to service_role;
 
 create function private.take_back_card_only_address(p_user_id uuid)
@@ -378,7 +404,9 @@ begin
       ));
     elsif v_until is not null then
       return jsonb_build_object('claims', jsonb_set(event -> 'claims', '{exp}',
-        to_jsonb(least((event -> 'claims' ->> 'exp')::bigint, floor(extract(epoch from v_until))::bigint))));
+        to_jsonb(least((event -> 'claims' ->> 'exp')::bigint, floor(extract(epoch from v_until))::bigint)))
+        -- #393: another sign-in may be running, so there may be an address.
+        || case when private.is_card_only_account(v_user_id) then '{"email": ""}'::jsonb else '{}'::jsonb end);
     end if;
   end if;
 
@@ -567,10 +595,8 @@ grant execute on function public.list_staff(uuid) to authenticated;
 -- Every hour: addresses left over, accounts nobody needs any more
 -- -----------------------------------------------------------------------------
 
--- An account goes when the person is no longer staff and no shift or checklist
--- record refers to it (both are kept for up to a year). Its shifts and
--- records are all at its own operator (staff_role_card_only_check).
-create function private.purge_card_only_accounts()
+-- A sign-in that broke off before it was recorded or returned its address.
+create function private.sweep_card_only_addresses()
 returns void
 language plpgsql
 volatile
@@ -580,7 +606,6 @@ as $$
 declare
   r record;
 begin
-  -- A sign-in that broke off before it was recorded.
   for r in
     select a.user_id from private.card_only_account a where a.sign_in_until <= now() order by a.user_id
   loop
@@ -588,6 +613,27 @@ begin
     perform private.take_back_card_only_address(r.user_id)
       from private.card_only_account a where a.user_id = r.user_id and a.sign_in_until <= now();
   end loop;
+end;
+$$;
+
+-- An account goes when the person is no longer staff and no shift or checklist
+-- record refers to it (both are kept for up to a year). Its shifts and
+-- records are all at its own operator (staff_role_card_only_check). Also gone:
+-- accounts at the made-up domain that never became a driver, when add-driver
+-- broke off or an address was taken back just before Auth made a link for it.
+create function private.purge_card_only_accounts()
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  delete from auth.users u
+   where u.email like 'driver-%@no-email.buspilot.invalid'
+     and u.created_at < now() - interval '1 hour'
+     and not private.is_card_only_account(u.id)
+     and not exists (select 1 from public.staff_role sr where sr.user_id = u.id);
 
   delete from auth.users u
    using private.card_only_account a
@@ -601,6 +647,8 @@ begin
 end;
 $$;
 
-revoke execute on function private.purge_card_only_accounts() from public;
+revoke execute on function private.sweep_card_only_addresses(), private.purge_card_only_accounts() from public;
 
-select cron.schedule('buspilot-purge-card-only-accounts', '37 * * * *', 'select private.purge_card_only_accounts()');
+-- Two jobs, so that an error in one does not stop the other.
+select cron.schedule('buspilot-sweep-card-only-addresses', '38 * * * *', 'select private.sweep_card_only_addresses()');
+select cron.schedule('buspilot-purge-card-only-accounts', '39 * * * *', 'select private.purge_card_only_accounts()');

@@ -7,7 +7,7 @@
 -- to A. N is the driver without an address.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(89);
+select plan(96);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8700000-0000-4000-8000-0000000000a1', 'ow-only@example.test', false),
@@ -78,7 +78,7 @@ $$;
 select ok(not bool_or(has_function_privilege(r, f, 'execute')), 'nothing of it can be called without the service role')
   from unnest(array['anon', 'authenticated']) r,
        unnest(array['public.may_add_card_only_driver(uuid,uuid,text)', 'public.add_card_only_driver(uuid,uuid,uuid,text)',
-                    'public.lend_card_only_address(uuid,uuid,uuid)']) f;
+                    'public.lend_card_only_address(uuid,uuid,uuid)', 'public.return_card_only_address(uuid,text)']) f;
 select ok(not has_table_privilege('authenticated', 'private.card_only_account', 'select'), 'nor the table read');
 
 select pg_temp.auth_account(pg_temp.n(), private.card_only_address());
@@ -179,6 +179,7 @@ insert into t values ('lent', to_jsonb(pg_temp.lend((select val from t where key
 select ok((select val #>> '{}' from t where key = 'lent') ~ '^driver-[0-9a-f-]{36}@no-email\.buspilot\.invalid$'
   and pg_temp.email() = (select val #>> '{}' from t where key = 'lent'), 'an address for this sign-in');
 select is(pg_temp.row_for(pg_temp.ow()), '佐藤 花子|-|t|false', 'which nobody sees in the staff list');
+select is(pg_temp.lend((select val from t where key = 'ok')), null, 'none for a second sign-in while this one runs');
 select ok(pg_temp.token(pg_temp.sid(1)) ? 'claims', 'now Auth may open the session');
 select is(pg_temp.token(pg_temp.sid(1), 'password') -> 'error' ->> 'http_code', '403', 'but not with a password');
 
@@ -189,11 +190,23 @@ select pg_temp.auth_session(pg_temp.sid(2));
 select ok(pg_temp.token(pg_temp.sid(2)) ? 'error', 'another session does not');
 
 select isnt(pg_temp.lend((select val from t where key = 'ok')), (select val #>> '{}' from t where key = 'lent'), 'the next sign-in gets another address');
+select is((select public.custom_access_token_hook(jsonb_build_object('user_id', pg_temp.n(), 'claims', jsonb_build_object(
+  'session_id', pg_temp.sid(1), 'exp', extract(epoch from now())::bigint + 3600, 'email', pg_temp.email()))) -> 'claims' ->> 'email'),
+  '', 'which is not in the tokens of a phone already signed in');
+select public.return_card_only_address(pg_temp.n(), (select val #>> '{}' from t where key = 'lent'));
+select isnt(pg_temp.email(), null, 'returning the old one changes nothing');
+select public.return_card_only_address(pg_temp.n(), pg_temp.email());
+select ok(pg_temp.email() is null and pg_temp.token(pg_temp.sid(2)) ? 'error', 'a failed sign-in returns its own');
+select public.return_card_only_address(pg_temp.d(), 'd-only@example.test');
+select is((select email::text from auth.users where id = pg_temp.d()), 'd-only@example.test', 'a real address is never taken away');
+select isnt(pg_temp.lend((select val from t where key = 'ok')), null, 'and the next one works at once');
 update private.card_only_account set sign_in_until = now() - interval '1 second' where user_id = pg_temp.n();
 select ok(pg_temp.token(pg_temp.sid(2)) ? 'error', 'after a minute it opens nothing any more');
-select private.purge_card_only_accounts();
+select isnt(pg_temp.lend((select val from t where key = 'ok')), null, 'a sign-in that broke off does not block the next one longer');
+update private.card_only_account set sign_in_until = now() - interval '1 second' where user_id = pg_temp.n();
+select private.sweep_card_only_addresses();
 select ok(pg_temp.email() is null and (select sign_in_until is null from private.card_only_account where user_id = pg_temp.n()),
-  'the hourly job takes it away if the sign-in broke off');
+  'the hourly job takes it away if no other comes');
 
 -- -----------------------------------------------------------------------------
 -- Leaving, and the purge
@@ -247,8 +260,10 @@ delete from public.checklist_record where id = 'f8700000-0000-4000-8000-00000000
 update private.card_only_account set created_at = now() - interval '23 hours';
 select ok(pg_temp.stays(), 'not on the day it was made (the daily limit counts it)');
 update private.card_only_account set created_at = now() - interval '2 days';
+update auth.users set created_at = now() - interval '2 hours' where id in ('b8700000-0000-4000-8000-0000000000c2', 'b8700000-0000-4000-8000-0000000000c3');
 select ok(not pg_temp.stays(), 'then the account goes');
-select is((select count(*)::int from auth.users where id::text like 'b8700000-%'), 7, 'and no other');
+select ok((select array_agg(right(id::text, 2) order by id) = '{51,a1,c2,d1,e1,f1}' from auth.users where id::text like 'b8700000-%'),
+  'and no other, but one Auth made and nobody used (c3)');
 
 -- -----------------------------------------------------------------------------
 -- 50 a day

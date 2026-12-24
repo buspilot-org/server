@@ -19,7 +19,7 @@ const OK: Passed = {
 const token = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 const claims = { session_id: "s1", sub: "u" };
 
-type Step = "check" | "lendAddress" | "signIn" | "record" | "refresh" | "end";
+type Step = "check" | "lendAddress" | "returnAddress" | "signIn" | "record" | "refresh" | "end";
 
 function fakeDeps(
   o: Partial<Record<Step, unknown>> & { exp?: number } = {},
@@ -41,6 +41,7 @@ function fakeDeps(
       return answer("check", OK);
     },
     lendAddress: () => answer("lendAddress", "driver-1@no-email.buspilot.invalid"),
+    returnAddress: () => answer("returnAddress", undefined),
     signIn: (email) => {
       signedIn.push(email);
       return answer("signIn", { access_token: token({ ...claims, exp: NOW + 3600 }), refresh_token: "r1" });
@@ -79,6 +80,26 @@ Deno.test("a driver without an address gets one for the sign-in only", async () 
   assertEquals(f.calls, ["check", "lendAddress", "signIn", "record", "refresh"]);
   assertEquals(f.signedIn, ["driver-1@no-email.buspilot.invalid"]);
   assert(!(await res.text()).includes(".invalid"));
+
+  // An address left over from a sign-in that broke off is not used again.
+  const left = fakeDeps({ check: { ...OK, email: "driver-0@no-email.buspilot.invalid" } });
+  assertEquals((await handleCardSignIn(post({ ...base, pin: "4711" }), left.deps)).status, 200);
+  assertEquals(left.signedIn, ["driver-1@no-email.buspilot.invalid"]);
+
+  // Whatever fails, it is taken back.
+  for (
+    const [o, last] of [
+      [{ signIn: new DepError("x", "over_request_rate_limit", 429) }, []],
+      [{ record: false }, []],
+      [{ refresh: new DepError("x", "y", 500) }, ["end"]],
+      [{ record: new DepError("x"), returnAddress: new DepError("y") }, ["end"]],
+    ] as const
+  ) {
+    const g = fakeDeps({ check, ...o });
+    assertEquals((await handleCardSignIn(post({ ...base, pin: "4711" }), g.deps)).status, 503);
+    assertEquals(g.calls.slice(-1 - last.length), [...last, "returnAddress"]);
+    assert(!g.logs.join().includes(".invalid"));
+  }
 
   // None lent (the card was changed in this moment), or a failure: no session.
   for (const lendAddress of [null, new DepError("x", "XX000")]) {

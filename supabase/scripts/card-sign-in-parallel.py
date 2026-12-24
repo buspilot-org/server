@@ -3,7 +3,8 @@
 
 pgTAP runs in one connection, so it cannot show that the locks work. This
 does: many wrong PINs and start codes at once, and a card cancelled, a phone
-removed, a new start code or a role elsewhere in the middle of sign-ins. Run it
+removed, a new start code or a role elsewhere in the middle of sign-ins, and a
+driver without an email address who signs in several times at once. Run it
 after a change to card_sign_in, record_card_session or their locks. It makes
 operators and accounts of its own and deletes them again. About 30 seconds.
 
@@ -73,7 +74,8 @@ def check(good, what, seen):
 
 
 RUN = uuid.uuid4().hex[:8]
-OP, OTHER, PHONE, EDITOR, DRIVER = (str(uuid.uuid4()) for _ in range(5))
+OP, OTHER, PHONE, EDITOR, DRIVER, NO_EMAIL = (str(uuid.uuid4()) for _ in range(6))
+FIRST_DRIVER = DRIVER
 PHONE_SECRET = uuid.uuid4().hex * 2
 ADD_PHONE = f"""insert into public.shared_phone (id, operator_id, name) values ('{PHONE}', '{OP}', 'Shelf');
 insert into private.shared_phone_secret (phone_id, secret_hash)
@@ -129,6 +131,7 @@ def during_sign_ins(what, change, undo):
 
 DEADLOCKS = "select deadlocks from pg_stat_database where datname = 'postgres'"
 before = sql(DEADLOCKS)
+started = sql("select now()")
 try:
     for user, name in ((EDITOR, "editor"), (DRIVER, "driver")):
         s, r = call("/auth/v1/admin/users", {"id": user, "email": f"{name}-{RUN}@example.test", "email_confirm": True}, key=SERVICE)
@@ -157,14 +160,28 @@ try:
     during_sign_ins("a role elsewhere",
                     lambda: sql(f"insert into public.staff_role (operator_id, user_id, role) values ('{OTHER}', '{DRIVER}', 'driver')"),
                     lambda: sql(f"delete from public.staff_role where operator_id = '{OTHER}' and user_id = '{DRIVER}'"))
+    # A driver without an email address (server#393): one sign-in at a time.
+    owner = f"delete from public.staff_role where user_id = '{DRIVER}'; update public.staff_role set role = 'owner' where user_id = '{EDITOR}';"
+    s, r = call("/auth/v1/admin/users", {"id": NO_EMAIL, "email": f"driver-{RUN}@no-email.buspilot.invalid", "email_confirm": True}, key=SERVICE)
+    assert s == 200, (s, r)
+    sql(owner + f"select public.add_card_only_driver('{OP}', '{NO_EMAIL}', '{EDITOR}', 'No email')")
+    DRIVER = NO_EMAIL
+    new_pin("make_staff_card")
+    n = count(8, pin="4711")
+    check(n.get("ok", 0) >= 1 and set(n) <= {"ok", "busy"}, "8 sign-ins of a driver without an address at once: in or busy", n)
+    n = count(1, pin="4711")
+    check(n == {"ok": 1}, "and then it works at once", n)
+    n = sql(f"""select count(*) from auth.users u where u.email like 'driver-%@no-email.buspilot.invalid' and u.created_at >= '{started}'""")
+    check(n == "0", "no address and no stray account is left", n)
+
     check(returned_in_all and refused_in_all, "some sign-ins came first and some came too late",
           (returned_in_all, refused_in_all))
     time.sleep(2)  # the count is written with a delay
     check(sql(DEADLOCKS) == before, "no deadlock", (before, sql(DEADLOCKS)))
 finally:
     for query in (f"delete from public.operator where id in ('{OP}', '{OTHER}')",
-                  f"delete from auth.users where id in ('{EDITOR}', '{DRIVER}')",
-                  f"delete from private.card_session where user_id = '{DRIVER}'"):
+                  f"delete from auth.users where id in ('{EDITOR}', '{FIRST_DRIVER}', '{NO_EMAIL}')",
+                  f"delete from private.card_session where user_id in ('{FIRST_DRIVER}', '{NO_EMAIL}')"):
         try:
             sql(query)
         except RuntimeError as e:
