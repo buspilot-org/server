@@ -1,12 +1,12 @@
 {
   "spec_version": 1,
   "repository": "https://github.com/buspilot-org/server",
-  "commit": "3b692f4c482bb653c341fb28c10467bbcc6ae4af",
+  "commit": "2c880e896c5d2f49bf2a6d4d4a12cb81e98996d2",
   "date": "2026-12-24",
   "scope_subpath": null,
-  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
+  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 576,
+    "documented": 602,
     "inferred": 0
   },
   "components": [
@@ -34,6 +34,10 @@
         "bus_record_shift_check(shift, result), bus_end_shift(shift), bus_end_trip_early(trip_instance, reason)",
         "issue_shared_phone_code(operator, name), remove_shared_phone(id)",
         "register_shared_phone(code)",
+        "make_staff_card(operator, user, by), make_staff_card_start_code(operator, user, by)",
+        "mark_own_sign_in(operator)",
+        "cancel_staff_card(operator, user), list_staff_cards(operator)",
+        "staff_card_log(operator, user, before, limit)",
         "signup_open()",
         "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(…)",
         "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
@@ -87,6 +91,16 @@
       "in_scope": true,
       "provenance": "documented",
       "source": "supabase/functions/register-shared-phone/handler.ts header; supabase/migrations/20270225100000_shared_phones.sql comment on register_shared_phone"
+    },
+    {
+      "name": "edge-staff-card",
+      "entry_points": [
+        "POST /functions/v1/staff-card body { action, operator_id, user_id }"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "supabase/functions/staff-card/handler.ts header; supabase/migrations/20270226100000_staff_cards.sql header"
     },
     {
       "name": "edge-sign-up-account",
@@ -292,6 +306,12 @@
       "boundary": "Anyone without a session to the register-shared-phone Edge Function: a one-time code; the function registers a phone with the service role only for an unused code less than 30 minutes old whose maker is still an owner or editor.",
       "provenance": "documented",
       "reachability_precondition": "reachable by anyone without a session; registers a phone only for an unused code issued less than 30 minutes before, whose maker is still an owner or editor"
+    },
+    {
+      "component": "edge-staff-card",
+      "boundary": "Any signed-in account to the staff-card Edge Function: it makes a card or a start code with the service role only when the caller is an owner or editor (not support) of the operator and the person a driver there.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable with any access token; acts only for an owner or editor (not support) of the named operator, for a driver there"
     },
     {
       "component": "edge-sign-up-account",
@@ -818,6 +838,51 @@
       "source": "supabase/migrations/20270225100000_shared_phones.sql grants"
     },
     {
+      "entry_point": "POST /functions/v1/staff-card body { action, operator_id, user_id }",
+      "parameter": "action, operator id, the driver's user id",
+      "attacker_controllable": "yes",
+      "component": "edge-staff-card",
+      "caller_must_enforce": "none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request; the caller a real owner or editor of the operator, not support, else 403; the person a driver there who has signed in themself and has no support, app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most 10 cards and start codes a day per person and operator, then 429",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/functions/staff-card/handler.ts header"
+    },
+    {
+      "entry_point": "make_staff_card(operator, user, by), make_staff_card_start_code(operator, user, by)",
+      "parameter": "operator id, user id, the caller's user id",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270226100000_staff_cards.sql grants"
+    },
+    {
+      "entry_point": "mark_own_sign_in(operator)",
+      "parameter": "operator id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — writes only the caller's own mark, at an operator where they are staff, and only when the token's session still exists in Auth, belongs to them and was not opened with a card; a bus account gets none",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/tests/84_staff_cards_test.sql"
+    },
+    {
+      "entry_point": "cancel_staff_card(operator, user), list_staff_cards(operator)",
+      "parameter": "operator id, user id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — real owners and editors of the operator, not support, else 42501; the list shows neither roles elsewhere nor whether one keeps a card from working",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/tests/84_staff_cards_test.sql"
+    },
+    {
+      "entry_point": "staff_card_log(operator, user, before, limit)",
+      "parameter": "operator id, user id, page",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — real owners and editors of the operator read all of its entries, a driver there only their own, everyone else (support too) 42501; at most 200 entries at a time",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/tests/84_staff_cards_test.sql"
+    },
+    {
       "entry_point": "POST /functions/v1/sign-up-account body { email }",
       "parameter": "an email address",
       "attacker_controllable": "yes",
@@ -1249,6 +1314,7 @@
       "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network and logs, `register-shared-phone`**: only the database, with the service-role key. It logs failures only, with the database's error message and code, never the code or the secret.",
+      "**Outbound network and logs, `staff-card`**: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the SMTP server the SMTP_* secrets name, for one plain-text notice to the driver after the answer. It logs failures only: the database's error message and code, and for the notice the SMTP error's code, responseCode and command; never the secret, the start code, a name or an address.",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:67`). Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
       "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes only under `TIMETABLES_DATA_DIR`: the current timetable file and area files, and `engine-lifecycle.json`, how the last process ended.",
@@ -1257,7 +1323,7 @@
       "**Logs, gtfs service**: feed ids, counts, states and errors, with the database password and the bucket keys replaced; on GitHub Actions they are public (`D-JOB-LOG-MASKING`).",
       "**Database writes by the gtfs service**: `gtfs_source` and `gtfs_source_version`, the imported operators, the public codes of their routes and stops, the end of follows whose stop, route or trip left a feed, and `gtfs_feed` \")*.",
       "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), automatic shift ends, `print_sheet_scan`.",
-      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours).",
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours).",
       "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
     ],
     "does_not": [
@@ -1648,6 +1714,8 @@
       "person-who-sees-a-bus-screen-code",
       "person-who-sees-a-shared-phone-code",
       "former-owner-or-editor",
+      "person-who-finds-a-staff-card-or-sees-its-start-code",
+      "owner-or-editor-who-makes-a-staff-card",
       "reader-of-the-public-workflow-logs",
       "feed-publisher-or-whoever-can-change-a-feed-at-a-repository",
       "feed-consumer",
@@ -1807,6 +1875,22 @@
       "conditions": "a code made by an owner or editor, not support (60 random bits, stored hashed, once, 30 minutes, while its maker keeps the role); a 256-bit secret, returned once, stored hashed, its hash deleted when the phone is removed; one answer for every bad code, at least 1 s per POST; no session and no data for the phone; the phone stays registered when its maker leaves",
       "provenance": "documented",
       "source": "README \"Shared phones\"; supabase/migrations/20270225100000_shared_phones.sql header: \"A registered phone alone opens nothing\""
+    },
+    {
+      "property": "P-STAFF-CARD-ISSUE",
+      "violation_symptom": "x-authentication-bypass, info-leak",
+      "severity_tier": "security",
+      "conditions": "made only by a real owner or editor of the operator, not support, checked under the locks; only for a driver there with a live account who opened the operator in a session of their own, never for a support, app review or bus account; the secret has 130 random bits, the start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator, a new one stops the old one; every card and start code is logged with who made it; at most 10 a day per person and operator",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/migrations/20270226100000_staff_cards.sql header \"Who can have a card\""
+    },
+    {
+      "property": "P-CARD-SESSION-CONTAINED",
+      "violation_symptom": "x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "a card session (a row in private.card_session) and its Auth session end together, in one transaction, with a new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account, leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password or phone number set and no second factor added, changed or removed for them",
+      "provenance": "documented",
+      "source": "README \"Staff cards\"; supabase/migrations/20270226100000_staff_cards.sql comment \"A card session cannot give itself another way in\""
     },
     {
       "property": "P-SIGNUP-GATED",
@@ -2137,6 +2221,20 @@
       "source": "README \"Shared phones\": \"The list does not prove who holds a phone\""
     },
     {
+      "property": "D-STAFF-CARD-MAKER-KNOWS",
+      "reason": "database, edge-staff-card; nothing accepts a card yet (buspilot-org/server#392). Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Staff cards\": \"only the email and the log show that it was made\""
+    },
+    {
+      "property": "D-CARD-SESSION-RECOVERY-CODES",
+      "reason": "database, Supabase Auth; passkeys, password, phone number and second factors are covered (P-CARD-SESSION-CONTAINED). Basis: stated",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Staff cards\": \"Auth's recovery codes for second factors are not covered\""
+    },
+    {
       "property": "D-SIGNUP-REPEATS-FLAGGED",
       "reason": "edge-create-operator, private.operator_signup; Turnstile and the daily caps still apply. Basis: a maintainer ruling: flag, not refuse (buspilot-org/server#307)",
       "false_friend": true,
@@ -2284,6 +2382,8 @@
     "take over the bus screen",
     "have a phone that counts as the operator's",
     "keep a phone that counts as the operator's",
+    "sign in as the driver once cards can",
+    "act in a driver's name",
     "learn a bare IP address an error names (D-JOB-LOG-MASKING)",
     "crash or exhaust the import",
     "write another operator's data",
@@ -2319,7 +2419,8 @@
     "clients send the access token in the Authorization header, never in the URL, and refresh it.",
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set.",
     "owners and editors show a bus screen code only to the screen it is for, never in a photo, chat or notice; revoke a bus screen that is lost, stolen or no longer in the bus (Office: \"この画面を 使えなくする\"); its positions stop at once, its shift stays open (D-BUS-SCREEN-REVOKE-KEEPS-SHIFT).",
-    "owners and editors show a shared phone's code only to the phone it is for, never in a photo, chat or notice, and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account id of who made the code.",
+    "owners and editors show a shared phone's code only to the phone it is for, never in a photo, chat or notice, and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account id of who made the code (the log, for a year, also their name).",
+    "owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made (the log names who made each); set the SMTP_* and MAIL_FROM secrets, so that drivers are told.",
     "before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the secret for Office's site key) and TURNSTILE_HOSTNAMES to Office's host; use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get (free once billing starts).",
     "before switching the Send Email hook on, set the SMTP_* and MAIL_FROM secrets to the operator's own SMTP server; point the hook at the function's HTTPS URL, generate its secret there and copy it to the Edge Function secrets as SEND_EMAIL_HOOK_SECRET, kept only in the dashboard and the team password manager; then sign in once to check. Keep [auth.hook.send_email] out of config.toml. If sign-in codes stop arriving, disable the hook. On a self-hosted Auth server use GOTRUE_HOOK_SEND_EMAIL_ENABLED, GOTRUE_HOOK_SEND_EMAIL_URI and GOTRUE_HOOK_SEND_EMAIL_SECRETS with the same secret.",
     "set SIGNUP_CLIENT_IP_HEADER only after confirming which header the proxy in front of the Edge Functions sets or appends itself, never to a header the client controls; for a list such as x-forwarded-for the last entry counts.",
@@ -2351,6 +2452,16 @@
       "pattern": "sending a shared phone's code as a photo or in a chat",
       "why_unsafe": "**Sending a shared phone's code as a photo or in a chat**: whoever uses it first gets a phone in the operator's list. A new code does not cancel the old one: cancel the leaked code by its id or, if it was already used, remove the phone; then issue a new code (`R-SHARED-PHONE-CODE`).",
       "instead": "show the code only to the phone it is for; if it leaked, cancel it by its id or, if it was already used, remove the phone, then issue a new code"
+    },
+    {
+      "pattern": "sending a staff card or its start code as a photo or in a chat",
+      "why_unsafe": "**Sending a staff card or its start code as a photo or in a chat**: whoever has both has what the driver has. Make a new card, which stops the old one (`R-STAFF-CARD-HANDOVER`).",
+      "instead": "give both to the driver in person; if one leaked, make a new card, which stops the old one"
+    },
+    {
+      "pattern": "deleting a row of private.card_session by hand",
+      "why_unsafe": "**Deleting a row of `private.card_session` by hand**: if Auth still has the session, it then counts as a normal one, without an end and without the limits of a card session (`P-CARD-SESSION-CONTAINED`).",
+      "instead": "end the session with private.end_card_sessions()"
     },
     {
       "pattern": "running the Engine with LOG_LEVEL=debug in normal production",
