@@ -336,7 +336,7 @@ filed the ones marked with an issue number.
     buspilot-org/server#97).
 
 From the gtfs part (2026-12-24), filed as buspilot-org/server#396 to #402
-in this order (21, 22, 24, 25, 26 and the size check of 23 are done; 22 with
+in this order (21, 22, 24 to 27 and the size check of 23 are done; 22 with
 git instead of a checksum):
 
 21. Run the validators in a stricter sandbox than the service's container:
@@ -358,23 +358,22 @@ Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 
 - `threat-model.md` — the prose model (canonical).
 - `threat-model.yaml` — the sidecar (`threat-model-sidecar/v2`), bound to the
-  prose by SHA-256. Generated from the prose tables (§1.6, §1.7, §1.8,
-  §1.10, §1.12, §1.15) by a short script kept outside the repository; the
-  components, side effects, properties and misuses are listed in that
-  script and must be kept in step with the prose by hand.
+  prose by SHA-256. Made from the prose by
+  `scripts/threat-model/regenerate.py`, which keeps the few fields the prose
+  does not say; components, side effects and misuses are written there by
+  hand.
 - `SECURITY.md` — the reporting channel (private vulnerability reporting)
   and a short summary of what counts as a vulnerability, linking the model.
-- `threat-model.json` — the flat export (`schema.json`, spec 1), completed
-  by hand after each export: `description` and the `trust_boundaries` texts
-  are set from fixed strings, and their provenance to `documented` (§1.4).
+- `threat-model.json` — the flat export (`schema.json`, spec 1), made by the
+  same script. It keeps `description` and the `trust_boundaries` texts, which
+  the plugin's export leaves empty, and sets their provenance to
+  `documented` (§1.4).
 - `.threat-model/backtest.md` — producer-side routing table of the 32
   synthesized cases, ignored by git; only the figures in §1.1 are published.
 - The plugin's skills live in `.claude/skills/` in the working tree and are
   not committed.
 
-To re-validate after a change (needs Python with the harness requirements
-and a checkout of the plugin at `192fd60`):
-
-```bash
-python tests/harness/validate_model.py threat-model.md threat-model.yaml --json-report threat-model.json --source-root .
-```
+After a change, run the script and the check as described in
+[`scripts/threat-model/README.md`](../scripts/threat-model/README.md). CI
+runs the same check (`.github/workflows/threat-model.yml`,
+buspilot-org/server#402).
