@@ -83,8 +83,8 @@ describe('timetable files (server#172)', () => {
   it('merges feeds with every reference inside its own feed', () => {
     const merged = join(dir, 'merged.sqlite');
     mergeFeedFiles(merged, [
-      { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, access: 'open', prefId: 28 },
-      { path: write('9000020162043-b'), attribution: null, access: 'open', prefId: 16 },
+      { path: write('9000020281000-a'), attribution: { licence_id: 'CC BY 4.0' }, access: 'open', realtime: { trip_update_url: 'https://rt.example/tu.pb' }, prefId: 28 },
+      { path: write('9000020162043-b'), attribution: null, access: 'open', realtime: {}, prefId: 16 },
     ], { build: 'b1' }, {
       operators: new Map([['op-9000020281000-a', { slug: 'gtfs-a', name: { ja: 'A バス' }, defaultVisibility: 'public' }]]),
       routes: new Map([['9000020281000-a-r-R1', { slug: 'loop', visibility: null, active: true, sortOrder: 3 }]]),
@@ -128,10 +128,10 @@ describe('timetable files (server#172)', () => {
              + (select count(*) from trip t join pattern p on p.id = t.pattern join calendar c on c.id = t.calendar where p.feed <> t.feed or c.feed <> t.feed)
              + (select count(*) from calendar_exception e left join calendar c on c.id = e.calendar where c.id is null) as n`).get() as { n: number };
       assert.equal(crossed.n, 0);
-      const feeds = db.prepare('select key, pref_id, attribution from feed order by key').all();
+      const feeds = db.prepare('select key, pref_id, attribution, realtime from feed order by key').all();
       assert.deepEqual(feeds.map((f) => ({ ...f })), [
-        { key: '9000020162043-b', pref_id: 16, attribution: null },
-        { key: '9000020281000-a', pref_id: 28, attribution: '{"licence_id":"CC BY 4.0"}' },
+        { key: '9000020162043-b', pref_id: 16, attribution: null, realtime: null },
+        { key: '9000020281000-a', pref_id: 28, attribution: '{"licence_id":"CC BY 4.0"}', realtime: '{"trip_update_url":"https://rt.example/tu.pb"}' },
       ]);
       assert.equal((db.prepare('select value from build where key = ?').get('build') as { value: string }).value, 'b1');
       const codes = db.prepare(`select f.key || ':' || x.gtfs_id as ref, x.code from (select feed, gtfs_id, code from route union all select feed, gtfs_id, code from stop) x
@@ -142,6 +142,21 @@ describe('timetable files (server#172)', () => {
         select f.key || ':' || s.gtfs_id as ref from stop_rtree t join stop s on s.id = t.id join feed f on f.id = s.feed
          where t.min_lon <= 136 and t.max_lon >= 134 and t.min_lat <= 35 and t.max_lat >= 34 order by ref`).all();
       assert.equal(near.length, 4);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('merges a feed file from before feed.realtime (server#47)', () => {
+    const path = write('9000020281000-before');
+    const old = new DatabaseSync(path);
+    old.exec('alter table feed drop column realtime');
+    old.close();
+    const merged = join(dir, 'merged-before.sqlite');
+    mergeFeedFiles(merged, [{ path, attribution: null, access: 'open', realtime: { alert_url: 'https://rt.example/a.pb' }, prefId: 28 }], {});
+    const db = new DatabaseSync(merged, { readOnly: true });
+    try {
+      assert.deepEqual({ ...db.prepare('select realtime from feed').get() }, { realtime: '{"alert_url":"https://rt.example/a.pb"}' });
     } finally {
       db.close();
     }
