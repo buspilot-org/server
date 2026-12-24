@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, describe, it } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import type { AreaFileBody } from '../../src/areas/build.ts';
@@ -9,7 +10,7 @@ import { buildAreas, catalogueJson } from '../../src/areas/build.ts';
 import { prefectureAreaId } from '../../src/areas/prefectures.ts';
 import { areaKeys, publishAreas } from '../../src/areas/publish.ts';
 import type { AreaOperatorRows, Attribution } from '../../src/areas/rows.ts';
-import { emptyAreaRows } from '../../src/areas/rows.ts';
+import { emptyAreaRows, readAreaRows } from '../../src/areas/rows.ts';
 import type { PgExtras } from '../../src/extras.ts';
 import { extrasKey } from '../../src/extras.ts';
 import { openFeed } from '../../src/feed.ts';
@@ -34,7 +35,7 @@ function operator(n: number, prefId: number | null, opts: { attribution?: boolea
   const r = emptyAreaRows();
   r.operator = {
     id: id('1'), slug: `gtfs-op-${n}`, name: { ja: `町${n}`, en: `Town ${n}`, de: 'Stadt' }, timezone: 'Asia/Tokyo', prefId, feedKey: opts.feedKey ?? null,
-    attribution: opts.attribution === false ? null : attribution(`2026-0${n}-01`, `2027-0${n}-28`), publisherHasRealtime: n === 2,
+    attribution: opts.attribution === false ? null : attribution(`2026-0${n}-01`, `2027-0${n}-28`), publisherHasRealtime: n === 2, flatFare: n === 2 ? 210 : null,
   };
   const route = { gtfsId: null, shortName: null, color: null, textColor: null, type: 3, sortOrder: 0 };
   r.routes.push(
@@ -104,6 +105,7 @@ describe('area files: build', () => {
     assert.equal(o0.realtime, false);
     assert.equal(o1.publisherHasRealtime, true);
     assert.equal(o0.fare, null);
+    assert.equal(o1.fare, 210, 'one price for the whole feed (server#111)');
     assert.equal(o0.attribution.licenceId, 'CC BY 2.1 JP');
     // Each operator carries its own source (server#161); the area's provider stays for older apps.
     assert.deepEqual(o0.attribution.provider, provider);
@@ -135,6 +137,21 @@ describe('area files: build', () => {
       op: 0, weekdays: 31, start: '2026-04-01', end: '2027-03-31',
       added: [['2026-11-03', '2026-11-03']], removed: [['2026-12-29', '2026-12-31'], ['2027-01-01', '2027-01-03']],
     }]);
+  });
+
+  it('boarding rules and stop headsigns by position, left out when empty (server#114)', () => {
+    const r = operator(1, 28);
+    const at = (pattern: string, sequence: number) => r.patternStops.find((ps) => ps.patternId.endsWith(pattern) && ps.sequence === sequence);
+    const first = at('301', 1), last = at('301', 2);
+    assert.ok(first && last);
+    first.noDropOff = true;
+    first.headsign = { ja: '役場方面', en: 'For Town Hall', ko: '면사무소' };
+    last.noPickup = true;
+    const f = parse(buildAreas([r]).areas[0]?.json ?? '');
+    assert.deepEqual(f.patterns, [
+      { route: 0, direction: 0, stops: [0, 2], times: [0, 0, 600, 630], noPickup: [1], noDropOff: [0], headsigns: [{ ja: '役場方面', en: 'For Town Hall' }, null] },
+      { route: 0, stops: [2, 1], times: [0, 0, 500, 500] },
+    ]);
   });
 
   it('stable refs next to the uuids, once the feed has a key (server#171)', () => {
@@ -366,6 +383,42 @@ describe('area files from the merged timetable file (server#173)', () => {
     assert.deepEqual(f.patterns.map((p) => p.stops), [[0, 1], [1, 0]]);
     assert.equal(f.calendars.length, 1);
     assert.equal(await publish('invited_eta'), null, 'an operator that is not public shows no routes: no area file');
+  });
+
+  it('carries the flat fare, boarding rules and stop headsigns from the feed\'s files (server#111, server#114)', () => {
+    const key = '9000020281000-d';
+    const m = buildModel(openFeed(minimalFeed({
+      'fare_attributes.txt': 'fare_id,price,currency_type,payment_method,transfers\nF,100,JPY,0,0\n',
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign,pickup_type,drop_off_type\n'
+        + 'T1,08:00:00,08:00:00,S1,1,市役所方面,0,1\nT1,08:10:00,08:10:00,S2,2,,2,3\nT1,08:20:00,08:20:00,S1,3,,1,0\n',
+      'translations.txt': 'table_name,field_name,language,translation,record_id,record_sub_id,field_value\nstop_times,stop_headsign,en,For City Hall,T1,1,\n',
+    })));
+    const path = join(dir, `${key}.sqlite`);
+    const none = { routes: new Map(), stops: new Map(), shapes: new Map(), calendars: new Map(), patterns: new Map(), trips: new Map() };
+    writeFeedFile(path, { key, organizationId: 'org', feedId: key, prefId: 28, versionId: 'v', fileUid: 'uid', name: { ja: 'D' }, timezone: 'Asia/Tokyo', operatorPgId: 'op-d' }, m, none);
+    const merged = join(dir, 'merged-d.sqlite');
+    mergeFeedFiles(merged, [
+      { path: write('9000020162043-b', 16, true), attribution: attributionRow, prefId: 16 },
+      { path, attribution: attributionRow, prefId: 28 },
+    ], { build: 'b-d' }, {
+      operators: new Map([['op-d', { slug: 'gtfs-d', name: { ja: 'D' }, defaultVisibility: 'public' as const }]]), routes: new Map(), slugHistory: [], codes: [],
+    });
+    const db = new DatabaseSync(merged, { readOnly: true });
+    try {
+      assert.deepEqual(db.prepare(`select pickup_type, drop_off_type, headsign from pattern_stop ps join pattern p on p.id = ps.pattern
+                                     join feed f on f.id = p.feed where f.key = ? order by seq`).all(key).map((r) => Object.values(r)), [
+        [0, 1, '{"ja":"市役所方面","en":"For City Hall"}'], [2, 3, null], [1, 0, null],
+      ], 'the file keeps the types as the feed gives them');
+      const rows = [...readAreaRows(db, 28).values()];
+      const f = parse(buildAreas(rows).areas[0]?.json ?? '');
+      assert.equal(f.operators[0]?.fare, 100);
+      assert.deepEqual(f.patterns, [{
+        route: 0, stops: [0, 1, 0], times: [0, 0, 600, 600, 1200, 1200], noPickup: [2], noDropOff: [0],
+        headsigns: [{ ja: '市役所方面', en: 'For City Hall' }, null, null],
+      }], 'by arrangement (2, 3) counts as allowed');
+    } finally {
+      db.close();
+    }
   });
 
   it('extras in a fixed order for the build id', () => {

@@ -41,8 +41,8 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
         const o = Object.fromEntries(KEYED.map((t) => [t, max(t)])) as Offsets;
         db.exec('begin');
         db.prepare(`
-          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, attribution)
-          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, ? from f.feed`)
+          insert into feed (id, key, organization_id, feed_id, pref_id, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, attribution)
+          select id + ${String(o.feed)}, key, organization_id, feed_id, ?, version_id, file_uid, name, timezone, operator_pg_id, flat_fare, ? from f.feed`)
           .run(input.prefId, input.attribution === null || input.attribution === undefined ? null : JSON.stringify(input.attribution));
         db.exec(`
           insert into route (id, feed, gtfs_id, pg_id, code, name, short_name, color, text_color, route_type)
@@ -59,8 +59,8 @@ export function mergeFeedFiles(path: string, inputs: readonly MergeInput[], buil
           insert into pattern (id, feed, key, pg_id, route, shape, direction, name)
             select id + ${String(o.pattern)}, feed + ${String(o.feed)}, key, pg_id, route + ${String(o.route)},
                    shape + ${String(o.shape)}, direction, name from f.pattern;
-          insert into pattern_stop (pattern, seq, stop, arrival, departure)
-            select pattern + ${String(o.pattern)}, seq, stop + ${String(o.stop)}, arrival, departure from f.pattern_stop;
+          insert into pattern_stop (pattern, seq, stop, arrival, departure, pickup_type, drop_off_type, headsign)
+            select pattern + ${String(o.pattern)}, seq, stop + ${String(o.stop)}, arrival, departure, pickup_type, drop_off_type, headsign from f.pattern_stop;
           insert into trip (id, feed, gtfs_id, pg_id, pattern, calendar, start_time, headsign)
             select id + ${String(o.trip)}, feed + ${String(o.feed)}, gtfs_id, pg_id, pattern + ${String(o.pattern)},
                    calendar + ${String(o.calendar)}, start_time, headsign from f.trip;`);

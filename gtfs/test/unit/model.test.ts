@@ -42,6 +42,47 @@ describe('mapping', () => {
     assert.equal(m.trips[0]?.patternKey, m.trips[1]?.patternKey);
   });
 
+  it('keeps boarding rules and stop headsigns, and patterns that differ only in these apart (server#114)', () => {
+    const times = (trip: string, extra: [string, string]): string => `${trip},08:00:00,08:00:00,S1,1,${extra[0]}\n${trip},08:10:00,08:10:00,S2,2,${extra[1]}\n`;
+    const m = model({
+      'trips.txt': `route_id,service_id,trip_id\n${['T1', 'T2', 'T3', 'T4', 'T5'].map((t) => `R1,平日,${t}\n`).join('')}`,
+      'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign,pickup_type,drop_off_type\n'
+        + times('T1', ['市役所方面,0,1', ',1,']) + times('T2', ['市役所方面,,1', ',1,0']) + times('T3', [',0,1', ',1,0']) + times('T4', [',,', ',0,0']) + times('T5', [',9,x', ',,']),
+      'translations.txt': 'table_name,field_name,language,translation,record_id,record_sub_id,field_value\nstop_times,stop_headsign,en,For City Hall,,,市役所方面\n',
+    });
+    assert.equal(m.patterns.length, 3);
+    const keyOf = (id: string) => m.trips.find((t) => t.gtfsId === id)?.patternKey;
+    assert.equal(keyOf('T1'), keyOf('T2'), 'empty is regular');
+    assert.equal(keyOf('T4'), keyOf('T5'), 'an unknown type is regular');
+    assert.equal(keyOf('T4'), model().patterns[0]?.key, 'a pattern without any of it keeps its key');
+    assert.deepEqual(m.patterns[0]?.stops, [
+      { stopSequence: 1, stopGtfsId: 'S1', arrival: 0, departure: 0, dropOff: 1, headsign: { ja: '市役所方面', en: 'For City Hall' } },
+      { stopSequence: 2, stopGtfsId: 'S2', arrival: 600, departure: 600, pickup: 1 },
+    ]);
+  });
+
+  it('one flat fare per feed, only when every ride costs the same (server#111)', () => {
+    const attributes = (...rows: string[]) => `fare_id,price,currency_type,payment_method,transfers,agency_id\n${rows.map((r) => `${r}\n`).join('')}`;
+    const rules = (...rows: string[]) => `fare_id,route_id,origin_id,destination_id,contains_id\n${rows.map((r) => `${r}\n`).join('')}`;
+    const fare = (a: string | null, r: string | null = null, extra: Record<string, string> = {}) =>
+      model({ ...(a === null ? {} : { 'fare_attributes.txt': a }), ...(r === null ? {} : { 'fare_rules.txt': r }), ...extra }).flatFare;
+    assert.equal(fare(null), null);
+    assert.equal(fare(attributes()), null);
+    assert.equal(fare(attributes('F,210,JPY,0,0,')), 210);
+    assert.equal(fare(attributes('F,210.00,JPY,0,0,A', 'G,210,JPY,0,,')), 210, 'two fares of one price');
+    assert.equal(fare(attributes('F,0,JPY,0,0,')), 0, 'free');
+    for (const bad of ['F,2.5,JPY,0,0,', 'F,210,USD,0,0,', 'F,210,,0,0,', 'F,,JPY,0,0,', 'F,-1,JPY,0,0,', 'F,9999999,JPY,0,0,', ',210,JPY,0,0,']) assert.equal(fare(attributes(bad)), null, bad);
+    assert.equal(fare(attributes('F,210,JPY,0,0,', 'C,110,JPY,0,0,')), null, 'two prices');
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,R1,,,')), 210, 'the one route');
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,R9,,,')), null, 'no fare for the imported route');
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,R1,Z1,Z2,')), null, 'by zone');
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), rules('F,,,,Z1')), null, 'by zone passed');
+    assert.equal(fare(attributes('F,210,JPY,0,0,'), 'fare_id,route_id\nF,"R1\n'), null, 'rules not readable');
+    const agencies = { 'agency.txt': 'agency_id,agency_name,agency_url,agency_timezone\nA,A Bus,https://example.org,Asia/Tokyo\nB,B Bus,https://example.org,Asia/Tokyo\n' };
+    assert.equal(fare(attributes('F,210,JPY,0,0,A'), null, agencies), 210);
+    assert.equal(fare(attributes('F,210,JPY,0,0,B'), null, agencies), null, 'another agency\'s fare');
+  });
+
   it('reads names in Japanese, kana and English from both translation layouts', () => {
     const v4 = model({
       'translations.txt': 'table_name,field_name,language,translation,record_id,record_sub_id,field_value\n'

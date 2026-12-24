@@ -29,13 +29,13 @@ describe('reading big files compactly (server#218)', () => {
       new Codes(), fatal,
     );
     assert.deepEqual(st.of('T1'), [
-      { seq: 2, stop: 'S2', arr: 29_400, dep: null },
-      { seq: 1, stop: 'S1', arr: 28_800, dep: 28_800 },
-      { seq: Number.NaN, stop: 'S3', arr: null, dep: null },
+      { seq: 2, stop: 'S2', arr: 29_400, dep: null, pickup: 0, dropOff: 0, headsign: '' },
+      { seq: 1, stop: 'S1', arr: 28_800, dep: 28_800, pickup: 0, dropOff: 0, headsign: '' },
+      { seq: Number.NaN, stop: 'S3', arr: null, dep: null, pickup: 0, dropOff: 0, headsign: '' },
     ]);
     assert.deepEqual(st.of('T2'), [
-      { seq: 1, stop: 'S1', arr: 32_400, dep: 32_400 },
-      { seq: 2, stop: 'S2', arr: Number.NaN, dep: 33_000 },
+      { seq: 1, stop: 'S1', arr: 32_400, dep: 32_400, pickup: 0, dropOff: 0, headsign: '' },
+      { seq: 2, stop: 'S2', arr: Number.NaN, dep: 33_000, pickup: 0, dropOff: 0, headsign: '' },
     ]);
     assert.deepEqual(st.of('T9'), []);
     assert.deepEqual(fatal.list, []);
