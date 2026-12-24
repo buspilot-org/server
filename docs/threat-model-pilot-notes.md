@@ -178,10 +178,64 @@ silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
   can land before the model is accepted; re-bind and remove the disclaimer
   in the same pull request rather than leaving it for an amendment.
 
-## Later waves: not needed
+## The gtfs service (2026-12-24, buspilot-org/server#337)
 
-The topics drafted for later waves are covered by the two answered waves or
-by documented claims, so no third wave was asked:
+- **What it covers**: two new families, `gtfs-service` (import from
+  gtfs-data.jp and ODPT, validators, timetable and area files) and
+  `gtfs-export` (the operators' own feeds), the Engine's side of the bucket,
+  the "Host tools" workflow, and the matrix rows of `gtfs-daily-job` and
+  `outside-checks`, which were missing. Bound to `cca6103`.
+- **Question-bank sections used**: A (Geolonia Q41, Q48, Q52, Q53), D for
+  published files (Q71, Q75, Q80, Q81), E for the subprocesses, the parsers
+  and the workflows (Q86, Q88, Q89, Q91 to Q95), F, and G (Q110, Q111).
+- **Waves 3 and 4** (Q13 to Q20) were answered by the maintainer on
+  2026-12-24, every proposed answer accepted, and are retired from the
+  model. The answers:
+  - Q13: feed publishers are untrusted for the bytes they send; whether a
+    timetable is true is not checked (`D-FEED-CONTENT-AS-PUBLISHED`).
+  - Q14: the validators may run without a sandbox of their own for now
+    (`D-VALIDATORS-NOT-SANDBOXED`).
+  - Q15: whoever can write the private bucket is trusted like the operator
+    (`D-BUCKET-WRITER-DECIDES`).
+  - Q16: the setup of the buckets, the cache rule and the one place that
+    runs the import stay obligations (`R-FEEDS-BUCKET`, `R-GTFS-BUCKETS`,
+    `R-GTFS-ONE-RUN`). The accepted answer was "yes, or not switched on yet",
+    so the model does not claim how the hosted service is set up.
+  - Q17: a file that stays public longer than gtfs/README.md says, while the
+    service, database and storage work, is a vulnerability
+    (`P-FEED-WITHDRAWN`).
+  - Q18: the public Host tools issues may show the engine's commit
+    (`D-HOST-TOOLS-PUBLIC`).
+  - Q19: the "not applicable" rows are right, and a published timetable has
+    no size limit of its own.
+  - Q20: an owner's name and corporate number are checked for format only
+    (`D-FEED-IDENTITY-NOT-CHECKED`).
+- **Drift found first.** The validator failed on the committed files before
+  any change (10 errors): the families added since the pilot had changed the
+  prose without the sidecar's hash and counts, three `file:line` citations
+  had moved, one property named no line for what voids it, and two families
+  had no matrix rows. Run the validator in every pull request that touches
+  the model or a cited line.
+- **Sidecar**: generated again from the prose tables; what only the sidecar
+  holds (components of a property, which flag affects what) was carried over
+  by ID. The generator had put `POST /functions/v1/invite-staff` and the
+  Data API under `engine-live`; both are corrected.
+- **What the bank lacked**: *a file whose hash sits next to it*: "We believe
+  the hash proves that `<file>` is intact, not who wrote it; whoever can
+  write `<storage>` is trusted. Confirm." (Q15.) And *publishing for others*:
+  "We believe `<operator>` decides what is public and we remove it within
+  `<time>` when they change their mind; copies stay out there. Which delay
+  is a vulnerability?" (Q17.)
+- **Self-review**: a fresh report-only subagent checked the new claims
+  against the code; one blocking finding (a failed feed file holds back the
+  build for everyone), eight corrections and six small ones, all applied.
+- **Gap left open**: the RPCs for support access, plans and pausing a
+  vehicle have no input row yet (stated in §1.7).
+
+## Later waves in the pilot: not needed
+
+The topics drafted for later waves in the pilot were covered by the two
+answered waves or by documented claims, so no third wave was asked then:
 
 - Tokens valid until expiry: `D-TOKEN-UNTIL-EXPIRY`, correctness-only,
   documented. Unbounded `speed` and `accuracy`, an upper bound for the trip
@@ -254,6 +308,20 @@ filed the ones marked with an issue number.
     `engine-update.sh` before it runs an image (Q8; filed as
     buspilot-org/server#97).
 
+From the gtfs part (2026-12-24), none filed yet:
+
+21. Run the validators in a stricter sandbox than the service's container:
+    no network, no access to the service's credentials (Q14).
+22. Check the gtfs-jp-kit archive in the image by checksum, as MobilityData's
+    jar is.
+23. Sign the timetable manifest, and stop a download that grows past the
+    size the manifest names (Q15).
+24. Limit the hosts a gtfs-data.jp download may redirect to, as for ODPT.
+25. A lock against two imports at the same time (`R-GTFS-ONE-RUN`).
+26. Input rows for support access, plans and pausing a vehicle.
+27. Run the validator of this model in CI when the model or a cited file
+    changes.
+
 Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 (buspilot-org/server#10), alerts keyed per run (buspilot-org/server#9).
 
@@ -270,7 +338,7 @@ Already filed and referenced instead: CAPTCHA for anonymous sign-ins
 - `threat-model.json` — the flat export (`schema.json`, spec 1), completed
   by hand after each export: `description` and the `trust_boundaries` texts
   are set from fixed strings, and their provenance to `documented` (§1.4).
-- `.threat-model/backtest.md` — producer-side routing table of the 22
+- `.threat-model/backtest.md` — producer-side routing table of the 32
   synthesized cases, ignored by git; only the figures in §1.1 are published.
 - The plugin's skills live in `.claude/skills/` in the working tree and are
   not committed.
