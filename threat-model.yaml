@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:381f790fadad66acd081aded9f45cf86056f1312d22cd2a5ab9a65f41b4c6397
+prose_version: threat-model.md@sha256:e64ea0b3a547fd6811a0651cc069992afa53fff172d0e79f58ce434f693f5b55
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -796,10 +796,11 @@ entry_points:
     control_kinds:
     - data
     - rate
-    caller_must_enforce: none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE)
+    caller_must_enforce: none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE); a Buspilot
+      support account that is not on the operator's staff is refused with 42501 (P-SUPPORT-GRANT-ONLY)
     provenance:
       kind: documented
-      source: README "Riders"; supabase/migrations/20261123111632_invite_codes.sql header
+      source: README "Riders", "Support access (managed mode)"; supabase/migrations/20261123111632_invite_codes.sql header
 - component: database
   id: create_invite_code, revoke_invite_code, reissue_invite_code
   parameters:
@@ -845,10 +846,11 @@ entry_points:
     - data
     caller_must_enforce: none — a device follows only stops and routes it can see, and (scope audience) only audiences it
       is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow,
-      trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE)
+      trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE); a Buspilot support account that is not on the operator's
+      staff follows nothing there while a grant is open (42501)
     provenance:
       kind: documented
-      source: README "Follows", "Access (RLS)"
+      source: README "Follows", "Access (RLS)", "Support access (managed mode)"
 - component: database
   id: follow_stop_ref(…), join_public_route_ref(…), resolve_public_code_ref(code)
   parameters:
@@ -3845,6 +3847,7 @@ adversaries:
   - opening, extending or widening a grant
   - an owner's rights (staff, bus count, pauses, plan, branding, publishing the timetable)
   - driving or being crew, starting a shift
+  - 'being a rider of the operator: a membership of an audience, or a new follow while a grant is open'
   - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
     notices to the crew and the crew's notes, reading late messages, making a bus screen or shared phone code
   - the log of its own changes
@@ -4876,7 +4879,8 @@ properties_claimed:
   - integrity-bypass
   provenance:
     kind: documented
-    source: 'README "Support access (managed mode)": "When the grant ends or runs out, the access is gone at once"; supabase/tests/48_support_access_test.sql'
+    source: 'README "Support access (managed mode)": "When the grant ends or runs out, the access is gone at once"; supabase/tests/48_support_access_test.sql,
+      supabase/tests/92_support_not_a_rider_test.sql'
 - id: P-PUBLIC-ONLY-BY-VISIBILITY
   components:
   - database
@@ -5819,10 +5823,11 @@ properties_disclaimed:
 - id: D-SUPPORT-LOG-SCOPE
   components:
   - database
-  statement: 'a full account of what support did: the log names writes to the operator''s tables (table, action, row id, changed
-    columns), not what support read, not the old or new contents, and not who the person is beyond the account''s id; it helps
-    the owner follow the work and does not prove that nothing else happened; what the team does with SQL or the service role
-    is not in it'
+  statement: 'a full account of what support did: the log names each change that a support account makes to the operator''s
+    own data (table, action, row id, changed columns; a row that moves to another operator is in the log of both), not what
+    support read, not the old or new contents, and not who the person is beyond the account''s id; what the server itself
+    changes as a consequence may show only as the change that caused it; what the team does with SQL or the service role is
+    not in it'
   conditions: 'database, table support_change; who may read or change data at all is P-SUPPORT-GRANT-ONLY. Basis: stated'
   tier: correctness-only
   false_friend: true
