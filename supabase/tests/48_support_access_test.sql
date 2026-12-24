@@ -3,7 +3,7 @@
 -- grant is open, never an owner; its writes are logged for owners.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(44);
+select plan(54);
 
 -- Operator 1: owner a1, editor a2, driver a3. Operator 2: owner a4.
 -- s1: a support account. u9: signed in, no role.
@@ -187,6 +187,65 @@ select set_config('request.jwt.claims', '', true);
 update public.vehicle set name = 'Team bus' where id = 'e1890000-0000-4000-8000-0000000000b1';
 select is((select count(*) from public.support_change where action = 'update'), 1::bigint, 'the team''s writes are not logged');
 
+-- =============================================================================
+-- More cases of the log (20270306090000_support_log_cases.sql)
+-- =============================================================================
+
+insert into public.support_access (operator_id, valid_until) values
+  ('e1890000-0000-4000-8000-000000000001', now() + interval '7 days'),
+  ('e1890000-0000-4000-8000-000000000002', now() + interval '7 days');
+insert into public.operator_link (id, operator_id, label, url) values
+  ('e1890000-0000-4000-8000-0000000000c1', 'e1890000-0000-4000-8000-000000000001', '{"en": "Link"}', 'https://example.org');
+insert into public.audience (id, operator_id, name) values
+  ('e1890000-0000-4000-8000-0000000000b8', 'e1890000-0000-4000-8000-000000000001', '{"en": "Group"}');
+insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, title) values
+  ('e1890000-0000-4000-8000-0000000000c2', 'e1890000-0000-4000-8000-000000000001', current_date, 'live',
+   'e1890000-0000-4000-8000-0000000000b1', 'planned', '{"en": "Trip"}');
+insert into public.late_message (id, operator_id, trip_instance_id, user_id, minutes, reason, goes_out_at) values
+  ('e1890000-0000-4000-8000-0000000000c3', 'e1890000-0000-4000-8000-000000000001', 'e1890000-0000-4000-8000-0000000000c2',
+   'e1890000-0000-4000-8000-0000000000a3', 10, 'traffic', now() + interval '20 seconds');
+insert into private.bus_screen_code (code_hash, operator_id, vehicle_id, expires_at) values
+  (repeat('0', 64), 'e1890000-0000-4000-8000-000000000001', 'e1890000-0000-4000-8000-0000000000b1', now() + interval '10 minutes');
+
+set local role authenticated;
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000f1');
+select lives_ok(
+  $$ update public.operator_link set operator_id = 'e1890000-0000-4000-8000-000000000002'
+      where id = 'e1890000-0000-4000-8000-0000000000c1' $$, 'support gives a link to the other operator');
+update public.audience set id = 'e1890000-0000-4000-8000-0000000000b9' where id = 'e1890000-0000-4000-8000-0000000000b8';
+select is(public.withdraw_late_message('e1890000-0000-4000-8000-0000000000c3') ->> 'status', 'not_sent', 'takes back a late message');
+select is(public.revoke_bus_screen('e1890000-0000-4000-8000-0000000000b1') ->> 'status', 'none', 'and a code nobody has used');
+select is(public.revoke_bus_screen('e1890000-0000-4000-8000-0000000000b1') ->> 'status', 'none', 'again: there is nothing left');
+
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000a1');
+select is(
+  (select array_agg(action || ':' || row_id || ':' || columns::text) from public.support_change where table_name = 'operator_link'),
+  array['update:e1890000-0000-4000-8000-0000000000c1:{operator_id}'], 'the operator that lost the link has it in the log');
+select is(
+  (select count(*) || ' ' || count(*) filter (where row_id = 'e1890000-0000-4000-8000-0000000000b9')
+     from public.support_change where table_name = 'audience' and columns = '{id}'), '2 1', 'a changed key is in it with the new and the old one');
+select is(
+  (select array_agg(action || ':' || row_id || ':' || columns::text) from public.support_change where table_name = 'late_message'),
+  array['update:e1890000-0000-4000-8000-0000000000c3:{ended_at,ended_how}'], 'the late message is in it');
+select is(
+  (select array_agg(action || ':' || row_id) from public.support_change where table_name = 'bus_screen'),
+  array['delete:e1890000-0000-4000-8000-0000000000b1'], 'and the code, once, with its vehicle');
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000a4');
+select is(
+  (select array_agg(table_name || ':' || action || ':' || columns::text) from public.support_change),
+  array['operator_link:update:{operator_id}'], 'the operator that got the link has one entry too');
+
+-- An editor's own changes stay out of it.
+reset role;
+insert into private.bus_screen_code (code_hash, operator_id, vehicle_id, expires_at) values
+  (repeat('0', 64), 'e1890000-0000-4000-8000-000000000001', 'e1890000-0000-4000-8000-0000000000b1', now() + interval '10 minutes');
+set local role authenticated;
+select pg_temp.as_user('e1890000-0000-4000-8000-0000000000a2');
+select public.revoke_bus_screen('e1890000-0000-4000-8000-0000000000b1');
+reset role;
+select set_config('request.jwt.claims', '', true);
+select is((select count(*) from public.support_change where table_name = 'bus_screen'), 1::bigint, 'an editor taking back a code is not logged');
+
 -- Every table with operator data logs support's writes, unless it is one
 -- of the engine's or riders' tables, written only by triggers
 -- (catalog_version, catalog_change, server#253), only by the gtfs service
@@ -201,7 +260,7 @@ select is(
       and (c.relname = 'operator'
            or exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'operator_id' and not a.attisdropped))
       and not exists (select 1 from pg_trigger tg where tg.tgrelid = c.oid and tg.tgname = 'z_support_change')),
-  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'crew_notice', 'crew_notice_read', 'follow_notice', 'gtfs_feed', 'late_message',
+  array['alert_delivery', 'boarding_event', 'catalog_change', 'catalog_version', 'crew_notice', 'crew_notice_read', 'follow_notice', 'gtfs_feed',
         'planned_shift_timetable_trip', 'recent_position',
         'shift_note', 'stop_event',
         'subscription', 'subscription_route', 'support_access', 'support_change', 'trip_track', 'vehicle_event', 'vehicle_state'],
