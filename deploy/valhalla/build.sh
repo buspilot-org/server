@@ -6,7 +6,7 @@
 #
 # Steps, settings and the monthly refresh: ../README.md, "valhalla service".
 #
-# The result is one folder per extract in the volume (/data), with the tiles in
+# The result is one folder per build in the volume (/data), with the tiles in
 # one file. `current` points to the one in use and is switched only after the
 # checks passed, so a failed build changes nothing for the running service.
 set -euo pipefail
@@ -24,6 +24,8 @@ HERE="$(dirname "$(readlink -f "$0")")"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { log "error: $*" >&2; exit 1; }
+# Stop a download that hangs, or it would keep the lock.
+fetch() { curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 60 "$@"; }
 size() { du -sh "$1" | cut -f1; }
 
 exec 9> "$DATA/.build.lock"
@@ -33,15 +35,18 @@ flock -n 9 || fail "another build is running"
 
 # "-latest" forwards to a dated file. Use that name for the file and for its
 # checksum, so that a new extract published meanwhile cannot mix the two.
-url="$(curl -fsSIL --proto '=https' --retry 3 -o /dev/null -w '%{url_effective}' "$EXTRACT_URL")"
+url="$(fetch -I -o /dev/null -w '%{url_effective}' "$EXTRACT_URL")"
 file="$(basename "$url")"
 [[ "$file" =~ ^[A-Za-z0-9._-]+\.osm\.pbf$ ]] || fail "not an .osm.pbf file: $url"
 version="$(valhalla_service --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
-name="${file%.osm.pbf}-valhalla-$version"
+# The time makes the name unique: a second build of the same extract must not
+# replace the folder in use.
+name="${file%.osm.pbf}-valhalla-$version-$(date -u +%Y%m%dT%H%M%SZ)"
 work="$DATA/work"
+trap 'rm -rf "$work"' EXIT
 
 if [[ -z "$EXTRACT_MD5" ]]; then
-  EXTRACT_MD5="$(curl -fsSL --proto '=https' --retry 3 "$url.md5" | cut -d' ' -f1)"
+  EXTRACT_MD5="$(fetch "$url.md5" | cut -d' ' -f1)"
 fi
 [[ "$EXTRACT_MD5" =~ ^[0-9a-f]{32}$ ]] || fail "no valid MD5 checksum for $file"
 
@@ -50,7 +55,7 @@ pbf="$DATA/download/$file"
 if ! echo "$EXTRACT_MD5  $pbf" | md5sum --check --status 2> /dev/null; then
   log "downloading $url"
   rm -f "$DATA"/download/*
-  curl -fsSL --proto '=https' --retry 3 -o "$pbf" "$url"
+  fetch -o "$pbf" "$url"
   echo "$EXTRACT_MD5  $pbf" | md5sum --check --status || fail "wrong checksum: $file"
 fi
 log "extract $file, $(size "$pbf"), MD5 $EXTRACT_MD5"
@@ -88,15 +93,16 @@ rm -f "$work/build.json" "$work/build.log" "$work/check.json" "$work/admins.sqli
 printf 'extract=%s\nmd5=%s\nvalhalla=%s\nbuilt=%s\n' \
   "$url" "$EXTRACT_MD5" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$work/BUILD"
 previous="$(readlink "$DATA/current" || true)"
-rm -rf "${DATA:?}/$name"
 mv "$work" "$DATA/$name"
 ln -sfn "$name" "$DATA/current.new"
 mv -T "$DATA/current.new" "$DATA/current"
 
-# Keep the one before, to go back to; remove older ones and the download.
+# Keep the one before, to go back to; remove older ones and the download. The
+# new tiles are in use from here on, so a problem is no failure of the build.
 for dir in "$DATA"/*-valhalla-*/; do
   dir="$(basename "$dir")"
-  [[ "$dir" == "$name" || "$dir" == "$previous" ]] || rm -rf "${DATA:?}/$dir"
+  [[ "$dir" == "$name" || "$dir" == "$previous" ]] || rm -rf "${DATA:?}/$dir" ||
+    log "warning: could not remove $dir (not owned by root?)"
 done
 rm -rf "$DATA/download"
-log "done: $name, $(size "$DATA/$name"). Now restart the service: docker compose restart valhalla"
+log "done: $name, $(size "$DATA/$name"). Now start or restart the service, see README.md"

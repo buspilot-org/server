@@ -14,6 +14,7 @@ HERE="$(dirname "$(readlink -f "$0")")"
 # - Speeds for Japan (speeds.json, used by the build): see ../README.md.
 # - Matrices of at most 25 x 25 places: larger ones could pass the service's
 #   memory limit. Raise both together when shift planning needs more.
+# - drain_seconds: stop within seconds, not after 28.
 # - allow_hard_exclusions: `exclude_tolls` is ignored without it.
 exec valhalla_build_config \
   --logging-type "${ROUTING_LOG-}" \
@@ -30,4 +31,5 @@ exec valhalla_build_config \
   --service-limits-auto-max-matrix-location-pairs 625 \
   --service-limits-bus-max-matrix-location-pairs 625 \
   --service-limits-pedestrian-max-matrix-location-pairs 625 \
+  --httpd-service-drain-seconds 3 \
   --service-limits-allow-hard-exclusions True

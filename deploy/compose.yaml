@@ -206,6 +206,7 @@ services:
     # and it needs tiles first (valhalla-build): see README.md, "valhalla
     # service". The engine does not ask it yet.
     profiles: ["routing"]
+    # After a new version, also from Dependabot: build the tiles again.
     image: &valhalla-image ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
     command: ["/opt/buspilot/serve.sh"]
     user: "1000:1000"
@@ -226,7 +227,7 @@ services:
       start_period: 30s
       start_interval: 2s
     restart: unless-stopped
-    stop_grace_period: 35s
+    stop_grace_period: 10s
     read_only: true
     tmpfs:
       # The configuration and the sockets between its threads.
