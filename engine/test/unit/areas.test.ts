@@ -343,7 +343,7 @@ describe('area files: sync and HTTP (server#173)', () => {
     await file.open();
     const manifest = {
       v: 1, schema: 99, build: '0123456789abcdef', file: 'timetables/builds/0123456789abcdef.sqlite', bytes: 1, sha256: 'a'.repeat(64),
-      areas: publish(f.bucket, { 'jp-28': 'hyogo' }),
+      areas: publish(f.bucket, { 'jp-28': 'hyogo' }), restrictedAreas: publish(f.bucket, {}, 'restricted-areas'),
     };
     writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify(manifest));
     assert.equal(await file.sync(), false, 'the build is of another schema');
@@ -354,6 +354,13 @@ describe('area files: sync and HTTP (server#173)', () => {
     await file.sync();
     assert.equal(areas.metrics.areas, 1);
     assert.equal(areas.loaded, true);
+    // A gtfs service from before server#217 (rolled back): its public files may hold any feed, so they are not taken.
+    const older = publish(f.bucket, { 'jp-28': 'hyogo', 'jp-13': 'may be restricted' });
+    for (const restrictedAreas of [undefined, null]) {
+      writeFileSync(join(f.bucket, MANIFEST_KEY), JSON.stringify({ ...manifest, schema: 6, areas: older, restrictedAreas, build: 'fedcba9876543210' }));
+      await file.sync();
+      assert.deepEqual(catalogueOf(areas).areas.map((a) => a.id), ['jp-28']);
+    }
     file.close();
   });
 });

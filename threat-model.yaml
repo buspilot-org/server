@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:42a7966f2383fc015f16c73cae9aaed4d684e9b8f99f0cf69b788b3d7dd914aa
+prose_version: threat-model.md@sha256:4815d89da85a0dc820f983dd6fa1a46ad6f04caa51b505b3914bd09934473480
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -4906,8 +4906,8 @@ downstream_responsibilities:
 - id: R-RESTRICTED-FEEDS
   component: gtfs-service
   statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service
-    from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make
-    the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes
+    from before server#217, also not as a rollback: it puts every feed into the public area files; the Engine refuses such
+    builds, but only since it reads no schema below 7, so don''t roll it back behind that either; when an open feed becomes
     restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz;
     the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge;
     a build in which a feed''s file fails is not published, so a newly restricted feed stays public until the failing one is

@@ -34,10 +34,9 @@ function publish(bucket: string, build: string, startTime: number, override: Rec
   mkdirSync(join(bucket, 'timetables', 'builds'), { recursive: true });
   const path = join(bucket, 'timetables', 'builds', `${build}.sqlite`);
   writeTimetableFile(path, spec(startTime));
-  if (schema < 6) {
+  if (schema !== SCHEMA_VERSION) {
     const db = new DatabaseSync(path);
-    db.exec(`alter table feed drop column access; alter table feed drop column flat_fare; alter table pattern_stop drop column pickup_type;
-             alter table pattern_stop drop column drop_off_type; alter table pattern_stop drop column headsign; pragma user_version = ${String(schema)}`);
+    db.exec(`pragma user_version = ${String(schema)}`);
     db.close();
   }
   const body = readFileSync(path);
@@ -53,9 +52,9 @@ const startOf = (f: TimetableFile): number | undefined => {
 };
 
 describe('timetable schema', () => {
-  it('reads the gtfs service\'s schema version (server#204) and earlier ones', () => {
+  it('reads the gtfs service\'s schema version (server#204), and none that doesn\'t say who may get a feed (server#217)', () => {
     assert.equal(SCHEMA_VERSIONS.at(-1), SCHEMA_VERSION);
-    assert.ok(SCHEMA_VERSIONS.includes(SCHEMA_VERSION - 1), 'the engine is updated before the gtfs service');
+    assert.ok(SCHEMA_VERSIONS.every((v) => v >= 7));
   });
 });
 
@@ -94,15 +93,34 @@ describe('timetable file sync (server#173)', () => {
     assert.equal(f.build, 'aaaaaaaaaaaaaaaa');
     assert.equal(startOf(f), 28_800);
 
-    // The build of a gtfs service not updated yet (schema 5: without the columns of server#111 and server#114).
-    publish(bucket, '5555555555555555', 30_000, {}, 5);
-    assert.equal(await f.sync(), true);
-    assert.equal(startOf(f), 30_000);
+    // Builds of a gtfs service from before server#217, also when the manifest names another schema than the file has.
+    for (const schema of [5, 6]) {
+      publish(bucket, '5555555555555555', 30_000, {}, schema);
+      assert.equal(await f.sync(), false, `schema ${String(schema)}`);
+      publish(bucket, '5555555555555555', 30_000, { schema: SCHEMA_VERSION }, schema);
+      assert.equal(await f.sync(), false, `schema ${String(schema)} named ${String(SCHEMA_VERSION)}`);
+      assert.equal(startOf(f), 28_800);
+    }
 
     publish(bucket, 'eeeeeeeeeeeeeeee', 32_400);
     assert.equal(await f.sync(), true);
     assert.equal(startOf(f), 32_400);
     assert.deepEqual(readdirSync(data).filter((n) => n.endsWith('.sqlite')), ['eeeeeeeeeeeeeeee.sqlite'], 'only the open build is kept');
+    f.close();
+  });
+
+  it('does not open a stored file of an earlier schema at the start (server#217)', async () => {
+    const dir = join(root, 'data-6');
+    mkdirSync(dir);
+    const path = join(dir, '6666666666666666.sqlite');
+    writeTimetableFile(path, spec(30_000));
+    const db = new DatabaseSync(path);
+    db.exec('pragma user_version = 6');
+    db.close();
+    writeFileSync(join(dir, 'current.json'), JSON.stringify({ build: '6666666666666666', file: 'x', sha256: createHash('sha256').update(readFileSync(path)).digest('hex') }));
+    const f = new TimetableFile({ source: new FsSource(bucket), dataDir: dir, log: silentLogger });
+    await f.open();
+    assert.equal(f.db, null);
     f.close();
   });
 

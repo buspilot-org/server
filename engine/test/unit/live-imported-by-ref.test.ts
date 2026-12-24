@@ -208,14 +208,7 @@ describe('a feed without rows over HTTP (server#175)', () => {
     const both = open(extras(), [feed, { ...feed, key: `${KEY}-b` }], (key) => (key === KEY ? 'open' : 'restricted'));
     assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}:R1`)}`)).status, 200);
     assert.equal((await get(both, `/v1/public/shapes/routes/${encodeURIComponent(`${KEY}-b:R1`)}`)).status, 404);
-    // A file from before the access column (schema 6): every feed is open.
-    const older = join(root, 'schema-6.sqlite');
-    writeMergedFeeds(older, [feed], extras(), null, 'restricted');
-    const db = new DatabaseSync(older);
-    db.exec('alter table feed drop column access; pragma user_version = 6');
-    files.push(db);
     const route = encodeURIComponent(`${KEY}:R1`);
-    assert.equal((await get(new ImportedLookup(() => db), `/v1/public/shapes/routes/${route}`)).status, 200);
     const token = signer.token(RIDER);
     for (const t of [undefined, token]) {
       const miss = await get(restricted, `/v1/public/shapes/routes/${route}`, t);
