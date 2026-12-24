@@ -6,8 +6,9 @@
 -- engine/test/db/catalog-versions.test.ts (notifications arrive on commit).
 --
 -- Fixture
---   Demo operator (d0…01) and the two other seed operators; an editor of the
---   demo operator; an imported operator made here.
+--   Demo operator (d0…01, seed) and an editor of it. Made here: two more
+--   Office operators (…11, …12), each with a route, stop, shape, pattern,
+--   calendar and trip; an imported operator (…01).
 begin;
 create extension if not exists pgtap with schema extensions;
 select plan(47);
@@ -17,7 +18,7 @@ create function pg_temp.cv(p_operator uuid, p_part text) returns bigint language
   select coalesce((select case p_part when 'timetable' then timetable when 'places' then places else posts end
                      from public.catalog_version where operator_id = p_operator), 0)
 $$;
--- All counters of the seed operators, to see that a statement raised nothing.
+-- All counters of all operators, to see that a statement raised nothing.
 create function pg_temp.all_counters() returns text language sql as $$
   select coalesce(string_agg(operator_id || ':' || timetable || '/' || places || '/' || posts, ',' order by operator_id), '')
     from public.catalog_version
@@ -37,7 +38,32 @@ insert into auth.users (id) values ('e5600000-0000-4000-8000-0000000000e1');
 insert into public.staff_role (operator_id, user_id, role) values
   ('d0000000-0000-4000-8000-000000000001', 'e5600000-0000-4000-8000-0000000000e1', 'editor');
 insert into public.operator (id, slug, name, source) values
-  ('e5600000-0000-4000-8000-000000000001', 'catalog-imported', '{"en": "Imported"}', 'import');
+  ('e5600000-0000-4000-8000-000000000001', 'catalog-imported', '{"en": "Imported"}', 'import'),
+  ('e5600000-0000-4000-8000-000000000011', 'catalog-office-1', '{"en": "Office 1"}', 'office'),
+  ('e5600000-0000-4000-8000-000000000012', 'catalog-office-2', '{"en": "Office 2"}', 'office');
+insert into public.route (id, operator_id, name, slug) values
+  ('e5600000-0000-4000-8000-000000000111', 'e5600000-0000-4000-8000-000000000011', '{"en": "R1"}', 'r'),
+  ('e5600000-0000-4000-8000-000000000112', 'e5600000-0000-4000-8000-000000000012', '{"en": "R2"}', 'r');
+insert into public.stop (id, operator_id, name, slug, location) values
+  ('e5600000-0000-4000-8000-000000000211', 'e5600000-0000-4000-8000-000000000011', '{"en": "S1"}', 's', 'SRID=4326;POINT(135.19 34.69)'),
+  ('e5600000-0000-4000-8000-000000000212', 'e5600000-0000-4000-8000-000000000012', '{"en": "S2"}', 's', 'SRID=4326;POINT(135.19 34.69)');
+insert into public.shape (id, operator_id, geom, source) values
+  ('e5600000-0000-4000-8000-000000000611', 'e5600000-0000-4000-8000-000000000011', 'SRID=4326;LINESTRING(135.19 34.69, 135.20 34.70)', 'drawn'),
+  ('e5600000-0000-4000-8000-000000000612', 'e5600000-0000-4000-8000-000000000012', 'SRID=4326;LINESTRING(135.19 34.69, 135.20 34.70)', 'drawn');
+insert into public.trip_pattern (id, operator_id, route_id, shape_id, name) values
+  ('e5600000-0000-4000-8000-000000000311', 'e5600000-0000-4000-8000-000000000011',
+   'e5600000-0000-4000-8000-000000000111', 'e5600000-0000-4000-8000-000000000611', 'P1'),
+  ('e5600000-0000-4000-8000-000000000312', 'e5600000-0000-4000-8000-000000000012',
+   'e5600000-0000-4000-8000-000000000112', 'e5600000-0000-4000-8000-000000000612', 'P2');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  ('e5600000-0000-4000-8000-000000000011', 'e5600000-0000-4000-8000-000000000311', 1, 'e5600000-0000-4000-8000-000000000211', 0, 0),
+  ('e5600000-0000-4000-8000-000000000012', 'e5600000-0000-4000-8000-000000000312', 1, 'e5600000-0000-4000-8000-000000000212', 0, 0);
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
+  ('e5600000-0000-4000-8000-000000000511', 'e5600000-0000-4000-8000-000000000011', 'C1', 127, '2026-01-01', '2099-12-31'),
+  ('e5600000-0000-4000-8000-000000000512', 'e5600000-0000-4000-8000-000000000012', 'C2', 127, '2026-01-01', '2099-12-31');
+insert into public.trip (operator_id, pattern_id, service_calendar_id, start_time) values
+  ('e5600000-0000-4000-8000-000000000011', 'e5600000-0000-4000-8000-000000000311', 'e5600000-0000-4000-8000-000000000511', 28800),
+  ('e5600000-0000-4000-8000-000000000012', 'e5600000-0000-4000-8000-000000000312', 'e5600000-0000-4000-8000-000000000512', 28800);
 -- Start from no rows, whatever ran before in this database.
 delete from public.catalog_version;
 
@@ -76,7 +102,7 @@ select ok(
 update public.route set name = '{"en": "Renamed"}' where operator_id = 'd0000000-0000-4000-8000-000000000001';
 select is(pg_temp.cv('d0000000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'a route rename raises places');
 select is(pg_temp.cv('d0000000-0000-4000-8000-000000000001', 'timetable'), 0::bigint, '… not timetable');
-select is(pg_temp.cv('d1000000-0000-4000-8000-000000000001', 'places'), 0::bigint, '… nor another operator');
+select is(pg_temp.cv('e5600000-0000-4000-8000-000000000011', 'places'), 0::bigint, '… nor another operator');
 
 update public.route set updated_at = now() + interval '1 second' where operator_id = 'd0000000-0000-4000-8000-000000000001';
 select is(pg_temp.cv('d0000000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'touching updated_at raises nothing');
@@ -188,14 +214,14 @@ update public.post set published_at = null where id = 'e5600000-0000-4000-8000-0
 select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'posts'), 1::bigint, 'making a published post a draft raises posts');
 
 select pg_temp.mark();
-update public.shape set gtfs_id = coalesce(gtfs_id, '') || 'x' where operator_id = 'd1000000-0000-4000-8000-000000000001';
-select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'a shape update raises timetable');
+update public.shape set gtfs_id = coalesce(gtfs_id, '') || 'x' where operator_id = 'e5600000-0000-4000-8000-000000000011';
+select is(pg_temp.since('e5600000-0000-4000-8000-000000000011', 'timetable'), 1::bigint, 'a shape update raises timetable');
 
 select pg_temp.mark();
 update public.route set short_name = coalesce(short_name, '') || 'z'
- where operator_id in ('d1000000-0000-4000-8000-000000000001', 'd2000000-0000-4000-8000-000000000001');
-select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'places'), 1::bigint, 'one statement over two operators: +1 for the first');
-select is(pg_temp.since('d2000000-0000-4000-8000-000000000001', 'places'), 1::bigint, '… +1 for the second');
+ where operator_id in ('e5600000-0000-4000-8000-000000000011', 'e5600000-0000-4000-8000-000000000012');
+select is(pg_temp.since('e5600000-0000-4000-8000-000000000011', 'places'), 1::bigint, 'one statement over two operators: +1 for the first');
+select is(pg_temp.since('e5600000-0000-4000-8000-000000000012', 'places'), 1::bigint, '… +1 for the second');
 select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'places'), 0::bigint, '… nothing for a third');
 
 -- An imported operator claimed for Office: from then on it is counted.
@@ -211,18 +237,18 @@ update public.service_calendar set skip_national_holidays = (operator_id = 'd000
 select pg_temp.mark();
 insert into public.national_holiday (date, name) values ('2099-01-02', '{"ja": "テスト"}');
 select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'a new national holiday raises timetable of an operator whose calendar skips holidays');
-select is(pg_temp.since('d1000000-0000-4000-8000-000000000001', 'timetable'), 0::bigint, '… not of one whose calendars do not');
+select is(pg_temp.since('e5600000-0000-4000-8000-000000000011', 'timetable'), 0::bigint, '… not of one whose calendars do not');
 select pg_temp.mark();
 delete from public.national_holiday where date = '2099-01-03';
 delete from public.national_holiday where date = '2099-01-02';
 select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'deleting it: +1; a delete without rows: nothing');
 
 select lives_ok(
-  $$ delete from public.operator where id = 'd2000000-0000-4000-8000-000000000001' $$,
+  $$ delete from public.operator where id = 'e5600000-0000-4000-8000-000000000012' $$,
   'deleting an operator with routes, stops and trips works'
 );
 select is(
-  (select count(*)::integer from public.catalog_version where operator_id = 'd2000000-0000-4000-8000-000000000001'), 0,
+  (select count(*)::integer from public.catalog_version where operator_id = 'e5600000-0000-4000-8000-000000000012'), 0,
   'its counters are gone with it'
 );
 

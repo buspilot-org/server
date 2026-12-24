@@ -8,8 +8,8 @@
 -- now() is fixed in this transaction, so "the database's time" is now().
 --
 -- Fixture
---   Demo operator (d0…01) and d1…01; an owner, an editor and a driver of
---   d0, an editor of d1, made here.
+--   Demo operator (d0…01, seed). Made here: an owner, an editor and a driver
+--   of it; another operator (…11) and its editor.
 begin;
 create extension if not exists pgtap with schema extensions;
 select plan(32);
@@ -38,10 +38,12 @@ insert into auth.users (id) values
   ('e5900000-0000-4000-8000-0000000000e2'),
   ('e5900000-0000-4000-8000-0000000000e3'),
   ('e5900000-0000-4000-8000-0000000000e4');
+insert into public.operator (id, slug, name) values
+  ('e5900000-0000-4000-8000-000000000011', 'publish-other', '{"en": "Other"}');
 insert into public.staff_role (operator_id, user_id, role) values
   ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e1', 'editor'),
   ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e2', 'driver'),
-  ('d1000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e3', 'editor'),
+  ('e5900000-0000-4000-8000-000000000011', 'e5900000-0000-4000-8000-0000000000e3', 'editor'),
   ('d0000000-0000-4000-8000-000000000001', 'e5900000-0000-4000-8000-0000000000e4', 'owner');
 
 -- Drafts, a scheduled post, a published one, and one whose expiry passed.
