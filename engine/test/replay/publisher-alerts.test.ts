@@ -122,6 +122,10 @@ describe('timetable alerts and the poller together (server#47)', () => {
     const skipped: Entry = { trip: { tripId: 'T0800' }, stopTimeUpdate: [{ stopSequence: 2, scheduleRelationship: 1 }] };
     assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [skipped] : [late(0)]) }), ['08:00 approaching live']);
     assert.deepEqual(await sim({ tu: () => [skipped] }), []);
+    // Left out stays so, also when the vehicle named a later stop meanwhile and is then seen before this one.
+    const last = trip.pattern.stops[trip.pattern.stops.length - 1]?.sequence;
+    const vp = (now: Date): Entry[] => [{ trip: { tripId: 'T0800' }, currentStopSequence: now < at('07:57:00') ? last : 1, position: { latitude: 36, longitude: 137 }, timestamp: Math.floor(now.getTime() / 1000) }];
+    assert.deepEqual(await sim({ tu: (now) => (now < at('07:57:00') ? [skipped] : []), vp }), []);
   });
 
   it('a cancellation taken back is not told, whether the entry goes or the trip is listed again', async () => {

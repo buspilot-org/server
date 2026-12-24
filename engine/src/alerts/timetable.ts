@@ -168,7 +168,7 @@ export function livePass(run: PublisherTrip | undefined, sequence: number): Live
   const place = run.pattern.stops.findIndex((s) => s.sequence === sequence);
   const stop = run.stops[place];
   if (!stop) return null;
-  if (stop.passed || stop.skipped) return { kind: 'none', behind: stop.passed };
+  if (stop.passed || stop.skipped) return { kind: 'none', behind: stop.passed && !stop.skipped };
   // At the first stop the bus leaves: never told earlier than the timetable, it waits.
   const delayS = place === 0 ? (stop.departureDelayS === null ? null : Math.max(0, stop.departureDelayS)) : stop.arrivalDelayS;
   return delayS === null ? null : { kind: 'expected', delayS };
