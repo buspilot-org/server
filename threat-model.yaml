@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:3b7c6dffcd5d2a9ac35615592abc0d535bd2dbe5deeb224210bf0963a2b6c674
+prose_version: threat-model.md@sha256:b9cc4e1a374da8a4e39f394a42166d9877374b1ead8e2ea2a3f00ba9b44d30c6
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 566
+  documented: 567
   maintainer: 79
   inferred: 0
   assumption: 0
@@ -1420,6 +1420,19 @@ entry_points:
     provenance:
       kind: documented
       source: README "Live trips"
+- component: database
+  id: save_weekly_shift(…), delete_weekly_shift(id, updated_at)
+  parameters:
+  - name: weekdays, times, person, vehicle, trips, dates, note
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    - size
+    caller_must_enforce: 'none — owners and editors of the operator, else 42501 (deleting: the same BP409 for an unknown id); person, vehicle and trips of the same operator (foreign keys); at most 1000 per operator and 200 trips each; the tables are read-only for the apps'
+    provenance:
+      kind: documented
+      source: README "Weekly plan"; supabase/migrations/20270305100000_weekly_shifts.sql header
 - component: database
   id: save_pattern_stops(…), trip_pattern.archived_at
   parameters:
