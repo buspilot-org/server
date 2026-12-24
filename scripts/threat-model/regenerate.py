@@ -449,7 +449,7 @@ def main() -> int:
         print("Write these texts in threat-model.json by hand:")
         print("\n".join(f"  {line}" for line in new.missing))
         return 1
-    print("threat-model.yaml and threat-model.json are up to date.")
+    print("threat-model.yaml and threat-model.json now match threat-model.md.")
     return 0
 
 
