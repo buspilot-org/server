@@ -1,10 +1,11 @@
 """Checks the threat model in a pull request, as CI does.
 
 Fails when the plugin's validator finds an error (a wrong hash, wrong counts,
-a citation that is no code) or a count in the prose is wrong. Warns when the
-text of a cited line changed, and when threat-model.yaml or threat-model.json
-say something else than the prose: most changes that move a line have nothing
-to do with the model.
+a new citation that is no code) or a count in the prose is wrong. Warns when
+the text of a cited line changed, also when the line is now blank, a comment
+or gone, and when threat-model.yaml or threat-model.json say something else
+than the prose: most changes that move a line have nothing to do with the
+model.
 
 Usage and setup: scripts/threat-model/README.md.
 """
@@ -18,6 +19,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 MODEL = "threat-model.md"
 MODEL_FILES = (MODEL, "threat-model.yaml", "threat-model.json")
@@ -161,7 +163,26 @@ def check_plugin(root: Path, plugin: Path) -> None:
         raise SystemExit(f"{plugin} is not the plugin at {pin}, the commit {MODEL} names in section 1.1. {HELP}")
 
 
-def validates(root: Path, plugin: Path) -> bool:
+def new_unresolved(root: Path, plugin: Path, base: str) -> str | None:
+    """What the validator says about the citations this change added.
+
+    One that was there before and is now blank, a comment or gone has moved.
+    That is reported as a warning (report_moved).
+    """
+    sys.path.insert(0, str(plugin.resolve() / "tests/harness"))
+    from threatmodel_eval.citations import check_citations
+
+    before = citations(git(root, "show", f"{base}:{MODEL}") or "")
+    added = CITATION.sub(
+        lambda m: "" if Citation(m[1], int(m[2]), int(m[3] or m[2])) in before else m[0],
+        (root / MODEL).read_text(encoding="utf-8"))
+    for finding in check_citations(SimpleNamespace(text=added), root):
+        if finding.check_id == "CITE.resolves" and not finding.passed:
+            return f"FAIL CITE.resolves {finding.message}"
+    return None
+
+
+def validates(root: Path, plugin: Path, base: str) -> bool:
     run = subprocess.run(
         [sys.executable, str(plugin.resolve() / "tests/harness/validate_model.py"), *MODEL_FILES[:2],
          "--json-report", MODEL_FILES[2], "--source-root", "."],
@@ -169,8 +190,18 @@ def validates(root: Path, plugin: Path) -> bool:
     print(run.stdout + run.stderr)
     if run.returncode:
         findings = [line.strip() for line in run.stdout.splitlines() if line.strip().startswith("FAIL")]
+        cited = [line for line in findings if line.startswith("FAIL CITE.resolves")]
+        if cited:
+            added = new_unresolved(root, plugin, base)
+            findings = [line for line in findings if line not in cited] + ([added] if added else [])
+            if not findings:
+                annotate("warning", "A line the threat model cites is no code any more",
+                         f"{cited[0]}\nThis alone does not fail the check. Correct the line number in {MODEL}, "
+                         f"then run {REGENERATE}. {HELP}", MODEL)
+                return True
         message = "\n".join(findings or ["The validator did not finish, see the log."])
-        fix = f"A wrong hash or wrong counts: run {REGENERATE} and commit the three files. {HELP}"
+        fix = (f"A wrong hash or wrong counts: run {REGENERATE} and commit the three files. "
+               f"CITE.resolves: correct the line number in {MODEL} first. {HELP}")
         annotate("error", "The threat model does not validate", f"{message}\n{fix}", MODEL)
         summarise(f"### The threat model does not validate\n\n<pre>{html.escape(message)}</pre>\n\n{html.escape(fix)}")
     return run.returncode == 0
@@ -222,6 +253,8 @@ def main() -> int:
     parser.add_argument("--if-concerned", action="store_true",
                         help="only print concerned=true or false: whether the change touches the model or a cited file")
     args = parser.parse_args()
+    if not (args.root / MODEL).is_file():
+        raise SystemExit(f"{MODEL} is missing. If it moved, change its name in scripts/threat-model/ too.")
     # What changed since the branches parted, not what main got meanwhile.
     base = (git(args.root, "merge-base", args.base, "HEAD") or "").strip()
     if not base:
@@ -232,7 +265,7 @@ def main() -> int:
         return 0
     check_plugin(args.root, args.plugin)
     report_moved(moved_citations(args.root, base))
-    valid = validates(args.root, args.plugin)
+    valid = validates(args.root, args.plugin, base)
     good = in_step(args.root, args.plugin)
     return 0 if valid and good else 1
 

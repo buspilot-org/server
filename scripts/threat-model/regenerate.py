@@ -95,9 +95,12 @@ def provenance(text: str) -> dict:
     kind, detail = match.group(1), plain(match.group(2))
     if kind == "documented":
         return {"kind": kind, "source": detail}
-    if kind == "maintainer":
-        return {"kind": kind, "date": re.match(r"\d{4}-\d{2}", detail).group(0)}
-    return {"kind": kind, "question_id": re.search(r"Q\d+", detail).group(0)}
+    wanted, field = (r"^\d{4}-\d{2}", "date") if kind == "maintainer" else (r"Q\d+", "question_id")
+    found = re.search(wanted, detail)
+    if not found:
+        form = "maintainer, YYYY-MM" if kind == "maintainer" else f"{kind}, Q<number>"
+        fail(f"the tag '({kind}, {detail})' should look like ({form})")
+    return {"kind": kind, field: found.group(0)}
 
 
 def bold(cell: str) -> str:
@@ -178,7 +181,7 @@ def outputs(prose: str, old: list[dict]) -> list[dict]:
         row = {
             "channel": name,
             "component": before.get("component", family),
-            "taint": before.get("taint", "constrained"),
+            "taint": before.get("taint", TODO),
             "taint_provenance": provenance(source),
             "invariants": before.get("invariants", []),
             "downstream_must_not_assume": [],
@@ -358,12 +361,19 @@ def sidecar_text(prose: str, counts: dict[str, int], old_text: str) -> str:
     return heading + yaml.dump(new, Dumper=Dumper, sort_keys=False, allow_unicode=True, width=120)
 
 
+def has_todo(value) -> bool:
+    """Whether a field is exactly TODO (the word inside a sentence is fine)."""
+    if isinstance(value, dict):
+        return any(map(has_todo, value.values()))
+    return any(map(has_todo, value)) if isinstance(value, list) else value == TODO
+
+
 def todos(text: str) -> list[str]:
     """What still says TODO, by section and ID."""
     result = []
     for name, value in yaml.safe_load(text).items():
         for entry in value if isinstance(value, list) else []:
-            if isinstance(entry, dict) and TODO in re.findall(r"\w+", json.dumps(entry)):
+            if has_todo(entry):
                 result.append(f"{name}: {entry.get('id') or entry.get('name') or entry.get('channel')}")
     return result
 
@@ -420,8 +430,7 @@ def generate(root: Path, plugin: Path) -> Generated:
     except (yaml.YAMLError, json.JSONDecodeError) as error:
         raise SystemExit(
             f"threat-model.yaml or threat-model.json cannot be read: {error}\n"
-            "After a merge conflict, take both files from one side, then run this again:\n"
-            "  git checkout --theirs threat-model.yaml threat-model.json") from error
+            "After a merge conflict: see \"After a merge conflict\" in scripts/threat-model/README.md") from error
     todo = todos(sidecar)
     if todo:
         return Generated(prose, sidecar, None, todo, [])

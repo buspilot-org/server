@@ -16,6 +16,7 @@ import check  # noqa: E402
 import regenerate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / ".threat-model/plugin"
 CODE = "one();\nif (!allowed) return;\nthree();\n"
 
 
@@ -70,6 +71,19 @@ class Moved(unittest.TestCase):
         self.write(check.MODEL, "The check at `src/a.sql:3`.\n")
         self.assertEqual(self.moved(), {})
 
+    @unittest.skipUnless(PLUGIN.is_dir(), "needs the plugin")
+    def test_only_a_new_citation_of_no_code_fails(self) -> None:
+        self.write("src/b.ts", "one();\n\n")
+        self.write(check.MODEL, "It is at `src/b.ts:1`.\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "y")
+        self.write("src/b.ts", "\n\none();\n")
+        self.assertIsNone(check.new_unresolved(self.root, PLUGIN, "HEAD"))
+        self.write(check.MODEL, "It is at `src/b.ts:1`, and at `src/b.ts:2`.\n")
+        found = check.new_unresolved(self.root, PLUGIN, "HEAD")
+        self.assertIn("src/b.ts:2 is a blank line", found)
+        self.assertNotIn("src/b.ts:1", found)
+
     def test_what_concerns_the_model(self) -> None:
         self.assertFalse(check.concerned(self.root, "HEAD"))
         self.write("src/other.ts", "y\n")
@@ -104,7 +118,6 @@ class Regenerated(unittest.TestCase):
         first = self.make(self.prose)
         self.sidecar = first
         self.assertEqual(self.make(self.prose), first)
-        self.assertEqual(regenerate.todos(first), [])
 
     def test_wrong_counts_are_corrected(self) -> None:
         right, counts = regenerate.with_counts(self.prose)
@@ -113,10 +126,17 @@ class Regenerated(unittest.TestCase):
         self.assertEqual(regenerate.with_counts(wrong)[0], right)
 
     def test_something_new_asks_for_what_the_prose_does_not_say(self) -> None:
-        old = "- **`P-ANON-READ-ONLY`** — "
         new = "- **`P-NEW`** — new. Symptom: `info-leak`. Tier: security-critical. *(documented, README \"New\")*\n"
-        self.assertEqual(self.prose.count(old), 1)
-        self.assertEqual(regenerate.todos(self.make(self.prose.replace(old, new + old))), ["properties_claimed: P-NEW"])
+        prose = self.prose.replace("\n- **`P-", f"\n{new}- **`P-", 1)
+        self.assertIn("properties_claimed: P-NEW", regenerate.todos(self.make(prose)))
+
+    def test_the_word_todo_in_a_sentence_asks_for_nothing(self) -> None:
+        self.assertFalse(regenerate.has_todo({"statement": "The TODO list is public", "components": ["database"]}))
+        self.assertTrue(regenerate.has_todo({"statement": "x", "components": ["TODO"]}))
+
+    def test_a_tag_in_another_form_is_named(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "maintainer, Dec 2026.*YYYY-MM"):
+            regenerate.provenance("x *(maintainer, Dec 2026)*")
 
 
 if __name__ == "__main__":

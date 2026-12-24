@@ -28,13 +28,21 @@ Git ignores `.threat-model/`. The commit is the one that section 1.1 of the mode
 
 This corrects the counts in the text (section 1.1 and "Coverage" in section 1.7) and writes the YAML and the JSON.
 
-**Something new** (a property, a limit, a setting, …) needs a few fields that the text does not say, such as the components it belongs to. The script writes `TODO` there and names the entries: fill them in `threat-model.yaml`, look at a similar entry, and run it again. What you filled in stays. Side effects, misuses and components exist only in the YAML; add those there by hand.
+**Something new** (a property, a limit, a setting, an output, …) needs a few fields that the text does not say, such as the components it belongs to. The script writes `TODO` there and names the entries: fill them in `threat-model.yaml`, look at a similar entry, and run it again. What you filled in stays. Side effects, misuses and components exist only in the YAML; add those there by hand. A new dependency (section 1.9) gets the usual values without a `TODO`; check them.
 
-**After a merge conflict:** solve it in `threat-model.md`, take the other two files from one side, and run the script. What only the other side had comes back as `TODO`.
+**After a merge conflict:** solve it in `threat-model.md` and take the other two files from `main`:
 
 ```bash
-git checkout --theirs threat-model.yaml threat-model.json
+git checkout origin/main -- threat-model.yaml threat-model.json
 ```
+
+Run the script. Then compare with your side, before you commit the merge:
+
+```bash
+git diff HEAD -- threat-model.yaml
+```
+
+Lines with `-` are what your side had. The script asks for new entries with `TODO`, but it **cannot** know about your changes to fields that only the YAML has (components, side effects, misuses, a property's `conditions`): put those back by hand and run the script again.
 
 ## The check
 
@@ -46,9 +54,9 @@ git checkout --theirs threat-model.yaml threat-model.json
 
 | Finding | Result | What to do |
 | --- | --- | --- |
-| The plugin's validator finds an error, for example a wrong hash | fails | Run `regenerate.py`. If it still fails, the message names the place in the text. |
+| The plugin's validator finds an error, for example a wrong hash, or a new citation of a line that is no code | fails | Run `regenerate.py`. If it still fails, the message names the place in the text. |
 | Wrong counts in the text | fails | Run `regenerate.py`. |
-| A line the model cites (`path/file.ts:12`) has another text than before | warns | The message shows the old and the new text. Did it only move? Change the number in `threat-model.md`. Did the code change? Read the claim that cites it, and correct it if it is no longer true. Then run `regenerate.py`. |
+| A line the model cites (`path/file.ts:12`) has another text than before, is now blank or a comment, or is gone | warns | The message shows the old and the new text. Did it only move? Change the number in `threat-model.md`. Did the code change? Read the claim that cites it, and correct it if it is no longer true. Then run `regenerate.py`. |
 | The YAML or the JSON say something else than the text | warns | Run `regenerate.py`. |
 
-A moved line only warns, because most changes that move a line have nothing to do with the model. The validator does not see it: it only checks that a cited line is code, and not at all for `.sql` files. A citation that a pull request adds or changes is not compared with anything; check it by eye.
+A moved line only warns, because most changes that move a line have nothing to do with the model. The validator alone would miss most of them: it only checks that a cited line is code, and not at all for `.sql` files. A citation that a pull request adds or changes is not compared with anything; check it by eye.

@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge commit (or the commit on main) and what it is compared with.
+          # On main that is the last commit only: a pull request lands as one.
           fetch-depth: 2
           persist-credentials: false
       - name: Does this change concern the threat model?
@@ -54,9 +55,9 @@ jobs:
         if: steps.scope.outputs.concerned == 'true'
         run: |
           python -m pip install --quiet --require-hashes --only-binary=:all: --requirement scripts/threat-model/requirements.txt
-      - name: Tests of the scripts
-        if: steps.scope.outputs.concerned == 'true'
-        run: python -m unittest discover -s scripts/threat-model
       - name: Validate, and compare the cited lines
         if: steps.scope.outputs.concerned == 'true'
         run: python scripts/threat-model/check.py --base HEAD^1
+      - name: Tests of the scripts
+        if: ${{ !cancelled() && steps.scope.outputs.concerned == 'true' }}
+        run: python -m unittest discover -s scripts/threat-model
