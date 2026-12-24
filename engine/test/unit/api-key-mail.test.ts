@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import { createLogger } from '../../src/log.ts';
 import { ApiKeyMailer } from '../../src/mail/api-key.ts';
 import { apiKeyMailText } from '../../src/mail/api-key-text.ts';
-import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, MailMessage, MailResult } from '../../src/mail/types.ts';
+import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, ApiPermission, MailMessage, MailResult } from '../../src/mail/types.ts';
 import { FakeClock } from '../replay/harness.ts';
 
 const KINDS: ApiKeyMailKind[] = ['made', 'replaced', 'widened', 'ending'];
@@ -20,7 +20,7 @@ function mail(over: Partial<ApiKeyMail> = {}): ApiKeyMail {
   return {
     id: '1', kind: 'made', added: [], attempts: 1, email: 'owner@example.org', operatorName: { ja: '北野デモ国際学校', en: 'Kitano Demo School' },
     timezone: 'Asia/Tokyo', actor: '山田 花子', keyName: '案内板', keyPrefix: 'bpk_0a1b2c3d', permissions: ['trips:read'], allRoutes: true,
-    expiresAt: new Date('2027-12-30T08:28:00Z'), oldKeyUntil: null, ...over,
+    expiresAt: new Date('2027-12-30T08:28:00Z'), endedAt: null, oldKeyUntil: null, ...over,
   };
 }
 
@@ -29,7 +29,7 @@ describe('API key mails: text', () => {
     const { subject, text } = apiKeyMailText(mail(), `${OFFICE}/`);
     assert.equal(subject, 'APIキーが作られました / New API key: Kitano Demo School');
     for (const part of [
-      '山田 花子さんが、「北野デモ国際学校」のAPIキー「案内板」を作りました。', 'キーの始まり: bpk_0a1b2c3d', '期限: 2027年12月30日(木) 17:28（日本標準時）',
+      '山田 花子さんが、「北野デモ国際学校」のAPIキー「案内板」を作りました。', 'キーの先頭: bpk_0a1b2c3d', '期限: 2027年12月30日(木) 17:28（日本標準時）',
       '対象の路線: すべて（これから作る路線も）', '- 運行・停留所・時刻・遅れを読む', '心当たりがないときは、Buspilot Office（https://office.example.org）で',
       '山田 花子 has made the API key “案内板” of Kitano Demo School.', 'Ends: Thursday 30 December 2027, 17:28 (Japan Standard Time)',
       'Routes: all (also later ones)', '- read trips, stops, times and delays', 'end the key in Buspilot Office (https://office.example.org).',
@@ -58,6 +58,22 @@ describe('API key mails: text', () => {
     assert.match(text, /期限を延ばすか、新しいキーに替えてください[\s\S]*set a later end or replace the key in Buspilot Office/);
     assert.ok(!/心当たりがない|did not expect/.test(text));
     assert.match(apiKeyMailText(mail({ expiresAt: null }), null).text, /期限: なし[\s\S]*Ends: none/);
+  });
+
+  it('sent late: a key that ended since, a permission taken away since', () => {
+    for (const over of [{ endedAt: new Date() }, { expiresAt: new Date(Date.now() - 1000) }]) {
+      const { text } = apiKeyMailText(mail(over), OFFICE);
+      assert.match(text, /もう使えません。[\s\S]*This key has ended since\. It no longer works\./);
+      assert.ok(!/心当たりがない|did not expect/.test(text));
+    }
+    const { text } = apiKeyMailText(mail({ kind: 'widened', added: ['notices:publish'] }), null);
+    assert.match(text, /公開する（確認なしで利用者に届きます）（今はできません）[\s\S]*without a check\) \(no longer\)/);
+  });
+
+  it('never throws, or the mail would be lost: a permission newer than the engine, a date it cannot read', () => {
+    const { text } = apiKeyMailText(mail({ kind: 'widened', added: ['stops:read' as ApiPermission], permissions: ['trips:read', 'stops:read' as ApiPermission], expiresAt: new Date(NaN) }), null);
+    assert.match(text, /New:\n- stops:read\n/);
+    assert.match(text, /期限: 不明[\s\S]*Ends: unknown/);
   });
 
   it('every kind: without a known person or operator name; the name rule (server#352); names cannot add lines or headers', () => {

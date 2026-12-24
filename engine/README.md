@@ -588,7 +588,7 @@ The host must be allowed to connect to the mail server's port; some hosting prov
 
 ### Emails about API keys (server#451)
 
-Every owner of an operator gets an email when a key of the public API is made or replaced, when it gets a further permission or more routes, and once 14 days before it ends. It says who did it, which key (its name and first characters, never the key itself), what the key can do now and what is new, until when it works and, for a replaced key, until when the old one does. The functions for owners queue one row per owner in `private.api_key_mail` (migration `20270308110000_api_keys.sql`); the engine queues the reminders itself, every 30 s.
+Every owner of an operator gets an email when a key of the public API is made or replaced, when it gets a further permission or more routes, and once 14 days before it ends. It says who did it, which key (its name and first characters, never the key itself), what the key can do now and what is new, until when it works and, for a replaced key, until when the old one does. It describes the key as it is when the mail goes out: if the key has ended or a permission was taken away since, the mail says so, and a reminder for a key that was extended, replaced or ended meanwhile is dropped. The functions for owners queue one row per owner in `private.api_key_mail` (migration `20270308110000_api_keys.sql`); the engine queues the reminders itself, every 30 s.
 
 Settings, retries, order and the rules above are the same as for support access: both use `src/mail/outbox.ts`. In the logs these are `API key mail`. Rows are deleted after 7 days (`buspilot-purge-api-keys`, daily).
 

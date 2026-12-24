@@ -17,6 +17,8 @@ const CAN: Record<ApiPermission, readonly [string, string]> = {
   'notices:draft': ['お知らせの下書きを作る', 'write drafts of notices'],
   'notices:publish': ['お知らせを公開する（確認なしで利用者に届きます）', 'publish notices (they reach riders without a check)'],
 };
+/** A permission newer than this engine is named as it is: the mail must still go out. */
+const can = (p: string): readonly [string, string] => (CAN as Record<string, readonly [string, string] | undefined>)[p] ?? [p, p];
 const MORE_ROUTES = ['対象の路線が増えました', 'it covers more routes'] as const;
 
 const SUBJECT = {
@@ -32,6 +34,8 @@ export function apiKeyMailText(m: TextInput, officeUrl: string | null): { subjec
   const actor = clean(m.actor ?? undefined);
   const key = clean(m.keyName) ?? m.keyPrefix;
   const end = m.expiresAt ? when(m.expiresAt, m.timezone) : { ja: 'なし', en: 'none' };
+  // The mail may go out long after the event: say so if the key no longer works.
+  const over = m.endedAt !== null || (m.expiresAt !== null && m.expiresAt <= new Date());
   const oldEnd = m.oldKeyUntil && m.oldKeyUntil > new Date() ? when(m.oldKeyUntil, m.timezone) : null;
   const office = { ja: `Buspilot Office${officeUrl ? `（${officeUrl.replace(/\/+$/, '')}）` : ''}`, en: `Buspilot Office${officeUrl ? ` (${officeUrl.replace(/\/+$/, '')})` : ''}` };
 
@@ -51,7 +55,11 @@ export function apiKeyMailText(m: TextInput, officeUrl: string | null): { subjec
 
   const more = { ja: [] as string[], en: [] as string[] };
   if (m.kind === 'widened') {
-    const added = m.added.map((a) => (a === 'routes' ? MORE_ROUTES : CAN[a]));
+    const added = m.added.map((a): readonly [string, string] => {
+      if (a === 'routes') return MORE_ROUTES;
+      const [ja1, en1] = can(a);
+      return m.permissions.includes(a) ? [ja1, en1] : [`${ja1}（今はできません）`, `${en1} (no longer)`];
+    });
     more.ja.push('', '増えたこと:', ...added.map((a) => `- ${a[0]}`));
     more.en.push('', 'New:', ...added.map((a) => `- ${a[1]}`));
   }
@@ -60,29 +68,31 @@ export function apiKeyMailText(m: TextInput, officeUrl: string | null): { subjec
     more.en.push('', oldEnd ? `The old key works until: ${oldEnd.en}` : 'The old key no longer works.');
   }
 
-  const close = m.kind === 'ending'
+  const close = over
+    ? { ja: ['このキーは、その後終了しました。もう使えません。'], en: ['This key has ended since. It no longer works.'] }
+    : m.kind === 'ending'
     ? {
       ja: ['このキーを使っているシステムは、期限を過ぎるとBuspilotにつながらなくなります。', `続けて使うときは、${office.ja}で期限を延ばすか、新しいキーに替えてください。もう使わないときは、何もする必要はありません。`],
       en: ['After that, systems that use this key can no longer connect to Buspilot.', `To keep using it, set a later end or replace the key in ${office.en}. If you no longer need it, there is nothing to do.`],
     }
     : {
-      ja: ['キーを知っている人やシステムは、上のことができます。', `心当たりがないときは、${office.ja}でこのキーを終わらせてください。すぐに使えなくなります。`],
+      ja: ['キーを知っている人やシステムは、上のことができます。', `心当たりがないときは、${office.ja}でこのキーを無効にしてください。すぐに使えなくなります。`],
       en: ['Any person or system that has the key can do what is listed above.', `If you did not expect this, end the key in ${office.en}. It stops working at once.`],
     };
 
   const text = [
     said[0], ...more.ja, '',
-    `キーの始まり: ${m.keyPrefix}`,
+    `キーの先頭: ${m.keyPrefix}`,
     `期限: ${end.ja}`,
     `対象の路線: ${m.allRoutes ? 'すべて（これから作る路線も）' : '選んだ路線だけ'}`,
-    'できること:', ...m.permissions.map((p) => `- ${CAN[p][0]}`),
+    'できること:', ...m.permissions.map((p) => `- ${can(p)[0]}`),
     '', ...close.ja,
     '', '----', '',
     said[1], ...more.en, '',
     `The key starts with: ${m.keyPrefix}`,
     `Ends: ${end.en}`,
     `Routes: ${m.allRoutes ? 'all (also later ones)' : 'only the chosen ones'}`,
-    'It can:', ...m.permissions.map((p) => `- ${CAN[p][1]}`),
+    'It can:', ...m.permissions.map((p) => `- ${can(p)[1]}`),
     '', ...close.en,
     ...footer({ ja, en }, m.email),
   ].join('\n');

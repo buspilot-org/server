@@ -138,6 +138,13 @@ describe('API key mails against the database', () => {
     assert.ok(mails[0]?.text.includes(next.key.slice(0, 12)));
   });
 
+  it('two owners at once cannot get past ten active keys', async () => {
+    // One active key so far (the replaced one doesn't count): eight more make nine.
+    for (let i = 0; i < 8; i++) await asOwner<Key>(`public.create_api_key('${OPERATOR}', 'K${String(i)}', true)`);
+    const results = await Promise.allSettled([1, 2].map((n) => asOwner<Key>(`public.create_api_key('${OPERATOR}', 'P${String(n)}', true)`)));
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+  });
+
   it('the engine is told when a key ends and when the plan changes, not when a day is counted', async () => {
     await notified(`key:${OPERATOR}`);
     await sql`select private.add_api_key_requests(${JSON.stringify([{ key: key.id, requests: 3 }])}::text::jsonb)`;

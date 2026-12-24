@@ -53,6 +53,8 @@ export interface ApiKeyMail {
   allRoutes: boolean;
   /** Null: no end. */
   expiresAt: Date | null;
+  /** Ended by an owner since; null: not. */
+  endedAt: Date | null;
   /** For replaced: until when the old key works; in the past when it ended at once. */
   oldKeyUntil: Date | null;
 }

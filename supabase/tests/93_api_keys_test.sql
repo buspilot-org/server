@@ -5,7 +5,7 @@
 -- engine/test/db/api-key-mail.test.ts.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(126);
+select plan(147);
 
 -- Operator 1: owners a1 (with a name) and a2, editor a3, driver a4; support
 -- account a6. Operator 2: owner a5. Routes r1, r2 of operator 1, r3 of 2.
@@ -19,6 +19,10 @@ insert into auth.users (id, email) values
   ('e4510000-0000-4000-8000-0000000000a4', 'a4@example.org'),
   ('e4510000-0000-4000-8000-0000000000a5', 'a5@example.org'),
   ('e4510000-0000-4000-8000-0000000000a6', 'a6@example.org');
+-- a7: a rider's anonymous account; a8: the account of a bus screen.
+insert into auth.users (id, is_anonymous) values
+  ('e4510000-0000-4000-8000-0000000000a7', true), ('e4510000-0000-4000-8000-0000000000a8', false);
+insert into private.bus_account (user_id) values ('e4510000-0000-4000-8000-0000000000a8');
 insert into public.staff_role (operator_id, user_id, role) values
   ('e4510000-0000-4000-8000-000000000001', 'e4510000-0000-4000-8000-0000000000a1', 'owner'),
   ('e4510000-0000-4000-8000-000000000001', 'e4510000-0000-4000-8000-0000000000a2', 'owner'),
@@ -120,6 +124,7 @@ select throws_ok(pg_temp.try($$'x', true, '{}', array['trips:read', null]$$), '2
 select throws_ok(pg_temp.try($$'x', true, '{}', '{notices:read,positions:read}'$$), '22023', null, 'positions without trips');
 select throws_ok(pg_temp.try($$'x', true, '{}', '{trips:read}', now()$$), '22023', null, 'an end that is not in the future');
 select throws_ok(pg_temp.try($$'x', true, '{}', '{trips:read}', 'infinity'$$), '22023', null, 'an endless end (null means no end)');
+select throws_ok(pg_temp.try($$'x', true, '{}', '{trips:read}', now() + interval '10 years 1 day'$$), '22023', null, 'an end more than 10 years away');
 select is((select count(*) from public.list_api_keys('e4510000-0000-4000-8000-000000000001')), 2::bigint, 'none of them left a key');
 
 -- =============================================================================
@@ -149,6 +154,10 @@ select pg_temp.refused('an owner of another operator');
 select pg_temp.as_user('a6');
 select ok((select count(*) = 1 from public.my_support_operators()), 'support has open access');
 select pg_temp.refused('support with open access');
+select pg_temp.as_user('a7');
+select pg_temp.refused('a rider');
+select pg_temp.as_user('a8');
+select pg_temp.refused('a bus screen');
 select throws_ok($$ select public.end_api_key('e4510000-0000-4000-8000-0000000000ff') $$, '42501', 'key not found or not allowed', 'an unknown key gets the same answer');
 select pg_temp.as_user('a1');
 select throws_ok($$ select public.end_api_key(null) $$, '42501', 'key not found or not allowed', 'also for an owner');
@@ -234,6 +243,7 @@ delete from public.route where id = 'e4510000-0000-4000-8000-0000000000b2';
 select results_eq($$ select all_routes, route_ids from private.api_keys_in_use() where id = pg_temp.key_id('k5') $$, $$ values (false, '{}'::uuid[]) $$,
   'after its last route was deleted a key covers none, not all');
 set local role authenticated;
+select lives_ok($$ select public.update_api_key(pg_temp.key_id('k5'), pg_temp.stamp('k5'), 'No routes', false, '{}', '{trips:read}', null) $$, 'it can be renamed without giving it a route');
 select lives_ok($$ insert into made select 'k6', public.replace_api_key(pg_temp.key_id('k5'), true) $$, 'it can still be replaced');
 reset role;
 update private.api_key set expires_at = now() where id = pg_temp.key_id('k6');
@@ -259,6 +269,8 @@ select is((select count(*) from public.api_key_usage('e4510000-0000-4000-8000-00
 select is((select last_used_on from public.list_api_keys('e4510000-0000-4000-8000-000000000001') where id = pg_temp.key_id('k1')), (now() at time zone 'Asia/Tokyo')::date, 'the last day used');
 select is((select string_agg(kind, ' ' order by id) from public.api_key_log('e4510000-0000-4000-8000-000000000001', pg_temp.key_id('k2'))),
   'made changed changed changed changed replaced ended', 'the log of one key');
+select is((select string_agg(kind, ' ' order by id) from public.api_key_log('e4510000-0000-4000-8000-000000000001', pg_temp.key_id('k6'))), 'made', 'a new key from replacing is in the log too');
+select is((select created_by from public.list_api_keys('e4510000-0000-4000-8000-000000000001') where id = pg_temp.key_id('k1')), 'e4510000-0000-4000-8000-0000000000a1'::uuid, 'the list says who made a key, also without a name');
 select is((select count(*) from public.api_key_log('e4510000-0000-4000-8000-000000000001', null, null, 3)), 3::bigint, 'the log in pages');
 select is((select count(*) from public.api_key_log('e4510000-0000-4000-8000-000000000001', null, (select min(id) from public.api_key_log('e4510000-0000-4000-8000-000000000001')))), 0::bigint, 'nothing before the first entry');
 select results_eq($$ select by_user_id, by_name from public.api_key_log('e4510000-0000-4000-8000-000000000001', pg_temp.key_id('k1')) $$,
@@ -284,6 +296,13 @@ set local role authenticated;
 select throws_ok($$ select public.replace_api_key(pg_temp.key_id('k7'), true) $$, 'BP429', null, 'at most 30 new keys a day, replaced ones too');
 reset role;
 update private.api_key set created_at = now() - interval '2 days' where name = 'f';
+insert into private.api_key_mail (key_id, user_id, kind, added, event_at)
+select pg_temp.key_id('k7'), 'e4510000-0000-4000-8000-0000000000a1', 'widened', '{routes}', now() - n * interval '1 minute' from generate_series(1, 30) n;
+set local role authenticated;
+select throws_ok($$ select public.update_api_key(pg_temp.key_id('k7'), pg_temp.stamp('k7'), 'Hotel', true, '{}', x.p, null) from (select '{trips:read,positions:read,vehicles:read,notices:read,notices:draft,notices:publish}'::text[] as p) x $$, 'BP429', null, 'given more 30 times a day at most: each is an email');
+select lives_ok($$ select public.update_api_key(pg_temp.key_id('k7'), pg_temp.stamp('k7'), 'Fewer', true, '{}', '{trips:read}', null) $$, 'taking away still works');
+reset role;
+delete from private.api_key_mail where kind = 'widened';
 
 select is((select string_agg(key, ' ' order by key) from public.plan where (entitlements ->> 'public_api')::boolean and key in ('free', 'small', 'medium', 'large', 'public_transport')),
   'large public_transport', 'the plans with the API');
@@ -316,6 +335,13 @@ update private.api_key set expires_at = now() + interval '13 days' where id = pg
 select private.queue_ending_api_key_mails();
 select private.queue_ending_api_key_mails();
 select is(pg_temp.mails(), 'a1:ending a2:ending', 'one reminder each, two weeks before');
+update private.api_key set expires_at = now() + interval '12 days' where id = pg_temp.key_id('k7');
+select private.queue_ending_api_key_mails();
+set local role authenticated;
+select public.update_api_key(pg_temp.key_id('k7'), pg_temp.stamp('k7'), 'Hotel', true, '{}', '{trips:read}', now() + interval '1 year');
+reset role;
+select private.queue_ending_api_key_mails();
+select is(pg_temp.mails(), '', 'a reminder still waiting is dropped when the key was extended');
 set local role authenticated;
 select public.update_api_key(pg_temp.key_id('k7'), pg_temp.stamp('k7'), 'Hotel', true, '{}', '{trips:read}', now() + interval '10 days');
 reset role;
@@ -327,8 +353,8 @@ select pg_temp.as_user('a1');
 insert into made select 'k8', public.replace_api_key(pg_temp.key_id('k7'), false, now() + interval '1 year');
 reset role;
 select results_eq(
-  $$ select kind, added, attempts, email, operator_name ->> 'en', timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, old_key_until from private.claim_api_key_mail() $$,
-  $$ select 'replaced', null::text[], 1, 'a1@example.org', 'Kitano', 'Asia/Tokyo', '山田 花子', 'Hotel', left(r ->> 'key', 12), array['trips:read'], true, now() + interval '1 year', now() + interval '7 days'
+  $$ select kind, added, attempts, email, operator_name ->> 'en', timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, ended_at, old_key_until from private.claim_api_key_mail() $$,
+  $$ select 'replaced', null::text[], 1, 'a1@example.org', 'Kitano', 'Asia/Tokyo', '山田 花子', 'Hotel', left(r ->> 'key', 12), array['trips:read'], true, now() + interval '1 year', null::timestamptz, now() + interval '7 days'
        from made where label = 'k8' $$, 'the claim has all that the email says');
 select is((select email from private.claim_api_key_mail()), 'a2@example.org', 'then the next owner');
 select is((select count(*) from private.claim_api_key_mail()), 0::bigint, 'each only once');

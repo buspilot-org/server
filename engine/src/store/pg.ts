@@ -1012,14 +1012,14 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
     const [r] = await this.sql<{
       id: string; kind: ApiKeyMailKind; added: ApiKeyMail['added'] | null; attempts: number; email: string; operator_name: I18nText; timezone: string;
       actor: string | null; key_name: string; key_prefix: string; permissions: ApiKeyMail['permissions']; all_routes: boolean;
-      expires_at: Date | null; old_key_until: Date | null;
+      expires_at: Date | null; ended_at: Date | null; old_key_until: Date | null;
     }[]>`
-      select id::text as id, kind, added, attempts, email, operator_name, timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, old_key_until
+      select id::text as id, kind, added, attempts, email, operator_name, timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, ended_at, old_key_until
         from private.claim_api_key_mail()`;
     return r === undefined ? null : {
       id: r.id, kind: r.kind, added: r.added ?? [], attempts: r.attempts, email: r.email, operatorName: r.operator_name, timezone: r.timezone,
       actor: r.actor, keyName: r.key_name, keyPrefix: r.key_prefix, permissions: r.permissions, allRoutes: r.all_routes,
-      expiresAt: r.expires_at, oldKeyUntil: r.old_key_until,
+      expiresAt: r.expires_at, endedAt: r.ended_at, oldKeyUntil: r.old_key_until,
     };
   }
 

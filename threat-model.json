@@ -1062,7 +1062,7 @@
       "parameter": "operator id, name, route ids, permissions, end",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; name 1–60 characters, known permissions, routes of the same operator (one answer for unknown and foreign ones), an end in the future, else 22023; the plan must have public_api; at most 10 active keys and 30 new ones a day",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; name 1–60 characters, known permissions, routes of the same operator (one answer for unknown and foreign ones), an end in the future, else 22023; the plan must have public_api; at most 10 active keys and 30 new ones a day; an end at most 10 years away",
       "provenance": "documented",
       "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
     },
@@ -1071,7 +1071,7 @@
       "parameter": "key id, the time last read, the whole form",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer for an unknown key; checked like a new one; a form older than the last change is refused (BP409); an ended, expired or replaced key cannot be changed",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer for an unknown key; checked like a new one; a form older than the last change is refused (BP409); keys can be given more at most 30 times a day per operator; an ended, expired or replaced key cannot be changed",
       "provenance": "documented",
       "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
     },

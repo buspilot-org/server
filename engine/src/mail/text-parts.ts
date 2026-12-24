@@ -20,6 +20,7 @@ export function when(date: Date, timezone: string): { ja: string; en: string } {
       en: `${part('en-GB', { weekday: 'long' })} ${part('en-GB', day)}, ${part('en-GB', time)} (${zone('en-GB')})`,
     };
   };
+  if (Number.isNaN(date.getTime())) return { ja: '不明', en: 'unknown' }; // a text that throws would lose the mail
   try {
     return format(timezone);
   } catch {

@@ -47,7 +47,8 @@ update public.plan
 -- -----------------------------------------------------------------------------
 
 -- The permissions a key can have, in the order Office shows them. The one
--- place to add one.
+-- place to add one in the database; the engine's emails need its text too
+-- (engine/src/mail/api-key-text.ts).
 create function private.api_permissions()
 returns text[]
 language sql
@@ -324,6 +325,10 @@ begin
   if p_expires_at is not null and (p_expires_at <= now() or not isfinite(p_expires_at)) then
     raise exception 'the end must be in the future' using errcode = 'invalid_parameter_value', hint = 'expires_at';
   end if;
+  -- Also keeps out dates that other programs cannot read.
+  if p_expires_at > now() + interval '10 years' then
+    raise exception 'the end must be within 10 years' using errcode = 'invalid_parameter_value', hint = 'expires_at';
+  end if;
 end;
 $$;
 
@@ -537,6 +542,7 @@ declare
   v_old private.api_key := private.own_api_key(p_key_id);
   v_new private.api_key;
   v_changes text[] := '{}';
+  c_max_widened_per_day constant integer := 30;
   v_routes record;
   v_added text[];
 begin
@@ -562,7 +568,13 @@ begin
   if v_new.permissions <> v_old.permissions then
     v_changes := v_changes || 'permissions'::text;
   end if;
-  select * into v_routes from private.set_api_key_routes(v_old.operator_id, p_key_id, p_all_routes, p_route_ids);
+  if p_all_routes is false and cardinality(coalesce(p_route_ids, '{}')) = 0 and not v_old.all_routes
+     and not exists (select 1 from private.api_key_route kr where kr.key_id = p_key_id) then
+    -- Its last chosen route was deleted: it can stay without any.
+    select false as o_removed, false as o_added into v_routes;
+  else
+    select * into v_routes from private.set_api_key_routes(v_old.operator_id, p_key_id, p_all_routes, p_route_ids);
+  end if;
   if v_routes.o_removed or v_routes.o_added or v_new.all_routes <> v_old.all_routes then
     v_changes := v_changes || 'routes'::text;
   end if;
@@ -582,6 +594,13 @@ begin
     v_added := v_added || 'routes'::text;
   end if;
   if v_added <> '{}' then
+    -- Each sends every owner an email. Taking away and ending always work.
+    if (select count(distinct m.event_at)
+          from private.api_key_mail m join private.api_key k on k.id = m.key_id
+         where k.operator_id = v_old.operator_id and m.kind = 'widened'
+           and m.event_at > now() - interval '1 day') >= c_max_widened_per_day then
+      raise exception 'API keys were given more too often today (at most % times)', c_max_widened_per_day using errcode = 'BP429';
+    end if;
     perform private.queue_api_key_mail(v_new, 'widened', v_added);
   end if;
   return v_new.updated_at;
@@ -589,7 +608,7 @@ end;
 $$;
 
 comment on function public.update_api_key(uuid, timestamptz, text, boolean, uuid[], text[], timestamptz) is
-  'Owners change a key of the public API (server#451): name, routes, permissions and end, all together. p_updated_at: as last read (list_api_keys), else BP409. Returns the new updated_at. 55000: the key has ended or was replaced.';
+  'Owners change a key of the public API (server#451): name, routes, permissions and end, all together. p_updated_at: as last read (list_api_keys), else BP409. Returns the new updated_at. 55000: the key has ended or was replaced. BP429: keys were given more 30 times today already.';
 
 create function public.replace_api_key(p_key_id uuid, p_end_old_now boolean, p_expires_at timestamptz default null)
 returns jsonb
@@ -622,6 +641,7 @@ begin
          expires_at = least(k.expires_at, now() + interval '7 days')
    where k.id = v_old.id;
   perform private.log_api_key(v_old, 'replaced');
+  perform private.log_api_key(v_new.o_row, 'made');
   perform private.queue_api_key_mail(v_new.o_row, 'replaced');
   return jsonb_build_object('id', (v_new.o_row).id, 'key', v_new.o_key);
 end;
@@ -663,6 +683,7 @@ returns table (
   route_ids uuid[],
   expires_at timestamptz,
   created_at timestamptz,
+  created_by uuid,
   created_by_name text,
   updated_at timestamptz,
   ended_at timestamptz,
@@ -686,7 +707,7 @@ begin
               else 'active' end,
          k.permissions, k.all_routes,
          array(select kr.route_id from private.api_key_route kr where kr.key_id = k.id order by kr.route_id),
-         k.expires_at, k.created_at,
+         k.expires_at, k.created_at, k.created_by,
          (select sp.display_name from public.staff_profile sp where sp.user_id = k.created_by),
          k.updated_at, k.ended_at, k.replaced_by, k.last_used_on
     from private.api_key k
@@ -803,6 +824,10 @@ volatile
 security definer
 set search_path = ''
 as $$
+  -- In one order, so that two engines never wait for each other.
+  select 1 from private.api_key k
+   where k.id in (select c.key from jsonb_to_recordset(p_counts) as c(key uuid))
+   order by k.id for no key update;
   with counts as (
     select k.id, (now() at time zone o.timezone)::date as day, sum(c.requests)::bigint as requests
       from jsonb_to_recordset(p_counts) as c(key uuid, requests bigint)
@@ -829,7 +854,8 @@ comment on function private.add_api_key_requests(jsonb) is
 -- -----------------------------------------------------------------------------
 
 -- Keys that end within 14 days, once per end date. Not for replaced keys and
--- not while the plan has no API.
+-- not while the plan has no API. A reminder still waiting for a key that was
+-- extended, replaced or ended meanwhile is dropped.
 create function private.queue_ending_api_key_mails()
 returns void
 language plpgsql
@@ -840,6 +866,11 @@ as $$
 declare
   v_key private.api_key;
 begin
+  delete from private.api_key_mail m
+   using private.api_key k
+   where k.id = m.key_id and m.kind = 'ending' and m.state = 'queued'
+     and (k.ended_at is not null or k.replaced_at is not null or k.expires_at is null
+          or k.expires_at <= now() or k.end_reminded_for is distinct from k.expires_at);
   for v_key in
     select k.* from private.api_key k
      where k.ended_at is null and k.replaced_at is null
@@ -865,6 +896,8 @@ returns table (
   -- staff, and for ending.
   actor text,
   key_name text, key_prefix text, permissions text[], all_routes boolean, expires_at timestamptz,
+  -- Ended by an owner since.
+  ended_at timestamptz,
   -- For replaced: until when the old key works; in the past when it ended at once.
   old_key_until timestamptz
 )
@@ -906,7 +939,7 @@ as $$
             join auth.users au on au.id = asr.user_id
             left join public.staff_profile sp on sp.user_id = asr.user_id
            where asr.operator_id = k.operator_id and asr.user_id = t.by_user_id),
-         k.name, k.prefix, k.permissions, k.all_routes, k.expires_at,
+         k.name, k.prefix, k.permissions, k.all_routes, k.expires_at, k.ended_at,
          case when t.kind = 'replaced' then
            (select coalesce(old.ended_at, old.expires_at) from private.api_key old where old.replaced_by = k.id) end
     from taken t
