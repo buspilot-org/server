@@ -1,7 +1,6 @@
 /**
  * Builds one operator's GTFS-JP zip and checks it (server#44): our own checks
- * first, then both validators on the finished file. Publishing it is a later
- * step; this only says whether it could be.
+ * first, then both validators on the finished file. publish.ts stores it.
  */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -29,6 +28,15 @@ export interface ExportResult {
   contentHash: string;
   problems: Problem[];
   tools: ToolResult[];
+  /** What the validators found, without what is expected and mere hints. */
+  findings: Finding[];
+  /** It is the file with the hash the caller already has, so the validators did not run again. */
+  unchanged: boolean;
+  /** First and last day. */
+  from: string;
+  to: string;
+  /** The routes in the file. */
+  routeIds: string[];
 }
 
 /** Both have to pass. */
@@ -55,16 +63,18 @@ export function feedVersion(now: Date, timezone: string): string {
   return now.toLocaleString('sv-SE', { timeZone: timezone }).replace(/[-:]/g, '').replace(' ', '_');
 }
 
-export async function exportOperator(sql: postgres.Sql, operatorId: string, tools: ToolConfig, now = new Date()): Promise<ExportResult | null> {
+/** `known`: the content hash of a file that passed before, if any. */
+export async function exportOperator(sql: postgres.Sql, operatorId: string, tools: ToolConfig, now = new Date(), known: string | null = null): Promise<ExportResult | null> {
   const source = await readExportSource(sql, operatorId, now);
   if (!source) return null;
   const version = feedVersion(now, source.operator.timezone);
   const built = buildFeed(source, version);
   const zip = writeZip(built.files);
   const contentHash = sha256Hex(writeZip(buildFeed(source, '').files));
+  const unchanged = contentHash === known;
   const results: ToolResult[] = [];
   // Our own errors come first and in plain words; the validators would only repeat them.
-  if (!built.problems.some((p) => p.severity === 'error')) {
+  if (!unchanged && !built.problems.some((p) => p.severity === 'error')) {
     const dir = await mkdtemp(join(tmpdir(), 'gtfs-export-'));
     try {
       const path = join(dir, 'gtfs.zip');
@@ -74,5 +84,15 @@ export async function exportOperator(sql: postgres.Sql, operatorId: string, tool
       await rm(dir, { recursive: true, force: true });
     }
   }
-  return { licence: source.publication.licence, ok: publishable(built.problems, results, built.withoutFares), zip, version, contentHash, problems: built.problems, tools: results };
+  return {
+    licence: source.publication.licence,
+    ok: unchanged || publishable(built.problems, results, built.withoutFares),
+    zip, version, contentHash, unchanged,
+    problems: built.problems,
+    tools: results,
+    findings: results.flatMap((t) => t.findings).filter((f) => f.severity !== 'info' && !expected(f, built.withoutFares)),
+    from: source.from,
+    to: source.to,
+    routeIds: built.routeIds,
+  };
 }

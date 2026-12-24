@@ -13,7 +13,10 @@
  * Timetable files (server#172, timetables.ts) are under `timetables/`: per
  * feed `timetables/feeds/<feed key>/<sha256 prefix>.sqlite`, merged builds
  * `timetables/builds/<build>.sqlite`, and `timetables/manifest.json`, the
- * only object that is replaced.
+ * only object there that is replaced.
+ *
+ * Our operators' own feeds (server#44, export/publish.ts) are under
+ * `exports/<feed code>/gtfs.zip`, replaced with each build.
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, openAsBlob } from 'node:fs';

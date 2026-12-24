@@ -34,6 +34,8 @@ export interface BuiltFeed {
   problems: Problem[];
   /** Every route's fare varies: GTFS-JP then needs no fare_attributes.txt. */
   withoutFares: boolean;
+  /** The routes in the file: those with a trip that runs in its days. */
+  routeIds: string[];
 }
 
 const WEEK = 7;
@@ -259,5 +261,5 @@ export function buildFeed(raw: ExportSource, version: string): BuiltFeed {
     add('fare_rules.txt', ['fare_id', 'route_id'], fareRules);
   }
   add('translations.txt', ['table_name', 'field_name', 'language', 'translation', 'record_id'], translations);
-  return { files, problems, withoutFares: fares.size === 0 };
+  return { files, problems, withoutFares: fares.size === 0, routeIds: [...used.routes] };
 }

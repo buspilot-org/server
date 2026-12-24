@@ -104,13 +104,23 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 
 ## Export (publishing GTFS-JP)
 
-[`src/export/`](src/export) turns an operator's public timetable into a GTFS-JP 4.0 zip (server#44). It builds and checks the file; publishing it is not built yet, so nothing in the running service calls it.
+[`src/export/`](src/export) turns an operator's public timetable into a GTFS-JP 4.0 zip (server#44). `run` keeps one checked file per operator that publishes. The files have no public address yet.
 
 - **What is in it** is decided in the database only: `private.gtfs_export_scope()` (active, public routes of operators that work in Office). A school route can't get in, not even through a stop it shares.
 - **Days** come from `private.gtfs_export_days()`, which asks the scheduler's own function whether a calendar runs, holidays included. The feed covers yesterday (trips after midnight) to 90 days ahead.
 - **Settings** are in `gtfs_publication` (switch, licence, website, corporate number, contact), the fare is on the route: free, one flat fare, or varies (no price is published for that route).
 - **Checks**: first our own, with codes Office can put in plain words (`build.ts`, `ProblemCode`), then gtfs-jp-kit and MobilityData's validator. An error, or a tool that didn't run or crashed, means the file is not publishable. GTFS has no field for the licence, so it is returned next to the file.
-- The same timetable on the same day gives the same `contentHash`, so an unchanged file needn't be published again.
+- The same timetable on the same day gives the same `contentHash`: an unchanged file is neither checked nor stored again.
+
+**When it builds** ([`publisher.ts`](src/export/publisher.ts)): five minutes after the last change to an operator's timetable or settings (`GTFS_PUBLISH_DELAY_S`; at most six times that after the first change), every feed at the start of the service and daily at 02:00 JST, which moves the 90 days on. The database says what changed on the channel `buspilot_gtfs`, only for operators with publishing on. Missed notifications don't matter: after a lost connection every feed is built again.
+
+**What is stored** ([`publish.ts`](src/export/publish.ts)): `exports/<feed code>/gtfs.zip` in the private bucket, and the result of the last build in `gtfs_feed` for Office.
+
+- Only a good file replaces the stored one. While the timetable has errors (`blocked`) or a validator could not run (`error`, tried again after 10 minutes), the last good file stays.
+- **Except when it shows a route that is no longer public or was deleted.** Then the file is removed as soon as a build in progress is done, usually within seconds, and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
+- Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file. A change of plan rules that touches no operator, or a plan override that runs out, is noticed at the daily build.
+
+`node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits. Run one at a time.
 
 `test/image/` runs both validators on an exported sample inside the image (CI does this on every pull request).
 
@@ -130,7 +140,7 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 
 | Variable | Default | |
 |---|---|---|
-| `DATABASE_URL` | required | Postgres, role that bypasses RLS |
+| `DATABASE_URL` | required | Postgres, role that bypasses RLS; direct or session-mode connection (`run` listens for changes) |
 | `GTFS_STORAGE` | `s3` | `s3` or `fs` |
 | `GTFS_S3_ENDPOINT` | required for s3 | e.g. `https://<account-id>.r2.cloudflarestorage.com` |
 | `GTFS_S3_BUCKET` | required for s3 | |
@@ -143,6 +153,8 @@ Locally, `GTFS_STORAGE=fs` with `GTFS_STORAGE_DIR` keeps the copies in a folder,
 | `GTFS_TOOL_TIMEOUT_S` | `300` | per tool and file |
 | `GTFS_TOOL_MEMORY_MB` | `1536` | per tool |
 | `GTFS_DAILY_HOUR_JST` | `4` | |
+| `GTFS_PUBLISH` | `on` | `off`: `run` neither builds nor removes the operators' own feeds. Files already stored stay, also when a route in them becomes private |
+| `GTFS_PUBLISH_DELAY_S` | `300` | wait after the last change |
 | `GTFS_REQUEST_PAUSE_MS` | `2000` | between two requests to the repository |
 | `GTFS_WORK_DIR` | system temp folder (image: `/var/lib/buspilot-gtfs/work`) | where timetable files are built |
 | `LOG_LEVEL` | `info` | |
@@ -154,7 +166,7 @@ The workflow `.github/workflows/gtfs-daily.yml` can run the daily check instead 
 To switch it on:
 
 1. Create the environment `gtfs-import` (Settings → Environments). Allow only the `main` branch to use it, add no required reviewers (they would hold every scheduled run), and give it these secrets: `DATABASE_URL` (the role that bypasses RLS), `GTFS_S3_ENDPOINT`, `GTFS_S3_BUCKET`, `GTFS_S3_ACCESS_KEY_ID`, `GTFS_S3_SECRET_ACCESS_KEY` (a read-write token for this bucket only).
-2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
+2. Stop the host's service: `docker compose stop gtfs`, and remove `gtfs` from `COMPOSE_PROFILES` if it is there. To keep building the operators' own feeds, leave it on with the command `node src/main.ts publish` in `compose.override.yaml` instead: that part doesn't run on GitHub. **A host run and the workflow must never overlap**, as with `apply` (see "Timetable files").
 3. Set the repository variable `GTFS_DAILY_RUN` to `on` (Settings → Secrets and variables → Actions → Variables), and switch on the missed-run check (`CHECK_GTFS_DAILY`, [checks/README.md](../checks/README.md)). Then start the first run by hand (Actions → gtfs daily run → Run workflow) and read its log.
 
 To switch back, set `GTFS_DAILY_RUN` to `off` and start the host's service again.
@@ -170,6 +182,8 @@ The service needs one private bucket and a token that can reach only that bucket
 - **Bucket:** e.g. `buspilot-gtfs-sources`, location hint Asia-Pacific, no public access, no custom domain.
 - **API token:** R2 → Manage API tokens → Create *Account API token* (or a user token) with permission **Object Read & Write**, applied to **that bucket only**, no expiry or a reviewed one. Copy the access key id and secret into `gtfs.env` on the host (`deploy/gtfs.env.example`); they never go into the repository.
 - The endpoint is the account's S3 API address shown on the bucket's settings page.
+
+The operators' own feeds are under `exports/`, one file each, replaced or removed as described above.
 
 Feed copies are written once and only read back for a re-import or a timetable file; nothing deletes them yet (about 7 MB for Hyogo and Toyama today, one new file per timetable change). Timetable files are under `timetables/` (above); of those, only replaced builds are deleted.
 

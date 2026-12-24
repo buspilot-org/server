@@ -66,6 +66,10 @@ export interface Config {
   sources: SourceList;
   /** Hour of the daily check, Japan time (0–23). */
   dailyHourJst: number;
+  /** Build the operators' own feeds for publishing (server#44). */
+  publish: boolean;
+  /** Wait after the last change before a feed is built. */
+  publishDelayMs: number;
   /** Pause between two requests to the repository (ms). */
   pauseMs: number;
   /** Repository API root (default: gtfs-data.jp; tests only). */
@@ -207,6 +211,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     throw new Error('GTFS_STORAGE must be s3 or fs');
   }
 
+  const publish = env.GTFS_PUBLISH || 'on';
+  if (publish !== 'on' && publish !== 'off') throw new Error('GTFS_PUBLISH must be on or off');
+
   return {
     databaseUrl,
     logLevel: level,
@@ -220,6 +227,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     },
     sources: parseSources(readFileSync(sourcesPath, 'utf8')),
     dailyHourJst: int(env, 'GTFS_DAILY_HOUR_JST', 4, 0, 23),
+    publish: publish === 'on',
+    publishDelayMs: int(env, 'GTFS_PUBLISH_DELAY_S', 300, 5, 3600) * 1000,
     pauseMs: int(env, 'GTFS_REQUEST_PAUSE_MS', 2000, 500, 60000),
     apiBase: env.GTFS_DATA_JP_API || undefined,
     workDir: env.GTFS_WORK_DIR || tmpdir(),

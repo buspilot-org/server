@@ -156,7 +156,27 @@ export function parseMobilityData(reportJson: string): Finding[] {
   return out;
 }
 
-export async function runGtfsJpKit(zipPath: string, config: ToolConfig): Promise<ToolResult> {
+let last: Promise<unknown> = Promise.resolve();
+/**
+ * One memory-hungry job at a time: the container is sized for one, and the
+ * daily import and a feed build (export/publisher.ts) can fall together. For
+ * the validators and the timetable merge (main.ts); never one inside another.
+ */
+export function alone<T>(run: () => Promise<T>): Promise<T> {
+  const next = last.then(run);
+  last = next.catch(() => undefined);
+  return next;
+}
+
+export function runGtfsJpKit(zipPath: string, config: ToolConfig): Promise<ToolResult> {
+  return alone(() => gtfsJpKit(zipPath, config));
+}
+
+export function runMobilityData(zipPath: string, config: ToolConfig): Promise<ToolResult> {
+  return alone(() => mobilityData(zipPath, config));
+}
+
+async function gtfsJpKit(zipPath: string, config: ToolConfig): Promise<ToolResult> {
   if (!config.gtfsJpKit) return { tool: 'gtfs-jp-kit', status: 'skipped', ms: 0, findings: [] };
   // Python has no heap flag: limit the address space through the shell (Linux;
   // where ulimit -v is not supported, e.g. macOS in development, it runs without).
@@ -170,7 +190,7 @@ export async function runGtfsJpKit(zipPath: string, config: ToolConfig): Promise
   }
 }
 
-export async function runMobilityData(zipPath: string, config: ToolConfig): Promise<ToolResult> {
+async function mobilityData(zipPath: string, config: ToolConfig): Promise<ToolResult> {
   if (!config.mobilityDataJar) return { tool: 'mobilitydata', status: 'skipped', ms: 0, findings: [] };
   const outDir = await mkdtemp(join(tmpdir(), 'gtfs-md-'));
   try {
