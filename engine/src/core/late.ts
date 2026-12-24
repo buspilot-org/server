@@ -68,15 +68,18 @@ export function startLateTrip(shiftId: string, vehicleId: string, tr: TripRuntim
 
 /**
  * Takes the progress after one more position. True if the position shows the
- * bus on its trip: on the route, before or at the final stop, and moving on
+ * bus on its trip: on the route, before or at the final stop, and moving on (or serving a stop)
  * within the last `quietS` (a bus parked along the route is not on its trip
  * for ever).
  */
 export function advanceLateTrip(l: LateTrip, progress: TripProgress, at: Date, quietS: number): boolean {
+  // A stop reached or left counts too: with stops in any order (server#120)
+  // the distance along the plan may stand still while the bus drives to another one.
+  const served = progress.stops.some((s, i) => s.state !== l.progress.stops[i]?.state && s.state !== 'approaching');
   l.progress = progress;
   if (progress.offRouteSince !== null || progress.awaySince !== null) return false;
   const finished = progress.reachedFinalStop || allStopsFinal(progress.stops);
-  if (finished || progress.progressM - l.movedM >= MOVED_M) {
+  if (finished || served || progress.progressM - l.movedM >= MOVED_M) {
     l.movedM = progress.progressM;
     l.movedAt = at;
     l.endAt = at;

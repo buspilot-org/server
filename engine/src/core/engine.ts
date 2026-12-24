@@ -1482,7 +1482,11 @@ export class Engine {
       } else {
         progress.stops = progress.stops.map((s) => {
           // Earlier times are out of date once the bus is known to be further on.
-          if (late) return s.eta === null ? s : { ...s, eta: null };
+          if (late) {
+            if (s.eta === null) return s;
+            writes.etas.push({ tripInstanceId: trip.instance.id, sequence: s.sequence, eta: null });
+            return { ...s, eta: null };
+          }
           const eta = etas.get(s.sequence);
           if (eta === undefined) {
             // The bus turned away from a stop in any order: its time is open again.
