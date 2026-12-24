@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:491f933c0678a686b0a072a9860ad8eb17a9cda4bf517999ae63fa7f07c5d795
+prose_version: threat-model.md@sha256:fa9c68c9a7621fbd617ddb304c820ffb5975f3d6bcbd5bd12b11030b8c4f02ce
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -5520,7 +5520,8 @@ properties_disclaimed:
     bus, riders see only the timetable until one is left, so a driver of the operator can hide a bus''s live data this way'
   conditions: 'database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may
     drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they
-    overlap by more than 5 minutes and the earlier one was not ended by the Engine. Basis: stated'
+    were on one bus together for more than 5 minutes at a time and the one on it first was not ended there by the Engine.
+    Basis: stated'
   tier: correctness-only
   false_friend: true
   provenance:

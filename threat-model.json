@@ -2402,7 +2402,7 @@
     },
     {
       "property": "D-OFFLINE-START-BELIEVED",
-      "reason": "database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they overlap by more than 5 minutes and the earlier one was not ended by the Engine. Basis: stated",
+      "reason": "database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they were on one bus together for more than 5 minutes at a time and the one on it first was not ended there by the Engine. Basis: stated",
       "false_friend": true,
       "provenance": "documented",
       "source": "supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README \"Starting a shift without signal\", \"Ending a shift without signal\"; engine/README.md \"Two shifts on one bus\""
