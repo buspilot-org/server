@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:2373653cdbaf2b2927cf72f48bc228138ea846e821a68feff7a520c619271a2e
+prose_version: threat-model.md@sha256:781c8689d914b173a574d11af8cdfb1bc94de19d86f8ef8fadbc3d190079d775
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2712,7 +2712,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:786)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:794)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -3813,11 +3813,11 @@ adversaries:
     alcohol checks, trackers'' IDs) and edit what an editor edits, also make an invite code or a bus phone ID and see it,
     remove screens, phones and codes, end trips and book vehicles'
   excluded_capabilities:
-  - letting itself in, or staying longer
+  - opening, extending or widening a grant
   - an owner's rights (staff, bus count, pauses, plan, branding, publishing the timetable)
   - driving or being crew, starting a shift
   - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
-    notices to the crew and the crew's notes, late messages, making a bus screen or shared phone code
+    notices to the crew and the crew's notes, reading late messages, making a bus screen or shared phone code
   - the log of its own changes
   - the service role
   - the Engine's staff endpoints, which do not know support access
