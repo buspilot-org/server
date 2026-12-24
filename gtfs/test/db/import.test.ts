@@ -30,6 +30,12 @@ interface FeedSpec {
   startsOn?: string;
   /** agency_id (default A, which gives no feed key). */
   agencyId?: string;
+  /** route_id of the one route (default R1). */
+  routeId?: string;
+  /** More routes of the agency, without trips. */
+  moreRoutes?: string[];
+  /** A second agency. */
+  otherAgency?: string;
 }
 
 /** A feed with one route, stops on a line, trips every weekday. */
@@ -46,11 +52,12 @@ function feed(spec: FeedSpec): Buffer {
   }
   const starts = spec.startsOn ?? '20261201';
   const agency = spec.agencyId ?? 'A';
+  const route = spec.routeId ?? 'R1';
   const files: Record<string, string> = {
-    'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\n${agency},テスト町,https://example.org,Asia/Tokyo\n`,
+    'agency.txt': `agency_id,agency_name,agency_url,agency_timezone\n${agency},テスト町,https://example.org,Asia/Tokyo\n${spec.otherAgency ? `${spec.otherAgency},となり町,https://example.org,Asia/Tokyo\n` : ''}`,
     'stops.txt': `stop_id,stop_name,stop_lat,stop_lon\n${stops.join('\n')}\n`,
-    'routes.txt': `route_id,agency_id,route_long_name,route_type,route_color,route_text_color\nR1,${agency},循環線,3,1B6EC2,FFFFFF\n`,
-    'trips.txt': `route_id,service_id,trip_id\n${Object.keys(spec.trips).map((t) => `R1,平日,${t}`).join('\n')}\n`,
+    'routes.txt': `route_id,agency_id,route_long_name,route_type,route_color,route_text_color\n${route},${agency},循環線,3,1B6EC2,FFFFFF\n${(spec.moreRoutes ?? []).map((r) => `${r},${agency},別の線,3,1B6EC2,FFFFFF\n`).join('')}`,
+    'trips.txt': `route_id,service_id,trip_id\n${Object.keys(spec.trips).map((t) => `${route},平日,${t}`).join('\n')}\n`,
     'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${st.join('\n')}\n`,
     'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n平日,1,1,1,1,1,0,0,${starts},20270331\n`,
     'calendar_dates.txt': 'service_id,date,exception_type\n平日,20261229,2\n平日,20261230,2\n平日,20261231,2\n',
@@ -200,6 +207,92 @@ describe('import of a feed (database)', { skip: databaseUrl ? false : 'DATABASE_
     await importer.settle(sourceId, null, { now: new Date('2026-12-11T00:00:00Z') });
     assert.equal(await status(uid), 'rejected');
     assert.equal(await status('uid-3'), 'active');
+  });
+
+  describe('a file Buspilot made (server#113)', () => {
+    const OWN = 'f9600000-0000-4000-8000-0000000000a0';
+    const ROUTE = 'f9600000-0000-4000-8000-0000000000a1';
+    const NUMBER = '8000020282049';
+    const day = { now: new Date('2026-12-02T00:00:00Z') };
+    let k = 0;
+
+    async function removeOwn(): Promise<void> {
+      await sql`delete from public.operator where id = ${OWN}`;
+      await sql`delete from public.operator_slug_history where slug = 'own-feed-town'`;
+    }
+    before(async () => {
+      await removeOwn();
+      await sql`insert into public.operator (id, slug, name) values (${OWN}, 'own-feed-town', ${sql.json({ ja: '自分の町' })})`;
+      await sql`insert into public.route (id, operator_id, name, visibility) values (${ROUTE}, ${OWN}, ${sql.json({ ja: '本線' })}, 'public')`;
+      await sql`insert into public.gtfs_publication (operator_id, enabled, website, contact_email) values (${OWN}, true, 'https://example.org', 'bus@example.org')`;
+    });
+    after(removeOwn);
+
+    const source = async (feedId: string): Promise<string> => (await sql<{ id: string }[]>`
+      insert into public.gtfs_source (organization_id, feed_id, pref_id) values ('test-import', ${feedId}, 28) returning id`)[0]?.id ?? '';
+    /** A file of the feed, received and settled; its status after that. */
+    async function settle(id: string, agencyId: string, routeId?: string, more: Partial<FeedSpec> = {}): Promise<{ status: string | undefined; blocking: unknown }> {
+      const zip = feed({ stops: twelve, trips: trips(2 + (++k)), agencyId, ...more, ...(routeId ? { routeId } : {}) });
+      const uid = `own-${String(k)}`;
+      const key = `gtfs-data.jp/test-import/own/${uid}.zip`;
+      const sha = sha256Hex(zip);
+      await storage.put(key, zip, sha);
+      await sql`
+        insert into public.gtfs_source_version (source_id, file_uid, rid, status, storage_key, size_bytes, sha256, starts_on, fetched_at)
+        values (${id}, ${uid}, 'current', 'received', ${key}, ${zip.length}, ${sha}, '2026-12-01', now() + ${`${String(k)} seconds`}::interval)`;
+      await importer.settle(id, null, day);
+      const [v] = await sql<{ blocking: unknown }[]>`
+        select validation #> '{import,blocking}' as blocking from public.gtfs_source_version where source_id = ${id} and file_uid = ${uid}`;
+      return { status: await status(uid, id), blocking: v?.blocking };
+    }
+    const active = async (id: string): Promise<number> => (await sql`select 1 from public.gtfs_source_version where source_id = ${id} and status = 'active'`).length;
+
+    it('is not imported, and the feed\'s earlier timetable leaves search', async () => {
+      const id = await source('own');
+      await sql`update public.gtfs_publication set corporate_number = ${NUMBER} where operator_id = ${OWN}`;
+      assert.equal((await settle(id, NUMBER, 'old-line')).status, 'active', 'made with another tool: imported');
+      assert.equal(await active(id), 1);
+      const own = await settle(id, NUMBER, ROUTE);
+      assert.deepEqual(own, { status: 'rejected', blocking: [{ code: 'own-feed', count: 1, sample: ['own-feed-town'] }] });
+      assert.equal(await active(id), 0, 'no copy of the operator is left');
+    });
+
+    it('is recognised by the operator\'s id and by a route\'s GTFS id', async () => {
+      await sql`update public.gtfs_publication set corporate_number = null where operator_id = ${OWN}`;
+      const id = await source('own-id');
+      assert.equal((await settle(id, OWN, ROUTE)).status, 'rejected');
+      await sql`update public.route set gtfs_id = 'main' where id = ${ROUTE}`;
+      assert.equal((await settle(id, OWN, 'main')).status, 'rejected');
+      await sql`update public.route set gtfs_id = null where id = ${ROUTE}`;
+    });
+
+    it('GTFS ids that happen to be the same do not make a file ours', async () => {
+      await sql`update public.gtfs_publication set corporate_number = ${NUMBER} where operator_id = ${OWN}`;
+      await sql`update public.route set gtfs_id = '1' where id = ${ROUTE}`;
+      const town = await source('own-town');
+      assert.equal((await settle(town, NUMBER, '1', { moreRoutes: ['2', '3'] })).status, 'active', 'other lines of the town');
+      const joint = await source('own-joint');
+      // Two agencies give no feed key, so it waits for one like any other joint feed.
+      assert.deepEqual(await settle(joint, NUMBER, '1', { otherAgency: 'neighbour' }), { status: 'received', blocking: null }, 'a joint feed');
+      await sql`update public.route set gtfs_id = null where id = ${ROUTE}`;
+    });
+
+    it('is recognised by a route\'s row id also after publishing ended and the number changed', async () => {
+      await sql`update public.gtfs_publication set corporate_number = null, enabled = false where operator_id = ${OWN}`;
+      const id = await source('own-ended');
+      assert.equal((await settle(id, NUMBER, ROUTE)).status, 'rejected');
+      await sql`update public.gtfs_publication set enabled = true where operator_id = ${OWN}`;
+    });
+
+    it('another line of the same town, and a file made elsewhere after the operator stopped publishing here, are imported', async () => {
+      await sql`update public.gtfs_publication set corporate_number = ${NUMBER} where operator_id = ${OWN}`;
+      const other = await source('own-other');
+      assert.equal((await settle(other, NUMBER, 'ferry')).status, 'active');
+      await sql`update public.gtfs_publication set enabled = false where operator_id = ${OWN}`;
+      await sql`update public.route set gtfs_id = 'main' where id = ${ROUTE}`;
+      const moved = await source('own-moved');
+      assert.equal((await settle(moved, NUMBER, 'main')).status, 'active');
+    });
   });
 
   describe('feed keys (server#171)', () => {

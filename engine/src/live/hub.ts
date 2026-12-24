@@ -90,6 +90,8 @@ export interface HubOptions {
   maxAgeS?: number;
   /** Schedule and trips are reloaded by `periodicReload` only this often (s); default 900. */
   slowReloadS?: number;
+  /** After a failed load of the catalog versions (tests). */
+  versionsRetryMs?: number;
   /**
    * Called (debounced, with the reload it causes) after a change to a table
    * the engine's trips are built from (TIMETABLE_TABLES), or after LISTEN
@@ -137,6 +139,9 @@ const CHANGE_LOG_KEY_PART: Partial<Record<string, LivePart>> = {
   instances: 'trips', subscriptions: 'follows', followedStops: 'follows',
 };
 
+/** A failed load of the catalog versions is tried again after this time (server#113). */
+const VERSIONS_RETRY_MS = 5000;
+
 export class LiveHub implements TripObserver {
   readonly #gate: Pick<LoadGate, 'run'>;
   readonly #store: LiveStore;
@@ -155,6 +160,7 @@ export class LiveHub implements TripObserver {
   readonly #minReloadIntervalMs: number;
   readonly #maxAgeS: number;
   readonly #slowReloadS: number;
+  readonly #versionsRetryMs: number;
   readonly #onTimetableChange: () => void;
   readonly #replicated: ReadonlySet<LivePart>;
   /** The change log is streaming and recent (store/replication.ts `live`). */
@@ -171,6 +177,9 @@ export class LiveHub implements TripObserver {
   #dir: Directory | null = null;
   /** Catalog versions by operator (server#253); null until first loaded. */
   #versions: ReadonlyMap<string, CatalogVersions> | null = null;
+  /** Since when a change of them is known but not loaded; null: none (server#113). */
+  #versionsBehindSince: Date | null = null;
+  #versionsRetry: NodeJS.Timeout | undefined;
   /** When each part was last loaded (clock time at the start of the load: the data is as of then). */
   readonly #partLoadedAt = new Map<LivePart, Date>();
   readonly #partLoads = new Map<LivePart, number>();
@@ -213,6 +222,7 @@ export class LiveHub implements TripObserver {
     this.#minReloadIntervalMs = o.minReloadIntervalMs ?? 2000;
     this.#maxAgeS = o.maxAgeS ?? 300;
     this.#slowReloadS = o.slowReloadS ?? 900;
+    this.#versionsRetryMs = o.versionsRetryMs ?? VERSIONS_RETRY_MS;
     this.#onTimetableChange = o.onTimetableChange ?? (() => undefined);
     this.#replicated = new Set(o.replicated ?? []);
   }
@@ -356,6 +366,15 @@ export class LiveHub implements TripObserver {
     if (this.#versions === null || at === undefined) return null;
     const ageS = (this.#clock.now().getTime() - at.getTime()) / 1000;
     return ageS > this.#maxAgeS + this.#slowReloadS ? null : this.#versions;
+  }
+
+  /**
+   * Since when the versions were asked for (a notification, a reload) and
+   * not loaded, because the read fails or hangs; null: they are up to date
+   * as far as the engine knows (server#113, timetables/listed.ts).
+   */
+  get versionsBehindSince(): Date | null {
+    return this.#versionsBehindSince;
   }
 
   /** A consistent view of the current state for one request. Null until the first load. */
@@ -509,6 +528,7 @@ export class LiveHub implements TripObserver {
     // Parts never loaded yet are loaded too: at startup everything, or what
     // the change log's first sync did not bring (server#324).
     for (const p of LIVE_PARTS) if (!this.#partLoadedAt.has(p)) this.#queued.add(p);
+    if (this.#queued.has('versions')) this.#versionsBehindSince ??= this.#clock.now();
     if (this.#reloading) return this.#reloading;
     this.#reloading = (async () => {
       while (this.#queued.size > 0 || this.#queuedInstances.size > 0) {
@@ -537,7 +557,10 @@ export class LiveHub implements TripObserver {
           try {
             await this.#loadVersions();
           } catch (err) {
-            // Not retried at once: the next reload (any part, a notification or the safety net) loads it again.
+            // On its own again soon: a withdrawn route is listed until they are read (server#113).
+            clearTimeout(this.#versionsRetry);
+            this.#versionsRetry = setTimeout(() => { this.reload(['versions']).catch(() => undefined); }, this.#versionsRetryMs);
+            this.#versionsRetry.unref();
             this.metrics.reloadFailures++;
             this.#log.error('live catalog versions reload failed', { error: errorMessage(err) });
           }
@@ -608,6 +631,8 @@ export class LiveHub implements TripObserver {
     const loaded = await this.#store.loadLiveSnapshot(['versions']);
     this.#versions = new Map((loaded.catalogVersions ?? []).map((v) => [v.operatorId, { timetable: v.timetable, places: v.places, posts: v.posts }]));
     this.#partLoadedAt.set('versions', startedAt);
+    // What is queued by now came during this load at the earliest.
+    this.#versionsBehindSince = this.#queued.has('versions') ? startedAt : null;
     this.metrics.versionReloads++;
     for (const l of this.#versionListeners) {
       try {
@@ -694,9 +719,18 @@ export class LiveHub implements TripObserver {
     // Before the first directory, the first load reads it anyway; a reload
     // now (and of the engine's timetables) would load the same parts again
     // (server#324).
-    if (this.#dir === null) return;
     const { table, id } = parseLivePayload(payload);
     const part = table === null ? undefined : PART_OF_TABLE[table];
+    if (this.#dir === null) {
+      // But not the versions, once they are loaded and only the rest failed:
+      // the listed area files are served by them (server#113).
+      if ((part === undefined || part === 'versions') && this.#partLoadedAt.has('versions')) {
+        this.#queued.add('versions');
+        this.#versionsBehindSince ??= this.#clock.now();
+        this.#arm();
+      }
+      return;
+    }
     if ((part && this.#skip(part)) || (table === 'trip_instance' && this.#skip('trips'))) {
       // The change log has it (server#283).
     } else if (table === 'trip_instance' && id !== null) {
@@ -715,6 +749,7 @@ export class LiveHub implements TripObserver {
       for (const p of LIVE_PARTS) if (!this.#skip(p)) this.#queued.add(p);
       this.#queuedInstances.clear();
     }
+    if (this.#queued.has('versions')) this.#versionsBehindSince ??= this.#clock.now();
     if (table === null || TIMETABLE_TABLES.has(table)) this.#timetableChanged = true;
     this.#arm();
   }
@@ -766,6 +801,7 @@ export class LiveHub implements TripObserver {
   async close(): Promise<void> {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    clearTimeout(this.#versionsRetry);
     await this.#unlisten?.().catch(() => undefined);
     this.#unlisten = null;
   }

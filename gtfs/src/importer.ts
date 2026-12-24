@@ -11,6 +11,7 @@ import { agencyIdsOf, agencyIdsOfZip, deriveFeedKey } from './feedkey.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import { buildModel } from './model.ts';
+import { OWN_FEED, ownFeedOf } from './own-feed.ts';
 import { decide } from './policy.ts';
 import type { Storage } from './storage.ts';
 import type { VersionRow } from './versions.ts';
@@ -109,7 +110,8 @@ export class PgImporter implements Importer {
     if (!zip) throw new Error(`our copy ${version.storage_key} is missing`);
     const feed = openFeed(zip);
     const model = buildModel(feed);
-    const decision = decide(model);
+    const own = await ownFeedOf(sql, feed);
+    const decision = own === null ? decide(model) : { ok: false, blocking: [{ code: OWN_FEED, count: 1, sample: [own] }] };
     // Texts cut to the database's limits (server#134): a warning each, not an error.
     const cuts = model.cuts.slice(0, maxCutsReported);
     for (const c of cuts) this.log.warn('text cut to the database limit', { feed: name, uid: version.file_uid, file: c.file, id: c.id, field: c.field, lang: c.lang ?? undefined, length: c.length, max: c.max });
@@ -122,10 +124,15 @@ export class PgImporter implements Importer {
       counts: { ...model.counts, trips: model.trips.length, stops: model.stops.length, routes: model.routes.length, patterns: model.patterns.length },
     };
     if (!decision.ok) {
-      await sql`
-        update public.gtfs_source_version
-        set status = 'rejected', validation = validation || jsonb_build_object('import', ${json(sql, summary)}::jsonb)
-        where id = ${version.id}`;
+      await sql.begin(async (tx) => {
+        // A feed that is now made with Buspilot leaves search altogether; after
+        // any other rejection the last good timetable stays (server#113).
+        if (own !== null) await tx`update public.gtfs_source_version set status = 'superseded' where source_id = ${sourceId} and status = 'active'`;
+        await tx`
+          update public.gtfs_source_version
+          set status = 'rejected', validation = validation || jsonb_build_object('import', ${json(tx, summary)}::jsonb)
+          where id = ${version.id}`;
+      });
       this.log.warn('timetable not imported', { feed: name, uid: version.file_uid, blocking: decision.blocking.map((b) => b.code).join(',') });
       return;
     }

@@ -55,6 +55,7 @@ import type { RoutePart } from '../live/views.ts';
 import { ROUTE_PARTS, routeView, stopView, tripOnlyView, tripShapeView } from '../live/views.ts';
 import { catalogVersionsView, parseOperatorIds } from '../live/versions.ts';
 import { idOf, isIdOrRef, isUuid } from '../live/ids.ts';
+import type { SearchCatalogue } from '../live/topics.ts';
 import { parseTopics, TopicSource } from '../live/topics.ts';
 import type { SharedKind } from '../live/shared-views.ts';
 import { SharedViews } from '../live/shared-views.ts';
@@ -78,6 +79,8 @@ export interface LiveDeps {
   scans?: ScanCounter;
   /** Route and trip views shared between streams (server#250); absent: one is made here. */
   sharedViews?: SharedViews;
+  /** Tells the `search` topic about new listed area files (server#113); absent: the topic sends nothing. */
+  search?: SearchCatalogue;
   /** Route channels on Centrifugo (server#312); absent: the token endpoint answers 404. */
   centrifugo?: CentrifugoPublisher;
 }
@@ -404,7 +407,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     let first: ReturnType<TopicSource['pull']>;
     let source: TopicSource;
     try {
-      source = new TopicSource(hub, viewer, topics, ctx, log, shared, routePart);
+      source = new TopicSource(hub, viewer, topics, ctx, log, shared, routePart, deps.search ?? null);
       first = source.pull();
     } catch (err) {
       slot.release();

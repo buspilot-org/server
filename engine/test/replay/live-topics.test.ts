@@ -12,6 +12,7 @@ import type { OpenShift } from '../../src/core/shifts.ts';
 import { AccessIndex } from '../../src/live/access.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry, type StreamLimits } from '../../src/live/streams.ts';
+import type { SearchCatalogue } from '../../src/live/topics.ts';
 import type { RouteView, TripOnlyView } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario, Track } from './harness.ts';
@@ -40,7 +41,7 @@ interface Setup {
   changed(table?: string): Promise<void>;
 }
 
-async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean; shifts?: () => readonly OpenShift[] } = {}): Promise<Setup> {
+async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<StreamLimits>; failVersions?: boolean; shifts?: () => readonly OpenShift[]; search?: SearchCatalogue } = {}): Promise<Setup> {
   const s = await Scenario.create(germanSchool([{ id: TRIP, serviceDate: DATE, start: '07:30' }]));
   const live = new MemoryLiveStore(s, { memberships: [{ deviceId: MEMBER, audienceId: AUDIENCE, operatorId: OPERATOR }], ...opts.extras });
   if (opts.failVersions) live.failPart = 'versions';
@@ -55,7 +56,7 @@ async function setup(opts: { extras?: Partial<LiveExtras>; limits?: Partial<Stre
   await hub.listen();
   const signer = new TokenSigner();
   const streams = new StreamRegistry({ ...defaultStreamLimits, minIntervalMs: 0, ...opts.limits });
-  const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: null } });
+  const app = createApp({ engine: s.engine, log: silentLogger, live: { hub, verifier: signer.verifier(), streams, log: silentLogger, clientIpHeader: null, ...(opts.search ? { search: opts.search } : {}) } });
   const get = (path: string, uid: string | null = MEMBER): Promise<Response> =>
     Promise.resolve(app.request(path, { headers: uid ? { Authorization: `Bearer ${signer.token(uid)}` } : {} }));
   const open = async (topics: string, uid = MEMBER): Promise<SseReader> => {
@@ -145,6 +146,29 @@ describe('live API: topic stream (server#253)', () => {
     assert.equal(r.events('operator').length, 2);
     assert.equal(r.events('me').length, 1);
     await r.cancel();
+  });
+
+  it('search: the version of the listed area files, for anyone, when it changes (server#113)', async () => {
+    let etag: string | null = null;
+    const listeners = new Set<() => void>();
+    const set = (v: string | null): void => { etag = v; for (const l of listeners) l(); };
+    const t = await setup({ search: { catalogue: () => (etag === null ? null : { etag }), onChange: (l) => { listeners.add(l); return () => { listeners.delete(l); }; } } });
+    const r = await t.open('me,search', OTHER);
+    await r.until((x) => x.includes('event: me\n'));
+    assert.equal(r.events('search').length, 0, 'not loaded yet');
+    set('"aaaa"');
+    await r.until(() => r.events('search').length === 1);
+    set('"aaaa"');
+    await pause(30);
+    set('"bbbb"');
+    await r.until(() => r.events('search').length === 2);
+    assert.deepEqual(r.events('search'), [{ topic: 'search', v: 1, catalogue: 'aaaa' }, { topic: 'search', v: 1, catalogue: 'bbbb' }]);
+    const second = await t.open('search', OTHER);
+    await second.until(() => second.events('search').length === 1);
+    await second.cancel();
+    await r.cancel();
+    await pause(30);
+    assert.equal(listeners.size, 0, 'no listener is left behind');
   });
 
   it('me: an event when the viewer\'s own access or follows change, with what changed', async () => {

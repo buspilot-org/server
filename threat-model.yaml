@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:3e5fc193fc2f808c083d3f97d25ee0891361f28cbda779dd51d891fbbb9992ae
+prose_version: threat-model.md@sha256:381f790fadad66acd081aded9f45cf86056f1312d22cd2a5ab9a65f41b4c6397
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 585
+  documented: 588
   maintainer: 79
   inferred: 0
   assumption: 0
@@ -104,7 +104,7 @@ components:
 - name: engine-live
   scope: in
   reachability_precondition: reachable by anyone for /v1/public, /v1/public/scans and /healthz, and for /v1/public/areas while
-    a timetable source is set; with a valid access token for /v1/live, /v1/member and /v1/staff
+    a timetable source is set (/v1/public/listed-areas always); with a valid access token for /v1/live, /v1/member and /v1/staff
   provenance:
     kind: documented
     source: engine/README.md "Live API"
@@ -523,20 +523,21 @@ entry_points:
 - component: engine-live
   id: GET /v1/live/stream
   parameters:
-  - name: '?topics= (up to 100 topics: me, operator:<id>, staff:<id>, shift:<id>, route:<id or ref>, trip:<id>; at most 20
-      of them route and trip topics)'
+  - name: '?topics= (up to 100 topics: me, search, operator:<id>, staff:<id>, shift:<id>, route:<id or ref>, trip:<id>; at
+      most 20 of them route and trip topics)'
     attacker_controllable: true
     control_kinds:
     - resource-name
     - size
     caller_must_enforce: 'none — P-LIVE-MIRRORS-RLS per topic: routes and trips as their single streams, operators as catalog-versions,
-      me only hashes of the viewer''s own access, audience trips and follows (salted with the viewer''s id) and the locations
-      of the stops the viewer''s follows show (private.follows_stop, server#311); staff: only change counters of the operator''s
-      trips, positions and open shifts, for its owners and editors (server#286); shift: only a salted hash of an open shift''s
-      state, for its crew who are staff, its bus''s screen and the operator''s owners and editors, nothing for an unknown
-      or another''s shift; a topic the viewer may not see or loses gets gone (not_found), the same for unknown and forbidden
-      ids (and imported operators); none visible 404; an unknown kind, a malformed id, an empty entry, more than 100 topics
-      or more than 20 route and trip topics 400; the list is fixed per connection'
+      search only the version of the listed area files'' catalogue, which anyone can fetch (server#113), me only hashes of
+      the viewer''s own access, audience trips and follows (salted with the viewer''s id) and the locations of the stops the
+      viewer''s follows show (private.follows_stop, server#311); staff: only change counters of the operator''s trips, positions
+      and open shifts, for its owners and editors (server#286); shift: only a salted hash of an open shift''s state, for its
+      crew who are staff, its bus''s screen and the operator''s owners and editors, nothing for an unknown or another''s shift;
+      a topic the viewer may not see or loses gets gone (not_found), the same for unknown and forbidden ids (and imported
+      operators); none visible 404; an unknown kind, a malformed id, an empty entry, more than 100 topics or more than 20
+      route and trip topics 400; the list is fixed per connection'
     provenance:
       kind: documented
       source: engine/README.md "Topic stream"
@@ -670,6 +671,18 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Printed sheets (scan counts)"
+- component: engine-live
+  id: GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json
+  parameters:
+  - name: :id, :version
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — P-LISTED-AREAS-BY-CHOICE; the id and version must match a fixed pattern and the current file
+      the catalogue names; a replaced one answers 404 at once
+    provenance:
+      kind: documented
+      source: engine/README.md "Listed Office operators"; docs/area-files.md "Listed files"
 - component: engine-live
   id: GET /v1/member/areas, /areas/:id/:version.json
   parameters:
@@ -3643,6 +3656,19 @@ outputs:
     provenance:
       kind: documented
       source: docs/area-files.md "In short"
+- channel: listed area files and their catalogue (/v1/public/listed-areas…)
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Listed Office operators"; docs/area-files.md "Listed files"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-listed-area-files-and-their-catalogue-v1-public-listed-areas
+    statement: that the timetable is correct or current; that names are safe for HTML
+    provenance:
+      kind: documented
+      source: engine/README.md "Listed Office operators"; docs/area-files.md "Listed files"
 - channel: signed-in area files and their catalogue (/v1/member/areas…)
   component: engine-live
   taint: constrained
@@ -5415,6 +5441,18 @@ properties_claimed:
     kind: documented
     source: 'docs/area-files.md "In short": "Never invite-only or private routes, rider data or vehicle positions"; engine/README.md
       "Area files"'
+- id: P-LISTED-AREAS-BY-CHOICE
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: listed area files and catalogue (server#113), served while the catalog versions are fresh; a change reaches
+    them with the next load of the versions, copies on phones when the app next checks
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Listed Office operators"; docs/area-files.md "Listed files"
 - id: P-FEED-PUBLIC-ROUTES-ONLY
   components:
   - gtfs-export

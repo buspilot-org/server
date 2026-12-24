@@ -65,6 +65,8 @@ describe('live views', () => {
     const trip = v?.trips[0];
     assert.ok(trip?.stops);
     assert.equal(trip.scheduledStart, '2026-11-27T00:00:00.000Z');
+    assert.equal(trip.tripId, snapshot().instances[0]?.tripId, 'the trip of the timetable (server#113)');
+    assert.ok(trip.tripId);
     assert.equal(trip.scheduledEnd, '2026-11-27T00:20:00.000Z');
     assert.deepEqual(trip.stops.map((x) => x.scheduledArrival), ['2026-11-27T00:00:00.000Z', '2026-11-27T00:10:00.000Z', '2026-11-27T00:20:00.000Z']);
     assert.equal(trip.delayS, 300);
@@ -204,6 +206,9 @@ describe('live views', () => {
     assert.ok(v);
     assert.equal(v.route, null);
     assert.deepEqual(v.trip.stops.map((x) => [x.sequence, x.stop, x.state]), [[1, null, 'departed'], [2, null, 'upcoming'], [3, null, 'upcoming']]);
+    // Nor the timetable's trip, were there one (server#113).
+    const named = { ...s, instances: s.instances.map((i) => ({ ...i, tripId: 'secret-trip' })) };
+    assert.equal(tripOnlyView(ctx(named, undefined), { uid: 'tourist' }, 'live')?.trip.tripId, null);
     // Nor does the stop view reveal that the hidden pattern serves s2.
     assert.deepEqual(stopView(c, { uid: 'tourist' }, 's2')?.arrivals, []);
     assert.doesNotMatch(JSON.stringify(v), /"s[123]"/);
@@ -306,7 +311,7 @@ describe('live route views: stops only around now (server#298)', () => {
     assert.deepEqual(day.trips.map((t) => t.id), view(c).map((t) => t.id), 'the same trips in the same order as the whole view');
     for (const t of day.trips) {
       assert.deepEqual(Object.keys(t).sort(), [
-        'access', 'endedAt', 'headsign', 'id', 'kind', 'routeId', 'scheduledEnd', 'scheduledStart', 'serviceDate', 'startedAt', 'status', 'tracked',
+        'access', 'endedAt', 'headsign', 'id', 'kind', 'routeId', 'scheduledEnd', 'scheduledStart', 'serviceDate', 'startedAt', 'status', 'tracked', 'tripId',
       ]);
     }
   });

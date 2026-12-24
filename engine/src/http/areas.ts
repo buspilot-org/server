@@ -10,6 +10,12 @@
  *
  * - `GET /v1/member/areas`, `GET /v1/member/areas/:id/:version.json`
  *
+ * and the public routes that Office operators list in search (server#113):
+ *
+ * - `GET /v1/public/listed-areas`, `GET /v1/public/listed-areas/:id/:version.json`:
+ *   only the current version, and every copy is checked before it is used,
+ *   so a withdrawn route is gone at once
+ *
  * The public ones: anyone, no token, no query parameters: nothing in a request depends on the
  * rider. The catalogue is answered from memory, files from the data folder
  * (src/timetables/areas.ts; built by the gtfs service, server#173).
@@ -24,6 +30,8 @@ import { AuthError } from '../live/auth.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { AreaFiles } from '../timetables/areas.ts';
+import { LISTED_PATH } from '../timetables/listed-build.ts';
+import type { ListedAreas } from '../timetables/listed.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
 
@@ -60,6 +68,15 @@ interface Caching { catalogue: string; file: string; miss: string; vary: string 
 const PUBLIC: Caching = { catalogue: CACHE_CATALOGUE, file: CACHE_AREA_FILE, miss: CACHE_AREA_MISS, vary: 'Accept-Encoding' };
 /** Never in a shared cache (server#217). */
 const MEMBER: Caching = { catalogue: CACHE_MEMBER_AREAS, file: CACHE_MEMBER_AREAS, miss: NO_STORE, vary: 'Authorization, Accept-Encoding' };
+
+/** Copies may be kept, but not used without asking (server#113). */
+const LISTED: Caching = { catalogue: 'public, no-cache', file: 'public, no-cache', miss: NO_STORE, vary: 'Accept-Encoding' };
+
+export function registerListedAreaRoutes(app: Hono, areas: Pick<ListedAreas, 'loaded' | 'catalogue' | 'file'>): void {
+  app.use(LISTED_PATH, cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
+  app.use(`${LISTED_PATH}/*`, cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
+  serveAreas(app, LISTED_PATH, areas, LISTED);
+}
 
 export function registerAreaRoutes(app: Hono, areas: AreaFiles): void {
   app.use('/v1/public/areas', cors({ origin: '*', allowMethods: ['GET'], maxAge: 600 }));
@@ -115,7 +132,7 @@ export function registerMemberAreaRoutes(app: Hono, areas: AreaFiles, deps: Memb
   serveAreas(app, '/v1/member/areas', areas, MEMBER);
 }
 
-function serveAreas(app: Hono, path: string, areas: AreaFiles, caching: Caching): void {
+function serveAreas(app: Hono, path: string, areas: Pick<AreaFiles, 'loaded' | 'catalogue' | 'file'>, caching: Caching): void {
   const notReady = (c: Context): Response => {
     c.header('Cache-Control', NO_STORE);
     c.header('Retry-After', '5');
