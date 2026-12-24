@@ -45,7 +45,7 @@ YAML
 # Compose waits for it itself (depends_on); podman-compose's `run` doesn't.
 ready() {
   for _ in $(seq 60); do
-    if compose "$@" exec -T gtfs-validator test -S /run/validator/validator.sock 2> /dev/null; then return; fi
+    if compose "$@" exec -T gtfs-validator validator-ready.sh 2> /dev/null; then return; fi
     sleep 1
   done
   compose "$@" logs gtfs-validator

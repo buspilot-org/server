@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { lookup } from 'node:dns/promises';
 import { loadConfig } from '../../src/config.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { runGtfsJpKit } from '../../src/validate.ts';
 
 const { tools } = loadConfig(process.env);
@@ -20,6 +21,11 @@ const file = join(process.env.GTFS_WORK_DIR ?? '', 'of-the-service');
 const listener = createServer((c) => { c.destroy(); });
 let dir = '';
 let feed = '';
+
+async function write(over: object = {}): Promise<void> {
+  const { address } = await lookup(hostname(), 4);
+  await writeFile(feed, JSON.stringify({ host: address, port: (listener.address() as AddressInfo).port, secret, file, break: false, ...over }));
+}
 
 async function seen(socket: string | null | undefined): Promise<string[]> {
   const r = await runGtfsJpKit(feed, { ...tools, gtfsJpKit: '/app/test/image/probe/probe.py', socket });
@@ -32,8 +38,7 @@ describe('a validator', () => {
     await new Promise<void>((resolve) => { listener.listen(0, '0.0.0.0', resolve); });
     dir = await mkdtemp(join(tmpdir(), 'isolation-'));
     feed = join(dir, 'feed.zip');
-    const { address } = await lookup(hostname(), 4);
-    await writeFile(feed, JSON.stringify({ host: address, port: (listener.address() as AddressInfo).port, secret, file }));
+    await write();
     await writeFile(file, 'x');
   });
   after(async () => {
@@ -59,6 +64,14 @@ describe('a validator', () => {
     assert.ok(writable.includes('/tmp'));
     assert.deepEqual(writable.filter((d) => !['/tmp', '/dev/shm', '/dev/mqueue', '/var/tmp', '/run/validator'].includes(d)), []);
     // The first one left a file in each of them and a running process.
+    assert.deepEqual(await seen(tools.socket), first);
+
+    // One that replaces the socket and takes away rights: its own check fails, the container starts again, clean.
+    await write({ break: true });
+    const broken = { ...tools, gtfsJpKit: '/app/test/image/probe/probe.py' };
+    assert.equal((await runGtfsJpKit(feed, broken)).status, 'failed');
+    await write();
+    for (let i = 0; i < 60 && (await runGtfsJpKit(feed, broken)).status !== 'ok'; i++) await sleep(500);
     assert.deepEqual(await seen(tools.socket), first);
   });
 });

@@ -19,6 +19,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 export type Severity = 'error' | 'warning' | 'info';
 export type ToolName = 'gtfs-jp-kit' | 'mobilitydata';
@@ -77,6 +78,9 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 /** Findings are grouped by code and file, so there are never nearly as many. */
 const MAX_FINDINGS = 5000;
 
+/** How long after the command's end its output may still come: a process it left behind can hold the pipe open for ever. */
+const OUTPUT_GRACE_MS = 2000;
+
 /** Runs a command without a shell; output capped, killed after timeoutMs. */
 export function run(cmd: string, args: string[], timeoutMs: number, env: NodeJS.ProcessEnv = {}): Promise<RunResult> {
   return new Promise((resolvePromise) => {
@@ -102,7 +106,15 @@ export function run(cmd: string, args: string[], timeoutMs: number, env: NodeJS.
     });
     let spawnError: string | null = null;
     child.on('error', (e) => { spawnError = e.message; });
+    let grace: NodeJS.Timeout | undefined;
+    child.on('exit', () => {
+      grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, OUTPUT_GRACE_MS);
+    });
     child.on('close', (code, signal) => {
+      clearTimeout(grace);
       const ms = Date.now() - started;
       resolvePromise({
         code,
@@ -118,7 +130,8 @@ export function run(cmd: string, args: string[], timeoutMs: number, env: NodeJS.
 
 function short(s: unknown, n = 300): string | undefined {
   if (typeof s !== 'string' || s === '') return undefined;
-  return s.length > n ? `${s.slice(0, n)}…` : s;
+  // Cutting can leave half a character, which jsonb refuses.
+  return s.length > n ? `${s.slice(0, n).toWellFormed()}…` : s.toWellFormed();
 }
 
 function severity(s: unknown): Severity | null {
@@ -222,31 +235,42 @@ const MAX_ANSWER = 8 * 1024 * 1024;
 async function ask(socketPath: string, tool: ToolName, zipPath: string, config: ToolConfig): Promise<string> {
   const { size } = await stat(zipPath);
   if (size > MAX_ZIP_BYTES) throw new Error(`the feed is larger than ${String(MAX_ZIP_BYTES)} bytes`);
-  return new Promise((resolve, reject) => {
-    const req = request({
-      socketPath, method: 'POST', path: `/${tool}`, agent: false,
-      headers: { 'content-length': size, 'x-timeout-ms': config.timeoutMs, 'x-memory-mb': config.memoryMb },
-      // Another run (`check` by hand) may be served first.
-      signal: AbortSignal.timeout(3 * config.timeoutMs + 60_000),
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      res.on('error', reject);
-      res.on('data', (b: Buffer) => {
-        bytes += b.length;
-        if (bytes > MAX_ANSWER) req.destroy(new Error('the answer is too large'));
-        else chunks.push(b);
-      });
-      res.on('end', () => {
-        if (res.statusCode === 200) resolve(Buffer.concat(chunks).toString('utf8'));
-        else reject(new Error(`HTTP ${String(res.statusCode)}`));
-      });
-    });
-    req.on('error', reject);
-    const zip = createReadStream(zipPath);
-    zip.on('error', (err) => { req.destroy(err); });
-    zip.pipe(req);
+  const zip = createReadStream(zipPath);
+  // Of its own, not a signal on the request: whatever the other side sends, the wait must end, or no feed is checked any more.
+  // Three times the limit, as another run (`check` by hand) may be served first.
+  let timer: NodeJS.Timeout | undefined;
+  const req = request({
+    socketPath, method: 'POST', path: `/${tool}`, agent: false,
+    headers: { 'content-length': size, 'x-timeout-ms': config.timeoutMs, 'x-memory-mb': config.memoryMb },
   });
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      timer = setTimeout(() => { reject(new Error('no answer in time')); }, 3 * config.timeoutMs + 60_000);
+      req.on('error', reject);
+      req.on('close', () => { reject(new Error('the connection closed without an answer')); });
+      // An answer like 101 is none, and without a listener Node would drop it silently.
+      req.on('upgrade', (_res, connection) => { connection.destroy(); reject(new Error('unexpected upgrade')); });
+      req.on('response', (res) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        res.on('error', reject);
+        res.on('data', (b: Buffer) => {
+          bytes += b.length;
+          if (bytes > MAX_ANSWER) reject(new Error('the answer is too large'));
+          else chunks.push(b);
+        });
+        res.on('end', () => {
+          if (res.statusCode === 200) resolve(Buffer.concat(chunks).toString('utf8'));
+          else reject(new Error(`HTTP ${String(res.statusCode)}`));
+        });
+      });
+      pipeline(zip, req).catch(reject);
+    });
+  } finally {
+    clearTimeout(timer);
+    req.destroy();
+    zip.destroy(); // else the deleted file would keep its room in /tmp
+  }
 }
 
 /**
@@ -259,7 +283,7 @@ export function parseAnswer(tool: ToolName, json: string): ToolResult {
   if (a?.tool !== tool || (a.status !== 'ok' && a.status !== 'failed' && a.status !== 'skipped') || !Array.isArray(a.findings)) throw new Error('unreadable answer');
   // Skipped is this side's decision (`off`), never the other's: a check that didn't run must not look like one that wasn't wanted.
   if (a.status === 'skipped') throw new Error(`${tool} is switched off there`);
-  const text = (v: unknown, n = 300) => short(typeof v === 'string' ? v.replaceAll('\u0000', '').toWellFormed() : v, n);
+  const text = (v: unknown, n = 300) => short(typeof v === 'string' ? v.replaceAll('\u0000', '') : v, n);
   const number = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0);
   const result: ToolResult = { tool, status: a.status, ms: number(a.ms), findings: [] };
   const error = text(a.error);

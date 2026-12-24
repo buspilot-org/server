@@ -1353,7 +1353,7 @@
       "**Outbound network and logs, `staff-card`**: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the SMTP server the SMTP_* secrets name, for one plain-text notice to the driver after the answer. It logs failures only: the database's error message and code, and for the notice the SMTP error's code, responseCode and command; never the secret, the start code, a name or an address.",
       "**Outbound network and logs, `card-sign-in`**: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the check of a caller's token when a PIN is changed), with the service-role key. It logs failures only: the step and the error's message, code and status; never a secret, a PIN, a code, a token or an address.",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
-      "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:81`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
+      "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
       "**Files**: the Engine reads the FCM key file once at start (`engine/src/alerts/fcm.ts:78`) and writes only under `TIMETABLES_DATA_DIR`: the current timetable file and area files, and `engine-lifecycle.json`, how the last process ended.",
       "**Files, gtfs service**: feed copies for the validators under `/tmp`, timetable builds in `GTFS_WORK_DIR`, emptied after each run.",
       "**Environment**: read only in `engine/src/config.ts`.",
@@ -2360,7 +2360,7 @@
     },
     {
       "property": "D-VALIDATOR-VERDICT",
-      "reason": "gtfs-service, gtfs-export; the project's own guards run in the service, before the validators (P-FEED-GUARDED), and a feed changes only its own operator (P-FEED-CONTAINED)",
+      "reason": "gtfs-service, gtfs-export; findings do not decide what is imported (the project's own guards do, in the service: P-FEED-GUARDED), but they do decide whether an operator's file is published; and a feed changes only its own operator (P-FEED-CONTAINED)",
       "false_friend": true,
       "provenance": "documented",
       "source": "gtfs/README.md \"The validators' container\""

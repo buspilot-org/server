@@ -296,7 +296,7 @@ The gtfs service (`../gtfs`, server#46) imports open GTFS-JP feeds, and builds t
    docker compose --profile gtfs build gtfs
    docker compose --profile gtfs run --rm gtfs node src/main.ts check --pref 28
    docker compose --profile gtfs up -d gtfs
-   docker compose logs -f gtfs
+   docker compose logs -f gtfs gtfs-validator
    ```
 
 The profile starts two containers from the same image: `gtfs`, the service, and `gtfs-validator`, in which the two third-party validators check each feed without network and without the keys in `gtfs.env` ([gtfs/README.md](../gtfs/README.md#the-validators-container)). `gtfs` starts it and waits for it, also with `docker compose run`. After an update, renew both: `docker compose up -d --build gtfs gtfs-validator`.

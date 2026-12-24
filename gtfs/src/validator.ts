@@ -12,10 +12,11 @@
  *
  * Nothing stays between two feeds: when this is the container's first process
  * (PID 1), it ends whatever a tool left running and empties the folders a
- * tool can write to after each one.
+ * tool can write to after each one. If it can't, it ends, and the container
+ * starts again.
  */
-import { createWriteStream } from 'node:fs';
-import { chmod, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createWriteStream, existsSync, lstatSync } from 'node:fs';
+import { chmod, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -48,19 +49,37 @@ async function receive(req: IncomingMessage, path: string, maxBytes: number): Pr
 /** What a container engine leaves writable on a read-only file system, all of it in memory (/var/tmp: Podman). */
 const ALWAYS_WRITABLE = ['/dev/shm', '/dev/mqueue', '/var/tmp'];
 
+/** Empties a folder, also of folders a tool took the rights from; `keep` stays. */
+export async function emptyFolder(dir: string, keep?: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (path === keep) continue;
+    if (entry.isDirectory()) {
+      await chmod(path, 0o700);
+      await emptyFolder(path);
+    }
+    await rm(path, { recursive: true, force: true });
+  }
+}
+
 /** Only as the container's first process: elsewhere this would end every process of the user. */
-async function cleanUp(socket: string | undefined): Promise<void> {
+async function cleanUp(socket: string | undefined, inode: number | undefined): Promise<void> {
   if (process.pid !== 1) return;
   try {
-    process.kill(-1, 'SIGKILL');
-  } catch {
-    // Nothing else is running.
-  }
-  for (const dir of [tmpdir(), ...ALWAYS_WRITABLE, ...(socket ? [dirname(socket)] : [])]) {
-    for (const name of await readdir(dir).catch(() => [])) {
-      const path = join(dir, name);
-      if (path !== socket) await rm(path, { recursive: true, force: true });
+    try {
+      process.kill(-1, 'SIGKILL');
+    } catch {
+      // Nothing else is running.
     }
+    if (socket) await chmod(dirname(socket), 0o700);
+    for (const dir of [tmpdir(), ...ALWAYS_WRITABLE, ...(socket ? [dirname(socket)] : [])]) {
+      if (existsSync(dir)) await emptyFolder(dir, socket);
+    }
+    if (socket && (await lstat(socket)).ino !== inode) throw new Error('the socket was replaced');
+  } catch (err) {
+    // The engine starts the container again, clean (`restart`); this feed's check has failed.
+    process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), level: 'error', msg: 'starting over: a validator left something behind', err: String(err) })}\n`);
+    process.exit(1);
   }
 }
 
@@ -74,7 +93,12 @@ export interface ValidatorOptions {
 
 export function validatorServer({ tools, maxBytes = MAX_ZIP_BYTES, socket }: ValidatorOptions): Server {
   const alone = oneAtATime();
+  let inode: number | undefined;
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.url === '/healthz') { // not queued: a check may take minutes
+      res.writeHead(200).end();
+      return;
+    }
     const tool = TOOLS[req.url ?? ''];
     if (!tool || req.method !== 'POST') {
       res.writeHead(404).end();
@@ -95,23 +119,25 @@ export function validatorServer({ tools, maxBytes = MAX_ZIP_BYTES, socket }: Val
         });
       } finally {
         await rm(dir, { recursive: true, force: true });
-        await cleanUp(socket);
+        await cleanUp(socket, inode);
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     });
   }
   // No limit on receiving a request: it may wait for the one before it, and each tool has its own.
-  return createServer({ requestTimeout: 0 }, (req, res) => {
+  const server = createServer({ requestTimeout: 0 }, (req, res) => {
     handle(req, res).catch((err: unknown) => {
       if (!res.headersSent) res.writeHead(err instanceof TooLarge ? 413 : 500, { connection: 'close' });
       res.end();
     });
   });
+  if (socket) server.on('listening', () => { inode = lstatSync(socket).ino; });
+  return server;
 }
 
-/** Listens on the socket, replacing one an earlier start left behind. */
+/** Listens on the socket, replacing whatever an earlier start, or a tool, left in its place. */
 export async function listen(server: Server, socket: string): Promise<void> {
-  await rm(socket, { force: true });
+  await rm(socket, { recursive: true, force: true });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(socket, resolve);
@@ -124,6 +150,11 @@ if (import.meta.main) {
   if (!socket) throw new Error('GTFS_VALIDATOR_SOCKET is required');
   // The largest limits the service's settings allow (config.ts); each request names its own.
   const server = validatorServer({ tools: { ...toolsFromEnv(process.env), timeoutMs: 3600_000, memoryMb: 16384 }, socket });
+  if (process.pid === 1) {
+    // The folder outlives this container's restart while the service runs.
+    await chmod(dirname(socket), 0o700);
+    await emptyFolder(dirname(socket));
+  }
   await listen(server, socket);
   // As PID 1, a signal without a handler would be ignored.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => { process.exit(0); });

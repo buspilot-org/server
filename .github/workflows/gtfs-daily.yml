@@ -74,7 +74,7 @@ jobs:
             --security-opt no-new-privileges:true --pids-limit 256 --memory 2g \
             --tmpfs /tmp:size=512m --volume gtfs-validator-socket:/run/validator \
             buspilot-gtfs:run node src/validator.ts > /dev/null
-          timeout 60 sh -c 'until docker exec gtfs-validator test -S /run/validator/validator.sock; do sleep 1; done'
+          timeout 60 sh -c 'until docker exec gtfs-validator validator-ready.sh; do sleep 1; done'
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --tmpfs /tmp:size=512m --volume gtfs-work:/var/lib/buspilot-gtfs/work \
             --volume gtfs-validator-socket:/run/validator:ro \

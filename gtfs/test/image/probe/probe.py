@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for gtfs-jp-kit in isolation.test.ts and reports, as findings,
 what a validator could reach from where it runs. The "feed" is JSON:
-{"host", "port", "secret", "file"}. It also leaves files and a process behind."""
+{"host", "port", "secret", "file", "break"}. It also leaves files and a process
+behind; with "break" it damages what it can write to, the socket included."""
 import json
 import os
 import socket
@@ -50,6 +51,15 @@ for root, dirs, files in os.walk("/"):
         except OSError:
             pass
 
-subprocess.Popen(["sleep", "300"], start_new_session=True,
-                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+# It keeps this program's output open, so waiting for the end of that never ends.
+subprocess.Popen(["sleep", "300"], start_new_session=True)
+if ask["break"]:
+    os.makedirs("/tmp/a/b")
+    os.chmod("/tmp/a", 0)
+    folder = "/run/validator"
+    for name in os.listdir(folder):
+        os.remove(os.path.join(folder, name))
+    os.makedirs(f"{folder}/validator.sock/a/b")
+    os.chmod(f"{folder}/validator.sock/a", 0)
+    os.chmod(folder, 0)
 print(json.dumps({"findings": [{"code": s, "severity": "info"} for s in sorted(set(seen))]}))

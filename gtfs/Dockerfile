@@ -60,6 +60,7 @@ ENV SQLITE_TMPDIR=/var/lib/buspilot-gtfs/work
 # a service started without that container reports the validators as failed
 # instead of running them beside its credentials.
 RUN mkdir -p /run/validator && chown node:node /run/validator && chmod 0700 /run/validator
+COPY validator-ready.sh /usr/local/bin/
 ENV GTFS_VALIDATOR_SOCKET=/run/validator/validator.sock
 
 USER node

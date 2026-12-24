@@ -101,7 +101,7 @@ services:
     command: ["node", "src/validator.ts"]
     network_mode: none
     healthcheck:
-      test: ["CMD", "test", "-S", "/run/validator/validator.sock"]
+      test: ["CMD", "validator-ready.sh"]
       interval: 30s
       timeout: 5s
       retries: 3

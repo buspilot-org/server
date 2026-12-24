@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:ca0fa69166f0a7bb6cae72fda652f8a12a31e11fd4a935a1640aab51250bc763
+prose_version: threat-model.md@sha256:491f933c0678a686b0a072a9860ad8eb17a9cda4bf517999ae63fa7f07c5d795
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -5435,9 +5435,10 @@ properties_disclaimed:
   - gtfs-service
   - gtfs-export
   statement: 'that the findings on a feed are true once the feed has taken over a validator: it can falsify its own result,
-    and by staying in the validators'' container those of later feeds until the container restarts, or make every check fail'
-  conditions: gtfs-service, gtfs-export; the project's own guards run in the service, before the validators (P-FEED-GUARDED),
-    and a feed changes only its own operator (P-FEED-CONTAINED)
+    and by staying in the validators'' container those of later feeds until the container restarts, or make every check fail after a long wait'
+  conditions: 'gtfs-service, gtfs-export; findings do not decide what is imported (the project''s own guards do, in the service:
+    P-FEED-GUARDED), but they do decide whether an operator''s file is published; and a feed changes only its own operator
+    (P-FEED-CONTAINED)'
   tier: correctness-only
   false_friend: true
   provenance:
