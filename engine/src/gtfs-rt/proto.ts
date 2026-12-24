@@ -29,7 +29,7 @@ export interface VehiclePosition {
 export interface TranslatedString { translation: { text: string; language: string }[] }
 export interface Alert {
   activePeriod: { start: number; end?: number }[];
-  informedEntity: { routeId: string }[];
+  informedEntity: ({ routeId: string } | { trip: TripDescriptor })[];
   cause: 'UNKNOWN_CAUSE';
   effect: 'REDUCED_SERVICE' | 'SIGNIFICANT_DELAYS';
   headerText: TranslatedString;
@@ -81,7 +81,7 @@ const FEED: Schema = {
     }),
     alert: msg(5, {
       activePeriod: msg(1, { start: int(1), end: int(2) }),
-      informedEntity: msg(5, { routeId: str(2) }),
+      informedEntity: msg(5, { routeId: str(2), trip: msg(4, TRIP) }),
       cause: oneOf(6, { UNKNOWN_CAUSE: 1 }),
       effect: oneOf(7, { REDUCED_SERVICE: 2, SIGNIFICANT_DELAYS: 3 }),
       headerText: msg(10, TEXT),

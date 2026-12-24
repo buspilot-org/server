@@ -192,7 +192,7 @@ describe('GTFS-Realtime: a replayed drive', () => {
 
 describe('GTFS-Realtime: alerts', () => {
   const post = (t: RtSetup, over: Partial<RoutePost> = {}): RoutePost => ({
-    id: '00000000-0000-4000-8000-0000000007c1', operatorId: OPERATOR, routeId: ROUTE, category: 'cancellation',
+    id: '00000000-0000-4000-8000-0000000007c1', operatorId: OPERATOR, routeId: ROUTE, tripInstanceId: null, category: 'cancellation',
     title: { ja: '本日運休', 'ja-Hrkt': 'ほんじつうんきゅう', en: 'No bus today' }, body: { ja: '大雪のため', en: '' },
     publishedAt: new Date(t.s.clock.now().getTime() - 60_000), expiresAt: new Date(t.s.clock.now().getTime() + 60_000), ...over,
   });
@@ -220,6 +220,33 @@ describe('GTFS-Realtime: alerts', () => {
     const open = (await show(t, old)).entity[0]?.alert;
     assert.equal(Number(open?.activePeriod?.[0]?.end ?? 0), 0);
     assert.equal((await t.read('trip-updates')).entity.length, 0);
+  });
+
+  it('a late message from the crew names its trip, never the whole route', async () => {
+    const t = await setup();
+    const late = { category: 'delay' as const, tripInstanceId: TRIP };
+    const entity = async (over: Partial<RoutePost> = {}): Promise<unknown> => (await show(t, { ...late, ...over })).entity[0]?.alert?.informedEntity?.map((x) => [x.routeId, x.trip?.tripId, x.trip?.startDate, x.trip?.routeId]);
+    // Also before the trip starts, when it has no trip update yet.
+    const tripId = t.built.realtime.trips[`trip-${TRIP}`]?.[0];
+    const named = [['', tripId, '20261127', 'route/1']];
+    assert.ok(tripId !== undefined);
+    assert.deepEqual(await entity(), named);
+    await drive(t, firstHalf(t.s).fixes);
+    assert.deepEqual(await entity(), named);
+    // A trip the engine does not know, and one with a title for a group on the same public route.
+    assert.equal(await entity({ tripInstanceId: '00000000-0000-4000-8000-0000000007b9' }), undefined);
+    const base = (await t.live.loadLiveSnapshot()).instances[0];
+    assert.ok(base);
+    const group: LiveInstanceRow = { ...base, id: '00000000-0000-4000-8000-0000000007b1', kind: 'live', tripId: null, title: { ja: '遠足' } };
+    t.live.extras.instances = [group];
+    await t.changed();
+    assert.equal(await entity({ tripInstanceId: group.id, title: { ja: '遠足：約10分遅れ' } }), undefined);
+    assert.doesNotMatch(await (await t.get(`${URL}/alerts.json`)).text(), /遠足/);
+    // In the feed, but not in the published file any more.
+    const feed = t.store.feeds[0];
+    assert.ok(feed);
+    t.store.feeds = [{ ...feed, row: 'no trips', index: { ...feed.index, trips: {} } }];
+    assert.equal(await entity(), undefined);
   });
 
   it('times no feed can say', async () => {

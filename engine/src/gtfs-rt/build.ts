@@ -71,15 +71,21 @@ function hasNews(ctx: ViewContext, i: LiveInstanceRow, kind: FeedKind): boolean 
   return ctx.now.getTime() <= end + ENDED_MS;
 }
 
+/** The trip as anyone may see it, if it is in the file. */
+function publishedTrip(ctx: ViewContext, feed: PublishedFeed, instance: LiveInstanceRow): PublishedTrip | null {
+  const known = inFile(ctx, feed, instance);
+  if (!known) return null;
+  const view = tripView(ctx, ANYONE, instance);
+  return view?.access === 'map' ? { instance, view, ...known } : null;
+}
+
 function publishedTrips(ctx: ViewContext, feed: PublishedFeed, kind: FeedKind): PublishedTrip[] {
   const out: PublishedTrip[] = [];
   for (const routeRow of Object.keys(feed.index.routes)) {
     for (const instance of ctx.dir.instancesOfRoute(routeRow)) {
       if (!hasNews(ctx, instance, kind)) continue;
-      const known = inFile(ctx, feed, instance);
-      if (!known) continue;
-      const view = tripView(ctx, ANYONE, instance);
-      if (view?.access === 'map') out.push({ instance, view, ...known });
+      const trip = publishedTrip(ctx, feed, instance);
+      if (trip) out.push(trip);
     }
   }
   return out;
@@ -179,10 +185,15 @@ function translated(text: I18nText): TranslatedString | null {
   return translation.length === 0 ? null : { translation };
 }
 
-/** A post on a public route of the file, while it is published. */
+/** A post on a public route of the file, or on one trip of it, while it is published. */
 function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | null {
   const routeId = feed.index.routes[p.routeId];
   if (routeId === undefined || ctx.dir.access.routeAccess(null, p.routeId) < 2) return null;
+  // About one trip (a late message from the crew): never said of the whole
+  // route, and nothing when the trip is not one everyone may see.
+  const instance = p.tripInstanceId === null ? undefined : ctx.dir.instances.get(p.tripInstanceId);
+  const trip = instance && publishedTrip(ctx, feed, instance)?.trip;
+  if (p.tripInstanceId !== null && !trip) return null;
   // The database also takes 'infinity' and years before 1970, which no feed can say.
   if (!(p.publishedAt.getTime() >= 0)) return null;
   const expiresAt = p.expiresAt !== null && Number.isFinite(p.expiresAt.getTime()) ? p.expiresAt : null;
@@ -193,7 +204,7 @@ function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | n
   const descriptionText = translated(p.body);
   return {
     activePeriod: [{ start: Math.floor(p.publishedAt.getTime() / 1000), ...(until === null ? {} : { end: Math.floor(until.getTime() / 1000) }) }],
-    informedEntity: [{ routeId }],
+    informedEntity: [trip ? { trip } : { routeId }],
     cause: 'UNKNOWN_CAUSE',
     // Not NO_SERVICE: the post names a route, but mostly means single trips of
     // it. Which ones, the trip updates say.
