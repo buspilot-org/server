@@ -16,6 +16,7 @@ import { after, before, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import postgres from 'postgres';
 import { PgImporter } from '../../src/importer.ts';
+import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 import { buildTimetables, readManifest } from '../../src/timetables.ts';
@@ -125,6 +126,13 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
       'stops.txt': 'stop_id,stop_name,stop_lat,stop_lon\nS1,駅前,34.70000,135.20000\nS3,病院,34.72000,135.22000\n',
       'stop_times.txt': 'trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,S1,1\nT1,08:15:00,08:15:00,S3,2\n',
     }));
+    // A run that lost the import lock during the upload ends no follow (server#400).
+    let asked = 0;
+    const lock = { confirm: () => (++asked <= 2 ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+    await assert.rejects(buildTimetables({ sql, storage, log: silentLogger, workDir: dir, onlySources: [source], lock }), ImportLockLost);
+    assert.equal(asked, 3, 'asked for before the feed file, the upload and the follows');
+    assert.equal((await sql`select 1 from public.subscription where device_id = ${DEVICE}`).length, 2);
+
     const summary = await build();
     assert.ok(summary.build);
 

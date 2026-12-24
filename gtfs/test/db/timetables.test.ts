@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from '../../src/sqlite.ts';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -24,6 +24,7 @@ import type { AreaFileBody } from '../../src/areas/build.ts';
 import { areaKeys } from '../../src/areas/publish.ts';
 import postgres from 'postgres';
 import { PgImporter } from '../../src/importer.ts';
+import { ImportLockLost } from '../../src/lock.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 import type { FeedFileRecord } from '../../src/timetables.ts';
@@ -127,7 +128,7 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
 
     const m = await readManifest(storage);
     assert.ok(m);
-    assert.equal(m.file, `timetables/builds/${summary.build ?? ''}.sqlite`);
+    assert.equal(m.file, `timetables/builds/${summary.build ?? ''}-${m.sha256.slice(0, 16)}.sqlite`);
     assert.deepEqual(m.feeds.map((f) => [f.key, f.prefId]), [[KEYS.one, 16], [KEYS.two, 16]]);
     assert.deepEqual(m.previous, []);
 
@@ -323,6 +324,57 @@ describe('timetable files (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.equal((await toyama()).operators.length, 2);
     const replaced = (await readManifest(storage))?.previous.find((p) => p.build === m.build);
     assert.ok(replaced?.areas?.includes(file.key), 'its restricted file is deleted with its build');
+  });
+
+  it('publishes nothing, ends no follow and deletes nothing without the import lock (server#400)', async () => {
+    const before = await readManifest(storage);
+    const [src] = await sql<{ feed_name: string }[]>`select feed_name from public.gtfs_source where id = ${sources.one ?? ''}`;
+    // Something new to publish, and old builds to delete.
+    await sql`update public.gtfs_source set feed_name = 'renamed' where id = ${sources.one ?? ''}`;
+    const lost = new ImportLockLost('test');
+    const deleted: string[] = [];
+    const watched = Object.assign(Object.create(storage) as FsStorage, { delete: (key: string) => { deleted.push(key); return storage.delete(key); } });
+    const held = { confirm: () => Promise.resolve() };
+    const gone = { confirm: () => Promise.reject(lost) };
+    const deps = { sql, storage: watched, log: silentLogger, workDir: dir, onlySources: Object.values(sources) };
+    const later = () => new Date(clock.getTime() + 2 * KEEP_BUILDS_MS);
+    // Lost while it built: not even the build is uploaded.
+    const builds = async () => (await readdir(join(dir, 'bucket', 'timetables', 'builds'))).sort();
+    const filesBefore = await builds();
+    await assert.rejects(buildTimetables({ ...deps, now: later, lock: gone }), ImportLockLost);
+    assert.deepEqual([await readManifest(storage), await builds()], [before, filesBefore]);
+    // Nothing new to publish, but old builds due for deletion: kept as well.
+    await sql`update public.gtfs_source set feed_name = ${src?.feed_name ?? ''} where id = ${sources.one ?? ''}`;
+    assert.ok((before?.previous.length ?? 0) > 0);
+    assert.equal((await buildTimetables({ ...deps, now: later, lock: gone })).build, null);
+    assert.deepEqual([await readManifest(storage), deleted], [before, []]);
+    // With the lock, the same run does it.
+    assert.equal((await buildTimetables({ ...deps, now: later, lock: held })).build, null);
+    assert.ok(deleted.length > 0);
+    assert.deepEqual((await readManifest(storage))?.previous, []);
+  });
+
+  it('the same build made twice never overwrites the first file (server#400)', async () => {
+    const m = await readManifest(storage);
+    assert.ok(m);
+    const body = await storage.get(m.file);
+    // As a run that started before this build was published: it sees no manifest and makes the same build again, later.
+    const blind = Object.assign(Object.create(storage) as FsStorage, {
+      get: (key: string) => (key === 'timetables/manifest.json' ? Promise.resolve(null) : storage.get(key)),
+    });
+    clock = new Date(clock.getTime() + 60_000);
+    const builds = async () => (await readdir(join(dir, 'bucket', 'timetables', 'builds'))).sort();
+    const filesBefore = await builds();
+    // It loses the lock during the upload, or while it ends follows: no manifest, and its own file is deleted again.
+    for (const held of [1, 2]) {
+      let asked = 0;
+      const lock = { confirm: () => (++asked <= held ? Promise.resolve() : Promise.reject(new ImportLockLost('test'))) };
+      await assert.rejects(buildTimetables({ sql, storage: blind, log: silentLogger, workDir: dir, now, onlySources: Object.values(sources), lock }), ImportLockLost);
+      assert.equal(asked, held + 1);
+      assert.deepEqual(await readManifest(storage), m);
+      assert.ok(body && (await storage.get(m.file))?.equals(body));
+      assert.deepEqual(await builds(), filesBefore);
+    }
   });
 
   it('keeps the current build when a feed file fails', async () => {

@@ -4,9 +4,10 @@
 # 2 GB free all day for a job of a few minutes.
 #
 # Off until the repository variable GTFS_DAILY_RUN is `on`. Before switching
-# it on, stop the host's gtfs profile: a host run and this job must never
-# overlap (gtfs/README.md, "Timetable files"). Secrets live in the protected
-# environment `gtfs-import` (gtfs/README.md, "Running on GitHub Actions").
+# it on, stop the host's gtfs profile: only one import runs at a time, a
+# second one changes nothing and fails (gtfs/README.md, "One import at a
+# time"). Secrets live in the protected environment `gtfs-import`
+# (gtfs/README.md, "Running on GitHub Actions").
 #
 # The logs are public. The service logs feed ids, counts and states; the job
 # masks the database host and user, the bucket and its endpoint as well, in

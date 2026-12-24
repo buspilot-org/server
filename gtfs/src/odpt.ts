@@ -225,6 +225,7 @@ export async function runOdptCheck(deps: OdptDeps, feeds: readonly OdptFeed[], s
     const name = `${f.organization_id}/${f.dataset}`;
     if (only?.feed !== undefined && only.feed !== name) continue;
     if (only?.prefId !== undefined && only.prefId !== f.pref_id) continue;
+    await deps.lock?.confirm();
     summary.feeds++;
     // Everything the row needs is in sources.json: written first, so a failed check is recorded on it.
     const source = await store.upsertSource(PROVIDER, odptRepoFile(f, deps.odpt.fileUrl(f)), undefined, null);
@@ -243,6 +244,7 @@ export async function runOdptCheck(deps: OdptDeps, feeds: readonly OdptFeed[], s
     }
   }
   if (only?.feed !== undefined) return;
+  await deps.lock?.confirm();
   if (only?.prefId === undefined) {
     const all = Array.from({ length: 47 }, (_, i) => i + 1);
     const gone = await store.markGone(PROVIDER, all, feeds.map((f) => ({ organizationId: f.organization_id, feedId: f.dataset })));
@@ -250,5 +252,8 @@ export async function runOdptCheck(deps: OdptDeps, feeds: readonly OdptFeed[], s
     summary.gone.push(...gone.map((g) => g.key));
   }
   // As runCheck: feeds not reached today still switch to a next timetable that is due.
-  for (const p of await store.pendingSources(PROVIDER)) await settle(deps, p.id, p.key, null, settled);
+  for (const p of await store.pendingSources(PROVIDER)) {
+    await deps.lock?.confirm();
+    await settle(deps, p.id, p.key, null, settled);
+  }
 }

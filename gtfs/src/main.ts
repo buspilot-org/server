@@ -23,6 +23,8 @@ import postgres from 'postgres';
 import { Publisher } from './export/publisher.ts';
 import { publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
+import type { HeldLock } from './lock.ts';
+import { ImportLock } from './lock.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
 import { buildTimetables } from './timetables.ts';
@@ -36,7 +38,46 @@ function storageFor(config: Config): Storage {
   return config.storage.kind === 's3' ? new S3Storage(config.storage.s3) : new FsStorage(config.storage.dir);
 }
 
-async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<boolean> {
+/**
+ * busy: another import has the lock, or the database could not be asked for
+ * it, so nothing was done; lost: the lock went away during the work.
+ */
+export type Outcome = 'ok' | 'failed' | 'busy' | 'lost';
+
+/**
+ * Runs `work` as the only import, across machines (lock.ts). If another one is
+ * running, nothing is done and nothing changed.
+ */
+export async function asOnlyImport(databaseUrl: string, log: Logger, work: (lock: HeldLock) => Promise<boolean>, lockName?: string): Promise<Outcome> {
+  let lock: ImportLock | null = null;
+  try {
+    lock = await ImportLock.take(databaseUrl, log, lockName === undefined ? {} : { name: lockName });
+    if (!lock) {
+      log.warn('another import is running: nothing done, nothing changed');
+      return 'busy';
+    }
+    const ok = await work(lock);
+    // Whatever the work says: without the lock to the end, it may be incomplete or mixed with another run's.
+    return (await stillHeld(lock)) ? (ok ? 'ok' : 'failed') : 'lost';
+  } catch (err) {
+    log.error('import failed', { error: errorMessage(err) });
+    // After a database restart the work often fails before anyone has asked for the lock.
+    if (!lock) return 'busy';
+    return (await stillHeld(lock)) ? 'failed' : 'lost';
+  } finally {
+    await lock?.release();
+  }
+}
+
+function stillHeld(lock: HeldLock): Promise<boolean> {
+  return lock.confirm().then(() => true, () => false);
+}
+
+async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; feed?: string }): Promise<Outcome> {
+  return asOnlyImport(config.databaseUrl, log, (lock) => check(config, log, lock, only));
+}
+
+async function check(config: Config, log: Logger, lock: HeldLock, only?: { prefId?: number; feed?: string }): Promise<boolean> {
   const store = new PgSourceStore(config.databaseUrl);
   const storage = storageFor(config);
   try {
@@ -46,6 +87,7 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
       tools: config.tools,
       log,
       importer: new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)),
+      lock,
     };
     const summary = await runCheck({
       ...base,
@@ -54,20 +96,17 @@ async function checkOnce(config: Config, log: Logger, only?: { prefId?: number; 
     // The second source, after the first (server#161).
     await runOdptCheck({ ...base, odpt: new OdptClient({ pauseMs: config.pauseMs }) }, config.sources.odpt, summary, only);
     log.info('check done', { ...summary, gone: summary.gone.length });
-    const timetables = await timetablesOnce(config, store, storage, log);
+    const timetables = await timetablesOnce(config, store, storage, log, lock);
     return summary.failed === 0 && timetables;
-  } catch (err) {
-    log.error('check failed', { error: errorMessage(err) });
-    return false;
   } finally {
     await store.close();
   }
 }
 
 /** Timetable files after a run (server#172); false if a feed's file failed or the build did. */
-async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger): Promise<boolean> {
+async function timetablesOnce(config: Config, store: PgSourceStore, storage: Storage, log: Logger, lock: HeldLock): Promise<boolean> {
   try {
-    const t = await alone(() => buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir }));
+    const t = await alone(() => buildTimetables({ sql: store.sql, storage, log, workDir: config.workDir, lock }));
     log.info('timetable files done', { ...t });
     return t.feedFilesFailed === 0;
   } catch (err) {
@@ -82,6 +121,18 @@ export function msUntilHourJst(hour: number, now: Date = new Date()): number {
   const next = new Date(Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate(), hour) - 9 * 3600_000);
   if (next.getTime() <= now.getTime()) next.setUTCDate(next.getUTCDate() + 1);
   return next.getTime() - now.getTime();
+}
+
+/** After a check that could not start, or lost its lock on the way. */
+export const BUSY_RETRY_MS = 10 * 60_000;
+
+/** A check that lost its lock asked the feed repositories already: only this many more tries, then the next day. */
+export const LOST_RETRIES = 3;
+
+/** Another import in the way must not cost the day's check. `lost`: how many checks in a row lost their lock. */
+export function msUntilNextCheck(outcome: Outcome, lost: number, dailyHourJst: number, now: Date = new Date()): number {
+  const soon = outcome === 'busy' || (outcome === 'lost' && lost <= LOST_RETRIES);
+  return soon ? BUSY_RETRY_MS : msUntilHourJst(dailyHourJst, now);
 }
 
 /** The feeds move on to a new day before the first buses, away from the daily check. */
@@ -132,25 +183,28 @@ async function main(): Promise<void> {
       only.prefId = pref;
     }
     if (values.feed !== undefined) only.feed = values.feed;
-    process.exitCode = (await checkOnce(config, log, only)) ? 0 : 1;
+    process.exitCode = (await checkOnce(config, log, only)) === 'ok' ? 0 : 1;
     return;
   }
   if (command === 'apply') {
     const [org, feed] = (values.feed ?? '').split('/');
     if (!org || !feed) throw new Error('apply needs --feed <organization_id>/<feed_id>');
-    const store = new PgSourceStore(config.databaseUrl);
-    try {
-      const rows = await store.sql<{ id: string }[]>`
-        select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
-      const [src] = rows;
-      if (!src) throw new Error(`no feed ${org}/${feed}`);
-      if (rows.length > 1) throw new Error(`${org}/${feed} is a feed of more than one source`);
-      const storage = storageFor(config);
-      await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
-      if (!(await timetablesOnce(config, store, storage, log))) process.exitCode = 1;
-    } finally {
-      await store.close();
-    }
+    const outcome = await asOnlyImport(config.databaseUrl, log, async (lock) => {
+      const store = new PgSourceStore(config.databaseUrl);
+      try {
+        const rows = await store.sql<{ id: string }[]>`
+          select id from public.gtfs_source where organization_id = ${org} and feed_id = ${feed}`;
+        const [src] = rows;
+        if (!src) throw new Error(`no feed ${org}/${feed}`);
+        if (rows.length > 1) throw new Error(`${org}/${feed} is a feed of more than one source`);
+        const storage = storageFor(config);
+        await new PgImporter(store.sql, storage, log, (o, f) => mappedFeedKey(config.sources, o, f)).settle(src.id, null);
+        return await timetablesOnce(config, store, storage, log, lock);
+      } finally {
+        await store.close();
+      }
+    });
+    if (outcome !== 'ok') process.exitCode = 1;
     return;
   }
   if (command === 'publish' && values.once) {
@@ -167,11 +221,17 @@ async function main(): Promise<void> {
 
   let timer: NodeJS.Timeout | undefined;
   let stopping = false;
-  const schedule = (): void => {
-    const ms = msUntilHourJst(config.dailyHourJst);
+  let lost = 0;
+  const schedule = (ms = msUntilHourJst(config.dailyHourJst)): void => {
     log.info('next check', { in_minutes: Math.round(ms / 60000) });
     timer = setTimeout(() => {
-      void checkOnce(config, log).finally(() => { if (!stopping) schedule(); });
+      void checkOnce(config, log).then((outcome) => {
+        // Not being able to start in between doesn't start the count anew.
+        if (outcome === 'lost') lost++;
+        const next = msUntilNextCheck(outcome, lost, config.dailyHourJst);
+        if (next !== BUSY_RETRY_MS) lost = 0;
+        if (!stopping) schedule(next);
+      });
     }, ms);
   };
   // A check in progress is not interrupted: Compose waits 15 s, then kills the

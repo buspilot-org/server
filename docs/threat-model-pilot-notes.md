@@ -321,7 +321,8 @@ filed the ones marked with an issue number.
     buspilot-org/server#97).
 
 From the gtfs part (2026-12-24), filed as buspilot-org/server#396 to #402
-in this order (24, and the size check of 23, are done):
+in this order (22, 24, 25 and the size check of 23 are done; 22 with git
+instead of a checksum):
 
 21. Run the validators in a stricter sandbox than the service's container:
     no network, no access to the service's credentials (Q14).

@@ -54,6 +54,8 @@
   refusal in the access token hook, buspilot-org/server#392) was added with its
   pull request (`P-CARD-SIGN-IN`, `D-STAFF-CARD-PIN-GUESS`,
   `D-CARD-SIGN-IN-BURST`).
+  The lock against two imports at once (buspilot-org/server#400) was added
+  with its pull request (`P-IMPORT-ONE-AT-A-TIME`).
   Supabase Auth's Send Email hook (the Edge Function `send-auth-email`,
   buspilot-org/server#13) was added with its pull request
   (`P-AUTH-EMAIL-SIGNED`, `D-AUTH-EMAIL-REPLAY`, `D-AUTH-EMAIL-SMTP-DOWN`).
@@ -628,10 +630,10 @@ Reachability preconditions:
   Engine does not understand reloads more, never less *(documented, README "Database",
   "The engine"; engine/README.md "Shifts", "Reloads", "Ending a trip early",
   "Who sees what")*.
-- **Concurrency, gtfs service**: runs of the import are not locked against
-  each other (`D-IMPORT-RUNS-NOT-LOCKED`); uploads and removals of an
-  operator's feed are, by a claim on its row *(documented, gtfs/README.md
-  "Timetable files", "Export (publishing GTFS-JP)")*.
+- **Concurrency, gtfs service**: one import runs at a time, by a lock in the
+  database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an
+  operator's feed are kept apart by a claim on its row *(documented, gtfs/README.md
+  "One import at a time", "Export (publishing GTFS-JP)")*.
 - **Concurrency**: positions of one vehicle are processed one at a time, in
   order *(documented, engine/README.md "How a position is processed", step
   1)*; races between writers are settled in the database (an optimistic
@@ -1189,7 +1191,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | gtfs-service | callback execution | disclaimed | a feed holds no code, but two third-party programs parse it, without a sandbox of their own | §1.12 `D-VALIDATORS-NOT-SANDBOXED` | *(maintainer, 2026-12)* |
 | gtfs-service | serialization/reconstruction | claimed | the zip and CSV parsers refuse what they do not know; SQL is parameterised; the Engine opens the SQLite file read-only and without extensions | §1.11 `P-FEED-GUARDED` | *(documented, `gtfs/src/zip.ts` header)* |
 | gtfs-service | reference lifecycle | claimed | a feed key is set once and never changes; a stop, route or trip that leaves its feed ends the follows on it, held back when most of a feed's followed stops leave at once | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import"; `gtfs/src/follows.ts` header)* |
-| gtfs-service | concurrency/reentrancy | disclaimed | two imports at the same time are not locked against each other | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
+| gtfs-service | concurrency/reentrancy | claimed | one import at a time, by a lock in the database that ends with the run's connection; a second one changes nothing | §1.11 `P-IMPORT-ONE-AT-A-TIME` | *(documented, gtfs/README.md "One import at a time")* |
 | gtfs-service | resource complexity | claimed | sizes, ratio, heap, tool time and memory are capped per feed | §1.11 `P-FEED-GUARDED` | *(documented, gtfs/README.md "What it does", "Second source: ODPT")* |
 | gtfs-service | x-tenant-isolation | claimed | a feed changes only the read-only operator made for it, never one that works in Office | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import")* |
 | gtfs-export | numeric domain | claimed | times and fares come from checked columns; corporate number, phone and licence by table checks | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` header)* |
@@ -1207,7 +1209,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | gtfs-daily-job | callback execution | N/A — it runs the code of `main` only | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | gtfs-daily-job | serialization/reconstruction | N/A — the feeds are read by `gtfs-service` | — | — | *(maintainer, 2026-12)* |
 | gtfs-daily-job | reference lifecycle | N/A — nothing is kept between runs but the bucket and the database | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
-| gtfs-daily-job | concurrency/reentrancy | disclaimed | the workflow runs one at a time, but nothing keeps it from overlapping a run on the host | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Running on GitHub Actions": "A host run and the workflow must never overlap")* |
+| gtfs-daily-job | concurrency/reentrancy | claimed | the workflow runs one at a time, and takes the same lock as a run on the host | §1.11 `P-IMPORT-ONE-AT-A-TIME` | *(documented, gtfs/README.md "Running on GitHub Actions": "the second one changes nothing and fails")* |
 | gtfs-daily-job | resource complexity | N/A — ends after 240 minutes; per-feed limits belong to `gtfs-service` | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | outside-checks | numeric domain | N/A — no request input; counts and times it does not understand are ignored | — | — | *(documented, checks/README.md "Engine")* |
 | outside-checks | failure atomicity | disclaimed | an email that fails is tried again at the next engine check; the daily check only logs it and asks again the next day | §1.12 `D-ENGINE-DOWN-NOTICE` | *(documented, checks/README.md "Engine")* |
@@ -1312,7 +1314,8 @@ and goes upstream. This project misusing a dependency (a policy that grants
 too much, a query that interpolates text) is in model. Base images are
 pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.12.0`, `centrifugo/centrifugo:v6.10.6`), not
 by digest *(documented, deploy/README.md "Updating", "Base images")*. In the
-gtfs image gtfs-jp-kit comes from a pinned commit and MobilityData's jar from
+gtfs image gtfs-jp-kit comes from a pinned commit, which git checks against
+its hash (`gtfs/fetch-commit.sh`), and MobilityData's jar from
 a pinned release checked by SHA-256; the image is built where it runs, on the
 host or in the daily job, and is not published or signed *(documented,
 gtfs/README.md "Image", "Running on GitHub Actions")*. The
@@ -1399,6 +1402,7 @@ plugin's closed set use an `x-` value.
 - **`P-FEED-CONTAINED`** — whatever a feed or a repository's listing contains, it changes no data of an operator that works in Office and no imported data of another feed, only what is its own: the feed's source and version rows, the one read-only operator made for it, its own timetable, its public codes, and the follows on its own stops, routes and trips. It never writes to an operator that works in Office (the import refuses an operator whose source is no longer `import`) and never chooses a bucket key or a file path outside its own (ids must match an allowlist); names and ids reach the database as parameters. An imported operator has no staff. A feed's key is set once and never changes, and no two feeds share one (a feed whose key another one already has is held until someone looks at it), so a later file cannot take over another feed's follows. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, gtfs/README.md "Import": "Each feed gets **one read-only operator**"; `supabase/migrations/20270103100000_gtfs_feed_key.sql` header)*. Voided by: nothing a feed can switch; an operator whose `source` is set back to `import` by hand would be written again (the check at `gtfs/src/apply.ts:88`). Search: `grep -rn "insert into\|update public\|delete from\|unsafe(" gtfs/src`.
 - **`P-ODPT-OPEN-ONLY`** — the service imports only the ODPT datasets listed in `sources.json`, only with the licence CC BY 4.0, CC0 1.0 or ODPT Basic License, and only from the address that needs no key; a list with another licence stops the service at start. A feed under the Basic License is `restricted` (`gtfs_source.access`, server#217): it stays out of the public area files, and the database refuses an ODPT feed marked open under any but the first two licences. Symptom: `wrong-output`. Tier: correctness-only. *(documented, gtfs/README.md "Second source: ODPT", "The sources' terms": "we import only CC BY 4.0 and CC0 1.0 datasets so far")*. Voided by: a change to `gtfs/src/config.ts:142` or a wrong licence written into `sources.json`, both by merging only. The licence of a gtfs-data.jp feed is what the repository lists; feeds with doubtful terms are excluded by hand.
 - **`P-TIMETABLE-FILE-CHECKED`** — the Engine uses a timetable or area file only when its size and SHA-256 are those in the manifest, and a timetable file only when its schema version fits and SQLite's `quick_check` passes; it opens it read-only and without extensions. A file that fails is dropped and the current one stays in use, and a download is stopped once it is larger than the manifest says (`engine/src/timetables/source.ts:43`), so a cut, half-written or damaged build never reaches riders. Symptom: `bad-data-accepted`. Tier: correctness-only. *(documented, engine/README.md "Timetable file": "A build that fails a check is not used; the current one stays"; "Area files")*. Voided by: nothing in the settings; whoever can write the bucket also writes the hashes, so this proves an intact file, not its author (`D-BUCKET-WRITER-DECIDES`); the checks are at `engine/src/timetables/file.ts:186` and `engine/src/timetables/areas.ts:247`.
+- **`P-IMPORT-ONE-AT-A-TIME`** — of two imports on one database (the host's daily run, the daily job, `check` or `apply` by hand) only one works: each takes a lock in the database before it changes anything (`gtfs/src/lock.ts:94`) and keeps it to the end, and one that finds it taken changes nothing, logs that another is running and does not count as a success. The lock ends with the run's database connection, at the latest after 5 minutes without a sign of life, so a run that crashed blocks no later one. A run asks for its lock again before each feed, and before it uploads the merged build, ends follows, deletes old builds or writes the manifest; without it, it stops, so it finishes at most the feed or the step it is at. The merged build has its content's hash in its key, so no run changes the file another run's manifest names. Symptom: `bad-data-accepted`. Tier: correctness-only. *(documented, gtfs/README.md "One import at a time")*. Voided by: imports that share a bucket but not the database, a gtfs service from before server#400 beside a newer one (`R-GTFS-ONE-RUN`), or a lock lost in the moment between the last question and the write; the lock is taken at `gtfs/src/main.ts:54` and asked for at `gtfs/src/check.ts:278`, `gtfs/src/odpt.ts:228` and `gtfs/src/timetables.ts:229`.
 - **`P-AREA-FILES-PUBLIC-DATA`** — the area files and their catalogue, which anyone can download, hold only imported timetables that are public and marked open: never a feed only for signed-in clients (server#217), an operator that works in Office, an invite-only or private route, rider data or a vehicle position; nothing in a request depends on the rider. Symptom: `info-leak`. Tier: security-critical. *(documented, docs/area-files.md "In short": "Never invite-only or private routes, rider data or vehicle positions"; engine/README.md "Area files")*. Voided by: a change to what the build reads; a change of an imported operator's visibility reaches the files with the next build only (`D-IMPORTED-CHANGE-NEXT-BUILD`), and so does a feed that becomes restricted, whose old public files caches may keep for up to a year; a gtfs service from before server#217, which doesn't know the access, read by an Engine that still takes schema 5 or 6 (a later one refuses its builds, but serves area files such an Engine stored). The visibility is checked at `gtfs/src/areas/rows.ts:258`, the access at `gtfs/src/areas/rows.ts:197`.
 - **`P-FEED-PUBLIC-ROUTES-ONLY`** — an operator's published GTFS-JP file holds only active routes that are public, of an operator that works in Office and whose owner switched publishing on, and only the stops and trips of those routes; stops shared with a private route bring nothing of that route with them. The filter is one database function, `private.gtfs_export_scope()`, and every upload checks again, right before it starts, that all its routes are still public. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "A school route can't get in, not even through a stop it shares."; `supabase/migrations/20270216100000_gtfs_publication.sql` header)*. Voided by: staff who set a route to `public` (`D-SCHOOL-PUBLIC-BY-CHOICE`); a migration that changes the function or `private.route_is_public`. The second check is at `gtfs/src/export/publish.ts:230`.
 - **`P-FEED-WITHDRAWN`** — a stored feed file is removed when it shows a route that is no longer public or was deleted, when publishing is switched off or the plan no longer includes it, and when the operator is deleted: usually within seconds, at the next look a minute later if a notification or a deletion failed, and again at each look for two minutes after an upload or deletion without an answer. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)", "How fast a file goes")*. That a file which stays longer is a vulnerability, while the service, the database and the storage work, is a ruling *(maintainer, 2026-12)*; an outage of one of them is not. Voided by: a gtfs service that does not run `publish` or `run` (the daily job on GitHub does not), a database or storage that cannot be reached, storage that applies a request later than two minutes after it was sent, another feeds bucket set while files are in the old one, and an edge cache in front of the bucket (`R-FEEDS-BUCKET`); the removal is at `gtfs/src/export/publish.ts:150`. `GTFS_PUBLISH=off` does not void it.
@@ -1462,7 +1466,6 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-FEED-CONTENT-AS-PUBLISHED` | that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a wrong fare or boarding rule, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written | `gtfs-service`, `engine-live`; clients escape the text (`R-ESCAPE-FEED-TEXT`), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: maintainer ruling | correctness-only | yes: "validated" reads like "correct" | *(maintainer, 2026-12)* |
 | `D-VALIDATORS-NOT-SANDBOXED` | isolation of the validators beyond time, memory, console output and environment: they run in the service's container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach, including its database role and bucket keys | `gtfs-service`, `gtfs-export`; the container has no capabilities, a read-only file system and no port; the README's "without network" means that the validator's update check is off. Basis: maintainer ruling | security-critical | yes: "without a shell and without network" sounds like a sandbox | *(maintainer, 2026-12)* |
 | `D-BUCKET-WRITER-DECIDES` | protection against someone who can write the private bucket: the manifest is not signed and its hashes sit next to the files, so a writer decides what the Engine answers for imported operators and what riders download as area files, and can make the Engine download a file of any size, by naming that size; the service does not check the hash of its own feed copies when it reads them again, so a writer also decides what it imports from them (names, the end of follows) | `gtfs-service`, `engine-live`, `engine-alerts`; operators that work in Office are not read from the bucket. Basis: maintainer ruling | security-critical | yes: a SHA-256 check looks like a check of the author | *(maintainer, 2026-12)* |
-| `D-IMPORT-RUNS-NOT-LOCKED` | safety when two imports run at once (the host's run, the daily job, `apply` by hand): both build, and the later manifest wins | `gtfs-service`, `gtfs-daily-job`; the workflow itself runs one at a time (`R-GTFS-ONE-RUN`). Basis: stated | correctness-only | no | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
 | `D-IMPORTED-CHANGE-NEXT-BUILD` | an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a changed visibility or access (open or only for signed-in clients) reaches the live API and the area files only with the next timetable build, usually daily, later while a feed file fails to build | `engine-live`, `gtfs-service`; imported operators only, whose timetables are published data; a feed that becomes restricted stays in the public files until then, and in caches for up to a year (`R-RESTRICTED-FEEDS`). Basis: stated | correctness-only | yes: revoking a code of an Office operator works at once | *(documented, engine/README.md "Timetable file": "such a change can take up to a day")* |
 | `D-FEED-COPIES-REMAIN` | taking back a published feed: whoever downloaded a file keeps it, also after a route turned private | `gtfs-export`. Basis: stated | security-critical | yes: removing the file looks like undoing the publication | *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "Copies someone downloaded can't be taken back.")* |
 | `D-FEED-IDENTITY-NOT-CHECKED` | proof of who is behind an operator's published feed: name, website, phone, contact email and corporate number are what the owner typed; only their format, and the number's check digit, are checked | `gtfs-export`, `database`. Basis: maintainer ruling | correctness-only | yes: a valid check digit is not proof of the company | *(maintainer, 2026-12)* |
@@ -1493,11 +1496,12 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   rule lives in the repository settings, not in the code. Switch the daily
   job on only while the host's gtfs service is off or runs `publish` only *(documented,
   gtfs/README.md "Running on GitHub Actions")*.
-- **`R-GTFS-ONE-RUN`** — run the import in one place at a time: the host's
-  `run` or the daily job, never both (the host may go on with `publish`
-  only), and no `apply` by hand while one of
-  them runs *(documented, gtfs/README.md "Running on GitHub Actions",
-  "Timetable files")*.
+- **`R-GTFS-ONE-RUN`** — switch the import on in one place: the host's
+  `run` or the daily job, not both (the host may go on with `publish`
+  only), since the second one at a time fails; let all imports that write to
+  one bucket use the same database, and run no gtfs service from before
+  server#400 beside a newer one: it does not know the lock *(documented,
+  gtfs/README.md "Running on GitHub Actions", "One import at a time")*.
 - **`R-GTFS-BUCKETS`** — keep the gtfs service's bucket private (no public
   access, no custom domain); give the service a token that can read and write
   that bucket only, and the Engine another one that can only read it
@@ -1716,9 +1720,9 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **Running `docker compose up -d --build` in automatic mode**: it replaces
   the published image with a build from the clone until the next update
   (`R-ENGINE-UPDATES`).
-- **Running the import on the host while `GTFS_DAILY_RUN` is on**: both build,
-  and the later manifest wins (`R-GTFS-ONE-RUN`,
-  `D-IMPORT-RUNS-NOT-LOCKED`).
+- **Running the import on the host while `GTFS_DAILY_RUN` is on**: when both
+  run at the same time, the second one changes nothing and fails
+  (`R-GTFS-ONE-RUN`, `P-IMPORT-ONE-AT-A-TIME`).
 - **Giving the feeds bucket's domain Cloudflare's default caching**: `.zip`
   files then stay available for two hours after they were removed
   (`R-FEEDS-BUCKET`, `P-FEED-WITHDRAWN`).
