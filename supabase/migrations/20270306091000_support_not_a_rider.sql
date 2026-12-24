@@ -44,9 +44,32 @@ create trigger support_rider_guard before insert on public.subscription
 create trigger support_rider_guard before insert on public.subscription_route
   for each row execute function private.support_rider_guard();
 
--- What support accounts joined or followed while an operator had let them in,
--- or joined with a code they made, ends now. Follows first: ending a
--- membership also ends the follows that need it, with a notice to the rider.
+-- The memberships of a support account end when it is put on the support
+-- list, and when it leaves the staff of the operator.
+create function private.end_support_memberships()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.membership m
+   using private.support_agent sa
+   where sa.user_id = case when tg_op = 'INSERT' then new.user_id else old.user_id end
+     and m.device_id = sa.user_id
+     and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id);
+  return null;
+end;
+$$;
+revoke execute on function private.end_support_memberships() from public;
+create trigger end_support_memberships after insert on private.support_agent
+  for each row execute function private.end_support_memberships();
+create trigger end_support_memberships after delete or update of operator_id, user_id on public.staff_role
+  for each row execute function private.end_support_memberships();
+
+-- The same once for the accounts on the list now, and what they followed
+-- while an operator had let them in. Follows first: ending a membership also
+-- ends the follows that need it, with a notice to the rider.
 delete from public.subscription s
  using private.support_agent sa
  where sa.user_id = s.device_id
@@ -57,8 +80,4 @@ delete from public.subscription s
 delete from public.membership m
  using private.support_agent sa
  where sa.user_id = m.device_id
-   and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id)
-   and (exists (select 1 from public.support_access a
-                 where a.operator_id = m.operator_id
-                   and m.joined_at between a.granted_at and coalesce(a.ended_at, a.valid_until))
-        or exists (select 1 from public.invite_code c where c.id = m.invite_code_id and c.created_by = m.device_id));
+   and not exists (select 1 from public.staff_role sr where sr.operator_id = m.operator_id and sr.user_id = m.device_id);
