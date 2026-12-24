@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
+import type { RealtimeIndex } from '../../src/export/build.ts';
 import type { PublishDeps } from '../../src/export/publish.ts';
 import { exportKey, publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from '../../src/export/publish.ts';
 import { silentLogger } from '../../src/log.ts';
@@ -129,21 +130,35 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.ok((row.problems as { code: string }[]).some((p) => p.code === 'stop-no-english-name'));
   });
 
+  it('with the ids in it, for the realtime feeds', async () => {
+    const realtime = (await feed()).realtime as RealtimeIndex;
+    assert.deepEqual(realtime.trips[id(6, 1)], [id(6, 1), id(1, 1), id(3, 1), id(5, 1)]);
+    assert.deepEqual(realtime.patterns[id(3, 1)], [[1, id(2, 1), id(2, 1)], [2, id(2, 2), id(2, 2)]]);
+    assert.equal(realtime.calendars[id(5, 1)]?.[0], '2026-12-23');
+  });
+
   it('leaves an unchanged file alone and does not check it again', async () => {
     await rm(join(dir, 'runs'));
     const before = await feed();
+    // As for a file stored before there was an index.
+    await sql`update public.gtfs_feed set realtime = null where feed_code = ${code}`;
     assert.equal(await publish(), 'unchanged');
     assert.equal((await feed()).version, before.version);
+    assert.deepEqual((await feed()).realtime, before.realtime);
     await assert.rejects(rm(join(dir, 'runs')), 'no validator ran');
   });
 
   it('keeps the last good file while the timetable has errors', async () => {
     const good = await stored();
+    const { realtime } = await feed();
+    await sql`update public.pattern_stop set stop_sequence = 7 where pattern_id = ${id(3, 1)} and stop_sequence = 2`;
     await sql`update public.route set fare_kind = null, fare_yen = null where id = ${id(1, 1)}`;
     assert.equal(await publish(), 'blocked');
     const row = await feed();
     assert.deepEqual([row.status, (row.problems as unknown[])[0], row.version], ['blocked', { code: 'route-no-fare', severity: 'error', id: id(1, 1), name: '循環線' }, '20261224_010000']);
     assert.deepEqual(await stored(), good);
+    assert.deepEqual((await feed()).realtime, realtime, 'the ids of that file, not of the timetable now');
+    await sql`update public.pattern_stop set stop_sequence = 2 where pattern_id = ${id(3, 1)} and stop_sequence = 7`;
   });
 
   it('and is good again when the change is undone', async () => {
@@ -159,7 +174,7 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await sql`update public.route set active = true, visibility = 'invited_eta' where id = ${id(1, 2)}`;
     assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
     const row = await feed();
-    assert.deepEqual([await stored(), row.status, row.version, row.storage_key, row.route_ids], [null, 'pending', null, null, []]);
+    assert.deepEqual([await stored(), row.status, row.version, row.storage_key, row.route_ids, row.realtime], [null, 'pending', null, null, [], null]);
     assert.deepEqual(await remove(), { rebuild: [], failed: false });
     assert.equal(await publish(), 'published');
     assert.deepEqual((await feed()).route_ids, [id(1, 1)]);

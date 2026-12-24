@@ -37,6 +37,27 @@ describe('GTFS export: files', () => {
     ]);
   });
 
+  it('indexes the ids as they are in the files, for the realtime feeds', () => {
+    const source = changed((s) => {
+      first(s.trips).gtfsId = 'T 1';
+      first(s.routes).gtfsId = 'R1';
+      first(s.calendars).gtfsId = 'weekday';
+      // Not in the file, so not in the index.
+      s.calendars.push({ ...first(s.calendars), id: 'cal-2' });
+      s.trips.push({ ...first(s.trips), id: 'trip-9', calendarId: 'cal-2' });
+    });
+    const { files, realtime } = buildFeed(source, 'v1');
+    const rows = (file: string): Rows => parseCsv(files.get(file) ?? '').rows.map((r) => ({ ...r }));
+    assert.deepEqual(Object.keys(realtime.trips), ['trip-1', 'trip-2', 'trip-3']);
+    assert.deepEqual(Object.values(realtime.trips).map(([trip, route]) => [trip, realtime.routes[route]]), rows('trips.txt').map((t) => [t.trip_id, t.route_id]));
+    assert.deepEqual(
+      Object.values(realtime.trips).flatMap(([trip, , pattern]) => (realtime.patterns[pattern] ?? []).map(([sequence, stop]) => [trip, String(sequence), stop])),
+      rows('stop_times.txt').map((s) => [s.trip_id, s.stop_sequence, s.stop_id]));
+    assert.deepEqual(realtime.patterns['pattern-1']?.[1], [2, 'yakuba', 'stop-2']);
+    assert.deepEqual(realtime.calendars, { 'cal-1': source.days.filter((d) => d.runs).map((d) => d.day) });
+    assert.equal(realtime.calendars['cal-1'].includes('2027-01-01'), false, 'a holiday');
+  });
+
   // Whole files, so a swapped, empty or missing column shows.
   it('writes every column of the main files', () => {
     const { files } = buildFeed(townSource(), 'v1');
