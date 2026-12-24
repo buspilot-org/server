@@ -212,6 +212,43 @@ describe('two shifts share a bus', () => {
     assert.equal(s.engine.withheld(VEHICLE), false);
   });
 
+  it('a phone sending what it kept is not silent: its shift stays open and nothing is lost', async () => {
+    const { s } = await setup();
+    const { first, second } = run(s);
+    await s.feed(from(first, A));
+    // No signal for three hours; the other start arrives meanwhile.
+    const later = min(s, 180);
+    s.clock.set(later);
+    await open(s, { receivedAt: later });
+    const at = (sec: number): Date => new Date(later.getTime() + 31 * 60_000 + sec * 1000);
+    let i = 0;
+    for (const f of from(second, A)) {
+      const send = async (x: Fix, sec: number): Promise<string | undefined> => (await s.feed([x], { latencyS: (at(sec).getTime() - x.t.getTime()) / 1000 }))[0];
+      assert.equal(await send(f, i), 'held');
+      await send({ t: at(i), xy: { x: 500, y: 9000 }, speedKmh: 0, deviceId: B }, i);
+      if (i % 20 === 0) await s.engine.tick();
+      i++;
+    }
+    assert.deepEqual(s.store.endedShifts.map((e) => e.id), []);
+    await end(s, 'shift-b');
+    // The trip's window had closed: it ends with the stops known then, and its track gets every position.
+    const lastFix = second.at(-1)?.t;
+    const window = s.store.recentPositions.filter((r) => r.tripInstanceId === TRIP).map((r) => r.fixTime);
+    assert.ok(lastFix && window.some((t) => t.getTime() > lastFix.getTime() - 60_000), 'in the track');
+  });
+
+  it('after a short overlap the other phone\'s place and times do not show as live', async () => {
+    const { s, trip } = await setup();
+    await s.feed(from(run(s).first, A));
+    await open(s, { receivedAt: s.clock.now() });
+    s.clock.set(new Date(s.clock.now().getTime() + 10_000));
+    await end(s, 'shift-a');
+    const v = await trip();
+    assert.equal(v.vehicle, null);
+    assert.equal(v.stale, true);
+    assert.ok(v.stops.every((x) => x.eta === null));
+  });
+
   it('a bus waiting at the first stop is no longer said to be there', async () => {
     const { s } = await setup();
     await s.feed([{ t: min(s, -6), xy: { x: 0, y: 0 }, speedKmh: 0, deviceId: A }]);

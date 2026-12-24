@@ -214,6 +214,8 @@ export interface ShiftContext {
   tripRunning: boolean;
   /** Two shifts share the vehicle, and the other one's phone was heard after this one's. */
   otherPhoneSends?: boolean;
+  /** Two shifts share the vehicle, and this one's phone is sending positions it kept without signal: once it ended, they would be lost. */
+  uploading?: boolean;
   /** When the vehicle's last trip ended, if it ended during this shift. */
   lastTripEndedAt: Date | null;
   /** A trip the vehicle may run (its own, or one any vehicle of the operator may run) is left for the shift (tripLeftForShift). */
@@ -286,6 +288,7 @@ export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: Shift
   // Started without signal: its phone gets time to send what it kept.
   if (now < received + settings.endMarginS * 1000) return null;
   const seen = Math.max(shift.startedAt.getTime(), received, ctx.lastSeenAt?.getTime() ?? 0);
+  if (ctx.uploading === true) return null;
   // Two shifts share the bus and only the other's phone sends: riders see
   // nothing of the bus until one is left, so the trips do not keep this one.
   if (ctx.otherPhoneSends === true && now - seen >= settings.idleEndS * 1000) return 'idle';

@@ -719,6 +719,8 @@ export class Engine {
   }
 
   #hideVehicle(vehicleId: string): void {
+    // Once one shift is left: what was known before may be the other phone's.
+    this.#notLive.add(vehicleId);
     this.#log.info('two shifts share the vehicle: no live data of it', { vehicleId });
     this.#notify((o) => o.vehicleCleared?.(vehicleId));
     const waiting = this.#atStart.get(vehicleId);
@@ -1130,6 +1132,12 @@ export class Engine {
     return arrived !== undefined && last !== undefined && secondsBetween(arrived, now) < CATCHING_UP_S && windowOpen(tr, last, this.#t);
   }
 
+  /** The shift's phone is sending positions it kept without signal. */
+  #uploading(shiftId: string, now: Date): boolean {
+    const r = this.#receivedByShift.get(shiftId);
+    return r !== undefined && secondsBetween(r.receivedAt, now) < CATCHING_UP_S && secondsBetween(r.fixAt, r.receivedAt) > this.#t.staleAfterS;
+  }
+
   #shiftContext(shift: OpenShift, now: Date, timezone: string): Parameters<typeof shiftEndDue>[1] {
     const vehicleId = shift.vehicleId;
     const trips: ShiftTrip[] = [];
@@ -1146,8 +1154,10 @@ export class Engine {
       now,
       // On a shared bus each shift counts by its own phone.
       lastSeenAt: this.#shared.has(vehicleId)
-        ? this.#receivedByShift.get(shift.id)?.fixAt ?? this.#startedAt
+        // When it was heard, not what it said: it may be sending positions of hours ago.
+        ? this.#receivedByShift.get(shift.id)?.receivedAt ?? this.#startedAt
         : this.#lastFix.get(vehicleId) ?? null,
+      uploading: this.#shared.has(vehicleId) && this.#uploading(shift.id, now),
       otherPhoneSends: this.#shared.has(vehicleId) && this.#shifts.some((s) => s.vehicleId === vehicleId && s.id !== shift.id
         && (this.#receivedByShift.get(s.id)?.receivedAt ?? this.#startedAt) > (this.#receivedByShift.get(shift.id)?.receivedAt ?? this.#startedAt)),
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
