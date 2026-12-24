@@ -508,7 +508,7 @@
       "component": "engine-live",
       "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; answers only for a public imported route of a feed marked open, from the timetable file; a route of a feed only for signed-in clients answers the same 404 as an unknown one (server#217)",
       "provenance": "documented",
-      "source": "engine/README.md \"Endpoints\", \"Refs and shapes of imported routes\""
+      "source": "engine/README.md \"Refs and shapes of imported routes\", \"Feeds only for signed-in clients\""
     },
     {
       "entry_point": "GET /v1/public/areas, /v1/public/areas/:id/:version.json",
@@ -2204,7 +2204,7 @@
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string.",
     "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….",
-    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; when an open feed becomes restricted, check that the new build is live and purge /v1/public/areas* and /v1/public/shapes* at the edge.",
+    "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.",
     "a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not to the code; keep Cloudflare features that store full request URLs off.",
     "a dedicated service account with only the FCM role, the key readable only by the Engine, never committed, rotated by hand.",
     "delete the cert.pem that cloudflared tunnel login created once the tunnel works; it can manage every tunnel and DNS record of the zone.",

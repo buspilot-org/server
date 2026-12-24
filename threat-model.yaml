@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b4b59d705241bbd3d5b727c3a01cc3ddf33454a4533ffceffd2b45ca86bef47f
+prose_version: threat-model.md@sha256:d762c545ab32ae3007878520bcea24e21a84b72f05911c65ffe5d691618f6999
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1996,7 +1996,7 @@ contract_dimensions:
 - component: engine-live
   dimension: resource-complexity
   status: disclaimed
-  conditions: stream limits hold; polling and public GETs have no Engine limit
+  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files and shapes do)
   property_id: D-RATE-LIMITS
   provenance:
     kind: documented
@@ -4858,7 +4858,7 @@ downstream_responsibilities:
       for Cloudflare"; maintainer, 2026-12'
 - id: R-RESTRICTED-FEEDS
   component: gtfs-service
-  statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; when an open feed becomes restricted, check that the new build is live and purge /v1/public/areas* and /v1/public/shapes* at the edge.'
+  statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
   enforces: []
   provenance:
     kind: documented

@@ -1394,9 +1394,13 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **`R-RESTRICTED-FEEDS`** — before the first feed only for signed-in clients
   is imported, and while there is one, never run a gtfs service from before
   server#217, also not as a rollback: it puts every feed into the public area
-  files; when an open feed becomes restricted, check that the new build is
-  live and purge `/v1/public/areas*` and `/v1/public/shapes*` at the edge
-  *(documented, engine/README.md "Feeds only for signed-in clients")*.
+  files; before that import, make the Engine refuse timetable files of schema
+  5 and 6 and manifests without `restrictedAreas`; when an open feed becomes
+  restricted, check that the new build is live, wait until 11 minutes after
+  the switch (`areas.lastSwitchAt` in `/healthz`; the Engine still serves the
+  replaced files until then), then purge `/v1/public/areas*` and
+  `/v1/public/shapes*` at the edge *(documented, engine/README.md "Feeds only
+  for signed-in clients")*.
 - **`R-PLATFORM-LOGS`** — a privacy report about what Supabase, Cloudflare
   or GitHub log goes to the operator's platform settings, not to the code;
   keep Cloudflare features that store full request URLs off

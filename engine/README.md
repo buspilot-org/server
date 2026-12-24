@@ -867,7 +867,7 @@ While no feed is restricted, the catalogue is served with an empty `areas` list.
 **Before the first restricted feed is imported** (server#216), and as long as there is one:
 
 - Never run a gtfs service from before server#217, also not to roll back: it doesn't know the access, puts every active feed into the public area files (`apply` does so at once), and the engine takes its builds (schema 5 and 6) for open. Take 5 and 6 out of `SCHEMA_VERSIONS`, and have the engine ignore `areas` of a manifest without `restrictedAreas`, before that import.
-- An open feed that becomes restricted leaves the public files with the next good build, 11 minutes after the engine has switched. Copies in caches stay: public area files may be cached for a year. So check that the new build is live (`/healthz`, `areas.lastSwitchAt`) and purge `/v1/public/areas*` and `/v1/public/shapes*` at the edge. If a feed's file fails, no new build is published and the feed stays public: fix or exclude that one first.
+- An open feed that becomes restricted leaves the public files with the next good build, 11 minutes after the engine has switched. Copies in caches stay: public area files may be cached for a year. So check that the new build is live (`/healthz`, `areas.lastSwitchAt`), wait until 11 minutes after that switch, and only then purge `/v1/public/areas*` and `/v1/public/shapes*` at the edge: until then the engine still answers with the replaced files, and an earlier purge could let the edge keep them for another year. If a feed's file fails, no new build is published and the feed stays public: fix or exclude that one first.
 
 ## Timetable file
 
