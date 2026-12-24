@@ -44,9 +44,9 @@ select is(
 );
 select is(
   (select entitlements from public.plan where key = 'free'),
-  '{"max_vehicles": 1, "scheduled_routes": false, "active_days_per_month": 8, "fleet_features": false,
+  '{"max_vehicles": 1, "scheduled_routes": false, "active_days_per_month": 8, "history_days": 7, "fleet_features": false,
     "gtfs_publishing": false, "compliance": false, "public_api": false}'::jsonb,
-  'free: one vehicle, one-off trips only, 8 days a month'
+  'free: one vehicle, one-off trips only, 8 days a month, 7 days of history'
 );
 select is(
   (select entitlements ->> 'fleet_features' from public.plan where key = 'medium'), 'true',
