@@ -1,6 +1,6 @@
-// SMTP for the Edge Functions that send email themselves: invite-staff's
-// notice to existing accounts (office#156) and send-auth-email, the Auth hook
-// (server#13). Configured only when SMTP_HOST, SMTP_PORT, SMTP_USER,
+// SMTP for the Edge Functions that send email themselves: the notices of
+// invite-staff (office#156) and staff-card (server#391), and send-auth-email,
+// the Auth hook (server#13). Configured only when SMTP_HOST, SMTP_PORT, SMTP_USER,
 // SMTP_PASSWORD and MAIL_FROM are all set (Edge Function secrets, shared by
 // the project's functions); otherwise there is no mailer.
 // Port 465: TLS from the start; any other port: STARTTLS, required. The Edge

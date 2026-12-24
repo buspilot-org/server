@@ -842,7 +842,7 @@
       "parameter": "action, operator id, the driver's user id",
       "attacker_controllable": "yes",
       "component": "edge-staff-card",
-      "caller_must_enforce": "none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request; the caller a real owner or editor of the operator, not support, else 403; the person a driver there who has signed in themself and has no support, app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most 10 cards and start codes a day per person and operator, then 429",
+      "caller_must_enforce": "none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request; without a valid token of a non-anonymous account 401; the caller a real owner or editor of the operator, not support, else 403; the person a driver there who has signed in themself and has no support, app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most 10 cards and start codes a day per person and operator, then 429",
       "provenance": "documented",
       "source": "README \"Staff cards\"; supabase/functions/staff-card/handler.ts header"
     },
@@ -1880,7 +1880,7 @@
       "property": "P-STAFF-CARD-ISSUE",
       "violation_symptom": "x-authentication-bypass, info-leak",
       "severity_tier": "security",
-      "conditions": "made only by a real owner or editor of the operator, not support, checked under the locks; only for a driver there with a live account who opened the operator in a session of their own, never for a support, app review or bus account; the secret has 130 random bits, the start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator, a new one stops the old one; every card and start code is logged with who made it; at most 10 a day per person and operator",
+      "conditions": "made only by a real owner or editor of the operator, not support, checked under the locks; a card only for a driver there with a live account who opened the operator in a session of their own, never for a support, app review or bus account; the secret has 130 random bits, the start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator, a new one stops the old one; a new start code needs only an existing card, which opens no session while the account is not allowed one; every card and start code is logged with who made it, for one year; at most 10 a day per person and operator",
       "provenance": "documented",
       "source": "README \"Staff cards\"; supabase/migrations/20270226100000_staff_cards.sql header \"Who can have a card\""
     },
@@ -1888,7 +1888,7 @@
       "property": "P-CARD-SESSION-CONTAINED",
       "violation_symptom": "x-authentication-bypass",
       "severity_tier": "security",
-      "conditions": "a card session (a row in private.card_session) and its Auth session end together, in one transaction, with a new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account, leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password or phone number set and no second factor added, changed or removed for them",
+      "conditions": "a card session (a row in private.card_session) and its Auth session end together, in one transaction, with a new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account, leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password or phone number set, no second factor added and no confirmed one changed or removed for them (renaming a passkey or factor is not blocked); an access token that was already issued stays valid until it expires; nothing opens a card session yet (buspilot-org/server#392)",
       "provenance": "documented",
       "source": "README \"Staff cards\"; supabase/migrations/20270226100000_staff_cards.sql comment \"A card session cannot give itself another way in\""
     },
@@ -1936,7 +1936,7 @@
       "property": "P-RETENTION",
       "violation_symptom": "x-data-retained",
       "severity_tier": "security",
-      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; sign-up-account's request log goes after a day at the next request; the outbox of emails about support access (no addresses) after 7 days; trip_instance, stop_event, scan counts and sign-up records are not purged by time",
+      "conditions": "retention jobs delete raw positions, deliveries, notices, devices and the shift log on schedule; stop events of completed and cancelled trips 30 days after the trip ended; sign-up-account's request log after a day (hourly job); the outbox of emails about support access (no addresses) after 7 days; expired shared phone codes within an hour; of the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the name of who did it stays that long, also after their account is deleted); ended card sessions from 24 hours after their end; not purged by time: trip_instance, stop events of trips that are not finished, scan counts, sign-up records, shared phones and staff cards",
       "provenance": "documented",
       "source": "README \"Follows\", \"Live trips\"; deploy/README.md \"Positions in the database\"; supabase/migrations/20261123111634_retention.sql header table; README \"Self-service sign-up\": \"an hourly job deletes it after a day\""
     },
@@ -2225,7 +2225,7 @@
       "reason": "database, edge-staff-card; nothing accepts a card yet (buspilot-org/server#392). Basis: stated",
       "false_friend": true,
       "provenance": "documented",
-      "source": "README \"Staff cards\": \"only the email and the log show that it was made\""
+      "source": "README \"Staff cards\": \"only the email and the log say who made it\""
     },
     {
       "property": "D-CARD-SESSION-RECOVERY-CODES",
@@ -2420,7 +2420,7 @@
     "operators (through Office) set public only on routes whose stops may be public; Office should say so where it is set.",
     "owners and editors show a bus screen code only to the screen it is for, never in a photo, chat or notice; revoke a bus screen that is lost, stolen or no longer in the bus (Office: \"この画面を 使えなくする\"); its positions stop at once, its shift stays open (D-BUS-SCREEN-REVOKE-KEEPS-SHIFT).",
     "owners and editors show a shared phone's code only to the phone it is for, never in a photo, chat or notice, and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account id of who made the code (the log, for a year, also their name).",
-    "owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made (the log names who made each); set the SMTP_* and MAIL_FROM secrets, so that drivers are told.",
+    "owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made: the log says who made a card for one year only, and by account id alone if they had set no name; for older cards replace every one whose date falls in the time they had the role; set the SMTP_* and MAIL_FROM secrets, so that drivers are told.",
     "before switching sign-up on (update private.signup_setting set enabled = true), set TURNSTILE_SECRET_KEY (the secret for Office's site key) and TURNSTILE_HOSTNAMES to Office's host; use SIGNUP_CAPTCHA=off only on a self-hosted installation without Turnstile; set signup_setting.plan to the plan new operators should get (free once billing starts).",
     "before switching the Send Email hook on, set the SMTP_* and MAIL_FROM secrets to the operator's own SMTP server; point the hook at the function's HTTPS URL, generate its secret there and copy it to the Edge Function secrets as SEND_EMAIL_HOOK_SECRET, kept only in the dashboard and the team password manager; then sign in once to check. Keep [auth.hook.send_email] out of config.toml. If sign-in codes stop arriving, disable the hook. On a self-hosted Auth server use GOTRUE_HOOK_SEND_EMAIL_ENABLED, GOTRUE_HOOK_SEND_EMAIL_URI and GOTRUE_HOOK_SEND_EMAIL_SECRETS with the same secret.",
     "set SIGNUP_CLIENT_IP_HEADER only after confirming which header the proxy in front of the Edge Functions sets or appends itself, never to a header the client controls; for a list such as x-forwarded-for the last entry counts.",
