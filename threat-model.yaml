@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7791fa01c1b92b1faf56b09f5a1046cafad94e01c612b6422710d2698c48a986
+prose_version: threat-model.md@sha256:5d62d10be03dd65409addd9f93d23d6b2f800bc8aa3d6a2d7f165cc44f22c4f2
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 469
+  documented: 472
   maintainer: 80
   inferred: 0
   assumption: 0
@@ -472,6 +472,19 @@ entry_points:
       source: 'engine/README.md "Polling, caching and streams": "Every 10–30 s while visible is plenty"'
     obligation_id: ob-883874-none-claimed-d-rate-limits
 - component: engine-live
+  id: GET /v1/live/shapes/routes/:route
+  parameters:
+  - name: :route (id or ref), request rate
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - rate
+    caller_must_enforce: 'none — P-LIVE-MIRRORS-RLS: only an imported route the viewer may see, also of a feed only for signed-in
+      clients (server#217), else 404; 1 request/s per user, burst 60 (429)'
+    provenance:
+      kind: documented
+      source: engine/README.md "Endpoints", "Refs and shapes of imported routes"
+- component: engine-live
   id: GET /v1/public/routes/c/:code, /stops/c/:code
   parameters:
   - name: :code
@@ -500,11 +513,11 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; answers only for a public imported route, from the timetable
-      file
+    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; answers only for a public imported route of a feed marked open,
+      from the timetable file; a route of a feed only for signed-in clients answers the same 404 as an unknown one (server#217)
     provenance:
       kind: documented
-      source: engine/README.md "Endpoints", "Refs and shapes of imported routes"
+      source: engine/README.md "Refs and shapes of imported routes", "Feeds only for signed-in clients"
 - component: engine-live
   id: GET /v1/public/areas, /v1/public/areas/:id/:version.json
   parameters:
@@ -1990,7 +2003,8 @@ contract_dimensions:
 - component: engine-live
   dimension: resource-complexity
   status: disclaimed
-  conditions: stream limits hold; polling and public GETs have no Engine limit
+  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files
+    and shapes do)
   property_id: D-RATE-LIMITS
   provenance:
     kind: documented
@@ -2710,7 +2724,7 @@ outputs:
     provenance:
       kind: documented
       source: deploy/README.md "What reaches the logs", "Logs and status"
-- channel: area files and their catalogue
+- channel: public area files and their catalogue
   component: engine-live
   taint: constrained
   taint_provenance:
@@ -2718,11 +2732,25 @@ outputs:
     source: docs/area-files.md "In short"
   invariants: []
   downstream_must_not_assume:
-  - id: nma-area-files-and-their-catalogue
+  - id: nma-public-area-files-and-their-catalogue
     statement: that the timetable is correct or current (D-FEED-CONTENT-AS-PUBLISHED); that names are safe for HTML (R-ESCAPE-FEED-TEXT)
     provenance:
       kind: documented
       source: docs/area-files.md "In short"
+- channel: signed-in area files and their catalogue (/v1/member/areas…)
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: docs/area-files.md "Signed-in files"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-signed-in-area-files-and-their-catalogue-v1-member
+    statement: that they may be passed on or cached for others (server#217); that the timetable is correct or current (D-FEED-CONTENT-AS-PUBLISHED);
+      that names are safe for HTML (R-ESCAPE-FEED-TEXT)
+    provenance:
+      kind: documented
+      source: docs/area-files.md "Signed-in files"
 - channel: timetable files, area files and the manifest in the private bucket
   component: gtfs-service
   taint: constrained
@@ -4350,9 +4378,9 @@ properties_disclaimed:
   components:
   - engine-positions
   - engine-live
-  statement: limits on member polling and public GETs in the Engine, limits that survive a restart or span several processes,
-    per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map
-    keeps at most 100,000 keys and drops the oldest)
+  statement: limits on route, trip and stop polling and public GETs in the Engine, limits that survive a restart or span several
+    processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the
+    bucket map keeps at most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
     in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
   tier: correctness-only
@@ -4680,9 +4708,10 @@ properties_disclaimed:
   - engine-live
   - gtfs-service
   statement: 'an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a
-    changed visibility reaches the live API and the area files only with the next timetable build, usually daily, later while
-    a feed file fails to build'
-  conditions: 'engine-live, gtfs-service; imported operators only, which hold open data. Basis: stated'
+    changed visibility or access (open or only for signed-in clients) reaches the live API and the area files only with the
+    next timetable build, usually daily, later while a feed file fails to build'
+  conditions: 'engine-live, gtfs-service; imported operators only, whose timetables are published data; a feed that becomes
+    restricted stays in the public files until then, and in caches for up to a year (R-RESTRICTED-FEEDS). Basis: stated'
   tier: correctness-only
   false_friend: true
   provenance:
@@ -4853,12 +4882,23 @@ downstream_responsibilities:
 - id: R-EDGE-CACHE
   component: engine-live
   statement: keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers
-    ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs.
+    ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….
   enforces: []
   provenance:
     kind: documented
     source: 'engine/README.md "Polling, caching and streams": "Responses are Cache-Control: public, max-age=5, s-maxage=5
       for Cloudflare"; maintainer, 2026-12'
+- id: R-RESTRICTED-FEEDS
+  component: gtfs-service
+  statement: 'before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service
+    from before server#217, also not as a rollback: it puts every feed into the public area files; before that import, make
+    the Engine refuse timetable files of schema 5 and 6 and manifests without restrictedAreas; when an open feed becomes restricted,
+    check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still
+    serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge.'
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Feeds only for signed-in clients"
 - id: R-PLATFORM-LOGS
   component: deploy-host
   statement: a privacy report about what Supabase, Cloudflare or GitHub log goes to the operator's platform settings, not
