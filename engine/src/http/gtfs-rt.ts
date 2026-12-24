@@ -20,7 +20,7 @@ import type { LiveHub } from '../live/hub.ts';
 
 export interface GtfsRtDeps {
   hub: Pick<LiveHub, 'context' | 'fresh'>;
-  feeds: Pick<PublishedFeeds, 'get' | 'fresh'>;
+  feeds: Pick<PublishedFeeds, 'get' | 'pending' | 'posts' | 'fresh' | 'postsFresh'>;
 }
 
 const FEED_AGE_MS = 5_000;
@@ -45,7 +45,7 @@ export function registerGtfsRtRoutes(app: Hono, deps: GtfsRtDeps): void {
     if (kind === undefined) return notFound(c);
     const ctx = hub.context();
     // Rather nothing than a bus that moved on, or a route that went private since.
-    if (!ctx || !hub.fresh || !feeds.fresh) {
+    if (!ctx || !hub.fresh || !feeds.fresh || feeds.pending(c.req.param('code')) || (kind === 'alerts' && !feeds.postsFresh)) {
       c.header('Cache-Control', 'no-store');
       c.header('Retry-After', '30');
       return c.json({ error: 'temporarily unavailable' }, 503);
@@ -60,7 +60,7 @@ export function registerGtfsRtRoutes(app: Hono, deps: GtfsRtDeps): void {
     const now = ctx.now.getTime();
     let b = built.get(key);
     if (b?.feed !== feed || now - b.at >= FEED_AGE_MS || now < b.at) {
-      const message = buildRealtime(ctx, feed, kind);
+      const message = buildRealtime(ctx, feed, kind, kind === 'alerts' ? feeds.posts(feed.operatorId) : []);
       const pb = encodeFeed(message);
       b = { feed, at: now, message, pb, tag: createHash('sha1').update(pb).digest('base64url') };
       built.set(key, b);

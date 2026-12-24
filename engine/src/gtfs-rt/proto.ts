@@ -26,7 +26,16 @@ export interface VehiclePosition {
   stopId?: string;
   vehicle: { id: string };
 }
-export interface FeedEntity { id: string; tripUpdate?: TripUpdate; vehicle?: VehiclePosition }
+export interface TranslatedString { translation: { text: string; language: string }[] }
+export interface Alert {
+  activePeriod: { start: number; end?: number }[];
+  informedEntity: ({ routeId: string } | { trip: TripDescriptor })[];
+  cause: 'UNKNOWN_CAUSE';
+  effect: 'REDUCED_SERVICE' | 'SIGNIFICANT_DELAYS';
+  headerText: TranslatedString;
+  descriptionText?: TranslatedString;
+}
+export interface FeedEntity { id: string; tripUpdate?: TripUpdate; vehicle?: VehiclePosition; alert?: Alert }
 export interface FeedMessage {
   header: { gtfsRealtimeVersion: '2.0'; incrementality: 'FULL_DATASET'; timestamp: number; feedVersion: string };
   entity: FeedEntity[];
@@ -47,6 +56,7 @@ const msg = (no: number, of: Schema): Field => ({ no, type: 'message', of });
 const TRIP: Schema = { tripId: str(1), startDate: str(3), scheduleRelationship: oneOf(4, { SCHEDULED: 0, CANCELED: 3 }), routeId: str(5) };
 const VEHICLE: Schema = { id: str(1) };
 const EVENT: Schema = { time: int(2) };
+const TEXT: Schema = { translation: msg(1, { text: str(1), language: str(2) }) };
 const FEED: Schema = {
   header: msg(1, { gtfsRealtimeVersion: str(1), incrementality: oneOf(2, { FULL_DATASET: 0 }), timestamp: int(3), feedVersion: str(4) }),
   entity: msg(2, {
@@ -68,6 +78,14 @@ const FEED: Schema = {
       timestamp: int(5),
       stopId: str(7),
       vehicle: msg(8, VEHICLE),
+    }),
+    alert: msg(5, {
+      activePeriod: msg(1, { start: int(1), end: int(2) }),
+      informedEntity: msg(5, { routeId: str(2), trip: msg(4, TRIP) }),
+      cause: oneOf(6, { UNKNOWN_CAUSE: 1 }),
+      effect: oneOf(7, { REDUCED_SERVICE: 2, SIGNIFICANT_DELAYS: 3 }),
+      headerText: msg(10, TEXT),
+      descriptionText: msg(11, TEXT),
     }),
   }),
 };
