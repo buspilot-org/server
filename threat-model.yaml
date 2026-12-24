@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:0ec7fa65cbc9f91a1d896d8620603ad6a118027e20da99d30023d4cbb49848da
+prose_version: threat-model.md@sha256:514e67d7a54f2d4915ceb112c7a7b7f510a3108511fc1a4ec9e5cf335d825bb2
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 542
+  documented: 558
   maintainer: 79
   inferred: 0
   assumption: 0
@@ -64,6 +64,12 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/card-sign-in/handler.ts header; supabase/migrations/20270227100000_card_sign_in.sql header
+- name: edge-add-driver
+  scope: in
+  reachability_precondition: reachable with any access token; acts only for an owner of the named operator
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts header; supabase/migrations/20270302100000_card_only_drivers.sql header
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -242,6 +248,24 @@ host_side_effects:
   provenance:
     kind: documented
     source: supabase/functions/card-sign-in/index.ts comment "No secrets, codes, PINs, tokens or addresses in logs"
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-add-driver
+  conditions: only the database and Supabase Auth (the check of the caller's token; the admin API to make an account, and
+    to delete it again on failure), with the service-role key; nothing is sent to anybody
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/index.ts header; supabase/functions/add-driver/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-add-driver
+  conditions: 'failures only: the error''s message and code, and the id of an account it could not delete; never a name
+    or an address'
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts header
 - effect: network-outbound
   stance: conditional
   components:
@@ -1076,9 +1100,9 @@ entry_points:
     - resource-name
     caller_must_enforce: 'none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request;
       without a valid token of a non-anonymous account 401; the caller a real owner or editor of the operator, not support,
-      else 403; the person a driver there who has signed in themself and has no support, app review or bus account (make_card)
-      or has a card (make_start_code), else 409 without the reason; at most 10 cards and start codes a day per person and
-      operator, then 429'
+      else 403; the person a driver there who has signed in themself (or was added without an email address) and has no
+      support, app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most
+      10 cards and start codes a day per person and operator, then 429'
     provenance:
       kind: documented
       source: README "Staff cards"; supabase/functions/staff-card/handler.ts header
@@ -1144,6 +1168,33 @@ entry_points:
     provenance:
       kind: documented
       source: README "Signing in with a staff card"; supabase/functions/card-sign-in/handler.ts header
+- component: edge-add-driver
+  id: POST /functions/v1/add-driver body { operator_id, display_name }
+  parameters:
+  - name: operator id, the driver's name
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-CARD-ONLY-DRIVER: the operator id a UUID, the name 1–60 characters without control characters,
+      anything else 400 invalid_request; without a valid token of a non-anonymous account 401; the caller an owner of the
+      operator, checked before and again after the account is made, else 403; at most 50 a day per operator, then 429'
+    provenance:
+      kind: documented
+      source: README "Drivers without an email address"; supabase/functions/add-driver/handler.ts header
+- component: database
+  id: may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user,
+    card, pin_version), return_card_only_address(user, address)
+  parameters:
+  - name: all
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270302100000_card_only_drivers.sql grants
+    obligation_id: ob-cfefa5-trusted
 - component: database
   id: card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card,
     phone, user, pin_version), end_card_session(session)
@@ -1756,7 +1807,8 @@ contract_dimensions:
 - component: edge-invite-staff
   dimension: numeric-domain
   status: claimed
-  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:117), display name ≤ 60, role from a closed set
+  conditions: email ≤ 254 (supabase/functions/invite-staff/handler.ts:117), not at .invalid, display name ≤ 60, role from
+    a closed set
   property_id: P-INVITE-STAFF-OWNER-ONLY
   provenance:
     kind: documented
@@ -2082,6 +2134,71 @@ contract_dimensions:
   provenance:
     kind: documented
     source: supabase/functions/card-sign-in/handler.ts header
+- component: edge-add-driver
+  dimension: numeric-domain
+  status: claimed
+  conditions: the operator id is a UUID, the name 1–60 characters without control characters; anything else is 400 invalid_request
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts function parseAddRequest
+- component: edge-add-driver
+  dimension: failure-atomicity
+  status: claimed
+  conditions: role, name and the removal of the address are one transaction; when it fails, the new account is deleted again;
+    if the function dies in between, the account has no role and can get no token, and the hourly job deletes it after an
+    hour
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: 'supabase/functions/add-driver/handler.ts header: "nobody was added"'
+- component: edge-add-driver
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: flat JSON body
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts header
+- component: edge-add-driver
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts header
+- component: edge-add-driver
+  dimension: serialization-reconstruction
+  status: claimed
+  conditions: the body is parsed as JSON and checked field by field
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: supabase/functions/add-driver/handler.ts function parseAddRequest
+- component: edge-add-driver
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: the role, the card and its sessions go when the person leaves; the account goes when no shift, checklist record
+    or entry of the staff card log refers to it
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: supabase/tests/88_card_only_drivers_test.sql
+- component: edge-add-driver
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: the caller's role and the daily limit are checked again under the operator's lock when the driver is added
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: supabase/migrations/20270302100000_card_only_drivers.sql function add_card_only_driver
+- component: edge-add-driver
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most 50 a day per operator, removed ones counted; nothing is sent
+  property_id: P-CARD-ONLY-DRIVER
+  provenance:
+    kind: documented
+    source: 'supabase/functions/add-driver/handler.ts header: "50 a day per operator"'
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -3055,7 +3172,7 @@ outputs:
   taint: constrained
   taint_provenance:
     kind: documented
-    source: README "Staff names"
+    source: README "Staff names"; README "Drivers without an email address"
   invariants: []
   downstream_must_not_assume: []
 - channel: invite-staff answers
@@ -3169,6 +3286,19 @@ outputs:
     provenance:
       kind: documented
       source: README "Signing in with a staff card"
+- channel: add-driver answer
+  component: edge-add-driver
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Drivers without an email address"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-add-driver-answer
+    statement: that the person has signed in, or that anybody told them
+    provenance:
+      kind: documented
+      source: README "Drivers without an email address"
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -3432,9 +3562,9 @@ adversaries:
   scope: in
   capabilities:
   - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, staff-card,
-    send-auth-email, bus-screen-sign-in and register-shared-phone
-  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
-    service)
+    card-sign-in, add-driver, send-auth-email, bus-screen-sign-in and register-shared-phone
+  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a
+    solving service)
   excluded_capabilities:
   - a valid account
   - a device ID
@@ -3451,8 +3581,8 @@ adversaries:
   - send email from the project's sender through send-auth-email
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth emails
-      with a plain-text part"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth
+      emails with a plain-text part"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -3578,7 +3708,8 @@ adversaries:
     stays valid as long as the card, the start code until it is used or 7 days old (D-STAFF-CARD-MAKER-KNOWS)'
   - while they have the role, make a new card or start code, which stops the driver's old one
   excluded_capabilities:
-  - a card for someone who never signed in themself, or for owners, editors, support, app review and bus accounts
+  - a card for someone who never signed in themself (except a driver whom an owner added without an email address), or for
+    owners, editors, support, app review and bus accounts
   - making one without an entry in the log
   - making or cancelling one after they lost the role
   - learning that a driver has a role elsewhere from the answers, the list or the log
@@ -4060,6 +4191,8 @@ build_flags:
   maintainer_stance: supported
   affects_properties:
   - property_id: P-PASSWORD-SIGNIN-REVIEW-ONLY
+    effect: voids
+  - property_id: P-CARD-ONLY-DRIVER
     effect: voids
   provenance:
     kind: documented
@@ -4547,7 +4680,7 @@ properties_claimed:
   components:
   - edge-invite-staff
   kind: integrity
-  conditions: only owners add staff; quotas; same answer for new and existing addresses
+  conditions: only owners add staff; quotas; same answer for new and existing addresses; addresses at .invalid refused
   tier: security-critical
   violation_symptoms:
   - integrity-bypass
@@ -4618,11 +4751,12 @@ properties_claimed:
   - edge-staff-card
   kind: authentication
   conditions: made only by a real owner or editor of the operator, not support, checked under the locks; a card only for
-    a driver there with a live account who opened the operator in a session of their own, never for a support, app review
-    or bus account; the secret has 130 random bits, the start code 6 digits and 7 days, both returned once and stored only
-    as hashes; one card per person and operator, a new one stops the old one; a new start code needs only an existing card,
-    which opens no session while the account is not allowed one; every card and start code is logged with who made it, for
-    one year; at most 10 a day per person and operator
+    a driver there with a live account who opened the operator in a session of their own or was added by its owner without
+    an email address (P-CARD-ONLY-DRIVER), never for a support, app review or bus account; the secret has 130 random bits,
+    the start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator,
+    a new one stops the old one; a new start code needs only an existing card, which opens no session while the account
+    is not allowed one; every card and start code is logged with who made it, for one year; at most 10 a day per person
+    and operator
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4648,6 +4782,28 @@ properties_claimed:
     kind: documented
     source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql comment "A card session cannot give
       itself another way in"
+- id: P-CARD-ONLY-DRIVER
+  components:
+  - database
+  - edge-add-driver
+  - edge-card-sign-in
+  kind: authentication
+  conditions: a driver without an email address is added only by an owner of the operator (not an editor, not support),
+    by name; the account has no password, no phone number and, except while it is made and while a card sign-in runs, no
+    address; the made-up address of those moments is random, at a domain that receives nothing, in no answer or token of
+    this server, and no function sends mail to it; the access token hook gives such an account a token only for a card session
+    or within a minute of a card sign-in that passed phone, card and PIN or start code; the database refuses a password,
+    a phone number or another address on it, and any role but driver at the operator that added it; the role, the card and
+    its sessions end at once when the person leaves, and the account is deleted by an hourly job once no shift, checklist
+    record or entry of the staff card log refers to it, at the earliest a day after it was made
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: README "Drivers without an email address"; supabase/migrations/20270302100000_card_only_drivers.sql header "What
+      keeps every other way in closed"
 - id: P-CARD-SIGN-IN
   components:
   - database
@@ -4660,7 +4816,8 @@ properties_claimed:
     under the locks before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card''s secret,
     which the database does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access
     token hook refuses a new one when the session has ended, the card or phone is gone, or driver here is no longer the
-    person''s only staff role; every other session passes the hook as before'
+    person''s only staff role; every other session passes this check as before (for drivers without an email address see
+    P-CARD-ONLY-DRIVER)'
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4754,7 +4911,8 @@ properties_claimed:
     the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the
     name of who did it stays that long, also after their account is deleted); ended card sessions from 24 hours after their
     end; not purged by time: trip_instance, stop events of trips that are not finished, scan counts, sign-up records, shared
-    phones and staff cards'
+    phones and staff cards; accounts of drivers without an email address once they have no role and no shift, checklist
+    record or entry of the staff card log refers to them'
   tier: security-critical
   violation_symptoms:
   - x-data-retained
@@ -5287,8 +5445,9 @@ properties_disclaimed:
   statement: 'protection of a driver against the owner or editor who makes their card: that person sees the secret and the
     start code and could use both in the driver''s name; after they left they can still hold the secret, which stays valid
     as long as the card, the start code until it is used or 7 days old, and a phone they registered (D-SHARED-PHONE-NOT-PROOF);
-    only the notice to the driver (when mail is set up) and, for one year, the log say who made a card or start code; the
-    log names the driver for whatever is done with it'
+    only the notice to the driver (when mail is set up; never to a driver without an email address) and, for one year, the
+    log say who made a card or start code; an owner can also add a driver by name who does not exist and use the card themself;
+    the log names the driver for whatever is done with it'
   conditions: 'database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered
     phone. Basis: stated'
   tier: security-critical
@@ -5308,6 +5467,19 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Staff cards": "Auth''s recovery codes for second factors are not covered"'
+- id: D-CARD-ONLY-ADDRESS-SEEN
+  components:
+  - database
+  statement: 'that the made-up address of a driver without an email address is never seen by any client: while a card sign-in
+    runs, about a second, Supabase Auth''s own answers (/user, a refresh) show it to another phone where the same driver
+    is signed in'
+  conditions: 'database, Supabase Auth; the phone that signs in does not get it, the token''s email claim is empty, and
+    the address receives no mail and opens nothing (P-CARD-ONLY-DRIVER). Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: 'README "Drivers without an email address": "could see it from Auth"'
 - id: D-STAFF-CARD-PIN-GUESS
   components:
   - database
@@ -5632,11 +5804,12 @@ downstream_responsibilities:
 - id: R-HOOK-ON
   component: database
   statement: run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED
-    and its URI.
-  enforces: []
+    and its URI; without it nothing refuses a session of a driver without an email address that was not opened with a card.
+  enforces:
+  - P-CARD-ONLY-DRIVER
   provenance:
     kind: documented
-    source: README "Sign-in for app review"
+    source: 'README "Sign-in for app review"; README "Drivers without an email address": "so the hook must be on"'
 - id: R-ENGINE-SETTINGS
   component: deploy-host
   statement: DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env

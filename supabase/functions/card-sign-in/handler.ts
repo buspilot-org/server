@@ -39,6 +39,8 @@
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
 
+import { isMadeUpAddress } from "../_shared/address.ts";
+
 export interface CardRequest {
   phoneSecret: string;
   cardSecret: string;
@@ -77,8 +79,16 @@ export class DepError extends Error {
 export interface Deps {
   /** public.card_sign_in with the service role. */
   check(req: CardRequest, keepSession: string | null): Promise<Checked>;
-  /** A session for the user, through a sign-in link that is never sent. */
-  signIn(email: string): Promise<Session>;
+  /**
+   * public.lend_card_only_address: a made-up address for a driver without one
+   * (server#393), until record() takes it away again; null if the card may no
+   * longer be used or another sign-in of the driver is running.
+   */
+  lendAddress(checked: Passed): Promise<string | null>;
+  /** public.return_card_only_address: after a failure, so that the next try works at once. */
+  returnAddress(checked: Passed, address: string): Promise<void>;
+  /** A session for this user, through a sign-in link that is never sent. */
+  signIn(email: string, userId: string): Promise<Session>;
   /** public.record_card_session: false when the card may no longer be used. */
   record(sessionId: string, checked: Passed): Promise<boolean>;
   refresh(refreshToken: string): Promise<Session>;
@@ -197,10 +207,16 @@ async function ownSession(req: Request, deps: Deps): Promise<string | null> {
 
 async function openSession(checked: Passed, deps: Deps): Promise<Response> {
   let sessionId: string | undefined;
-  let step = "sign in";
+  let step = "lend address";
+  let lent: string | null = null;
   try {
-    if (!checked.email) throw new Error("account without an address");
-    const first = await deps.signIn(checked.email);
+    let email = checked.email;
+    // A made-up one is left over from a sign-in that broke off, or belongs to
+    // one that is running.
+    if (!email || isMadeUpAddress(email)) email = lent = await deps.lendAddress(checked);
+    if (!email) throw new Error("no address, or another sign-in is running");
+    step = "sign in";
+    const first = await deps.signIn(email, checked.user_id);
     const token = readToken(first.access_token);
     sessionId = token.sessionId;
     if (token.userId !== checked.user_id) throw new Error("session of another account");
@@ -208,6 +224,7 @@ async function openSession(checked: Passed, deps: Deps): Promise<Response> {
     if (!await deps.record(sessionId, checked)) {
       // Cancelled, removed or changed in this moment; the session is deleted.
       // The next try gets the reason.
+      if (lent) await takeBack(checked, lent, deps);
       return json(503, { error: "busy" });
     }
     step = "refresh";
@@ -229,7 +246,16 @@ async function openSession(checked: Passed, deps: Deps): Promise<Response> {
         log(e, deps, "end");
       }
     }
+    if (lent) await takeBack(checked, lent, deps);
     return json(503, { error: "busy" });
+  }
+}
+
+async function takeBack(checked: Passed, address: string, deps: Deps): Promise<void> {
+  try {
+    await deps.returnAddress(checked, address);
+  } catch (err) {
+    log(err, deps, "return address");
   }
 }
 

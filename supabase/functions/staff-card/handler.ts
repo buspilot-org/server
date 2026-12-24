@@ -18,12 +18,15 @@
 //   403 { error: "not_allowed" }     not an owner or editor of the operator
 //   405 { error: "method_not_allowed" }
 //   409 { error: "not_possible" }    make_card: no driver here who has signed
-//                                     in themself; make_start_code: no card
+//                                     in themself (or was added without
+//                                     an email address, server#393);
+//                                     make_start_code: no card
 //   429 { error: "rate_limited" }    10 cards and start codes a day per person
 //   500 { error: "failed" }
 //
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
+import { isMadeUpAddress } from "../_shared/address.ts";
 
 export const ACTIONS = ["make_card", "make_start_code"] as const;
 export type Action = typeof ACTIONS[number];
@@ -98,7 +101,7 @@ export function parseCardRequest(body: unknown): Parsed {
 
 /** Accounts without a real address (reserved domain) get no mail. */
 export function canMail(email: string | null): email is string {
-  return email !== null && email.includes("@") && !email.toLowerCase().endsWith(".invalid");
+  return email !== null && email.includes("@") && !isMadeUpAddress(email);
 }
 
 export async function handleStaffCard(req: Request, deps: Deps): Promise<Response> {
