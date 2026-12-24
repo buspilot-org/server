@@ -309,7 +309,7 @@ export interface ShiftContext {
   uploading?: boolean;
   /** Since when the shift has had the vehicle (hadVehicleSince). */
   vehicleSince: Date;
-  /** When the vehicle's last trip ended, in whichever shift. */
+  /** When the last trip on the vehicle ended, without trips over before the shift had it (tripOverBefore). */
   lastTripEndedAt: Date | null;
   /** A trip the vehicle may run (its own, or one any vehicle of the operator may run) is left for the shift (tripLeftForShift). */
   tripLeft: boolean;
@@ -322,8 +322,21 @@ export interface ShiftTrip {
   window: { from: Date; to: Date };
   status: TripStatus;
   endedAt: Date | null;
+  /** When it had reached its final stop (reachedEndAt); it may complete much later. */
+  reachedEndAt: Date | null;
   /** Set for the shift's vehicle or run by it; false: any vehicle may run it. */
   own: boolean;
+}
+
+/**
+ * The trip was over before `since`, when the shift came to the vehicle, so
+ * another shift ran it: it had ended, or had reached its final stop. A bus
+ * parked there completes its trip only later, maybe in the next driver's
+ * shift (server#436). A trip taken over on the way is the new shift's.
+ */
+export function tripOverBefore(trip: Pick<ShiftTrip, 'endedAt' | 'reachedEndAt'>, since: Date): boolean {
+  const over = trip.reachedEndAt ?? trip.endedAt;
+  return over !== null && over < since;
 }
 
 /** When the trip should start, if staff planned it: its first time, or a live trip's earliest start. */
@@ -338,7 +351,7 @@ function plannedStart(i: ShiftTrip['instance']): Date | null {
  * on. So a shift started at 00:40 for a trip at 25:00 belongs to the day
  * before, one started at 23:50 for a trip at 00:10 to the next day. Trips over
  * before the shift had the vehicle (`since`, hadVehicleSince) were another
- * shift's (server#428).
+ * shift's (server#428, tripOverBefore).
  */
 export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, timezone: string, since: Date): string {
   const latest = shift.startedAt.getTime() + NIGHT_PAUSE_S * 1000;
@@ -348,7 +361,7 @@ export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, ti
     const at = plannedStart(t.instance)?.getTime();
     if (at === undefined || at > latest) continue;
     // Over (or cancelled) before this shift had the vehicle.
-    if (t.window.to < since || (t.endedAt !== null && t.endedAt < since)) continue;
+    if (t.window.to < since || tripOverBefore(t, since)) continue;
     if (!first || at < first.at) first = { at, day: t.instance.serviceDate };
   }
   return first?.day ?? localDate(shift.startedAt, timezone);
@@ -360,7 +373,7 @@ export function shiftServiceDay(shift: OpenShift, trips: Iterable<ShiftTrip>, ti
  * - trips of the shift's service day (`day`, shiftServiceDay) or before,
  *   whatever the pause before them, also those after midnight (25:00);
  * - trips of a later service day (00:10) planned to start within
- *   NIGHT_PAUSE_S of the shift's last trip (or its start, or `since`, when
+ *   NIGHT_PAUSE_S of the vehicle's last trip (or the shift's start, or `since`, when
  *   it came to the vehicle), or that may start before the planned shift's end, until
  *   that end. So a forgotten shift doesn't wait for the morning's first trip.
  */
