@@ -5,7 +5,7 @@
 -- owner U; support agent S with open access to A.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(48);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8100000-0000-4000-8000-0000000000a1', 'ow-phone@example.test', false),
@@ -105,6 +105,8 @@ select pg_temp.as_user('b8100000-0000-4000-8000-0000000000f1');
 select is((select count(*)::int from public.shared_phone), 0, 'nor does another operator');
 select throws_ok(format('select public.remove_shared_phone(%L)', pg_temp.v('p1', 'phone_id')), '42501', null, 'or remove them');
 
+select throws_ok(format('select public.remove_shared_phone(%L)', pg_temp.v('c4', 'id')), '42501', null, 'or cancel their codes');
+
 -- Removing.
 select pg_temp.as_user('b8100000-0000-4000-8000-0000000000a1');
 select is(public.remove_shared_phone(pg_temp.v('p1', 'phone_id')::uuid) ->> 'status', 'removed', 'an owner removes a phone');
@@ -123,17 +125,62 @@ select throws_ok($$select public.issue_shared_phone_code('a8100000-0000-4000-800
 select is((select count(*)::int from public.shared_phone), 1, 'support sees the phones');
 select is(public.remove_shared_phone(pg_temp.v('p2', 'phone_id')::uuid) ->> 'status', 'removed', 'support can remove one');
 reset role;
-select is((select array[action, row_id] from public.support_change where table_name = 'shared_phone'),
+select pg_temp.as_user('b8100000-0000-4000-8000-0000000000e1');
+set local role authenticated;
+insert into t values ('c5', public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'Support cancels'));
+select pg_temp.as_user('b8100000-0000-4000-8000-000000000051');
+select is(public.remove_shared_phone(pg_temp.v('c5', 'id')::uuid) ->> 'status', 'removed', 'or cancel a code');
+reset role;
+select is((select count(*)::int from public.support_change where table_name = 'shared_phone' and row_id = pg_temp.v('c5', 'id')), 1,
+  'also logged');
+select is((select array[action, row_id] from public.support_change where table_name = 'shared_phone' and row_id = pg_temp.v('p2', 'phone_id')),
   array['delete', pg_temp.v('p2', 'phone_id')], 'which is logged for the owners');
 
--- Limit on open codes.
+-- A code dies with its maker's rights.
+select pg_temp.as_user('b8100000-0000-4000-8000-0000000000e1');
+set local role authenticated;
+insert into t values ('c6', public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'Lowered'));
+insert into t values ('c7', public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'Removed'));
+reset role;
+update public.staff_role set role = 'driver' where user_id = 'b8100000-0000-4000-8000-0000000000e1';
+set local role service_role;
+select is(public.register_shared_phone(pg_temp.v('c6', 'code')), null, 'the maker is only a driver now: nothing');
+reset role;
+delete from public.staff_role where user_id = 'b8100000-0000-4000-8000-0000000000e1';
+set local role service_role;
+select is(public.register_shared_phone(pg_temp.v('c7', 'code')), null, 'the maker left: nothing');
+reset role;
+select is((select count(*)::int from public.shared_phone), 0, 'and no phone');
+
+-- Expired codes are cleaned up.
+insert into private.shared_phone_code (code_hash, operator_id, name, expires_at)
+values ('old', 'a8100000-0000-4000-8000-000000000001', 'x', now());
+select private.purge_shared_phone_codes();
+select is((select count(*)::int from private.shared_phone_code), 0, 'expired codes are removed');
+
+-- Limits: phones with open codes, open codes.
+insert into public.shared_phone (id, operator_id, name)
+select gen_random_uuid(), 'a8100000-0000-4000-8000-000000000001', 'x' from generate_series(1, 999);
+select pg_temp.as_user('b8100000-0000-4000-8000-0000000000a1');
+set local role authenticated;
+select lives_ok($$select public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'P')$$, 'the 1000th phone');
+select throws_like($$select public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'P')$$,
+  '%shared phones per operator (at most 1000)%', 'not one more, its open code counts');
+reset role;
+delete from public.shared_phone;
+delete from private.shared_phone_code;
 select pg_temp.as_user('b8100000-0000-4000-8000-0000000000a1');
 insert into private.shared_phone_code (code_hash, operator_id, name, expires_at)
 select 'x' || i, 'a8100000-0000-4000-8000-000000000001', 'x', now() + interval '1 minute' from generate_series(1, 50) i;
 set local role authenticated;
-select throws_ok($$select public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'P')$$,
-  '54000', null, 'at most 50 open codes');
+select throws_like($$select public.issue_shared_phone_code('a8100000-0000-4000-8000-000000000001', 'P')$$,
+  '%open phone codes per operator (at most 50)%', 'at most 50 open codes');
 reset role;
+
+-- Everything goes with the operator.
+delete from public.operator where id = 'a8100000-0000-4000-8000-000000000001';
+select is((select count(*)::int from private.shared_phone_code) + (select count(*)::int from public.shared_phone)
+  + (select count(*)::int from private.shared_phone_secret), 0, 'nothing is left when the operator is deleted');
 
 select * from finish();
 rollback;

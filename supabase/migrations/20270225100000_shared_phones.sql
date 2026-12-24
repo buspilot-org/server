@@ -125,7 +125,9 @@ begin
     raise exception 'limit exceeded: open phone codes per operator (at most %)', c_max_open
       using errcode = 'program_limit_exceeded', hint = 'limit:shared_phone_codes_per_operator:' || c_max_open;
   end if;
-  if (select count(*) from public.shared_phone p where p.operator_id = p_operator_id) >= c_max_phones then
+  -- Open codes count too: each can become a phone.
+  if (select count(*) from public.shared_phone p where p.operator_id = p_operator_id)
+     + (select count(*) from private.shared_phone_code c where c.operator_id = p_operator_id) >= c_max_phones then
     raise exception 'limit exceeded: shared phones per operator (at most %)', c_max_phones
       using errcode = 'program_limit_exceeded', hint = 'limit:shared_phones_per_operator:' || c_max_phones;
   end if;
@@ -163,18 +165,29 @@ set search_path = ''
 as $$
 declare
   v_operator uuid;
+  v_code boolean;
 begin
   -- The code first, and locked: a phone that is using it right now is
   -- registered (and found below) or finds no code.
   select c.operator_id into v_operator from private.shared_phone_code c where c.id = p_id for update;
-  if v_operator is null then
+  v_code := found;
+  if not v_code then
     select p.operator_id into v_operator from public.shared_phone p where p.id = p_id for update;
   end if;
   if v_operator is null or not private.can_edit(v_operator) then
     raise exception 'phone not found or not allowed' using errcode = 'insufficient_privilege';
   end if;
-  delete from private.shared_phone_code c where c.id = p_id;
-  delete from public.shared_phone p where p.id = p_id;
+  if v_code then
+    delete from private.shared_phone_code c where c.id = p_id;
+    -- The codes' table has no support log trigger (it would name a private
+    -- table), so support cancelling a code is logged here.
+    if private.is_support_agent() then
+      insert into public.support_change (operator_id, user_id, table_name, action, row_id)
+      values (v_operator, (select auth.uid()), 'shared_phone', 'delete', p_id::text);
+    end if;
+  else
+    delete from public.shared_phone p where p.id = p_id;
+  end if;
   return jsonb_build_object('status', 'removed');
 end;
 $$;
@@ -191,7 +204,8 @@ grant execute on function public.remove_shared_phone(uuid) to authenticated;
 
 -- Takes a code (once) and registers the phone: its ID, name, operator and
 -- its secret, which is returned only here. Null if the code is unknown,
--- used or expired.
+-- used or expired, or if the person who made it is no longer an owner or
+-- editor of the operator.
 create function public.register_shared_phone(p_code text)
 returns jsonb
 language plpgsql
@@ -207,6 +221,13 @@ begin
    where c.code_hash = private.shared_phone_code_hash(p_code)
   returning * into v_code;
   if v_code.id is null or v_code.expires_at <= now() then
+    return null;
+  end if;
+  if not exists (
+    select 1 from public.staff_role sr
+     where sr.operator_id = v_code.operator_id and sr.user_id = v_code.created_by
+       and sr.role in ('owner', 'editor')
+  ) then
     return null;
   end if;
   insert into public.shared_phone (id, operator_id, name, created_by)
@@ -227,3 +248,21 @@ comment on function public.register_shared_phone(text) is
 
 revoke execute on function public.register_shared_phone(text) from public, anon, authenticated;
 grant execute on function public.register_shared_phone(text) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- Expired codes: removed every hour (they hold a phone's name and who made them)
+-- -----------------------------------------------------------------------------
+
+create function private.purge_shared_phone_codes()
+returns void
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  delete from private.shared_phone_code c where c.expires_at <= now()
+$$;
+
+revoke execute on function private.purge_shared_phone_codes() from public;
+
+select cron.schedule('buspilot-purge-shared-phone-codes', '53 * * * *', 'select private.purge_shared_phone_codes()');
