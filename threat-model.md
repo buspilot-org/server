@@ -48,7 +48,7 @@
   registering and removing a phone.
   Staff cards (buspilot-org/server#391, pull request #411) were added the same
   day (`P-STAFF-CARD-ISSUE`, `P-CARD-SESSION-CONTAINED`), bound to
-  `2c880e896c5d2f49bf2a6d4d4a12cb81e98996d2`: making and cancelling cards and
+  `068e207535676b72ab9040a0c594160dc454ddb3`: making and cancelling cards and
   start codes, the log, and what ends or limits a card's sessions. Signing in
   with a card (buspilot-org/server#392) is not built yet, so nothing opens
   such a session.
