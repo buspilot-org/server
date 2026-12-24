@@ -11,6 +11,7 @@
 --   pattern   d0000000-0000-4000-8000-000000000301
 --   audience  d0000000-0000-4000-8000-000000000601
 --   vehicle   d0000000-0000-4000-8000-000000000701 (fixed device ID 23273424)
+--   post      d0000000-0000-4000-8000-000000000901
 
 insert into public.operator (id, slug, name, timezone, languages, default_visibility)
 values (
@@ -140,9 +141,10 @@ insert into public.invite_code (operator_id, audience_id, code_hash, label)
 values ('d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000601',
         private.hash_invite_code('DEMO-KOBE-2026'), 'Demo code (published in the repository)');
 
-insert into public.post (operator_id, title, body, published_at)
+-- A fixed id: test 38 picks its own posts by the end of their id.
+insert into public.post (id, operator_id, title, body, published_at)
 values (
-  'd0000000-0000-4000-8000-000000000001',
+  'd0000000-0000-4000-8000-000000000901', 'd0000000-0000-4000-8000-000000000001',
   '{"en": "Welcome to Buspilot", "ja": "Buspilot へようこそ"}',
   '{"en": "This is a demo operator.", "ja": "これはデモ用の事業者です。"}',
   '2026-11-23T00:00:00Z'
