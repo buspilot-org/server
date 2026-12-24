@@ -59,7 +59,7 @@ describe('vehicle resolution: device → open shift → vehicle', () => {
 });
 
 describe('another shift had the bus (server#420)', () => {
-  const mine = { id: 'mine', vehicleId: 'bus-1' };
+  const mine = { id: 'mine', vehicleId: 'bus-1', endedAt: min(100) };
   const at = (m: number, o: { open?: OpenShift[]; ended?: EndedShift[]; left?: LeftBus[] }): boolean =>
     otherShiftOnBus(mine, min(m), { open: [], ended: [], left: [], ...o });
   const ended = (from: number, to: number, o: Partial<EndedShift> = {}): EndedShift => ({
@@ -70,6 +70,14 @@ describe('another shift had the bus (server#420)', () => {
   it('while it was on the bus, also if it has changed to another one since', () => {
     const moved = { open: [shift({ id: 'other', vehicleId: 'bus-2', startedAt: min(10), vehicleSince: min(40) })], left: [left(10, 40)] };
     assert.deepEqual([5, 10, 20, 39, 40, 50].map((m) => at(m, moved)), [false, false, true, true, false, false]);
+  });
+
+  it('after the shift\'s end: from then on, also once the other shift has left', () => {
+    const after = { left: [left(110, 140)] };
+    assert.deepEqual([105, 110, 120, 150].map((m) => at(m, after)), [false, false, true, true]);
+    assert.deepEqual([80, 95, 101, 150].map((m) => at(m, { left: [left(90, 120)] })), [false, true, true, true], 'on the bus at the end');
+    assert.deepEqual([95, 101].map((m) => at(m, { left: [left(80, 90)] })), [false, false], 'gone before the end');
+    assert.equal(at(150, { left: [left(110, 115)] }), false, 'only a moment');
   });
 
   it('from when it came to the bus, not from its start', () => {

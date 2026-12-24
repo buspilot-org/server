@@ -200,11 +200,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
                least(${at}::timestamptz, now(), (
                  select min(n.started_at) from public.shift n
                   where n.id <> s.id and n.started_at >= s.ended_at and n.tracking_device_id = s.tracking_device_id), (
-                 -- When another shift came to this bus, not where it is now.
-                 select min(b.from_at)
+                 -- When another shift had this bus after the end, not where it is now. One that was on it at the end: no move.
+                 select min(greatest(b.from_at, s.ended_at))
                    from public.shift n cross join lateral private.shift_stretches(n.id) b
                   where n.operator_id = s.operator_id and n.id <> s.id and (n.ended_at is null or n.ended_at > s.ended_at)
-                    and b.vehicle_id = s.vehicle_id and b.from_at >= s.ended_at
+                    and b.vehicle_id = s.vehicle_id and (b.left_at is null or b.left_at > s.ended_at)
                     and (b.left_at is null or b.left_at - b.from_at > make_interval(secs => ${SHORT_STAY_S})))) as new_end
           from public.shift s
          where s.id = ${shiftId} and s.ended_how = 'automatic'

@@ -216,16 +216,23 @@ export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>)
 }
 
 /**
- * Another shift with a tracking phone had the shift's bus at `at`: whose
- * phone was on it is not known. Also a shift that has left the bus since
- * (`left`), but not one that had it only for a moment (SHORT_STAY_S).
+ * Another shift had the shift's bus at `at`, or, after the shift's end, at
+ * any time between that end and `at`: once another shift had the bus, the
+ * ended one does not get it back (as Store.extendShift).
+ * Also a shift that has left the bus since (`left`), but not one that had it
+ * only for a moment (SHORT_STAY_S). While a stay goes on, its length is not
+ * known yet and it counts. An open or ended shift counts only with a tracking
+ * phone; for a bus it has left, whether its phone tracked there is not known,
+ * and it counts. The shift's end (extendShift) is stricter: there every shift
+ * counts.
  */
 export function otherShiftOnBus(
-  shift: Pick<EndedShift, 'id' | 'vehicleId'>, at: Date,
+  shift: Pick<EndedShift, 'id' | 'vehicleId' | 'endedAt'>, at: Date,
   others: { open: readonly OpenShift[]; ended: readonly EndedShift[]; left: readonly LeftBus[] },
 ): boolean {
+  const since = at < shift.endedAt ? at : shift.endedAt;
   const had = (id: string, vehicleId: string, from: Date, to: Date): boolean =>
-    id !== shift.id && vehicleId === shift.vehicleId && from < at && to > at && to.getTime() - from.getTime() > SHORT_STAY_S * 1000;
+    id !== shift.id && vehicleId === shift.vehicleId && from < at && to > since && to.getTime() - from.getTime() > SHORT_STAY_S * 1000;
   return others.open.some((s) => s.id !== shift.id && s.vehicleId === shift.vehicleId && s.deviceId !== null && onVehicleSince(s) < at)
     || others.ended.some((s) => had(s.id, s.vehicleId, onVehicleSince(s), s.endedAt))
     || others.left.some((l) => had(l.shiftId, l.vehicleId, l.from, l.to));

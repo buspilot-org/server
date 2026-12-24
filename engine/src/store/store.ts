@@ -298,7 +298,7 @@ export interface Store {
   /**
    * Moves the end of a shift the engine ended to `at` (server#374), only
    * later, never past now, the start of the phone's next shift, or the time
-   * another shift came to the bus, also if it has left again (server#420; not
+   * another shift had the bus, also if it has left again (server#420; not
    * one that had it only for SHORT_STAY_S); crew who left with the shift move too. Returns the new end, or
    * null if nothing changed (the driver's own end came meanwhile).
    */

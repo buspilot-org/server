@@ -469,12 +469,14 @@ describe('shifts: positions after the engine ended the shift by itself (server#3
       assert.ok(during.length > 0);
       await s.feed(after.filter((f) => f.t <= left), { latencyS: 7200 });
       const out = await s.feed(during, { latencyS: 7200 });
-      return { s, out, left, during };
+      return { s, out, left, later: await s.feed(after.filter((f) => f.t >= gone), { latencyS: 7200 }) };
     };
     const long = await run(2, 9);
     assert.ok(long.out.every((o) => o === 'unknown_device'), long.out.join());
+    assert.ok(long.later.length > 0 && long.later.every((o) => o === 'unknown_device'), 'nor once it has left');
     assert.ok(long.s.store.latePositions.every((r) => r.fixTime <= long.left));
-    assert.ok(long.s.store.movedEnds.every((e) => e.at <= long.left));
+    await long.s.engine.tick();
+    assert.ok(long.s.store.movedEnds.length > 0 && long.s.store.movedEnds.every((e) => e.at <= long.left));
     // The wrong bus for a moment: the late positions still count.
     const short = await run(2, 7);
     assert.ok(short.out.some((o) => o === 'processed'), short.out.join());

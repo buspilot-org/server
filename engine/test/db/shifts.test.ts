@@ -188,6 +188,17 @@ describe('PgStore: shifts', () => {
       await change(o, VEHICLE, DEMO_BUS, 175);
       return o;
     }), { min: 100, left: [['this', 180, 175]] }, 'the wrong bus for five minutes');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(VEHICLE, 210, null, null, OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 150);
+      await change(o, DEMO_BUS, VEHICLE, 140);
+      return o;
+    }), { min: 200, left: [['this', 210, 150], ['other', 150, 140]] }, 'on the bus at the end, left and came back');
+    assert.deepEqual(await moved(async () => {
+      const o = await add(DEMO_BUS, 250, null, null, OTHER_PHONE);
+      await change(o, VEHICLE, DEMO_BUS, 210);
+      return o;
+    }), { min: 100, left: [['this', 250, 210]] }, 'gone before the end');
     assert.deepEqual(await moved(() => add(VEHICLE, 180, 175, 'by_hand', OTHER_PHONE)), { min: 100, left: [] }, 'a shift of five minutes');
     assert.deepEqual(await moved(() => add(DEMO_BUS, 180, 120, 'by_hand', OTHER_PHONE)), { min: 100, left: [] }, 'never on this bus');
     assert.deepEqual(await moved(() => add(DEMO_BUS, 180, 178, 'by_hand', PHONE)), { min: 180, left: [] }, 'the same phone, however short');
