@@ -6,7 +6,10 @@
   (schema, row-level security, RPCs, retention jobs, the Edge Functions
   `invite-staff`, `bus-screen-sign-in`, `sign-up-account`,
   `create-operator` and `send-auth-email`) and the Engine (position intake, trip matching, arrival alerts,
-  live API) with its Docker Compose deployment behind a Cloudflare tunnel.
+  live API) with its Docker Compose deployment behind a Cloudflare tunnel;
+  the gtfs service, which imports Japan's open GTFS-JP feeds, builds the
+  timetable and area files the Engine reads, and publishes the operators' own
+  timetables; and the scheduled jobs around them.
 - **Version binding**: commit `2294c13d344ed6cf0f50cf21799430d547ee8212` on
   `main` (2026-12-02, buspilot-org/server#90, the last step of the fix for
   #87). The first draft was bound to `01c7b64`; the re-bindings cover
@@ -25,8 +28,12 @@
   #334) and the outside checks (#335, merged as #336) were added afterwards,
   bound to `3086661` (2026-12-22): only where they change the release path
   and what leaves the project. The engine check in the outside checks
-  (buspilot-org/server#24) was added the same way. The gtfs service itself is not modelled yet
-  (buspilot-org/server#337, §1.3).
+  (buspilot-org/server#24) was added the same way. The gtfs service itself
+  (`gtfs-service`: the import, the ODPT source, the timetable and area files;
+  `gtfs-export`: the operators' own feeds), the Engine's side of the bucket
+  and the "Host tools" workflow were added on 2026-12-24
+  (buspilot-org/server#337), bound to
+  `cca61038c2852ecfb848114ec165cff3399dd008` (buspilot-org/server#380).
   Supabase Auth's Send Email hook (the Edge Function `send-auth-email`,
   buspilot-org/server#13) was added with its pull request
   (`P-AUTH-EMAIL-SIGNED`, `D-AUTH-EMAIL-REPLAY`, `D-AUTH-EMAIL-SMTP-DOWN`).
@@ -37,7 +44,8 @@
   report against a later commit is triaged against the model as it stood at
   that commit.
 - **Date / author**: 2026-12-02, drafted for the maintainer, who answered
-  both waves of questions on 2026-12-02. Tracking: buspilot-org/server#80, part of
+  both waves of questions on 2026-12-02; the gtfs part drafted 2026-12-24,
+  its questions open (§1.18). Tracking: buspilot-org/server#80, part of
   buspilot-org/internal#29.
 - **Generation metadata**: produced with AI assistance. Model/agent: Claude
   Opus 5.5 (`claude-opus-5-5`) in Claude Code; effort: default. Skills used:
@@ -48,24 +56,29 @@
   `threat-model-sidecar`), and the Geolonia question bank
   (`geolonia-skills:threat-model-geolonia`), sections A (hosted service),
   C (multi-tenant service), E (GitHub Actions: the Engine image workflow;
-  since 2026-12-22 also the gtfs daily job),
+  since 2026-12-22 also the gtfs daily job; since 2026-12-24 also the
+  validators and the feed parsers), D (published artefacts, since 2026-12-24
+  for the operators' feeds, the timetable files and the area files),
   F (infrastructure, used for the Compose deployment, the update timer and
   the Supabase GitHub integration) and G (meta). Two
   read-only survey subagents read the migrations and the Engine. No MCP
-  servers were used.
+  servers were used. The gtfs part (2026-12-24): Claude Opus 5.6
+  (`claude-opus-5-6`) in Claude Code, the same plugin version and commit,
+  the question bank's sections A, D, E, F and G.
 - **Reporting cross-reference**: a finding that violates a §1.11 property
   is reported privately, as `SECURITY.md` says: through GitHub's private
   vulnerability reporting for this repository, which the maintainer turns
   on *(maintainer, 2026-12)*, not in a public issue. A finding that lands in §1.3 or §1.12 is closed
   citing this document.
-- **Status**: accepted, 2026-12-02. The maintainer answered both waves of
-  questions (Q1–Q7 and Q8–Q12) on 2026-12-02; the claims they ratified carry
-  *(maintainer, 2026-12)* and no **inferred** or **assumption** tag remains.
-  Closure constraint: an **inferred** claim may escalate a report but never
-  close it, and an **assumption** closes only what the triage policy below
-  permits.
-- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). Should an
-  **assumption** be added in a later revision, it escalates and never closes.
+- **Status**: under maintainer review, 2026-12-24. Everything outside the
+  gtfs service was accepted on 2026-12-02, when the maintainer answered both
+  waves of questions (Q1–Q7 and Q8–Q12); the claims they ratified carry
+  *(maintainer, 2026-12)*. The gtfs part adds **assumption** claims that wait
+  for Q13–Q20 (§1.18), and no **inferred** ones. Closure constraint: an
+  **inferred** claim may escalate a report but never close it, and an
+  **assumption** closes only what the triage policy below permits.
+- **Triage policy**: `strict` (kept by maintainer ruling, 2026-12). An
+  **assumption** therefore escalates and never closes.
   See §1.17.
 - **Provenance legend**: *(documented, source)* = stated in the named source
   of this repository (README, `engine/README.md`, `deploy/README.md`, a
@@ -79,10 +92,10 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 319 documented / 59 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 466 documented / 57 maintainer / 0 inferred / 22 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
-- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 22). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The 22 cases cover all 7 in-scope families, the out-of-scope seed, and both project-specific dimensions, in 18 clusters; they were routed again after each wave and re-binding. Dispositions: 6 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 8 `BY-DESIGN: property-disclaimed` (closed), 4 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 1 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 16 of 22 close outright, each licensed by a **documented** or **maintainer** claim; none escalates. The share is high because the maintainer ruled on the image path, the demo data and the input sizes, not because a disclaimer was widened; the one case whose fix landed during review (arrival-time progress, buspilot-org/server#87) routes `VALID`. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
+- **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (11 closed, 3 escalated), 5 `OUT-OF-MODEL: adversary-not-in-scope` (4 closed, 1 escalated), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 20 of 32 close outright, each licensed by a **documented** or **maintainer** claim; 4 escalate, because the claim that would close them is an **assumption** (Q13, Q14, Q15, Q18). No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
 - **Sibling models**: none yet. The Buspilot apps that use this server get
   models of their own under buspilot-org/internal#29: Office
   (buspilot-org/office#60), the rider app (buspilot-org/rider-app#65), the
@@ -157,7 +170,15 @@ deploy/README.md, first paragraph)*:
   its migrations, Edge Functions and `config.toml` settings;
 - one Engine process on one host, built from this repository with Docker
   Compose and reached only through a Cloudflare named tunnel at
-  `engine.buspilot.org`.
+  `engine.buspilot.org`;
+- the gtfs service, off by default: a container on the same host (Compose
+  profile `gtfs`) or, for the daily import only, a job on GitHub Actions;
+  one of the two at a time *(documented, deploy/README.md "gtfs service";
+  gtfs/README.md "Running on GitHub Actions")*;
+- one private bucket for the gtfs service (our copies of the feeds, the
+  timetable and area files), which the Engine reads, and a second bucket
+  with a public address for the operators' own feeds *(documented,
+  gtfs/README.md "The bucket (Cloudflare R2)", "The feeds bucket")*.
 
 The code is AGPL and can be self-hosted (Supabase plus the Engine); a
 self-hosted deployment is supported on the same terms as the hosted one when
@@ -197,6 +218,16 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   of which they become the owner, and so **Staff** of that operator only
   *(documented, README "Self-service sign-up")*. Untrusted until then, and
   afterwards untrusted towards every other operator, like any staff member.
+- **Feed publisher**: a bus company or municipality that publishes a GTFS-JP
+  feed at gtfs-data.jp or ODPT, which the gtfs service imports. It has no
+  account here and usually does not know Buspilot; it writes the bytes of
+  its file and the metadata the repository lists. **Untrusted for the
+  bytes** (§1.7) *(documented, `gtfs/src/zip.ts` header: "Reads a GTFS zip
+  from untrusted input")*; that its timetable is true is not checked
+  (`D-FEED-CONTENT-AS-PUBLISHED`).
+- **Feed consumer**: anyone who downloads an operator's own GTFS-JP file from
+  its public address, such as a journey planner. Anonymous; can read what
+  is stored there, and keep it.
 - **Operator of the deployment** (the Buspilot team): holds the Supabase
   project, the host, the Cloudflare account, the Firebase key and merge
   rights on `main`. Trusted; has already won.
@@ -218,12 +249,13 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
 | `engine-live` | `GET /v1/live/…` (with `GET /v1/live/centrifugo/token`), `GET /v1/public/…`, `POST /v1/public/scans`, `GET /v1/staff/…`, `GET /healthz` | Postgres; JWKS at `SUPABASE_URL`; Centrifugo's server API when `CENTRIFUGO_*` are set (server#312) | yes |
 | `engine-alerts` | the follows loader, due logic and FCM dispatcher; the emails to owners about support access (server#198) | Google OAuth token endpoint, FCM HTTP v1, Postgres; the SMTP server when `SMTP_*` are set | yes |
 | `deploy-host` | `deploy/compose.yaml` (with the optional `centrifugo` service and `deploy/centrifugo/config.json`, server#313), the cloudflared ingress, the host files `.env`, `fcm.json`, tunnel credentials | the host, Cloudflare | yes |
-| `release-path` | merging to `main` (Supabase GitHub integration → hosted project); the workflow `.github/workflows/engine-image.yml` (check, build, push to GHCR, move the `main` tag after the migrations are live); `deploy/engine-update.sh` with its systemd timer on the host, or `git pull` and `docker compose up --build` | GitHub, GitHub Actions, GHCR, Supabase, the host | yes |
-| `gtfs-daily-job` | `.github/workflows/gtfs-daily.yml` (scheduled and by hand, on `main` only, off until the repository variable `GTFS_DAILY_RUN` is `on`) with `.github/scripts/mask-deployment.mjs` | GitHub Actions (the environment `gtfs-import` holds the database URL with the role that bypasses RLS and a read-write bucket key), the database, the bucket, the feed repositories; public workflow logs | yes (the job; the service it runs: no, §1.3) |
+| `release-path` | merging to `main` (Supabase GitHub integration → hosted project); the workflow `.github/workflows/engine-image.yml` (check, build, push to GHCR, move the `main` tag after the migrations are live); `deploy/engine-update.sh` with its systemd timer on the host, or `git pull` and `docker compose up --build`; the workflow `.github/workflows/host-tools.yml` (every six hours: is a newer cosign out, does the engine run the newest image; opens and closes at most two issues, server#375) | GitHub, GitHub Actions, GHCR, Supabase, the host; the engine's public `/healthz`; public issues in this repository | yes |
+| `gtfs-daily-job` | `.github/workflows/gtfs-daily.yml` (scheduled and by hand, on `main` only, off until the repository variable `GTFS_DAILY_RUN` is `on`) with `.github/scripts/mask-deployment.mjs` | GitHub Actions (the environment `gtfs-import` holds the database URL with the role that bypasses RLS and a read-write bucket key), the database, the bucket, the feed repositories; public workflow logs | yes (the service it runs is `gtfs-service`) |
 | `outside-checks` | `checks/` (a Cloudflare Worker on a daily and a five-minute cron, no route; `CHECK_GTFS_DAILY` and `CHECK_ENGINE` off by default) | GitHub's REST API (read), the engine's public `GET /healthz`, a Durable Object holding the engine check's state, Cloudflare Email Service (one email to the team's address) | yes |
-| `gtfs-service` | `gtfs/` (feed checks, validators, timetable files) | feed repositories, the database, the bucket | no (§1.3, buspilot-org/server#337) |
+| `gtfs-service` | `gtfs/src/main.ts` `check`, `apply` and the import part of `run`: lists and downloads feeds of gtfs-data.jp and ODPT, guards and validates them, applies them to read-only operators, builds the timetable files, the area files and the manifest | the feed repositories, two validators as subprocesses, the database (a role that bypasses RLS), the private bucket, a work folder | yes |
+| `gtfs-export` | `gtfs/src/export/` (`publish` and the publishing part of `run`, server#44): builds the GTFS-JP file of each operator that publishes, checks it and stores or removes it | the database (the same role), the same validators, the feeds bucket (public address) or, without one, the private bucket | yes |
 | `seed-and-scripts` | `supabase/seed.sql`, `supabase/scripts/*` | local database; the demo project when an operator runs a script by hand | no (§1.3) |
-| tests and tooling | `supabase/tests/`, `engine/test/`, `.serena/`, lint config | none | no (§1.3) |
+| tests and tooling | `supabase/tests/`, `engine/test/`, `gtfs/test/`, `.serena/`, lint config | none | no (§1.3) |
 
 ## 1.3 Out of scope (explicit non-goals)
 
@@ -245,8 +277,8 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   review")*. They read trusted input; a report that needs control of their
   input is `OUT-OF-MODEL: trusted-input`. The account they create is in
   scope (`database`, §1.11 `P-PASSWORD-SIGNIN-REVIEW-ONLY`).
-- **Tests and tooling** (`supabase/tests/`, `engine/test/`, `.serena/`,
-  `engine/eslint.config.js`): not shipped; a finding there is
+- **Tests and tooling** (`supabase/tests/`, `engine/test/`, `gtfs/test/`,
+  `.serena/`, the lint configuration): not shipped; a finding there is
   `OUT-OF-MODEL: unsupported-component`. The tests are evidence for claims,
   not part of the service.
 - **The Supabase platform itself** (Auth, PostgREST, Supavisor, Storage,
@@ -259,14 +291,19 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   "the engine's former Traccar route is gone")*.
 - **Things not built** *(documented, engine/README.md "Not yet")*: the
   vehicle events endpoint, Realtime broadcast, staff alerts.
-- **The gtfs service** (`gtfs/`, buspilot-org/server#46): built, but not
-  modelled yet (buspilot-org/server#337). That includes the operators' own
-  feeds, which it can store in a bucket with a public address
-  (buspilot-org/server#44): what goes in and how fast it goes away is in
-  gtfs/README.md, "Export". A report about what it parses,
-  validates or writes is `OUT-OF-MODEL: unsupported-component` until then,
-  and a §1.16 trigger. Where its daily run executes on GitHub Actions, the
-  job's secrets and logs are in scope (`gtfs-daily-job`).
+- **Parts of GTFS that are not built**: GTFS-RT in either direction
+  (buspilot-org/server#45), and feeds under the ODPT Basic License or
+  behind an ODPT key (buspilot-org/server#217). The service refuses to
+  start with a listed ODPT feed under any licence but CC BY 4.0 or CC0 1.0
+  (`P-ODPT-OPEN-ONLY`), so no rule for showing such data only to signed-in
+  clients exists yet *(documented, gtfs/README.md "Second source: ODPT",
+  "The sources' terms")*. A report about them is
+  `OUT-OF-MODEL: unsupported-component`, and building them is a §1.16
+  trigger.
+- **The feed repositories and the validators' own code** (gtfs-data.jp,
+  ODPT, gtfs-jp-kit, MobilityData's gtfs-validator): third parties (§1.9).
+  How this project calls them, and what it does with their answers, is in
+  scope.
 - **Theft or loss of a phone, and a person who reads a rider's screen**:
   out of layer.
 - **Physical safety outside the data**: the model protects where a bus is
@@ -284,12 +321,19 @@ flowchart LR
     ST[Staff of another operator]
     BS[Bus screen\nbus account]
     SU[Person signing up]
+    FP[Feed publisher]
+    FC[Feed consumer]
   end
   subgraph Cloudflare
     CF[Edge + tunnel]
   end
   subgraph Host["Host (Docker Compose)"]
     CFD[cloudflared] --> EN[Engine]
+    GS[gtfs service\nor daily job on GitHub]
+  end
+  subgraph Buckets
+    PB[(Private bucket)]
+    FB[(Feeds bucket\npublic address)]
   end
   subgraph Supabase["Supabase project"]
     AU[Auth] --> HK[access token hook]
@@ -320,6 +364,13 @@ flowchart LR
   EN -- push --> FCM[FCM / APNs]
   EN -- publish, unsubscribe --> CG[Centrifugo\noptional]
   RD -- Engine-signed token --> CG
+  FP --> RP[gtfs-data.jp / ODPT]
+  RP -- feed zip, listings --> GS
+  GS -- RLS-bypassing role --> DB
+  GS -- copies, timetable files, manifest --> PB
+  PB -- manifest, timetable and area files --> EN
+  GS -- operators' own feeds --> FB
+  FB -- gtfs.zip --> FC
   GH[main on GitHub] -- merge applies migrations --> Supabase
 ```
 
@@ -379,6 +430,32 @@ Boundaries, each a trust transition *(documented, README "Database"; engine/READ
     (§1.11 `P-AUTH-EMAIL-SIGNED`) *(documented, README "Staff sign-in
     email", "Auth emails with a plain-text part"; supabase/config.toml
     `[functions.send-auth-email]` comment)*.
+11. **Feed repositories → gtfs service.** The service asks gtfs-data.jp's API
+    and ODPT's catalogue and file server, one request at a time, and gets
+    bytes that feed publishers wrote. Everything in a feed is untrusted: the
+    zip is checked before anything else reads it, and two third-party
+    validators then read it as subprocesses (§1.11 `P-FEED-GUARDED`,
+    `P-FEED-CONTAINED`, §1.12 `D-VALIDATORS-NOT-SANDBOXED`) *(documented,
+    gtfs/README.md "What it does", "Second source: ODPT")*.
+12. **gtfs service → private bucket → Engine** (server#173). The service
+    writes the timetable file, the area files and a manifest that names them
+    with size and SHA-256; the Engine downloads what the manifest names and
+    answers for imported operators from it. The manifest is not signed, so
+    whoever can write the bucket decides what the Engine serves there (§1.11
+    `P-TIMETABLE-FILE-CHECKED`, §1.12 `D-BUCKET-WRITER-DECIDES`)
+    *(documented, gtfs/README.md "Timetable files"; engine/README.md
+    "Timetable file")*.
+13. **Office data → gtfs service → public** (server#44). For an operator
+    that publishes, the service reads its timetable with the role that
+    bypasses RLS and puts a file at a public address. What may be in it is
+    decided in the database, by `private.gtfs_export_scope()` (§1.11
+    `P-FEED-PUBLIC-ROUTES-ONLY`, `P-FEED-WITHDRAWN`) *(documented,
+    gtfs/README.md "Export (publishing GTFS-JP)")*.
+14. **Host tools → public issues** (server#375). The workflow reads the
+    engine's public `/healthz` and GHCR without a credential, and the cosign
+    release with the job's own token, with which it also writes issues in
+    this public repository *(documented, deploy/README.md, first section;
+    `.github/workflows/host-tools.yml` header)*.
 
 Reachability preconditions:
 
@@ -409,7 +486,8 @@ Reachability preconditions:
   `/v1/positions` by anyone; it changes trip state only for a device ID that
   belongs to an open tracking shift or a vehicle without sign-in.
 - `engine-live`: reachable by anyone for `/v1/public/…`, `/v1/public/scans`
-  and `/healthz`; by a holder of a valid access token for `/v1/live/…` and
+  and `/healthz`, and for `/v1/public/areas…` while a timetable source is
+  set; by a holder of a valid access token for `/v1/live/…` and
   `/v1/staff/…`; route channels on Centrifugo by a holder of a token the
   Engine signed for that channel.
 - `engine-alerts`: reachable only through state the other families write
@@ -419,6 +497,14 @@ Reachability preconditions:
   anyone.
 - `outside-checks`: reachable by no one from outside (no route); it acts
   only on its schedule, on what GitHub and the engine's `/healthz` answer.
+- `gtfs-service`: reachable by whoever can publish or change a feed that
+  `sources.json` includes (for gtfs-data.jp every listed feed of Japan that
+  is not excluded), through the feed's bytes and its listed metadata, once a
+  day; by the operator through its commands and settings. It listens on no
+  port.
+- `gtfs-export`: reachable by an operator's owner (the settings) and staff
+  (the timetable) while the operator may publish; its stored file by anyone
+  with the feeds bucket's public address and the feed code.
 - `deploy-host`, `release-path`: reachable only by the operator, by whoever
   can merge to `main` or run the image workflow on `main`, and by whoever
   can write the GHCR package `buspilot-engine`.
@@ -430,10 +516,19 @@ Reachability preconditions:
   Linux capabilities, `no-new-privileges` and a 384 MB memory limit
   *(documented, deploy/README.md "What the containers get")*. All Engine
   state (trips, caches, rate-limit buckets, open streams, claimed alerts) is
-  in that one process; the deployment runs one process; alert claims are made in
+  in that one process (the current timetable file, the area files and a note
+  of how the last process ended are kept on a volume); the deployment runs one process; alert claims are made in
   the database and stay correct even with several processes *(documented,
   engine/README.md "Arrival alerts", "Exactly once": "several engine
   processes")*. Rate limits and stream limits are per process.
+- **Runtime, gtfs service**: Node.js 26, one process, in a container that
+  runs as the `node` user on a read-only file system with no capabilities,
+  `no-new-privileges`, a 512 MB tmpfs at `/tmp`, a volume for building
+  timetable files, a 2 GB memory limit and no published port *(documented,
+  deploy/README.md "gtfs service")*. On GitHub Actions the job runs the same
+  image with 4 GB *(documented, `.github/workflows/gtfs-daily.yml`)*. The
+  validators run in the same container, as the same user
+  (`D-VALIDATORS-NOT-SANDBOXED`).
 - **Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and
   pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the
   Tokyo region *(documented, README "Hosted project (demo)" table)*.
@@ -460,6 +555,10 @@ Reachability preconditions:
   phone; fixes more than 48 hours old or far in the future are dropped
   *(documented, engine/README.md "How a position is processed", step 2)*;
   "far" is 5 minutes in the code (`engine/src/config.ts:169`).
+- **Change notification to the gtfs service**: the channel `buspilot_gtfs`
+  names an operator whose published timetable or settings changed; after a
+  lost connection every feed is built again *(documented, gtfs/README.md
+  "Export (publishing GTFS-JP)")*.
 - **Change notification**: the database tells the Engine about changes on
   the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`;
   timers reload everything as a safety net (the live API's schedule and
@@ -469,6 +568,10 @@ Reachability preconditions:
   Engine does not understand reloads more, never less *(documented, README "Database",
   "The engine"; engine/README.md "Shifts", "Reloads", "Ending a trip early",
   "Who sees what")*.
+- **Concurrency, gtfs service**: runs of the import are not locked against
+  each other (`D-IMPORT-RUNS-NOT-LOCKED`); uploads and removals of an
+  operator's feed are, by a claim on its row *(documented, gtfs/README.md
+  "Timetable files", "Export (publishing GTFS-JP)")*.
 - **Concurrency**: positions of one vehicle are processed one at a time, in
   order *(documented, engine/README.md "How a position is processed", step
   1)*; races between writers are settled in the database (an optimistic
@@ -489,9 +592,23 @@ modeled tree.
   server#312) *(documented, engine/README.md "Route channels on Centrifugo")*,
   and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name
   (`engine/src/mail/smtp.ts`, TLS required, server#198) *(documented,
-  engine/README.md "Emails about support access")*. Search: `grep -rn "fetch(\|node:net\|node:http\b\|WebSocket" engine/src` —
-  three `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`); the HTTP server comes from
-  `@hono/node-server`.
+  engine/README.md "Emails about support access")*, and, only with
+  `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only
+  (`engine/src/timetables/source.ts:112`, server#173) *(documented,
+  engine/README.md "Timetable file")*. Search: `grep -rn "fetch(\|node:net\|node:http\b\|WebSocket" engine/src` —
+  four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`,
+  `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.
+- **Outbound network, gtfs service**: gtfs-data.jp's API and wherever its
+  file addresses redirect; ODPT's catalogue, file server and, over https,
+  the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the
+  database; the private bucket and, when set, the feeds bucket. A file
+  address from a listing is requested only on the API's own origin
+  (`gtfs/src/gtfsdatajp.ts:218`), and no address found inside a feed is
+  requested *(documented, gtfs/README.md "What
+  it does", "Second source: ODPT")*. Search:
+  `grep -rn "fetch(\|request(" gtfs/src`.
+  The validators are not kept from the network by the container
+  (`D-VALIDATORS-NOT-SANDBOXED`).
 - **Outbound network, database**: none. No `pg_net` or `http` extension is
   created; the extensions are PostGIS, pgcrypto and pg_cron *(maintainer, 2026-12)*. Search: `grep -rn "create extension" supabase/migrations` — 3 hits,
   all in `20261123111624_extensions.sql`.
@@ -535,8 +652,20 @@ modeled tree.
 - **Child processes**: none in the Engine (no `child_process`); the
   container healthcheck runs `wget` against `127.0.0.1:8080/healthz`
   *(maintainer, 2026-12)*. Search: `grep -rn "child_process\|spawn\|exec(" engine/src` — 0 hits.
+- **Child processes, gtfs service**: only the two validators, each without a
+  shell string built from input, with only `PATH` and `LANG` in the
+  environment, a timeout that ends in `SIGKILL`, a memory limit (for
+  MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:67`) *(documented, `gtfs/src/validate.ts`
+  header)*. Search: `grep -rn "child_process" gtfs/src` — 1 hit.
 - **Files**: the Engine reads the FCM key file once at start
-  (`engine/src/alerts/fcm.ts:78`) and writes no file *(maintainer, 2026-12)*.
+  (`engine/src/alerts/fcm.ts:78`) *(maintainer, 2026-12)* and writes only
+  under `TIMETABLES_DATA_DIR`: the current timetable file and area files,
+  and `engine-lifecycle.json`, how the last process ended *(documented,
+  engine/README.md "Timetable file", "Area files", "How the last process
+  ended")*.
+- **Files, gtfs service**: feed copies for the validators under `/tmp`,
+  timetable builds in `GTFS_WORK_DIR`, emptied after each run *(documented,
+  deploy/README.md "gtfs service")*.
 - **Environment**: read only in `engine/src/config.ts` *(maintainer, 2026-12)*.
 - **Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never
   coordinates, request paths, tokens, push targets or client IPs; device IDs
@@ -545,6 +674,18 @@ modeled tree.
   coordinates or request paths"; engine/README.md "Positions (OsmAnd)",
   "Logs"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a
   failed request *(documented, deploy/README.md "What reaches the logs")*.
+- **Logs, gtfs service**: feed ids, counts, states and errors, with the
+  database password and the bucket keys replaced; on GitHub Actions they are
+  public (`D-JOB-LOG-MASKING`) *(documented, gtfs/README.md "Running on
+  GitHub Actions": "The service logs only feed ids, counts and states")*.
+- **Database writes by the gtfs service**: `gtfs_source` and
+  `gtfs_source_version`, the imported operators, the public codes of their
+  routes and stops, the end of follows whose stop, route or trip left a
+  feed, and `gtfs_feed` *(documented, gtfs/README.md "Import", "Timetable
+  files", "Export (publishing GTFS-JP)")*.
+- **Bucket writes by the gtfs service**: feed copies (written once, never
+  deleted), timetable and area files, the manifest, and the operators' own
+  feeds *(documented, gtfs/README.md "The bucket (Cloudflare R2)")*.
 - **Database writes by the Engine**: trip state, stop events, ETAs,
   `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`,
   `device.push_token` (cleared on an invalid target), automatic shift ends,
@@ -606,20 +747,34 @@ configuration is in-model even when the configuration is not the default.
 | `engine-update.sh pin`, `rollback` | host | follows `main` | the host stays on a chosen published build or the previous local image | supported | *(documented, deploy/README.md "Everyday commands")* |
 | `ENGINE_VERIFY=off`, `ENGINE_SIGNER*` | host (environment of `engine-update.sh`) | on; this repository's image workflow on `main` | off: pulls without checking the signature; another signer: trusts that one (`P-IMAGE-SIGNED` void) | supported, for builds from before signing and for forks | *(documented, deploy/README.md "Signed images")* |
 | Engine port published on the host | `compose.yaml` | none published | a published port lets clients bypass Cloudflare and forge the client IP header | unsupported | *(documented, deploy/compose.yaml `engine` comment: "No published port")*; posture *(maintainer, 2026-12)* |
+| `TIMETABLES_SOURCE`, `TIMETABLES_S3_*`, `TIMETABLES_DIR`, `TIMETABLES_DATA_DIR`, `TIMETABLES_SYNC_SECONDS` | Engine `.env` | `off`; checked every 300 s | `s3`: imported timetables and area files come from the bucket, over https; `off`: the live API finds no imported stops and trips, and there are no area files; `fs`: a folder, for development | `s3` and `off` supported, with a token that can only read that bucket (`R-GTFS-BUCKETS`); `fs` is dev-only | *(documented, engine/README.md "Running", `TIMETABLES_SOURCE`)* |
+| Compose profile `gtfs` | host, `deploy/gtfs.env` | off | on: the host runs the daily import and publishes the operators' feeds; with the daily job on GitHub, it may run only `publish` | supported; never together with `GTFS_DAILY_RUN` for the import (`R-GTFS-ONE-RUN`) | *(documented, deploy/README.md "gtfs service"; gtfs/README.md "Running on GitHub Actions")* |
+| `GTFS_DAILY_RUN` | repository variable | unset (off) | `on`: the scheduled job on GitHub Actions runs the import with the secrets of the environment `gtfs-import` and a public log | supported; as above | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| `DATABASE_URL`, `GTFS_S3_*` | `deploy/gtfs.env` or the environment `gtfs-import` | none (required) | the role bypasses RLS; the bucket token can read and write | required as documented, the token for that bucket only (`R-GTFS-BUCKETS`) | *(documented, gtfs/README.md "Running", "The bucket (Cloudflare R2)")* |
+| `GTFS_FEEDS_S3_*` | `deploy/gtfs.env` | unset | set: the operators' feeds go to a bucket with a public address; unset: they stay in the private bucket and nobody outside can read them; half set, or the same bucket as the private one: the service refuses to start (`gtfs/src/config.ts:227`) | both supported (`R-FEEDS-BUCKET`) | *(documented, gtfs/README.md "The feeds bucket")* |
+| `GTFS_PUBLISH=off` | `deploy/gtfs.env` | `on` | the service builds no operator's feed; files that must go are still removed | supported | *(documented, gtfs/README.md "Running", `GTFS_PUBLISH`)* |
+| `GTFS_TOOL_TIMEOUT_S`, `GTFS_TOOL_MEMORY_MB` | `deploy/gtfs.env` | 300, 1536 | how long and with how much memory a validator may read one feed (`P-FEED-GUARDED`) | supported | *(documented, gtfs/README.md "Running")* |
+| `GTFS_JP_KIT=off`, `MOBILITYDATA_JAR=off` | environment of the gtfs service | on in the image | a feed is imported without that validator; an operator's changed feed is not published, since a skipped validator has checked nothing | dev-only | *(documented, gtfs/README.md "Running": "skip a validator you don't have installed")* |
+| `GTFS_STORAGE=fs`, `GTFS_STORAGE_DIR` | environment of the gtfs service | `s3` | copies and files in a local folder | dev-only | *(documented, gtfs/README.md "Running": "Locally")* |
+| `GTFS_DATA_JP_API` | environment of the gtfs service | gtfs-data.jp's API | another address is asked for listings and files, and trusted as that repository | dev-only | *(assumption, Q16)* |
+| `CHECK_GTFS_DAILY`, `CHECK_ENGINE` | `checks/wrangler.jsonc` | off | off: nobody is told about a missed import or an engine that is down (`D-MISSED-RUN-NOTICE`, `D-ENGINE-DOWN-NOTICE`) | both supported | *(documented, checks/README.md "Setup")* |
 
 ## 1.7 Assumptions about inputs
 
 ### Per-input-operand trust table
 
-Coverage: 69 rows. They cover every Engine route in `engine/src/http/`
-(positions, health, 5 member routes, 4 public routes, scans, 2 staff
-routes), the Edge Functions (`invite-staff`, `bus-screen-sign-in`,
+Coverage: 91 rows. They cover every Engine route in `engine/src/http/`
+(positions, health, the member, public and staff routes, scans, area files), the Edge Functions (`invite-staff`, `bus-screen-sign-in`,
 `sign-up-account`, `create-operator`, `send-auth-email`), the Data API as one surface
 (table writes are decided by RLS and column grants, not row by row here),
-the 30 RPCs that a rider or staff member can call, the image workflow, the gtfs daily job, the outside checks and the host's updater (grouped where they share
+the RPCs that a rider or staff member can call, the gtfs service's inputs, the image workflow, the gtfs daily job, the outside checks, the Host tools workflow and the host's updater (grouped where they share
 a guard), the access token hook and the database's own indirect inputs
 (the access token, change notifications). The other functions in `public`
-are trigger functions or are granted to `service_role` only.
+are trigger functions or are granted to `service_role` only, except those of
+three later features that have no row yet: support access
+(buspilot-org/server#189), plans and their limits, and pausing a vehicle. A
+report about one of them that `P-TENANT-RLS` does not settle is a
+`MODEL-GAP`.
 
 | Entry point | Input operand | Attacker-controllable? | Control kind | Caller must enforce | Provenance |
 | --- | --- | --- | --- | --- | --- |
@@ -639,6 +794,8 @@ are trigger functions or are granted to `service_role` only.
 | `GET /v1/live/…` (polling) | request rate | yes | rate | none claimed — `D-RATE-LIMITS` | *(documented, engine/README.md "Polling, caching and streams": "Every 10–30 s while visible is plenty")* |
 | `GET /v1/public/routes/c/:code`, `/stops/c/:code` | `:code` | yes: anyone | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; 7 characters, matched in lower case | *(documented, engine/README.md "Short codes (public addresses)")* |
 | `GET /v1/public/routes/:operatorSlug/:routeSlug`, `/stops/…` (deprecated) | slugs | yes | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; an earlier slug redirects only while the route is public | *(documented, engine/README.md "Stable links (slug history, deprecated)")* |
+| `GET /v1/public/shapes/routes/:route` | `:route` (id or ref) | yes: anyone | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; answers only for a public imported route, from the timetable file | *(documented, engine/README.md "Endpoints", "Refs and shapes of imported routes")* |
+| `GET /v1/public/areas`, `/v1/public/areas/:id/:version.json` | `:id`, `:version` | yes: anyone | resource-name | none — `P-AREA-FILES-PUBLIC-DATA`; the id and version must match a fixed pattern and a file the catalogue names, or one kept for 11 minutes after an earlier build or a restart, never a path | *(documented, engine/README.md "Area files"; docs/area-files.md)* |
 | `GET /v1/public/…` | request rate | yes | rate | none in the Engine; responses are cacheable for 5 s at the edge (`D-RATE-LIMITS`) | *(documented, engine/README.md "Polling, caching and streams", public pages)* |
 | `POST /v1/public/scans` | body `{"src"}` | yes: anyone; sheet IDs are printed in public | data, size, rate | none — always `204`; unknown sheets and bodies over 1 KiB ignored; per-sheet and per-IP limits (`D-SCAN-COUNTS`) | *(documented, engine/README.md "Printed sheets (scan counts)")* |
 | `GET /v1/staff/vehicles/:id/check`, `/operators/:id/status` | access token | yes | serialized-state | none — `P-JWT-VERIFIED`; anonymous accounts answer `404` | *(documented, engine/README.md "System check", "Endpoints")* |
@@ -654,6 +811,7 @@ are trigger functions or are granted to `service_role` only.
 | `join_public_route(route_id)` | `route_id` | yes: any account | resource-name, rate | none — active public routes only; 50 per device, 30 per hour | *(documented, README "Joining without a code")* |
 | `resolve_public_code(code)`, `resolve_public_link(…)` | code, slugs | yes: anyone (anon) | resource-name | none — `P-PUBLIC-ONLY-BY-VISIBILITY`; no row unless public, the same answer for every caller | *(documented, README "Short codes", "Resolving"; "Public links by slug", "Resolving")* |
 | `follow_stop(…)`, direct writes to `subscription`, `subscription_route` | stop, scope, routes, trip, audience, schedule, trigger | yes: any rider device | resource-name, data | none — a device follows only stops and routes it can see, and (scope `audience`) only audiences it is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow, `trigger_value` at most 120 minutes or 50 stops (`P-INPUT-SIZE`) | *(documented, README "Follows", "Access (RLS)")* |
+| `follow_stop_ref(…)`, `join_public_route_ref(…)`, `resolve_public_code_ref(code)` | feed key and refs, code | yes: any rider device; a code: anyone | resource-name, data | none — `P-TENANT-RLS`; a ref must be well formed and belong to an imported operator's feed, whose timetable is public, and the limits on follows and joined routes apply; whether the stop, route or trip exists is checked by the Engine against the timetable file | *(documented, `supabase/migrations/20270109100000_ref_follows.sql` header)* |
 | `catalog_changes(operator, part, since)` | operator ID, part, version | yes: signed-in accounts (not anon) | resource-name, size | none — `P-LIVE-MIRRORS-RLS`: answers only for an Office operator `private.can_see_operator` lets the caller see, `null` for hidden, unknown and imported operators alike; lists the ids of rows changed since `since` (also of rows the caller cannot read: random uuids, never content; also posts whose publish or expiry time passed, server#256), at most 2,000 ids and 20,000 log rows read, else `reset`; an unknown part `22023`; the log itself (`catalog_change`) has no client privileges and is kept 7 days (server#253) | *(documented, README "Catalog delta reads"; engine/README.md "Delta reads"; `supabase/migrations/20270122100000_catalog_changes.sql` header)* |
 | `my_routes()`, `delete_my_device()` | none (the caller) | yes | — | none — own rows only; `delete_my_device` deletes only an anonymous caller | *(documented, README "Rider app RPCs")* |
 | `service_days(from, to, operator_id)` | date range, operator | yes: anyone | data, size | none — at most 400 days (`supabase/migrations/20261126100000_national_holidays.sql:153`); calendars by RLS | *(documented, README "National holidays": "`service_days(from, to, operator_id)` returns the dates each visible calendar runs")* |
@@ -691,6 +849,20 @@ are trigger functions or are granted to `service_role` only.
 | FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
 | JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
+| `timetables/manifest.json`, the timetable file and area files (read by the Engine) | keys, sizes, hashes, SQLite and JSON content | no: whoever can write the private bucket, trusted like the operator (`D-BUCKET-WRITER-DECIDES`) | serialized-state | trusted; checked against the manifest and opened read-only all the same (`P-TIMETABLE-FILE-CHECKED`) | *(assumption, Q15)* |
+| gtfs-data.jp API answers | organization and feed ids, file uids, names, licence, addresses | yes: feed publishers fill them in, the repository serves them | data, resource-name | none — `P-FEED-CONTAINED`; ids and uids must match an allowlist before they name a row or a bucket key; a listing that shrinks by half marks nothing as gone | *(documented, gtfs/README.md "What it does")* |
+| ODPT catalogue page and file redirects | dates, storage address | yes: the platform and its publishers | data, resource-name | none — `P-FEED-CONTAINED`; a redirect only to the expected storage hosts, over https (`gtfs/src/odpt.ts:67`); gtfs-data.jp's redirects are followed to whatever host the repository names | *(documented, gtfs/README.md "Second source: ODPT")* |
+| feed zip | size, entry count, names, sizes, compression ratio | yes: the feed's publisher | size, serialized-state | none — `P-FEED-GUARDED` | *(documented, gtfs/README.md "What it does", step 4)* |
+| feed CSV files | ids, names, times, coordinates, `agency_id` | yes: the feed's publisher | data | none — `P-FEED-CONTAINED`; a faulty record is repaired or dropped, a file that is wrong as a whole is not imported; that the content is true is not checked (`D-FEED-CONTENT-AS-PUBLISHED`) | *(documented, gtfs/README.md "Import")* |
+| validators' reports | JSON on stdout or in a file | yes: through the feed they read | data, size | none — `P-FEED-GUARDED`; output that is not valid JSON is a tool failure, and findings alone never block an import | *(documented, gtfs/README.md "What it does", step 6)* |
+| `gtfs/sources.json` | prefectures, exclusions, feed keys, ODPT feeds | no: changed only by merging | data | trusted | *(documented, gtfs/README.md "What it does", "Second source: ODPT")* |
+| `deploy/gtfs.env`, or the secrets of the environment `gtfs-import` | all settings | no: the operator | data | trusted | *(documented, gtfs/README.md "Running")* |
+| `gtfs_publication` (Data API) | switch, licence, corporate number, website, phone, contact email | yes: owners write it for their own operator; staff read it | data | none — `P-TENANT-RLS`; formats checked by the table, the feed code set by the database; that the number and address belong to the operator is not checked (`D-FEED-IDENTITY-NOT-CHECKED`) | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` comment: "Staff read it; owners insert or update it")* |
+| `gtfs_export_preview(operator)` | operator ID | yes: any signed-in account | resource-name | none — `P-TENANT-RLS`; nothing for anyone who is not staff of the operator | *(documented, `supabase/migrations/20270217100000_gtfs_export_preview.sql` header: "Staff only")* |
+| an operator's timetable, as published | route, stop and headsign texts, ids, times, fares | yes: the operator's staff | data | none — `P-FEED-PUBLIC-ROUTES-ONLY`; control characters removed, CSV quoted; formulas are not defused (`R-ESCAPE-FEED-TEXT`) | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| channel `buspilot_gtfs` | operator ID | no: written by triggers | data | trusted; it only says what to build again | *(documented, `supabase/migrations/20270218100000_gtfs_feed.sql` header)* |
+| `.github/scripts/host-tools.mjs` | the cosign release's name, the engine's `/healthz` `process`, GHCR's answer about the `main` image | no: GitHub, the project's own engine and GHCR; a wrong answer gives a wrong or missing issue | data | trusted; versions and commits must match a fixed pattern | *(documented, `.github/scripts/host-tools.mjs` header)* |
+| `deploy/install-cosign.sh` | the cosign binary it downloads | no: checked against the SHA-256 in `deploy/cosign.env` before it is installed | serialized-state | trusted | *(documented, deploy/README.md "Signed images")* |
 | `.github/workflows/engine-image.yml` | the trigger: a push to `main` that changes `engine/`, or a manual run (publishes only from `main`) | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, deploy/README.md "Automatic updates", "The image")* |
 | `.github/workflows/engine-image.yml` | the Supabase check run on the head of `main` | no: the Supabase GitHub app, a trusted collaborator | collaborator-implementation | trusted | *(documented, deploy/README.md "Migrations first")* |
 | `.github/workflows/gtfs-daily.yml` | the trigger: the daily schedule or a manual run; runs only on `main` with `GTFS_DAILY_RUN` on | no: whoever can push to `main` or run workflows, already trusted | data | trusted | *(documented, gtfs/README.md "Running on GitHub Actions")* |
@@ -749,6 +921,16 @@ are trigger functions or are granted to `service_role` only.
   Auth's own rate limits (§1.9) *(documented, README "Staff sign-in
   email", "Auth emails with a plain-text part": "Auth waits about 5 seconds,
   so SMTP timeouts are short")*.
+- Feeds (gtfs service): at most 50 MB zipped, 500 MB unzipped, 200 entries,
+  a compression ratio of 200 for larger entries (`gtfs/src/zip.ts:24`);
+  reading a new file in a worker with a 640 MB heap; validators 300 s and
+  1536 MB each; names, codes and ids cut or dropped at the database's
+  limits; one request to a repository at a time, 2 s apart *(documented,
+  gtfs/README.md "What it does", "Second source: ODPT", "Import",
+  "Running")*. Not limited: the number of feeds, the feed copies kept, the size of the
+  repositories' listings and of MobilityData's report files, and
+  what the Engine downloads from the bucket before it compares the size
+  (`D-BUCKET-WRITER-DECIDES`).
 - Rows the apps create per operator (routes, stops, audiences, checklists and
   other catalogue data in total; posts, invite codes, live trips, route
   recordings and planned shifts per day) are capped too, counted under a
@@ -776,7 +958,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | database | resource complexity | claimed | text and jsonb sizes, follows per device, routes per follow and the lists RPCs save are capped, and so are the rows the apps create per operator (in total or per day); what the service role writes is not (`D-INPUT-SIZE`) | §1.11 `P-INPUT-SIZE` | *(documented, `supabase/migrations/20261223100000_input_limits.sql` header)* |
 | database | x-tenant-isolation | claimed | RLS on every `public` table (`catalog_version` and `catalog_change` have no policy and no client privileges: only triggers write them; the Engine reads the counters, clients the change log only through `catalog_changes()`, server#253); composite foreign keys; RPCs check the operator | §1.11 `P-TENANT-RLS`, `P-ANON-READ-ONLY` | *(documented, README "RLS"; `supabase/migrations/20261123111629_row_level_security.sql` header)* |
 | database | x-location-privacy | claimed | staff never read follows; stop locations only at map level or for two followed stops; coordinates only on and after a trip | §1.11 `P-STAFF-NO-FOLLOWS`, `P-POSITION-ONLY-ACTIVE-TRIP`, `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, README "Access (RLS)", "Route visibility")* |
-| edge-invite-staff | numeric domain | claimed | email ≤ 254 (`supabase/functions/invite-staff/handler.ts:106`), display name ≤ 60, role from a closed set | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
+| edge-invite-staff | numeric domain | claimed | email ≤ 254 (`supabase/functions/invite-staff/handler.ts:117`), display name ≤ 60, role from a closed set | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff": `{ operator_id, email, role, display_name? }`)* |
 | edge-invite-staff | failure atomicity | claimed | the role is added only after the invitation succeeds; the answer is the same for new and existing accounts | §1.11 `P-INVITE-STAFF-OWNER-ONLY` | *(documented, README "Staff")* |
 | edge-invite-staff | recursive/cyclic topology | N/A — flat JSON body | — | — | *(maintainer, 2026-12)* |
 | edge-invite-staff | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
@@ -809,7 +991,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | edge-create-operator | concurrency/reentrancy | claimed | one lock for all sign-ups and the person's staff lock, so the daily cap and one operator per account hold under parallel requests | §1.11 `P-SIGNUP-GATED` | *(documented, `supabase/migrations/20270205100000_signup_hardening.sql:220` comment: "One lock for all sign-ups, so the counts and the one-per-person rule are exact")* |
 | edge-create-operator | resource complexity | claimed | one Turnstile check per request; 20 operators per installation per rolling 24 hours; one per account; the new operator's rows then fall under the per-operator caps | §1.11 `P-SIGNUP-GATED`, `P-INPUT-SIZE`, §1.12 `D-SIGNUP-CAPS-SHARED` | *(documented, README "Self-service sign-up")* |
 | edge-create-operator | x-tenant-isolation | claimed | the new operator gets the caller as its only owner; a caller who is staff of any operator is refused (`409`), so sign-up never adds anyone to an existing operator; afterwards the person is staff of their own operator only | §1.11 `P-SIGNUP-GATED`, `P-TENANT-RLS` | *(documented, README "Self-service sign-up": "be staff of no operator")* |
-| edge-send-auth-email | numeric domain | claimed | `webhook-timestamp` 1–12 digits and within 5 minutes (`supabase/functions/send-auth-email/handler.ts:66`, `:67`); the email kind from a closed set (`magiclink`, `signup`, `invite`), the sign-in code only with a non-empty token; anything else `401` or `400`, nothing sent | §1.11 `P-AUTH-EMAIL-SIGNED` | *(documented, `supabase/functions/send-auth-email/handler.ts` header: "calls without a valid signature, or older or newer than 5 minutes, are refused")* |
+| edge-send-auth-email | numeric domain | claimed | `webhook-timestamp` 1–12 digits and within 5 minutes (`supabase/functions/send-auth-email/handler.ts:81`, `supabase/functions/send-auth-email/handler.ts:82`); the email kind from a closed set (`magiclink`, `signup`, `invite`), the sign-in code only with a non-empty token; anything else `401` or `400`, nothing sent | §1.11 `P-AUTH-EMAIL-SIGNED` | *(documented, `supabase/functions/send-auth-email/handler.ts` header: "calls without a valid signature, or older or newer than 5 minutes, are refused")* |
 | edge-send-auth-email | failure atomicity | claimed | one email per call, sent only after every check passed; a failed send answers `500` with a message Auth shows to whoever asked for the code, and the function does not retry; with the hook on, a failure means no code (`D-AUTH-EMAIL-SMTP-DOWN`) | §1.11 `P-AUTH-EMAIL-SIGNED`, §1.12 `D-AUTH-EMAIL-SMTP-DOWN` | *(documented, README "Staff sign-in email", "Auth emails with a plain-text part": "a failed send answers with an error that the person asking for the code sees")* |
 | edge-send-auth-email | recursive/cyclic topology | N/A — the signed JSON payload is read at fixed paths | — | — | *(documented, `supabase/functions/send-auth-email/handler.ts` header, `HookPayload`)* |
 | edge-send-auth-email | callback execution | N/A — no caller-supplied code: the templates and subjects are the repository's own, bundled at build time; the renderer supports a fixed set of actions and throws on any other | — | — | *(documented, `supabase/functions/send-auth-email/render.ts` header: "anything else throws")* |
@@ -861,6 +1043,40 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | release-path | reference lifecycle | N/A | — | — | *(maintainer, 2026-12)* |
 | release-path | concurrency/reentrancy | claimed | the image workflow runs one at a time on `main` and moves the `main` tag only after the Supabase check succeeded on the head of `main`, so the published Engine never runs before its migrations; the host's updater runs one at a time (a lock) | §1.11 `P-ENGINE-AFTER-MIGRATIONS` | *(documented, deploy/README.md "Migrations first"; "On the host": "A run takes a lock")* |
 | release-path | resource complexity | N/A | — | — | *(maintainer, 2026-12)* |
+| gtfs-service | numeric domain | claimed | times, dates, coordinates (inside Japan) and counts are parsed strictly; a bad value drops the record or the file | §1.11 `P-FEED-GUARDED` | *(documented, gtfs/README.md "Import")* |
+| gtfs-service | failure atomicity | claimed | a feed is applied in one transaction; a failed build or a failed feed file keeps the current build; the manifest is written last | §1.11 `P-TIMETABLE-FILE-CHECKED` | *(documented, gtfs/README.md "Import", "Timetable files")* |
+| gtfs-service | recursive/cyclic topology | N/A — flat CSV tables; a GTFS file more than one folder deep is refused | — | — | *(documented, gtfs/README.md "What it does", step 4)* |
+| gtfs-service | callback execution | disclaimed | a feed holds no code, but two third-party programs parse it, without a sandbox of their own | §1.12 `D-VALIDATORS-NOT-SANDBOXED` | *(assumption, Q14)* |
+| gtfs-service | serialization/reconstruction | claimed | the zip and CSV parsers refuse what they do not know; SQL is parameterised; the Engine opens the SQLite file read-only and without extensions | §1.11 `P-FEED-GUARDED` | *(documented, `gtfs/src/zip.ts` header)* |
+| gtfs-service | reference lifecycle | claimed | a feed key is set once and never changes; a stop, route or trip that leaves its feed ends the follows on it, held back when most of a feed's followed stops leave at once | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import"; `gtfs/src/follows.ts` header)* |
+| gtfs-service | concurrency/reentrancy | disclaimed | two imports at the same time are not locked against each other | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
+| gtfs-service | resource complexity | claimed | sizes, ratio, heap, tool time and memory are capped per feed | §1.11 `P-FEED-GUARDED` | *(documented, gtfs/README.md "What it does", "Second source: ODPT")* |
+| gtfs-service | x-tenant-isolation | claimed | a feed changes only the read-only operator made for it, never one that works in Office | §1.11 `P-FEED-CONTAINED` | *(documented, gtfs/README.md "Import")* |
+| gtfs-export | numeric domain | claimed | times and fares come from checked columns; corporate number, phone and licence by table checks | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` header)* |
+| gtfs-export | failure atomicity | claimed | only a file that passes every check replaces the stored one; an upload or removal without an answer is settled after two minutes | §1.11 `P-FEED-WITHDRAWN` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| gtfs-export | recursive/cyclic topology | N/A — flat rows in, flat CSV files out | — | — | *(assumption, Q19)* |
+| gtfs-export | callback execution | N/A — staff supply texts and numbers, no code | — | — | *(assumption, Q19)* |
+| gtfs-export | serialization/reconstruction | claimed | control characters are removed and fields quoted where CSV needs it; both validators read the finished file | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| gtfs-export | reference lifecycle | claimed | the stored file goes when publishing ends, the operator is deleted or a route in it is no longer public | §1.11 `P-FEED-WITHDRAWN` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| gtfs-export | concurrency/reentrancy | claimed | each upload and removal claims the feed's row first, across processes and restarts | §1.11 `P-FEED-WITHDRAWN` | *(documented, `gtfs/src/export/publish.ts` header)* |
+| gtfs-export | resource complexity | disclaimed | an operator's timetable is bounded only by the per-operator row limits; a large one delays the others' feeds | §1.12 `D-SHARED-CAPACITY` | *(assumption, Q19)* |
+| gtfs-export | x-tenant-isolation | claimed | one file per operator, from that operator's public routes only | §1.11 `P-FEED-PUBLIC-ROUTES-ONLY` | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| gtfs-daily-job | numeric domain | N/A — no request input | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | failure atomicity | disclaimed | a run that fails, is late or is skipped leaves that day's work for the next one | §1.12 `D-MISSED-RUN-NOTICE` | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| gtfs-daily-job | recursive/cyclic topology | N/A — no nested input | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | callback execution | N/A — it runs the code of `main` only | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| gtfs-daily-job | serialization/reconstruction | N/A — the feeds are read by `gtfs-service` | — | — | *(assumption, Q19)* |
+| gtfs-daily-job | reference lifecycle | N/A — nothing is kept between runs but the bucket and the database | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| gtfs-daily-job | concurrency/reentrancy | disclaimed | the workflow runs one at a time, but nothing keeps it from overlapping a run on the host | §1.12 `D-IMPORT-RUNS-NOT-LOCKED` | *(documented, gtfs/README.md "Running on GitHub Actions": "A host run and the workflow must never overlap")* |
+| gtfs-daily-job | resource complexity | N/A — ends after 240 minutes; per-feed limits belong to `gtfs-service` | — | — | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| outside-checks | numeric domain | N/A — no request input; counts and times it does not understand are ignored | — | — | *(documented, checks/README.md "Engine")* |
+| outside-checks | failure atomicity | disclaimed | an email that fails is tried again at the next engine check; the daily check only logs it and asks again the next day | §1.12 `D-ENGINE-DOWN-NOTICE` | *(documented, checks/README.md "Engine")* |
+| outside-checks | recursive/cyclic topology | N/A — flat JSON answers | — | — | *(assumption, Q19)* |
+| outside-checks | callback execution | N/A — no code from outside | — | — | *(assumption, Q19)* |
+| outside-checks | serialization/reconstruction | N/A — answers are read for a few fields and never stored whole | — | — | *(assumption, Q19)* |
+| outside-checks | reference lifecycle | N/A — one small state record | — | — | *(documented, checks/README.md "Engine")* |
+| outside-checks | concurrency/reentrancy | N/A — one state object that Cloudflare runs one call at a time | — | — | *(assumption, Q19)* |
+| outside-checks | resource complexity | N/A — two fixed schedules, 10-second timeouts | — | — | *(documented, checks/README.md)* |
 
 ## 1.8 Assumptions and guarantees about outputs
 
@@ -886,13 +1102,24 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | writes to the database by the Engine | engine-* | trip state, stop events, `vehicle_state` (coordinates only on and after a trip), `recent_position` | — | *(documented, engine/README.md "How a position is processed", step 8)* |
 | platform logs (Supabase, Cloudflare, GitHub) | deploy-host | request metadata kept by each platform for its own retention | that the code's logging rules (§1.5) bind the platforms | *(maintainer, 2026-12)* |
 | Engine and cloudflared logs | deploy-host | Engine: IDs and outcomes, no coordinates or tokens; cloudflared: the URL of failed requests | that cloudflared's logs hold no device ID for senders that use the query string | *(documented, deploy/README.md "What reaches the logs", "Logs and status")* |
+| area files and their catalogue | engine-live | constrained: imported open timetables that are public, with attribution; names as the feed's publisher wrote them | that the timetable is correct or current (`D-FEED-CONTENT-AS-PUBLISHED`); that names are safe for HTML (`R-ESCAPE-FEED-TEXT`) | *(documented, docs/area-files.md "In short")* |
+| timetable files, area files and the manifest in the private bucket | gtfs-service | constrained: built from guarded feeds; names as in the feed | that the hashes in the manifest prove who wrote it (`D-BUCKET-WRITER-DECIDES`) | *(documented, gtfs/README.md "Timetable files")* |
+| rows of imported operators, versions and findings | gtfs-service | constrained: ids by allowlist, names cut to the database's limits; samples from the feed in the findings | that an imported operator's name is that of a verified company | *(documented, gtfs/README.md "Import")* |
+| an operator's published `gtfs.zip` | gtfs-export | constrained: active public routes only; the operator's name, website, phone, contact email and corporate number as the owner entered them, or the operator's ID where there is no corporate number, and row IDs where a stop or route has no GTFS ID | that the operator's identity was checked (`D-FEED-IDENTITY-NOT-CHECKED`); that text is safe for HTML or a spreadsheet; that a downloaded copy is still valid (`D-FEED-COPIES-REMAIN`) | *(documented, gtfs/README.md "Export (publishing GTFS-JP)")* |
+| `gtfs_feed` result for Office | gtfs-export | constrained: state, dates, problems and findings; the storage key and hashes are not readable by staff | — | *(documented, `supabase/migrations/20270218100000_gtfs_feed.sql` header)* |
+| gtfs service log | gtfs-service | feed ids, counts, states, errors; password and keys replaced | that it is private when the job runs on GitHub (`D-JOB-LOG-MASKING`) | *(documented, gtfs/README.md "Running on GitHub Actions")* |
+| emails of the outside checks | outside-checks | constrained: fixed text, times, the engine's address, at most 20 characters of its `status`; for the daily job the address of its runs and the error of a failed request to GitHub | that every outage sends one (`D-ENGINE-DOWN-NOTICE`, `D-MISSED-RUN-NOTICE`) | *(documented, checks/README.md "Engine")* |
+| issues opened by Host tools | release-path | constrained: fixed text, versions, the commit the engine runs and when it started; public | that no open issue means the host is up to date (`D-HOST-TOOLS-PUBLIC`) | *(documented, deploy/README.md "Signed images")* |
 
 ## 1.9 Assumptions about dependencies
 
 Runtime dependencies of the Engine (`engine/package.json` `dependencies`):
 `hono`, `@hono/node-server`, `postgres` (postgres.js) *(documented,
 engine/README.md, first section: "Hono for HTTP, postgres.js for a direct
-database connection")*. The Engine verifies access tokens and signs its
+database connection")*, `nodemailer` for the emails about support access and
+`aws4fetch` to sign its reads of the bucket. The gtfs service has two,
+`postgres` and `aws4fetch` (`gtfs/package.json`); its zip and CSV readers
+are its own code. The Engine verifies access tokens and signs its
 FCM token requests with Node's own crypto, without a JWT or Google library
 *(documented, engine/README.md "Firebase service account": "no Google SDK is
 needed")*. The Edge Functions use `@supabase/supabase-js` pinned in each function's
@@ -923,13 +1150,22 @@ calling function's deno.json")*.
 | GitHub REST API, Cloudflare Workers cron, Durable Objects and Email Service (server#335, server#24) | answering run lists truthfully; running the Worker on its schedules; keeping the engine check's state; delivering its email to the configured address | `OUT-OF-MODEL: dependency-contract`; a missed alert is `D-MISSED-RUN-NOTICE` or `D-ENGINE-DOWN-NOTICE` | *(documented, checks/README.md)* |
 | Node.js crypto | signature checks (ES256, RS256, EdDSA) and RS256 signing | `OUT-OF-MODEL: dependency-contract` | *(documented, engine/README.md "Members")* |
 | Centrifugo (optional, server#312) | accepting only connection and subscription tokens signed with `CENTRIFUGO_TOKEN_SECRET` and not expired, for the channel the token names; delivering a channel's publications only to its subscribers; carrying out the server API's `unsubscribe` at once | `OUT-OF-MODEL: dependency-contract`; the Engine's tokens, channel names and revocation are in model (`P-LIVE-CHANNEL-REVOKE`) | *(documented, engine/README.md "Route channels on Centrifugo")* |
+| gtfs-data.jp and ODPT | serving the file its publisher uploaded, under the licence they list | `OUT-OF-MODEL: dependency-contract`; what this service does with any bytes they serve is in model (`P-FEED-GUARDED`, `P-FEED-CONTAINED`) | *(documented, gtfs/README.md "The sources' terms")* |
+| gtfs-jp-kit, MobilityData's gtfs-validator (with a Java and a Python runtime) | reporting what is wrong with a feed, without harming the process that runs them | `OUT-OF-MODEL: dependency-contract`; the limits they run under are in model (`P-FEED-GUARDED`, `D-VALIDATORS-NOT-SANDBOXED`) | *(documented, `gtfs/src/validate.ts` header: "Both are third-party programs reading untrusted input")* |
+| Cloudflare R2 (S3 API) | keeping the private bucket private, scoping a token to one bucket, storing and deleting what it acknowledged | `OUT-OF-MODEL: dependency-contract`; the buckets' settings are the operator's (`R-GTFS-BUCKETS`, `R-FEEDS-BUCKET`) | *(documented, gtfs/README.md "The bucket (Cloudflare R2)")* |
+| Sigstore (cosign, Fulcio, Rekor) | issuing a certificate only to the workflow it names; checking it | `OUT-OF-MODEL: dependency-contract`; who must have signed is in model (`P-IMAGE-SIGNED`) | *(documented, deploy/README.md "Signed images")* |
+| `aws4fetch` | signing requests to the bucket | `OUT-OF-MODEL: dependency-contract` | *(documented, `gtfs/package.json` `dependencies`)* |
 
 Routing rule: a dependency that fails its own documented contract, while
 this project uses it as documented, is `OUT-OF-MODEL: dependency-contract`
 and goes upstream. This project misusing a dependency (a policy that grants
 too much, a query that interpolates text) is in model. Base images are
 pinned by tag (`node:26…-alpine`, `cloudflare/cloudflared:2026.12.0`, `centrifugo/centrifugo:v6.10.6`), not
-by digest *(documented, deploy/README.md "Updating", "Base images")*. The
+by digest *(documented, deploy/README.md "Updating", "Base images")*. In the
+gtfs image gtfs-jp-kit comes from a pinned commit and MobilityData's jar from
+a pinned release checked by SHA-256; the image is built where it runs, on the
+host or in the daily job, and is not published or signed *(documented,
+gtfs/README.md "Image", "Running on GitHub Actions")*. The
 workflow's actions are pinned to commits and kept current by Dependabot
 (`.github/dependabot.yml`, weekly, 7 days' cooldown) *(documented,
 `.github/dependabot.yml` comment: "Keeps the SHA-pinned actions … current")*.
@@ -956,9 +1192,13 @@ paragraph)*. A self-hosted deployment has the same actors.
 | **Person who sees a bus screen code** (over the shoulder, a photo) within its 30 minutes | yes | redeem it once, before the real screen does: the code's bus gets a new screen account, and the bus's previous screen is signed out | codes of other buses; a used or expired code; guessing a code (60 random bits) | take over the bus screen | *(documented, README "Bus screens": "A new code redeemed replaces the bus's previous screen")* |
 | **Operator of the deployment, holder of the host, the Supabase project, the Cloudflare zone, the Firebase key, merge rights on `main`** | no — has already won | everything | — | — | *(documented, deploy/README.md "Settings"; README "Deploys")* |
 | **Holder of the Send Email hook secret** (`SEND_EMAIL_HOOK_SECRET` leaked from the dashboard, the Edge Function secrets or wherever the team keeps it), and the service role or project admin, who can read or set it | no — holds an operator secret; a leak voids `P-AUTH-EMAIL-SIGNED` | sign calls to `send-auth-email` that make it send the sign-in or invitation email to any address, with a code string and metadata values of its choice (spam or phishing-looking mail from the project's sender; use of the SMTP quota) | choosing the template, subject, sender or any other email kind; reading mail or codes | — | *(documented, README "Staff sign-in email", "Auth emails with a plain-text part"; `supabase/functions/send-auth-email/handler.ts` header)* |
-| **Contributor without merge rights** (a pull request) | no — the workflows that run on a pull request only check and build, with read access and no secrets, and nothing deploys before a merge | open a pull request | merging; running workflows on `main`; any secret (the environment `gtfs-import` serves `main` only) | — | *(maintainer, 2026-12; documented, gtfs/README.md "Running on GitHub Actions")* |
+| **Contributor without merge rights** (a pull request) | no — the workflows that run on a pull request only check and build, with read access and no secrets, and nothing deploys before a merge | open a pull request | merging; running workflows on `main`; any secret (the environment `gtfs-import` serves `main` only) | — | *(maintainer, 2026-12)*; the environment rule *(documented, gtfs/README.md "Running on GitHub Actions")* |
 | **Reader of the public workflow logs** | yes | read every log of the gtfs daily job: feed ids, counts, states, errors | the secrets (GitHub masks them), the database host and user, the bucket and its endpoint (masked by the job) | learn a bare IP address an error names (`D-JOB-LOG-MASKING`) | *(documented, gtfs/README.md "Running on GitHub Actions": "The logs are public")* |
 | **Holder of write access to the GHCR package `buspilot-engine`** (the workflow's token on `main`, organization owners) | no — trusted like the operator | replace the image the host runs within about 5 minutes | — | — | *(maintainer, 2026-12)* |
+| **Feed publisher, or whoever can change a feed at a repository** | yes | write any bytes and metadata for its own feed at gtfs-data.jp, or at ODPT for a listed feed; name any corporate number in `agency_id` | the other feeds' files; `sources.json`; any account, key or address of this project | crash or exhaust the import; write another operator's data; reach the service's credentials through a parser; show riders false times or text | *(documented, `gtfs/src/zip.ts` header: "Reads a GTFS zip from untrusted input")* |
+| **Feed consumer** (anyone with a feed's public address) | yes | download the stored file, as often as they like, and keep it | the private bucket; files of operators that do not publish; writing to the feeds bucket | read a route that is not public; find who owns a feed code | *(documented, gtfs/README.md "The feeds bucket")* |
+| **Owner who publishes a feed** | yes, as a limited actor | choose name, website, phone, contact email, licence and corporate number for their own feed | another operator's feed; the feed code; routes that are not public | publish under another company's name or number | *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql` header)* |
+| **Holder of write access to the private bucket** (its read-write token, the Cloudflare account) | no — trusted like the operator | replace the manifest, the timetable file and the area files the Engine serves for imported operators, and the feed copies the service imports from | — | — | *(assumption, Q15)* |
 | **Supabase, Cloudflare, Google, Apple; co-tenants on those platforms; network observers between Cloudflare and the host** | no — trusted platforms | — | — | — | *(maintainer, 2026-12)* |
 
 ## 1.11 Security properties the project provides
@@ -972,7 +1212,7 @@ plugin's closed set use an `x-` value.
 - **`P-ANON-READ-ONLY`** — a request with only the anon key (not signed in) writes nothing: `anon` holds no insert, update or delete grant on any `public` table, also for tables added later; of the functions the Data API exposes it can execute only `service_days`, `resolve_public_link`, `resolve_public_code`, `tracking_shift_open` and `signup_open` (server#259; it answers only whether sign-up is on) (it also executes the `private` helpers that policies call, which the Data API does not expose). Symptom: `integrity-bypass`. Tier: security-critical. *(documented, `supabase/migrations/20261123111629_row_level_security.sql` comment: "anon never writes")*. Voided by: a new function in `public` whose migration does not revoke `execute` from `public` and `anon` (default privileges are narrowed for tables, not for functions, and no test covers every `public` function); nothing a client can switch. Search: `grep -n "to anon" supabase/migrations/*.sql` — the grants to `anon` are `select` and `execute` on the functions named and the `private` helpers; the table revoke is at `supabase/migrations/20261123111629_row_level_security.sql:274`.
 - **`P-STAFF-NO-FOLLOWS`** — staff of any role cannot read which device follows which stop or trip: `subscription`, `subscription_route` and `follow_notice` have only own-device policies, `device` (with the push target) only "own device", and the Engine's staff endpoints return counts, not identities. Conditions: as far as `alert_delivery` is concerned, see `D-ALERT-DELIVERY-TO-EDITORS`. Symptom: `info-leak`. Tier: security-critical. *(documented, README "Access (RLS)": "Staff cannot read follows or notices (device + stop would hint at where a family lives)"; engine/README.md "System check")*. Voided by: nothing a client can switch. Search: `grep -n "create policy" supabase/migrations/20261211100000_stop_follows.sql` — every policy on `subscription`, `subscription_route` and `follow_notice` (lines 309, 317, 322, 326, 331) is limited to the caller's own device; `supabase/tests/25_stop_follows_test.sql` checks that staff read nothing.
 - **`P-PUBLIC-ONLY-BY-VISIBILITY`** — a route, its stops, trips and positions are shown to non-members (anon, public pages, `resolve_public_code`, `/v1/public/…`) only while the route is active and its visibility, or the operator's default when it has none, is `public`; the default is `invited_eta`. A short code or slug of a route that is not public resolves to no route or stop, for every caller (the Engine's `404` may still name the operator when it has another active public route). Symptom: `info-leak`. Tier: security-critical. *(documented, README "Resolving": "No row when the route is not public, inactive or deleted"; "Route visibility")*. Voided by: route `visibility` and `active` and the operator's default reach the Engine's public endpoints through the live API's schedule part: notified on change, otherwise up to `LIVE_SLOW_RELOAD_SECONDS` (15 minutes) late, e.g. a notification lost on a connection that stays up or a `DATABASE_URL` on a transaction pooler, where LISTEN gets nothing (server#239). staff who set `public` on a route or as the operator default (an intended choice, `D-SCHOOL-PUBLIC-BY-CHOICE`). Search: `grep -n "default_visibility) = 'public'" supabase/migrations/*.sql` — the one rule is `private.route_is_public` at `supabase/migrations/20261209100000_public_links.sql:347`; the Engine applies the same rule (§1.11 `P-LIVE-MIRRORS-RLS`).
-- **`P-POSITION-ONLY-ACTIVE-TRIP`** — riders and visitors get a bus position only at map level (public route, `invited_map` with `can_see_map`, or a live trip's audience with map), only while the trip is active and the bus is on route, and only the latest position, never history. The Engine's live API also requires the fix to be less than 2 minutes old; the database policy on `vehicle_state` does not check age. Before departure riders learn at most that the bus is at the first stop, without coordinates. Since buspilot-org/server#90 riders and visitors cannot read the trip columns that tell which vehicle runs a trip or how far along the route it is, so an arrival-time-only rider learns neither (a map-level rider still sees the vehicle in `vehicle_state` while the trip is active): `anon` and `authenticated` hold no select privilege on `trip_instance.progress_m`, `trip_instance.vehicle_id` and `trip.vehicle_id`, and staff read those columns only through the views `staff_trip_instance` and `staff_trip`, which return the rows of staff access (level 3) and none to riders *(documented, `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql` header: "Riders never read a trip's vehicle or progress"; `supabase/migrations/20261214100000_staff_trip_views.sql` header)*. Riders still read `off_route_since`, `progress_at` and `last_confirmed_stop_sequence` (the off-route status, a time without a place, stop states) on purpose *(maintainer, 2026-12)*. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Who sees what"; README "Route visibility"; `supabase/migrations/20261123111629_row_level_security.sql` comment: "The position is shown only at map level")*. Voided by: an Engine that stops while a trip is active, which leaves the last `vehicle_state` row readable through the Data API at map level until the Engine runs again and its tick clears it; a later migration that grants select on the hidden columns, or adds a staff view without the level-3 condition. Search: `grep -n "showVehicle" engine/src/live/views.ts` — the condition at `engine/src/live/views.ts:415`; the database policy "vehicle state" at `supabase/migrations/20261126100300_trip_access.sql:412`; the column revoke at `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql:23`; `supabase/tests/28_staff_trip_views_test.sql` checks the column lists, and `engine/test/db/live-parity.test.ts` checks per viewer that the database refuses the columns.
+- **`P-POSITION-ONLY-ACTIVE-TRIP`** — riders and visitors get a bus position only at map level (public route, `invited_map` with `can_see_map`, or a live trip's audience with map), only while the trip is active and the bus is on route, and only the latest position, never history. The Engine's live API also requires the fix to be less than 2 minutes old; the database policy on `vehicle_state` does not check age. Before departure riders learn at most that the bus is at the first stop, without coordinates. Since buspilot-org/server#90 riders and visitors cannot read the trip columns that tell which vehicle runs a trip or how far along the route it is, so an arrival-time-only rider learns neither (a map-level rider still sees the vehicle in `vehicle_state` while the trip is active): `anon` and `authenticated` hold no select privilege on `trip_instance.progress_m`, `trip_instance.vehicle_id` and `trip.vehicle_id`, and staff read those columns only through the views `staff_trip_instance` and `staff_trip`, which return the rows of staff access (level 3) and none to riders *(documented, `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql` header: "Riders never read a trip's vehicle or progress"; `supabase/migrations/20261214100000_staff_trip_views.sql` header)*. Riders still read `off_route_since`, `progress_at` and `last_confirmed_stop_sequence` (the off-route status, a time without a place, stop states) on purpose *(maintainer, 2026-12)*. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Who sees what"; README "Route visibility"; `supabase/migrations/20261123111629_row_level_security.sql` comment: "The position is shown only at map level")*. Voided by: an Engine that stops while a trip is active, which leaves the last `vehicle_state` row readable through the Data API at map level until the Engine runs again and its tick clears it; a later migration that grants select on the hidden columns, or adds a staff view without the level-3 condition. Search: `grep -n "showVehicle" engine/src/live/views.ts` — the condition at `engine/src/live/views.ts:442`; the database policy "vehicle state" at `supabase/migrations/20261126100300_trip_access.sql:412`; the column revoke at `supabase/migrations/20261215100000_hide_trip_vehicle_progress.sql:23`; `supabase/tests/28_staff_trip_views_test.sql` checks the column lists, and `engine/test/db/live-parity.test.ts` checks per viewer that the database refuses the columns.
 - **`P-NO-COORDS-OUTSIDE-WINDOW`** — the Engine stores a vehicle's coordinates only inside a privacy window: while it runs a trip and after it until the window closes (a scheduled trip: up to 30 minutes after it ended and never after its scheduled end + 30 minutes; a live trip: its own window, at most to the end of its service day or `visible_until`). The database refuses coordinates in `vehicle_state` in any other phase, whatever writes the row. Raw positions are kept 48 hours (`recent_position`, at most 49 h); after that only one simplified line per trip remains (`trip_track`, kept for the operator's trip track retention, 30–1830 days, default 180). Positions outside every window are used in memory for trip start detection and are neither stored nor logged. Symptom: `x-location-retained`. Tier: security-critical. *(documented, engine/README.md "Privacy windows": "A vehicle's position is stored and shown only inside a trip window"; "Recent positions and the trip track archive")*. Voided by: larger `TRIP_WINDOW_*_MINUTES` values, which widen the window (§1.6); an Engine that is stopped, which leaves the last coordinates in `vehicle_state` until its next tick. Search: `grep -n "location_in_window_check" supabase/migrations/*.sql` — the check at `supabase/migrations/20261129200000_privacy_windows.sql:52`.
 - **`P-LIVE-MIRRORS-RLS`** — the Engine's live API grants each viewer exactly what row-level security grants the same user (routes, trips, stops, stop locations, positions, and which operators' catalog versions it may read: those `public.operator` returns, `private.can_see_operator`, server#253; two deliberate differences: a support agent with open support access gets no versions although RLS shows the operator, the safe direction; and the counters move on every change of the operator's catalog, also on rows the viewer cannot see, so a viewer of the operator learns that and when, never what, an invite-only route or another audience's post changed; the delta read `catalog_changes()` (server#253) answers for the same operators and also lists the ids of such rows (random uuids: the viewer learns which of them changed and whether one was deleted, never content; filtering them out would leave apps holding rows they may no longer see; accepted by the maintainer, 2026-12); since server#256 the counters and these ids also move when a post's publish or expiry time passes (job `buspilot-catalog-timed-posts`), so a viewer of the operator also learns, to about a minute, when a post it cannot read went live or expired (its id, never content; the same acceptance, extended); on the topic stream (server#253) every topic is checked as its own endpoint checks it, again on every reload, and the `me` topic carries only hashes of the viewer's own access, audience trips and follows, salted with the viewer's id so they do not correlate across viewers, and the locations of the stops whose `stop_location` row the viewer's own follows show (`private.follows_stop`, server#311); route views (server#311) leave out what only the viewer's follows grant (those stop locations and the audience-follow branch of `private.stop_access`), so viewers with the same audiences get the same route view: less than RLS grants, the safe direction; the `staff:` topic (server#286) carries only counters of changes to the operator's trips, its vehicles' positions and its open shifts, and only to the operator's owners and editors, who may read all of these rows; the `shift:` topic carries only a hash of one open shift's state, salted per process and per viewer, to its current crew who are staff, its bus's screen and the operator's owners and editors; for an unknown, not yet loaded or another's shift it sends nothing, and `gone` only after it was sent and the shift ended or the viewer lost it; a support agent with open support access, whom RLS lets read shifts, gets neither topic, the safe direction), although the Engine reads with a role that bypasses RLS; a route, trip or stop the viewer may not see answers `404`, the same as an unknown or malformed ID; when the access data is older than `LIVE_MAX_AGE_SECONDS` (300 s), member endpoints answer `503` rather than serve stale access. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Who sees what": "decided exactly as the database's row-level security decides it"; "Running", `LIVE_MAX_AGE_SECONDS`)*. Voided by: nothing a client can switch; a larger `LIVE_MAX_AGE_SECONDS` lets revoked access live longer during a database outage. Schedule and trips (route and trip visibility) may be `LIVE_SLOW_RELOAD_SECONDS` older than that: their changes are notified, and a LISTEN (re)connect reloads them, so only a notification lost on a connection that stays up waits for the slower safety net (server#239). Search: the parity test `engine/test/db/live-parity.test.ts` compares every viewer's levels with RLS.
 - **`P-JWT-VERIFIED`** — `/v1/live/…` and `/v1/staff/…` accept only access tokens signed with the project's current asymmetric keys (ES256, RS256, EdDSA; never HS256 or `none`), with the expected issuer, audience `authenticated`, `role = authenticated`, a UUID subject and an expiry (with 30 seconds of leeway); `/v1/staff/…` also refuses anonymous accounts. Symptom: `x-authentication-bypass`. Tier: security-critical. *(documented, engine/README.md "Members": "not the legacy HS256 secret", "needs `role = authenticated`"; "System check": "anonymous rider accounts get `404`")*. Voided by: an `http://` `SUPABASE_URL`, which lets a network attacker between the Engine and Supabase serve keys (§1.13 `R-ENGINE-SETTINGS`). Search: `grep -n "ALGORITHMS\|role !== 'authenticated'" engine/src/live/auth.ts` — the algorithm table at `engine/src/live/auth.ts:27` and the role check at `engine/src/live/auth.ts:203`.
@@ -987,15 +1227,22 @@ plugin's closed set use an `x-` value.
 - **`P-BUS-SCREEN-REVOKE-STOPS-TRACKING`** — a bus screen's device ID (`bps-` + 32 hex) tracks only while the screen is connected: when the screen goes (revoked with `revoke_bus_screen`, replaced by a new code redeemed for its bus, or its staff role deleted), the bus's open shift that tracks with the ID stops tracking with it (`shift.tracking_device_id` set to null) in the same transaction (a deleted bus ends its open shift first, as before); the shift update notifies the Engine's shift reload, after which `/v1/positions` treats the ID as an unknown device; a trigger refuses the ID on any open shift once its screen is gone, so no start, takeover or vehicle change puts it back, and it locks the screen row, so a shift started during a revoke is either cleared by it or refused; shifts of screens gone before the change lost the ID when it was applied. The shift, its crew and its trips stay (`D-BUS-SCREEN-REVOKE-KEEPS-SHIFT`). Symptom: `integrity-bypass`. Tier: security-critical. *(documented, `supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql` header: "Now, whenever a bus screen goes")*. Voided by: an Engine whose `LISTEN buspilot_shift` is down, which drops the ID at its next shift reload (on reconnect, after 30 s on a failed reload, at the latest the 300 s safety reload), and positions already queued in the Engine before the reload; a later migration that replaces `private.bus_screen_delete_account` without the shift update, or drops `shift_bus_screen_device_check`; nothing a client can switch. Search: `grep -n "tracking_device_id = null" supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql` — the update at `supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql:54`, the trigger at `supabase/migrations/20270130100000_bus_screen_revoke_tracking.sql:121`; `supabase/tests/64_bus_screen_revoke_test.sql`, `engine/test/db/bus-screen-revoke.test.ts`, `engine/test/replay/bus-screen-revoke.test.ts`.
 - **`P-SIGNUP-GATED`** — self-service sign-up adds accounts and operators only through its gates: it is off until `private.signup_setting.enabled` is set by SQL (both functions answer `403 sign_up_closed`); every request to `sign-up-account` and `create-operator` needs a Turnstile token that siteverify accepts for that function's own widget action (`sign-up` or `create-operator`) and, with `TURNSTILE_HOSTNAMES` set, for one of those hosts, and without a Turnstile secret both functions refuse with `503` unless `SIGNUP_CAPTCHA=off`; new accounts are capped per installation (100) and per client address (5, when `SIGNUP_CLIENT_IP_HEADER` names the proxy's header), new operators per installation (20), each per rolling 24 hours and counted under a lock; `create-operator` acts only for a confirmed, non-anonymous account that is staff of no operator and has no earlier sign-up (one operator per account, also after it left or deleted the operator), makes the caller the new operator's only owner with the plan in `signup_setting.plan` and a random `op-` slug, and flags for review, without refusing, a sign-up whose normalised address (`same_person`) or company domain (`same_email_domain`) signed up before; the SQL functions behind both steps run only as the service role; and the custom access token hook is not relaxed for sign-up: `sign-up-account` creates the account already confirmed through the Auth admin API and sends nothing, so the person's first session still comes from an email code, and password sign-in stays refused (`P-PASSWORD-SIGNIN-REVIEW-ONLY`). Symptom: `integrity-bypass`, `x-resource-exhaustion`. Tier: security-critical. *(documented, README "Self-service sign-up"; `supabase/migrations/20270203100000_self_service_signup.sql` header: "The access token hook is not relaxed (server#195)"; `supabase/migrations/20270205100000_signup_hardening.sql` header)*; off by default with plan `demo`, repeats flagged rather than refused, and the client address taken only from a configured trusted header *(maintainer, 2026-12)*. Voided by: `SIGNUP_CAPTCHA=off` without a secret (no CAPTCHA) and an unset `TURNSTILE_HOSTNAMES` (no hostname check), §1.6; an unset `SIGNUP_CLIENT_IP_HEADER` (no per-client cap) or one that names a header the client controls (`R-SIGNUP-CLIENT-IP-HEADER`); a new `hash_key`, which starts the per-client counts and the same-person check afresh; a later migration that grants the sign-up functions to `anon` or `authenticated` or relaxes the hook. Search: `grep -n "grant execute\|raise exception" supabase/migrations/20270205100000_signup_hardening.sql` — the off switch at `supabase/migrations/20270203100000_self_service_signup.sql:42`; the caps at `supabase/migrations/20270205100000_signup_hardening.sql:133` and `supabase/migrations/20270205100000_signup_hardening.sql:136`; one operator per account at `supabase/migrations/20270205100000_signup_hardening.sql:223`; the same-person flag at `supabase/migrations/20270205100000_signup_hardening.sql:236`; the owner role at `supabase/migrations/20270205100000_signup_hardening.sql:254`; the grant at `supabase/migrations/20270205100000_signup_hardening.sql:264`; the action check at `supabase/functions/_shared/turnstile.ts:56`; the account check of `create-operator` at `supabase/functions/create-operator/index.ts:22`; `supabase/tests/65_self_service_signup_test.sql`, `supabase/tests/67_signup_hardening_test.sql`.
 - **`P-SIGNUP-NO-ACCOUNT-ORACLE`** — `sign-up-account` does not tell whether an address already has an account: it answers `{ "status": "ok" }` either way (an existing account is left alone; only an unconfirmed account without a password, a role or anything else is confirmed), every request that passes the checks is counted against the caps whether or not the address had an account, every answer takes a whole number of 2-second steps (`MIN_ANSWER_MS`), it sends no email, and neither sign-up function logs an email address. Symptom: `info-leak`. Tier: security-critical. *(documented, `supabase/functions/sign-up-account/handler.ts` header: "same whether or not the address had an account"; README "Self-service sign-up")*. Voided by: what Supabase Auth's own endpoints (the email-code request) reveal about an address, which this property does not cover (§1.9); a dependency call that alone takes longer than a 2-second step for one case. Search: `grep -n "MIN_ANSWER_MS" supabase/functions/sign-up-account/handler.ts` — the step at `supabase/functions/sign-up-account/handler.ts:94`, the existing-account branch at `supabase/functions/sign-up-account/handler.ts:124`; `supabase/functions/sign-up-account/handler_test.ts`.
-- **`P-AUTH-EMAIL-SIGNED`** — with Supabase Auth's Send Email hook on, `send-auth-email` sends email only for a call signed with `SEND_EMAIL_HOOK_SECRET` (Standard Webhooks: a `v1` HMAC-SHA256 over `id.timestamp.body`, checked with `crypto.subtle.verify`, which compares in constant time, before the body is parsed) whose timestamp is within 5 minutes; any other call gets `401`, and without the secret or the `SMTP_*` settings every call gets `500`, and nothing is sent; a signed call sends exactly one email, only to the payload's `user.email`, and only the sign-in code (`magiclink`, `signup`) or the invitation (`invite`) from the repository's own templates and subjects, every other kind refused with `400`; payload values (the code, the address, Office's address from `OFFICE_URL`, the operator name from `invited_to_ja`/`invited_to_en`) are HTML-escaped in the HTML part, and a template action the renderer does not know throws instead of being sent; mail leaves only over TLS to the `SMTP_*` server; the function logs only the email kind and SMTP error codes, never an address, a code, a name or the server's reply. Symptom: `x-authentication-bypass`, `info-leak`. Tier: security-critical. *(documented, `supabase/functions/send-auth-email/handler.ts` header: "calls without a valid signature, or older or newer than 5 minutes, are refused"; README "Staff sign-in email", "Auth emails with a plain-text part"; `supabase/functions/send-auth-email/render.ts` header; `supabase/functions/send-auth-email/index.ts` comment "No addresses, codes or names in logs")*. Voided by: a leaked `SEND_EMAIL_HOOK_SECRET` (or the service role or project admin, who can read or set it): its holder can make the function send the sign-in or invitation email to any address, with a code string and metadata values of its choice, though not another template, subject or sender; `SMTP_*` secrets that name a server that is not the operator's, which then receives every code; a replay of a captured signed call within its 5 minutes (`D-AUTH-EMAIL-REPLAY`). Search: `grep -n "verifySignature\|MAX_AGE_SECONDS\|KINDS" supabase/functions/send-auth-email/handler.ts` — the age check at `supabase/functions/send-auth-email/handler.ts:79`, the signature check at `supabase/functions/send-auth-email/handler.ts:89`, the closed set of kinds at `supabase/functions/send-auth-email/handler.ts:94`, the one recipient at `supabase/functions/send-auth-email/handler.ts:145`, the codes-only log at `supabase/functions/send-auth-email/handler.ts:159`; the escaping at `supabase/functions/send-auth-email/render.ts:24`; `supabase/functions/send-auth-email/handler_test.ts`, `supabase/functions/send-auth-email/render_test.ts`, `supabase/functions/send-auth-email/templates_test.ts`.
+- **`P-AUTH-EMAIL-SIGNED`** — with Supabase Auth's Send Email hook on, `send-auth-email` sends email only for a call signed with `SEND_EMAIL_HOOK_SECRET` (Standard Webhooks: a `v1` HMAC-SHA256 over `id.timestamp.body`, checked with `crypto.subtle.verify`, which compares in constant time, before the body is parsed) whose timestamp is within 5 minutes; any other call gets `401`, and without the secret or the `SMTP_*` settings every call gets `500`, and nothing is sent; a signed call sends exactly one email, only to the payload's `user.email`, and only the sign-in code (`magiclink`, `signup`) or the invitation (`invite`) from the repository's own templates and subjects, every other kind refused with `400`; payload values (the code, the address, Office's address from `OFFICE_URL`, the operator name from `invited_to_ja`/`invited_to_en`) are HTML-escaped in the HTML part, and a template action the renderer does not know throws instead of being sent; mail leaves only over TLS to the `SMTP_*` server; the function logs only the email kind and SMTP error codes, never an address, a code, a name or the server's reply. Symptom: `x-authentication-bypass`, `info-leak`. Tier: security-critical. *(documented, `supabase/functions/send-auth-email/index.ts` comment "No addresses, codes or names in logs"; `supabase/functions/send-auth-email/render.ts` header; `supabase/functions/send-auth-email/handler.ts` header: "calls without a valid signature, or older or newer than 5 minutes, are refused"; README "Staff sign-in email", "Auth emails with a plain-text part")*. Voided by: a leaked `SEND_EMAIL_HOOK_SECRET` (or the service role or project admin, who can read or set it): its holder can make the function send the sign-in or invitation email to any address, with a code string and metadata values of its choice, though not another template, subject or sender; `SMTP_*` secrets that name a server that is not the operator's, which then receives every code; a replay of a captured signed call within its 5 minutes (`D-AUTH-EMAIL-REPLAY`). Search: `grep -n "verifySignature\|MAX_AGE_SECONDS\|KINDS" supabase/functions/send-auth-email/handler.ts` — the age check at `supabase/functions/send-auth-email/handler.ts:79`, the signature check at `supabase/functions/send-auth-email/handler.ts:89`, the closed set of kinds at `supabase/functions/send-auth-email/handler.ts:94`, the one recipient at `supabase/functions/send-auth-email/handler.ts:145`, the codes-only log at `supabase/functions/send-auth-email/handler.ts:159`; the escaping at `supabase/functions/send-auth-email/render.ts:24`; `supabase/functions/send-auth-email/handler_test.ts`, `supabase/functions/send-auth-email/render_test.ts`, `supabase/functions/send-auth-email/templates_test.ts`.
 - **`P-PUSH-NO-POSITIONS`** — push messages carry IDs, kind, times, an ETA and a text with route and stop names the rider already follows, never a position; an alert goes only to a device that may still see the route or trip, checked again before each send. Symptom: `info-leak`. Tier: security-critical. *(documented, engine/README.md "Push message format": "No positions: only IDs, times and names the rider already follows."; "Sending")*. Voided by: nothing.
 - **`P-LOGS-NO-POSITIONS`** — the Engine's logs never hold coordinates or request paths, and its alert logs never hold push targets or access tokens; device IDs appear only at `LOG_LEVEL=debug` and only for known devices. Symptom: `info-leak`. Tier: security-critical. *(documented, deploy/README.md "Logs and status": "The engine never logs coordinates or request paths"; engine/README.md "Arrival alerts": "never push targets, access tokens or positions")*. Voided by: `LOG_LEVEL=debug` for device IDs (§1.6); error messages of the database driver and other dependencies are logged as they come (`engine/src/log.ts` `errorMessage`), and the project does not promise what they contain. Search: `grep -rn "log\.\(debug\|info\|warn\|error\)(" engine/src` and check the fields of each call.
 - **`P-RETENTION`** — the database deletes these on a schedule: raw positions after 48 hours (hourly), the catalog change log (`catalog_change`, ids of changed catalog rows, no personal data) after 7 days (hourly), alert deliveries, follow notices, vehicle and boarding events after 30 days, rider devices and their anonymous accounts after 90 days without activity, one-time follows two days after their date, live-trip follows after the trip, the shift log after the operator's retention (30–1830 days, default 365), trip tracks after the operator's trip track retention (30–1830 days, default 180), stop events of completed and cancelled trips 30 days after the trip ended, pg_cron's run log after 14 days, alcohol-check records after one year; `sign-up-account`'s request log (`private.signup_account_log`: the time and an HMAC of the client address, no email) after a day (hourly job `buspilot-purge-signup-account-log`); the outbox of emails about support access (`private.support_mail`: the owner's account ID and the state, no address) after 7 days (daily job `buspilot-purge-support-mails`). Coordinates in `vehicle_state` are cleared by the Engine's tick, not by the database. Not deleted by time: `trip_instance`, stop events of trips that are not finished, `route_recording.track` until it is turned into a pattern, scan counts, sign-up records (`private.operator_signup`: email domain, an HMAC of the normalised address, the referral code) until the person's account is deleted. Symptom: `x-data-retained`. Tier: security-critical. *(documented, README "Follows", "Live trips"; deploy/README.md "Positions in the database"; `supabase/migrations/20261123111634_retention.sql` header table; README "Self-service sign-up": "an hourly job deletes it after a day")*. Voided by: a pg_cron job that is not running on the hosted project (§1.13 `R-PLATFORM-SETTINGS`).
 - **`P-INPUT-SIZE`** — writes through the Data API and the RPCs (and the service role's) meet size limits in the database: text columns and each language of a name have a maximum length, a name has at most 10 languages, jsonb lists (checklist choices, suggested stops) a maximum length; a device has at most 100 follows, a follow 50 routes, a pattern 500 stops, a live trip 200 planned stops and 50 audiences, a checklist 100 items; rows the apps create per operator are capped in total (catalogue data) or per local day (posts, invite codes, live trips, route recordings, planned shifts) in `private.operator_row_limit` (server#135); `trigger_value` is 1–120 minutes or 1–50 stops. A write over a size is refused with `23514` (constraint `<table>_<column>_size`), over a count with `54000` and hint `limit:<key>:<n>`; an RPC that saves a list changes nothing then. Symptom: `x-resource-exhaustion`. Tier: correctness-only. *(documented, `supabase/migrations/20261223100000_input_limits.sql` and `20261227100000_operator_row_limits.sql` headers)*. Voided by: a migration that drops a constraint or trigger; the service role, the engine and GTFS imports are not limited by the per-operator counts (`D-INPUT-SIZE`).
 - **`P-ALERT-AT-MOST-ONCE`** — each alert (follow, trip, stop pass, kind) is sent at most once, across resent positions, restarts and several Engine processes; an alert lost between its claim and its send is not sent again. Symptom: `wrong-output`. Tier: correctness-only. *(documented, engine/README.md "Exactly once": "that alert is lost rather than sent twice")*. Voided by: nothing.
 - **`P-MIGRATIONS-FROM-MAIN`** — the hosted project's schema, policies, Edge Functions and Auth settings in `config.toml` are what `main` holds, applied by the Supabase GitHub integration on merge; `seed.sql` never runs there. Symptom: `wrong-output`. Tier: correctness-only. *(documented, README "Hosted project (demo)", "Deploys")*. Voided by: settings changed by hand in the dashboard (§1.6), and `config push` or `db push` run by hand, which the README forbids.
-- **`P-IMAGE-SIGNED`** — with automatic updates, the host pulls an Engine image only if its signature names `.github/workflows/engine-image.yml` of `buspilot-org/server` on `refs/heads/main` as the signer (cosign, keyless: a short-lived certificate from Sigstore's public authority for the workflow's GitHub identity, recorded in Sigstore's transparency log), and then pulls exactly the digest it checked; an image without that signature is never pulled and the engine is not touched (server#97). Symptom: `integrity-bypass`. Tier: security-critical. *(documented, deploy/README.md "Signed images"; `deploy/engine-update.sh` header)*. Voided by: `ENGINE_VERIFY=off` or another `ENGINE_SIGNER`, `ENGINE_SIGNER_REPOSITORY` or `ENGINE_SIGNER_REF` set on the host, manual updates (`docker compose up --build`), and a compromise of GitHub's OIDC issuer or Sigstore's authority. The check also requires the run's repository and ref, so making the workflow reusable (`workflow_call`) doesn't let a caller elsewhere sign.
+- **`P-IMAGE-SIGNED`** — with automatic updates, the host pulls an Engine image only if its signature names `.github/workflows/engine-image.yml` of `buspilot-org/server` on `refs/heads/main` as the signer (cosign, keyless: a short-lived certificate from Sigstore's public authority for the workflow's GitHub identity, recorded in Sigstore's transparency log), and then pulls exactly the digest it checked; an image without that signature is never pulled and the engine is not touched (server#97). Symptom: `integrity-bypass`. Tier: security-critical. *(documented, deploy/README.md "Signed images"; `deploy/engine-update.sh` header)*. Voided by: `ENGINE_VERIFY=off` (`deploy/engine-update.sh:42`) or another `ENGINE_SIGNER`, `ENGINE_SIGNER_REPOSITORY` or `ENGINE_SIGNER_REF` set on the host, manual updates (`docker compose up --build`), and a compromise of GitHub's OIDC issuer or Sigstore's authority. The check also requires the run's repository and ref, so making the workflow reusable (`workflow_call`) doesn't let a caller elsewhere sign. Search: `grep -n "VERIFY\|SIGNER" deploy/engine-update.sh`.
 - **`P-ENGINE-AFTER-MIGRATIONS`** — with automatic updates, the host runs a published Engine image only after the migrations of its commit are live on the hosted project: the workflow moves the `main` tag only once the Supabase check run succeeded on the head of `main`, and the host's updater rolls back an image that does not become healthy within 180 s. Symptom: `wrong-output`. Tier: correctness-only. *(documented, `.github/workflows/engine-image.yml` header: "so the engine never starts before its schema"; deploy/README.md "Migrations first", "On the host", step 5)*. Voided by: `engine-update.sh pin` of an older or newer build, manual updates (`docker compose up --build`), and a manual run of the workflow on `main`, which publishes the same commit again.
+- **`P-FEED-GUARDED`** — nothing but this project's own guards reads a downloaded feed until it has passed them: at most 50 MB zipped, 500 MB unzipped and 400 MB per entry, at most 200 entries, a compression ratio of at most 200 for entries over 1 MB, declared sizes enforced while inflating, no encryption, no ZIP64, no `..`, GTFS files at most one folder deep, each GTFS file once, UTF-8 only. The first read runs in a worker with a 640 MB heap. A file that fails is recorded as rejected and never stored or validated; one too big for the heap fails that feed for the run, with no version recorded. The validators then read it one at a time, each with a timeout, a memory limit (for MobilityData's, the Java heap) and capped console output (MobilityData's report files are read whole), and a tool that fails or prints no valid report counts as a tool failure, not as a verdict. One feed's failure does not stop the download, checks and import of the others; a feed whose timetable file cannot be built does hold back the next merged build for every operator, and the current build stays in use (engine/README.md "Timetable file"). Symptom: `x-resource-exhaustion`, `x-parser-confusion`. Tier: correctness-only. *(documented, gtfs/README.md "What it does", steps 3, 4 and 6; "Second source: ODPT")*. Voided by: larger limits passed in code (`gtfs/src/zip.ts:24`), `GTFS_TOOL_TIMEOUT_S` and `GTFS_TOOL_MEMORY_MB` (§1.6); where `ulimit -v` is not supported (macOS, development) gtfs-jp-kit runs without a memory limit. Search: `grep -rn "defaultZipLimits\|maxDownloadBytes\|maxOldGenerationSizeMb" gtfs/src`.
+- **`P-FEED-CONTAINED`** — whatever a feed or a repository's listing contains, it changes no data of an operator that works in Office and no imported data of another feed, only what is its own: the feed's source and version rows, the one read-only operator made for it, its own timetable, its public codes, and the follows on its own stops, routes and trips. It never writes to an operator that works in Office (the import refuses an operator whose source is no longer `import`) and never chooses a bucket key or a file path outside its own (ids must match an allowlist); names and ids reach the database as parameters. An imported operator has no staff. A feed's key is set once and never changes, and no two feeds share one (a feed whose key another one already has is held until someone looks at it), so a later file cannot take over another feed's follows. Symptom: `integrity-bypass`. Tier: security-critical. *(documented, gtfs/README.md "Import": "Each feed gets **one read-only operator**"; `supabase/migrations/20270103100000_gtfs_feed_key.sql` header)*. Voided by: nothing a feed can switch; an operator whose `source` is set back to `import` by hand would be written again (the check at `gtfs/src/apply.ts:88`). Search: `grep -rn "insert into\|update public\|delete from\|unsafe(" gtfs/src`.
+- **`P-ODPT-OPEN-ONLY`** — the service imports only the ODPT datasets listed in `sources.json`, only with the licence CC BY 4.0 or CC0 1.0, and only from the address that needs no key; a list with another licence stops the service at start. Symptom: `wrong-output`. Tier: correctness-only. *(documented, gtfs/README.md "Second source: ODPT", "The sources' terms": "we import only CC BY 4.0 and CC0 1.0 datasets so far")*. Voided by: a change to `gtfs/src/config.ts:136` or a wrong licence written into `sources.json`, both by merging only. The licence of a gtfs-data.jp feed is what the repository lists; feeds with doubtful terms are excluded by hand.
+- **`P-TIMETABLE-FILE-CHECKED`** — the Engine uses a timetable or area file only when its size and SHA-256 are those in the manifest, and a timetable file only when its schema version fits and SQLite's `quick_check` passes; it opens it read-only and without extensions. A file that fails is dropped and the current one stays in use, so a cut, half-written or damaged build never reaches riders. Symptom: `bad-data-accepted`. Tier: correctness-only. *(documented, engine/README.md "Timetable file": "A build that fails a check is not used; the current one stays"; "Area files")*. Voided by: nothing in the settings; whoever can write the bucket also writes the hashes, so this proves an intact file, not its author (`D-BUCKET-WRITER-DECIDES`); the checks are at `engine/src/timetables/file.ts:167` and `engine/src/timetables/areas.ts:235`.
+- **`P-AREA-FILES-PUBLIC-DATA`** — the area files and their catalogue, which anyone can download, hold only imported open timetables that are public: never an operator that works in Office, an invite-only or private route, rider data or a vehicle position; nothing in a request depends on the rider. Symptom: `info-leak`. Tier: security-critical. *(documented, docs/area-files.md "In short": "Never invite-only or private routes, rider data or vehicle positions"; engine/README.md "Area files")*. Voided by: a change to what the build reads; a change of an imported operator's visibility reaches the files with the next build only (`D-IMPORTED-CHANGE-NEXT-BUILD`). The condition is at `gtfs/src/areas/rows.ts:241`.
+- **`P-FEED-PUBLIC-ROUTES-ONLY`** — an operator's published GTFS-JP file holds only active routes that are public, of an operator that works in Office and whose owner switched publishing on, and only the stops and trips of those routes; stops shared with a private route bring nothing of that route with them. The filter is one database function, `private.gtfs_export_scope()`, and every upload checks again, right before it starts, that all its routes are still public. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "A school route can't get in, not even through a stop it shares."; `supabase/migrations/20270216100000_gtfs_publication.sql` header)*. Voided by: staff who set a route to `public` (`D-SCHOOL-PUBLIC-BY-CHOICE`); a migration that changes the function or `private.route_is_public`. The second check is at `gtfs/src/export/publish.ts:230`.
+- **`P-FEED-WITHDRAWN`** — a stored feed file is removed when it shows a route that is no longer public or was deleted, when publishing is switched off or the plan no longer includes it, and when the operator is deleted: usually within seconds, at the next look a minute later if a notification or a deletion failed, and again at each look for two minutes after an upload or deletion without an answer. Symptom: `info-leak`. Tier: security-critical. *(documented, gtfs/README.md "Export (publishing GTFS-JP)", "How fast a file goes")*. The tier is the cautious reading until Q17 is answered *(assumption, Q17)*. Voided by: a gtfs service that does not run `publish` or `run` (the daily job on GitHub does not), a database or storage that cannot be reached, storage that applies a request later than two minutes after it was sent, another feeds bucket set while files are in the old one, and an edge cache in front of the bucket (`R-FEEDS-BUCKET`); the removal is at `gtfs/src/export/publish.ts:150`. `GTFS_PUBLISH=off` does not void it.
 
 ### Worked routing examples
 
@@ -1048,6 +1295,14 @@ statement. A disclaimer on absence never closes a security-critical report.
 | `D-AUTH-EMAIL-REPLAY` | protection against a replayed hook call: `send-auth-email` keeps no record of `webhook-id`, so whoever captures a signed call can send it again within its 5 minutes and the same email (the same code, to the same address) goes out again | `edge-send-auth-email`; Auth calls the function over HTTPS, and a replay cannot change the address, the kind or the content. Basis: absence of a statement | correctness-only | no | *(documented, `supabase/functions/send-auth-email/handler.ts` header: "older or newer than 5 minutes, are refused")* |
 | `D-AUTH-EMAIL-SMTP-DOWN` | email sign-in that survives an SMTP failure: with the Send Email hook on, every sign-in code and invitation goes through `send-auth-email` and the `SMTP_*` server; when that server fails, refuses or answers slower than Auth waits (about 5 seconds), or a secret is missing, nobody gets a code and nobody can sign in with email, and Auth does not fall back to its own mailer | `edge-send-auth-email`, Supabase Auth; devices already signed in keep their sessions; the undo is switching the hook off in the dashboard, after which Auth sends through its own SMTP settings again (HTML only). Basis: stated | correctness-only | no | *(documented, README "Staff sign-in email", "Auth emails with a plain-text part": "a failed send answers with an error that the person asking for the code sees"; README "Set by hand in the dashboard": "To undo it, disable the hook")* |
 | `D-ALERT-DELIVERY-GUARANTEE` | that every alert arrives: at most once, not at least once | `engine-alerts`. Basis: stated | correctness-only | no | *(documented, engine/README.md "Sending", "Known limits")* |
+| `D-FEED-CONTENT-AS-PUBLISHED` | that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth, and shows names as written | `gtfs-service`, `engine-live`; clients escape the text (`R-ESCAPE-FEED-TEXT`), and a file whose trips or stops are dropped by more than a fifth is not imported. Basis: absence of a statement | correctness-only | yes: "validated" reads like "correct" | *(assumption, Q13)* |
+| `D-VALIDATORS-NOT-SANDBOXED` | isolation of the validators beyond time, memory, console output and environment: they run in the service's container, as its user and with its network, so a feed that takes over a validator could reach what the service can reach, including its database role and bucket keys | `gtfs-service`, `gtfs-export`; the container has no capabilities, a read-only file system and no port; the README's "without network" means that the validator's update check is off. Basis: a limit read from the code | security-critical | yes: "without a shell and without network" sounds like a sandbox | *(assumption, Q14)* |
+| `D-BUCKET-WRITER-DECIDES` | protection against someone who can write the private bucket: the manifest is not signed and its hashes sit next to the files, so a writer decides what the Engine answers for imported operators and what riders download as area files, and can make the Engine download a file of any size; the service does not check the hash of its own feed copies when it reads them again, so a writer also decides what it imports from them (names, the end of follows) | `gtfs-service`, `engine-live`, `engine-alerts`; operators that work in Office are not read from the bucket. Basis: a limit read from the code | security-critical | yes: a SHA-256 check looks like a check of the author | *(assumption, Q15)* |
+| `D-IMPORT-RUNS-NOT-LOCKED` | safety when two imports run at once (the host's run, the daily job, `apply` by hand): both build, and the later manifest wins | `gtfs-service`, `gtfs-daily-job`; the workflow itself runs one at a time (`R-GTFS-ONE-RUN`). Basis: stated | correctness-only | no | *(documented, gtfs/README.md "Timetable files": "Runs are not locked against each other")* |
+| `D-IMPORTED-CHANGE-NEXT-BUILD` | an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a changed visibility reaches the live API and the area files only with the next timetable build, usually daily, later while a feed file fails to build | `engine-live`, `gtfs-service`; imported operators only, which hold open data. Basis: stated | correctness-only | yes: revoking a code of an Office operator works at once | *(documented, engine/README.md "Timetable file": "such a change can take up to a day")* |
+| `D-FEED-COPIES-REMAIN` | taking back a published feed: whoever downloaded a file keeps it, also after a route turned private | `gtfs-export`. Basis: stated | security-critical | yes: removing the file looks like undoing the publication | *(documented, gtfs/README.md "Export (publishing GTFS-JP)": "Copies someone downloaded can't be taken back.")* |
+| `D-FEED-IDENTITY-NOT-CHECKED` | proof of who is behind an operator's published feed: name, website, phone, contact email and corporate number are what the owner typed; only their format, and the number's check digit, are checked | `gtfs-export`, `database`. Basis: absence of a statement | correctness-only | yes: a valid check digit is not proof of the company | *(assumption, Q20)* |
+| `D-HOST-TOOLS-PUBLIC` | hiding from the public that the host is behind: the issues Host tools opens name the commit the Engine runs, when it started and that a newer image is out; nor is a missed issue noticed (GitHub may skip the schedule) | `release-path`; `/healthz` already shows the commit to anyone (`D-HEALTHZ-PUBLIC`). Basis: absence of a statement | correctness-only | no | *(assumption, Q18)* |
 
 Well-known attack classes the project leaves to others: denial of service
 beyond the limits above (Cloudflare and Supabase's own limits), credential
@@ -1069,8 +1324,33 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   `gtfs-import` limited to the `main` branch, without required reviewers
   (they would hold every run), with a bucket key for that bucket only; the
   rule lives in the repository settings, not in the code. Switch the daily
-  job on only while the host's gtfs profile is off *(documented,
+  job on only while the host's gtfs service is off or runs `publish` only *(documented,
   gtfs/README.md "Running on GitHub Actions")*.
+- **`R-GTFS-ONE-RUN`** — run the import in one place at a time: the host's
+  `run` or the daily job, never both (the host may go on with `publish`
+  only), and no `apply` by hand while one of
+  them runs *(documented, gtfs/README.md "Running on GitHub Actions",
+  "Timetable files")*.
+- **`R-GTFS-BUCKETS`** — keep the gtfs service's bucket private (no public
+  access, no custom domain); give the service a token that can read and write
+  that bucket only, and the Engine another one that can only read it
+  *(documented, gtfs/README.md "The bucket (Cloudflare R2)"; deploy/README.md
+  "gtfs service")*.
+- **`R-FEEDS-BUCKET`** — put the operators' own feeds in a second bucket with
+  its own token; on its domain set the cache rule "Bypass cache" and check
+  `cf-cache-status` before the first operator publishes; before changing to
+  another feeds bucket or taking the setting away, switch publishing off for
+  everyone and wait until the files are gone *(documented, gtfs/README.md
+  "The feeds bucket")*. That the hosted service is set up this way:
+  *(assumption, Q16)*.
+- **`R-FEED-SETTINGS-CHOICE`** — an owner enters only a website, phone
+  number and email address that may be public: they are part of the published
+  file *(documented, `supabase/migrations/20270216100000_gtfs_publication.sql`
+  comment: "Published in the feed")*.
+- **`R-ESCAPE-FEED-TEXT`** — clients and consumers escape names and headsigns
+  of imported feeds, area files and published feeds before they render them,
+  and open the CSV files as data, not as spreadsheet formulas
+  *(assumption, Q13)*.
 - **`R-PLATFORM-SETTINGS`** — keep the settings that live outside the
   repository: "enable RLS on new tables automatically", the email rate
   limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running *(documented,
@@ -1218,6 +1498,16 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
 - **Running `docker compose up -d --build` in automatic mode**: it replaces
   the published image with a build from the clone until the next update
   (`R-ENGINE-UPDATES`).
+- **Running the import on the host while `GTFS_DAILY_RUN` is on**: both build,
+  and the later manifest wins (`R-GTFS-ONE-RUN`,
+  `D-IMPORT-RUNS-NOT-LOCKED`).
+- **Giving the feeds bucket's domain Cloudflare's default caching**: `.zip`
+  files then stay available for two hours after they were removed
+  (`R-FEEDS-BUCKET`, `P-FEED-WITHDRAWN`).
+- **Stopping the gtfs service on the host when the daily job takes over**
+  while operators publish: the job does not run publishing, so nothing builds
+  or removes their files; keep the service on with `publish`
+  (`P-FEED-WITHDRAWN`).
 - **Using the anon key or an anonymous account as an identity of a person**:
   it identifies an install, nothing more.
 
@@ -1241,8 +1531,8 @@ Revise the model when any of these happens:
 
 - A new entry point: an Engine route, an RPC granted to `anon` or
   `authenticated`, a new Edge Function, the vehicle events endpoint,
-  Realtime broadcast for positions, GTFS or GTFS-RT feeds
-  (buspilot-org/server#44, #45, #46, #47).
+  Realtime broadcast for positions, GTFS-RT feeds in either direction
+  (buspilot-org/server#45).
 - A per-device token for position senders, hardware trackers or an adapter
   in front of `/v1/positions`.
 - A change to auth emails (server#13): another email kind sent by
@@ -1271,7 +1561,12 @@ Revise the model when any of these happens:
   registry (buspilot-org/server#22), a second hosted project.
 - A new deployment context: a paid production project next to the demo,
   another region, an operator that self-hosts.
-- The gtfs service modelled (buspilot-org/server#337); a change to the
+- A change to the gtfs service: another feed source or licence, above all
+  the ODPT Basic License or a source with a key (buspilot-org/server#217);
+  a validator added, replaced or sandboxed; Office operators' routes in the
+  area files; a signed manifest; another format or address of the operators'
+  feeds; more in them than public routes; the gtfs image published.
+- A change to the
   gtfs daily job's triggers, permissions, environment rules (required
   reviewers, branches) or masking; the daily job switched on; a new outside
   check, or the checks Worker given a route.
@@ -1333,7 +1628,33 @@ Report both, as `DISPOSITION (status)`. An escalated finding is not a
 
 ## 1.18 Open questions for the maintainers
 
-Not applicable — the maintainer answered both waves (Q1–Q7 and Q8–Q12) on 2026-12-02, accepting the proposed answers (with the changes recorded in `docs/threat-model-pilot-notes.md`); the claims they ratified carry *(maintainer, 2026-12)*, and the questions were retired as the procedure requires.
+Waves 1 and 2 (Q1–Q12) were answered on 2026-12-02 and retired; the answers
+are in `docs/threat-model-pilot-notes.md`. The questions below came with the
+gtfs part (buspilot-org/server#337). A short answer is enough ("Q13 yes, Q16
+not set up yet"). Until then each stands as an **assumption**, which
+escalates and never closes a report.
+
+Wave 3, what the import trusts:
+
+- **Q13** — Are feed publishers and the two repositories untrusted for the bytes they send, while nobody here checks whether a timetable is true? Proposed answer: yes; the import checks form and size, shows names as written, and clients escape them.
+  Lands in: §1.12 `D-FEED-CONTENT-AS-PUBLISHED`, §1.13 `R-ESCAPE-FEED-TEXT`.
+- **Q14** — Is it accepted for now that the validators run without a sandbox of their own, as the service's user and with its network? Proposed answer: yes, as a stated limit; both are maintained tools behind the guards, and a stricter setup is a separate issue.
+  Lands in: §1.12 `D-VALIDATORS-NOT-SANDBOXED`, §1.7.
+- **Q15** — Is whoever can write the private bucket trusted like the operator, so that a report that needs this access is out of scope? Proposed answer: yes; the tokens reach that bucket only, and the Engine's can only read.
+  Lands in: §1.10, §1.7, §1.12 `D-BUCKET-WRITER-DECIDES`.
+- **Q16** — Is the hosted service set up as the README says: a feeds bucket of its own with "Bypass cache", a read-only token for the Engine, and one place that runs the import (which one today), with `GTFS_DATA_JP_API` left alone? Proposed answer: yes, or not switched on yet; the model then keeps it as an obligation.
+  Lands in: §1.13 `R-FEEDS-BUCKET`, `R-GTFS-ONE-RUN`.
+
+Wave 4, what goes out:
+
+- **Q17** — Is a file that stays public after its route turned private a vulnerability (security-critical), when the service, the database and the storage work? Proposed answer: yes, beyond the few minutes the README names; an outage of one of them is not.
+  Lands in: §1.11 `P-FEED-WITHDRAWN`.
+- **Q18** — May the public issues of Host tools show which commit the engine runs and that it is behind? Proposed answer: yes; `/healthz` shows the commit already.
+  Lands in: §1.12 `D-HOST-TOOLS-PUBLIC`.
+- **Q19** — Do the rows marked with this question describe the new families rightly: dimensions that do not apply, and no limit of its own on the size of a published timetable? Proposed answer: yes.
+  Lands in: §1.7 matrix.
+- **Q20** — Does Buspilot check who an owner is before their feed goes public under a company's name and corporate number? Proposed answer: no, only the format; the operator is responsible for what it enters.
+  Lands in: §1.12 `D-FEED-IDENTITY-NOT-CHECKED`.
 
 ## 1.19 Machine-readable companions
 
@@ -1374,6 +1695,12 @@ Not applicable — the repository had no `SECURITY.md` and no document titled th
 | Privacy window | The time around a trip in which a vehicle's coordinates may be stored and shown. |
 | Visibility | Per route: `public`, `invited_map` or `invited_eta` (arrival times only). |
 | Follow | A rider device's subscription to a stop (with a scope and a schedule) for arrival alerts. |
+| GTFS-JP | Japan's standard format for bus timetables: a zip of CSV files. |
+| Feed | One GTFS-JP file with its address: an open one the service imports, or an operator's own that it publishes. |
+| Feed key | The lasting name of an imported feed: the publisher's corporate number and the feed's name. |
+| Timetable file, manifest | The SQLite file with all imported timetables, and the small file that names the current one with its size and hash. |
+| Area file | The timetable of one prefecture that the rider app downloads to search on the phone. |
+| Private bucket, feeds bucket | Two storage places: one only the services can read, one with a public address for the operators' own feeds. |
 | Security-critical / correctness-only | The tier of a property or disclaimer: whether a violation is a vulnerability or a bug. |
 | False friend | Something that looks like a security guarantee but is not (a device ID looks like a name and is a credential). |
 | Silence basis | A disclaimer written because nothing promises the property, rather than because the project stated a limit. It never closes a security-critical report. |
