@@ -110,6 +110,7 @@ export interface InstanceRow {
   status: TripStatus;
   startedBy: StartedBy;
   progressM: number;
+  /** Fix time of the last accepted progress; once at the final stop, of the first position there (server#440). */
   progressAt: Date | null;
   lastConfirmedStopSequence: number | null;
   offRouteSince: Date | null;
