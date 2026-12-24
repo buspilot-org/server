@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:ae28efc4e454d9056f2e38aad9c7b181677956c9b6b649fb7dd1d7c44be0279c
+prose_version: threat-model.md@sha256:2373653cdbaf2b2927cf72f48bc228138ea846e821a68feff7a520c619271a2e
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1266,8 +1266,9 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: 'none — anyone reads the plans and their limits (public information); no app reads an override or
-      writes any of the three, also not an owner: only the service role or SQL'
+    caller_must_enforce: 'none — anyone reads the plans and their limits (public information); an operator''s plan is read
+      by whoever may see the operator, without an account where it has a public route; no app reads an override or writes
+      any of the three, also not an owner: only the service role or SQL'
     provenance:
       kind: documented
       source: 'README "Plans and entitlements": "Only the service role or SQL writes plans and overrides"; supabase/tests/45_plans_entitlements_test.sql'
@@ -1280,8 +1281,9 @@ entry_points:
     control_kinds:
     - data
     caller_must_enforce: 'none — only while the operator of the deployment enforces limits, and never for plan demo: a write
-      above the limit is refused with 54000 and a hint plan:<key>:<limit>; a shift is never refused and a running trip never
-      stopped; for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)'
+      above the limit is refused with 54000 and a hint plan:<key>:<limit> (also plan:start_window:1 and plan:started_trip:false,
+      which are rules for a trip''s start and no entitlements); a shift is never refused and a running trip never stopped;
+      for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)'
     provenance:
       kind: documented
       source: README "Plans and entitlements"; supabase/tests/47_plan_limit_checks_test.sql
@@ -1307,7 +1309,7 @@ entry_points:
     - data
     caller_must_enforce: none — a real owner of the vehicle's operator only, not support, else 42501, the same for an unknown
       vehicle and another operator's; the first day today or later in the operator's time zone, the last not before it, else
-      23514; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive
+      23514; no first day 22004; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive
     provenance:
       kind: documented
       source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on pause_vehicle; supabase/tests/46_bus_count_vehicle_pause_test.sql
@@ -1321,8 +1323,8 @@ entry_points:
     - data
     caller_must_enforce: none — a real owner of the operator only, not support, else 42501, the same for an unknown pause;
       the last day yesterday or later, a pause that is over cannot change, and one that began before today is never deleted
-      (23514); a last day before the first cancels a pause that starts today or later; 54000 where the vehicle would count
-      again above an enforced plan limit
+      (23514); a last day before the first cancels a pause that starts today or later; no overlap with another pause of the
+      vehicle (23P01); 54000 where the vehicle would count again above an enforced plan limit
     provenance:
       kind: documented
       source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on end_vehicle_pause; README "Plans and
@@ -1335,8 +1337,8 @@ entry_points:
     control_kinds:
     - resource-name
     caller_must_enforce: 'none — P-TENANT-RLS: usage and the bus count for owners and editors (support with open access too),
-      usage else 42501; pauses for all staff of the operator; no app writes the two tables directly; usage is a preview from
-      data staff can still change, not a bill'
+      usage else 42501, and 22004 without a month; pauses for all staff of the operator; no app writes the two tables directly;
+      usage is a preview from data staff can still change, not a bill'
     provenance:
       kind: documented
       source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql header and comments; supabase/tests/46_bus_count_vehicle_pause_test.sql
@@ -2710,7 +2712,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:770)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:786)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -3814,8 +3816,8 @@ adversaries:
   - letting itself in, or staying longer
   - an owner's rights (staff, bus count, pauses, plan, branding, publishing the timetable)
   - driving or being crew, starting a shift
-  - the staff list with names and emails, staff cards, notices to the crew and the crew's notes, making a bus screen or shared
-    phone code
+  - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
+    notices to the crew and the crew's notes, late messages, making a bus screen or shared phone code
   - the log of its own changes
   - the service role
   - the Engine's staff endpoints, which do not know support access
@@ -5777,8 +5779,9 @@ properties_disclaimed:
   components:
   - database
   statement: 'a full account of what support did: the log names writes to the operator''s tables (table, action, row id, changed
-    columns), not what support read, not the old or new contents, and not who the person is beyond the account''s id; what
-    the team does with SQL or the service role is not in it'
+    columns), not what support read, not the old or new contents, and not who the person is beyond the account''s id; it helps
+    the owner follow the work and does not prove that nothing else happened; what the team does with SQL or the service role
+    is not in it'
   conditions: 'database, table support_change; who may read or change data at all is P-SUPPORT-GRANT-ONLY. Basis: stated'
   tier: correctness-only
   false_friend: true
@@ -5790,10 +5793,11 @@ properties_disclaimed:
   components:
   - database
   - engine-positions
-  statement: 'undoing what support made when a grant ends: it stays like any edit, also an invite code or a bus phone ID that
-    support has seen, which keep working for whoever knows them until staff revoke or replace them'
-  conditions: 'database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant''s end closes everything else
-    (P-SUPPORT-GRANT-ONLY). Basis: stated'
+  statement: 'undoing what support made when a grant ends: it stays like any edit and keeps working until staff take it back,
+    also an invite code or a bus phone ID that support has seen; what support read stays known, also a tracker''s ID, which
+    works until it is changed'
+  conditions: 'database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant''s end takes away the editor''s
+    rights (P-SUPPORT-GRANT-ONLY). Basis: stated'
   tier: security-critical
   false_friend: true
   provenance:
@@ -6104,8 +6108,8 @@ downstream_responsibilities:
   component: database
   statement: 'keep private.support_agent short: only accounts of people who do support now, one per person, since an owner''s
     grant lets every account on the list in; take a person''s account off the list when they stop, which closes every open
-    grant for them. After a grant, the operator''s staff revoke the invite codes and replace the bus phone IDs that support
-    made and nobody needs.'
+    grant for them. After a grant, the operator''s staff go through the log and take back what support made and nobody needs,
+    such as invite codes and bus phone IDs, and change a tracker''s ID where support should no longer know it.'
   enforces:
   - P-SUPPORT-GRANT-ONLY
   - D-SUPPORT-CREATIONS-STAY

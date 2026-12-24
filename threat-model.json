@@ -1055,7 +1055,7 @@
       "parameter": "filters, writes",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — anyone reads the plans and their limits (public information); no app reads an override or writes any of the three, also not an owner: only the service role or SQL",
+      "caller_must_enforce": "none — anyone reads the plans and their limits (public information); an operator's plan is read by whoever may see the operator, without an account where it has a public route; no app reads an override or writes any of the three, also not an owner: only the service role or SQL",
       "provenance": "documented",
       "source": "README \"Plans and entitlements\": \"Only the service role or SQL writes plans and overrides\"; supabase/tests/45_plans_entitlements_test.sql"
     },
@@ -1064,7 +1064,7 @@
       "parameter": "the row",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — only while the operator of the deployment enforces limits, and never for plan demo: a write above the limit is refused with 54000 and a hint plan:<key>:<limit>; a shift is never refused and a running trip never stopped; for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)",
+      "caller_must_enforce": "none — only while the operator of the deployment enforces limits, and never for plan demo: a write above the limit is refused with 54000 and a hint plan:<key>:<limit> (also plan:start_window:1 and plan:started_trip:false, which are rules for a trip's start and no entitlements); a shift is never refused and a running trip never stopped; for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)",
       "provenance": "documented",
       "source": "README \"Plans and entitlements\"; supabase/tests/47_plan_limit_checks_test.sql"
     },
@@ -1082,7 +1082,7 @@
       "parameter": "vehicle id, first and last day",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a real owner of the vehicle's operator only, not support, else 42501, the same for an unknown vehicle and another operator's; the first day today or later in the operator's time zone, the last not before it, else 23514; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive",
+      "caller_must_enforce": "none — a real owner of the vehicle's operator only, not support, else 42501, the same for an unknown vehicle and another operator's; the first day today or later in the operator's time zone, the last not before it, else 23514; no first day 22004; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive",
       "provenance": "documented",
       "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on pause_vehicle; supabase/tests/46_bus_count_vehicle_pause_test.sql"
     },
@@ -1091,7 +1091,7 @@
       "parameter": "pause id, last day",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a real owner of the operator only, not support, else 42501, the same for an unknown pause; the last day yesterday or later, a pause that is over cannot change, and one that began before today is never deleted (23514); a last day before the first cancels a pause that starts today or later; 54000 where the vehicle would count again above an enforced plan limit",
+      "caller_must_enforce": "none — a real owner of the operator only, not support, else 42501, the same for an unknown pause; the last day yesterday or later, a pause that is over cannot change, and one that began before today is never deleted (23514); a last day before the first cancels a pause that starts today or later; no overlap with another pause of the vehicle (23P01); 54000 where the vehicle would count again above an enforced plan limit",
       "provenance": "documented",
       "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on end_vehicle_pause; README \"Plans and entitlements\"; supabase/tests/46_bus_count_vehicle_pause_test.sql"
     },
@@ -1100,7 +1100,7 @@
       "parameter": "operator id, month, filters",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-TENANT-RLS: usage and the bus count for owners and editors (support with open access too), usage else 42501; pauses for all staff of the operator; no app writes the two tables directly; usage is a preview from data staff can still change, not a bill",
+      "caller_must_enforce": "none — P-TENANT-RLS: usage and the bus count for owners and editors (support with open access too), usage else 42501, and 22004 without a month; pauses for all staff of the operator; no app writes the two tables directly; usage is a preview from data staff can still change, not a bill",
       "provenance": "documented",
       "source": "supabase/migrations/20270102100000_bus_count_vehicle_pause.sql header and comments; supabase/tests/46_bus_count_vehicle_pause_test.sql"
     },
@@ -2537,7 +2537,7 @@
     },
     {
       "property": "D-SUPPORT-CREATIONS-STAY",
-      "reason": "database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant's end closes everything else (P-SUPPORT-GRANT-ONLY). Basis: stated",
+      "reason": "database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant's end takes away the editor's rights (P-SUPPORT-GRANT-ONLY). Basis: stated",
       "false_friend": true,
       "provenance": "documented",
       "source": "README \"Support access (managed mode)\": \"what support created stays, like any edit\""
@@ -2736,7 +2736,7 @@
   ],
   "downstream_responsibilities": [
     "treat a merge to main as a deployment: run npx supabase db reset and npx supabase test db before merging, check config diff for a change to config.toml, never run config push or db push by hand. Who may merge to main and run workflows, and the branch rules, are operator configuration.",
-    "keep private.support_agent short: only accounts of people who do support now, one per person, since an owner's grant lets every account on the list in; take a person's account off the list when they stop, which closes every open grant for them. After a grant, the operator's staff revoke the invite codes and replace the bus phone IDs that support made and nobody needs.",
+    "keep private.support_agent short: only accounts of people who do support now, one per person, since an owner's grant lets every account on the list in; take a person's account off the list when they stop, which closes every open grant for them. After a grant, the operator's staff go through the log and take back what support made and nobody needs, such as invite codes and bus phone IDs, and change a tracker's ID where support should no longer know it.",
     "keep the GitHub environment gtfs-import limited to the main branch, without required reviewers (they would hold every run), with a bucket key for that bucket only; the rule lives in the repository settings, not in the code. Switch the daily job on only while the host's gtfs service is off or runs publish only.",
     "switch the import on in one place: the host's run or the daily job, not both (the host may go on with publish only), since the second one at a time fails; let all imports that write to one bucket use the same database, and run no gtfs service from before server#400 beside a newer one: it does not know the lock.",
     "keep the gtfs service's bucket private (no public access, no custom domain); give the service a token that can read and write that bucket only, and the Engine another one that can only read it.",
