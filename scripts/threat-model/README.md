@@ -39,10 +39,10 @@ git checkout origin/main -- threat-model.yaml threat-model.json
 Run the script. Then compare with your side, before you commit the merge:
 
 ```bash
-git diff HEAD -- threat-model.yaml
+git diff HEAD -- threat-model.yaml threat-model.json
 ```
 
-Lines with `-` are what your side had. The script asks for new entries with `TODO`, but it **cannot** know about your changes to fields that only the YAML has (components, side effects, misuses, a property's `conditions`): put those back by hand and run the script again.
+Lines with `-` are what your side had. The script asks for new entries with `TODO`, but it **cannot** know about your changes to fields that only the YAML has (components, side effects, misuses, a property's `conditions`) or only the JSON (`description`, the texts of `trust_boundaries`): put those back by hand and run the script again.
 
 ## The check
 
