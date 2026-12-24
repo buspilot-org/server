@@ -598,7 +598,7 @@
       "parameter": ":feedCode, :kind, request rate",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for an operator whose timetable file is published; built from what a visitor without an account gets, for scheduled trips of that file only, at most every 5 s per feed and only when asked for; no crew and no vehicle row id, the vehicle's id in the feed changes every service day (it is a hash without a secret: someone who knows the vehicle's row id can work it out)",
+      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for an operator whose timetable file is published; built from what a visitor without an account gets, for scheduled trips of that file only, and as alerts from published news that everyone may read about a public route, at most every 5 s per feed and only when asked for; no crew and no vehicle row id, the vehicle's id in the feed changes every service day (it is a hash without a secret: someone who knows the vehicle's row id can work it out)",
       "provenance": "documented",
       "source": "engine/README.md \"GTFS-Realtime\""
     },

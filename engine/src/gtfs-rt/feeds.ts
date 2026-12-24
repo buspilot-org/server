@@ -9,6 +9,7 @@
  * notification (a plan that ends by date).
  */
 import type postgres from 'postgres';
+import type { I18nText } from '../alerts/types.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 
@@ -35,12 +36,27 @@ export interface PublishedFeed {
   index: RealtimeIndex;
 }
 
+/** News of an operator that says a route's buses are cancelled or late, for everyone who sees the route. */
+export interface RoutePost {
+  id: string;
+  operatorId: string;
+  routeId: string;
+  category: 'cancellation' | 'delay';
+  title: I18nText;
+  body: I18nText;
+  /** May be later than now: the feed shows it from then on. */
+  publishedAt: Date;
+  expiresAt: Date | null;
+}
+
 export interface FeedStore {
   /** The feeds that are published now, without their index. */
   publishedFeeds(): Promise<Omit<PublishedFeed, 'index'>[]>;
   /** These feeds with their index; one that went meanwhile is left out. */
   loadFeeds(codes: readonly string[]): Promise<PublishedFeed[]>;
-  /** Calls `onChange` when a feed may have changed, and on each (re)connect. */
+  /** The operators' posts of these kinds that have a publishing time and are not over; never one for a group only. */
+  routePosts(operatorIds: readonly string[]): Promise<RoutePost[]>;
+  /** Calls `onChange` when a feed or a post may have changed, and on each (re)connect. */
   listenFeedChanges(onChange: () => void): Promise<() => Promise<void>>;
 }
 
@@ -63,12 +79,23 @@ export class PgFeedStore implements FeedStore {
        where f.feed_code = any(${[...codes]}) and f.operator_id is not null and f.version is not null and f.realtime is not null`];
   }
 
+  async routePosts(operatorIds: readonly string[]): Promise<RoutePost[]> {
+    return [...await this.#sql<RoutePost[]>`
+      select p.id, p.operator_id as "operatorId", p.route_id as "routeId", p.category::text as category, p.title, p.body,
+             p.published_at as "publishedAt", p.expires_at as "expiresAt"
+        from public.post p
+       where p.operator_id = any(${[...operatorIds]}::uuid[]) and p.category in ('cancellation', 'delay')
+         and p.audience_id is null and p.route_id is not null
+         and p.published_at is not null and (p.expires_at is null or p.expires_at > now())`];
+  }
+
   async listenFeedChanges(onChange: () => void): Promise<() => Promise<void>> {
-    // The switch, the plan and the timetable; and the stored file.
+    // The switch, the plan and the timetable; and the stored file and the posts
+    // (each change of a published one raises a counter in catalog_version).
     const settings = await this.#sql.listen('buspilot_gtfs', onChange, onChange);
     let files: typeof settings;
     try {
-      files = await this.#sql.listen('buspilot_live', (payload) => { if (payload.startsWith('gtfs_feed:')) onChange(); }, onChange);
+      files = await this.#sql.listen('buspilot_live', (payload) => { if (payload.startsWith('gtfs_feed:') || payload === 'catalog_version') onChange(); }, onChange);
     } catch (err) {
       // The caller tries both again.
       await settings.unlisten().catch(() => undefined);
@@ -91,6 +118,7 @@ export interface FeedsOptions {
 export class PublishedFeeds {
   readonly #o: FeedsOptions;
   #feeds: ReadonlyMap<string, PublishedFeed> = new Map();
+  #posts: readonly RoutePost[] = [];
   #loadedAt: Date | null = null;
   #loading: Promise<void> | null = null;
   #again = false;
@@ -99,12 +127,15 @@ export class PublishedFeeds {
 
   constructor(o: FeedsOptions) { this.#o = o; }
 
-  /** Loaded, and recently enough to trust the switch. */
+  /** Loaded, and recently enough to trust the switch and the posts. */
   get fresh(): boolean {
     return this.#loadedAt !== null && (this.#o.now().getTime() - this.#loadedAt.getTime()) / 1000 <= this.#o.maxAgeS;
   }
 
   get(code: string): PublishedFeed | undefined { return this.#feeds.get(code); }
+
+  /** The posts of an operator with a feed, also those to be published later. */
+  posts(operatorId: string): RoutePost[] { return this.#posts.filter((p) => p.operatorId === operatorId); }
 
   /** Reads what changed. A call during a load makes it read once more after it. */
   reload(): Promise<void> {
@@ -125,6 +156,7 @@ export class PublishedFeeds {
     // Those switched off go first: reading an index must not hold that up.
     const on = new Set(heads.map((h) => h.code));
     this.#feeds = new Map([...this.#feeds].filter(([code]) => on.has(code)));
+    this.#posts = heads.length === 0 ? [] : await this.#o.store.routePosts(heads.map((h) => h.operatorId));
     this.#loadedAt = startedAt;
     if (changed.length === 0) return;
     // The ids of an earlier file must not go on: no feed until the index is read.

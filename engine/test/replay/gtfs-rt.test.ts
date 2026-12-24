@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseCsv } from '../../../gtfs/src/csv.ts';
+import type { RoutePost } from '../../src/gtfs-rt/feeds.ts';
 import type { LiveInstanceRow } from '../../src/live/types.ts';
 import { OPERATOR, PATTERN, ROUTE, Track, VEHICLE, type Scenario } from './harness.ts';
 import { CODE, rtSetup, type Decoded, type RtSetup } from './gtfs-rt.ts';
@@ -186,6 +187,63 @@ describe('GTFS-Realtime: a replayed drive', () => {
     assert.equal((await t.read('trip-updates')).entity.length, 1);
     t.s.clock.set(new Date('2026-11-28T01:00:00Z'));
     assert.equal((await t.read('trip-updates')).entity.length, 0, 'over');
+  });
+});
+
+describe('GTFS-Realtime: alerts', () => {
+  const post = (t: RtSetup, over: Partial<RoutePost> = {}): RoutePost => ({
+    id: '00000000-0000-4000-8000-0000000007c1', operatorId: OPERATOR, routeId: ROUTE, category: 'cancellation',
+    title: { ja: '本日運休', 'ja-Hrkt': 'ほんじつうんきゅう', en: 'No bus today' }, body: { ja: '大雪のため', en: '' },
+    publishedAt: new Date(t.s.clock.now().getTime() - 60_000), expiresAt: new Date(t.s.clock.now().getTime() + 60_000), ...over,
+  });
+  const show = async (t: RtSetup, over: Partial<RoutePost> = {}): Promise<Decoded> => {
+    t.store.posts = [post(t, over)];
+    await t.feeds.reload();
+    t.s.clock.set(new Date(t.s.clock.now().getTime() + 5_000));
+    return t.read('alerts');
+  };
+
+  it('a post on a public route, with its route in the file, times and languages', async () => {
+    const t = await setup();
+    const p = post(t);
+    const a = (await show(t)).entity[0]?.alert;
+    assert.deepEqual(a?.informedEntity?.map((x) => x.routeId), ['route/1']);
+    assert.deepEqual(a.activePeriod?.map((x) => [Number(x.start), Number(x.end)]), [[Math.floor(p.publishedAt.getTime() / 1000), Math.floor(Number(p.expiresAt) / 1000)]]);
+    assert.deepEqual([a.cause, a.effect], [1, 2]);
+    assert.deepEqual(a.headerText?.translation?.map((x) => [x.language, x.text]), [['ja', '本日運休'], ['en', 'No bus today']]);
+    assert.deepEqual(a.descriptionText?.translation?.map((x) => [x.language, x.text]), [['ja', '大雪のため']]);
+    const late = (await show(t, { category: 'delay', expiresAt: null, body: { ja: ' ' } })).entity[0]?.alert;
+    assert.deepEqual([late?.effect, late?.descriptionText, late?.activePeriod?.length], [3, null, 1]);
+    // "10 minutes late" without an end counts for a day, a cancellation until it is taken back.
+    const old = { publishedAt: new Date(t.s.clock.now().getTime() - 25 * 3600_000), expiresAt: null };
+    assert.equal((await show(t, { ...old, category: 'delay' })).entity.length, 0);
+    const open = (await show(t, old)).entity[0]?.alert;
+    assert.equal(Number(open?.activePeriod?.[0]?.end ?? 0), 0);
+    assert.equal((await t.read('trip-updates')).entity.length, 0);
+  });
+
+  it('only while it is published, on time without a reload', async () => {
+    const t = await setup();
+    const now = t.s.clock.now().getTime();
+    const count = async (at: number): Promise<number> => { t.s.clock.set(new Date(at)); return (await t.read('alerts')).entity.length; };
+    assert.equal((await show(t, { publishedAt: new Date(now + 30_000), expiresAt: new Date(now + 60_000) })).entity.length, 0);
+    assert.deepEqual([await count(now + 30_000), await count(now + 55_000), await count(now + 60_000)], [1, 1, 0]);
+  });
+
+  it('never of a route that is not public, not in the file, or of another operator', async () => {
+    const t = await setup();
+    assert.equal((await show(t)).entity.length, 1);
+    assert.equal((await show(t, { routeId: 'another route' })).entity.length, 0);
+    assert.equal((await show(t, { operatorId: 'another operator' })).entity.length, 0);
+    for (const visibility of ['invited_map', 'invited_eta', null] as const) {
+      t.live.extras.visibility = visibility;
+      await t.changed();
+      assert.equal((await show(t)).entity.length, 0, String(visibility));
+    }
+    t.live.extras.visibility = 'public';
+    t.live.extras.active = false;
+    await t.changed();
+    assert.equal((await show(t)).entity.length, 0, 'inactive');
   });
 });
 

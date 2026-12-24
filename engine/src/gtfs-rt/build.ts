@@ -9,17 +9,21 @@
  */
 import { createHash } from 'node:crypto';
 import { serviceTime } from '../core/time.ts';
+import type { I18nText } from '../alerts/types.ts';
 import type { LiveInstanceRow } from '../live/types.ts';
 import type { StopVisitView, TripView, ViewContext, Viewer } from '../live/views.ts';
 import { tripView } from '../live/views.ts';
-import type { PublishedFeed } from './feeds.ts';
-import type { FeedEntity, FeedMessage, StopTimeUpdate, TripDescriptor, TripUpdate, VehiclePosition } from './proto.ts';
+import type { PublishedFeed, RoutePost } from './feeds.ts';
+import type { Alert, FeedEntity, FeedMessage, StopTimeUpdate, TripDescriptor, TranslatedString, TripUpdate, VehiclePosition } from './proto.ts';
 
-export type FeedKind = 'vehicle-positions' | 'trip-updates';
-export const FEED_KINDS: readonly FeedKind[] = ['vehicle-positions', 'trip-updates'];
+export type FeedKind = 'vehicle-positions' | 'trip-updates' | 'alerts';
+export const FEED_KINDS: readonly FeedKind[] = ['vehicle-positions', 'trip-updates', 'alerts'];
 
 /** A trip stays in the feed this long after its end, the planned or the real one, whichever is later (ms). */
 const ENDED_MS = 10 * 60_000;
+
+/** News of a delay without an end counts this long: "10 minutes late" is not true for ever (ms). */
+const DELAY_MS = 24 * 3600_000;
 
 const ANYONE: Viewer = { uid: null, follows: false };
 
@@ -169,10 +173,44 @@ function tripUpdate(p: PublishedTrip, feed: PublishedFeed, now: number): TripUpd
   };
 }
 
-export function buildRealtime(ctx: ViewContext, feed: PublishedFeed, kind: FeedKind): FeedMessage {
+/** Every language with a text; ja-Hrkt is the reading of the Japanese one, not a translation. */
+function translated(text: I18nText): TranslatedString | null {
+  const translation = Object.entries(text)
+    .filter(([language, t]) => language !== 'ja-Hrkt' && t.trim() !== '')
+    .map(([language, t]) => ({ text: t, language }));
+  return translation.length === 0 ? null : { translation };
+}
+
+/** A post on a public route of the file, while it is published. */
+function alertOf(ctx: ViewContext, feed: PublishedFeed, p: RoutePost): Alert | null {
+  const routeId = feed.index.routes[p.routeId];
+  if (routeId === undefined || ctx.dir.access.routeAccess(null, p.routeId) < 2) return null;
+  const until = p.expiresAt ?? (p.category === 'delay' ? new Date(p.publishedAt.getTime() + DELAY_MS) : null);
+  if (p.publishedAt > ctx.now || (until !== null && until <= ctx.now)) return null;
+  const headerText = translated(p.title);
+  if (!headerText) return null;
+  const descriptionText = translated(p.body);
+  return {
+    activePeriod: [{ start: Math.floor(p.publishedAt.getTime() / 1000), ...(until === null ? {} : { end: Math.floor(until.getTime() / 1000) }) }],
+    informedEntity: [{ routeId }],
+    cause: 'UNKNOWN_CAUSE',
+    // Not NO_SERVICE: the post names a route, but mostly means single trips of
+    // it. Which ones, the trip updates say.
+    effect: p.category === 'cancellation' ? 'REDUCED_SERVICE' : 'SIGNIFICANT_DELAYS',
+    headerText,
+    ...(descriptionText ? { descriptionText } : {}),
+  };
+}
+
+export function buildRealtime(ctx: ViewContext, feed: PublishedFeed, kind: FeedKind, posts: readonly RoutePost[] = []): FeedMessage {
   const now = Math.floor(ctx.now.getTime() / 1000);
   const entity: FeedEntity[] = [];
-  for (const p of publishedTrips(ctx, feed, kind)) {
+  if (kind === 'alerts') {
+    for (const p of posts) {
+      const alert = p.operatorId === feed.operatorId ? alertOf(ctx, feed, p) : null;
+      if (alert) entity.push({ id: p.id, alert });
+    }
+  } else for (const p of publishedTrips(ctx, feed, kind)) {
     const id = `${p.trip.startDate}/${p.trip.tripId}`;
     if (kind === 'vehicle-positions') {
       const vehicle = vehiclePosition(p, feed, now);

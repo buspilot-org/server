@@ -53,6 +53,38 @@ describe('published feeds (database)', () => {
     assert.deepEqual([feed?.version, feed?.index], ['v1', INDEX]);
   });
 
+  it('posts: only cancellations and delays on a route, for everyone, with a time and not over', async () => {
+    const [route, audience] = ['b4500000-0000-4000-8000-000000000002', 'b4500000-0000-4000-8000-000000000003'];
+    await sql`insert into public.route (id, operator_id, name) values (${route}, ${OP}, ${sql.json({ en: 'Route' })})`;
+    await sql`insert into public.audience (id, operator_id, name) values (${audience}, ${OP}, ${sql.json({ en: 'Group' })})`;
+    const add = async (title: string, over: Record<string, string | null> = {}): Promise<void> => {
+      const p = { route_id: route, audience_id: null, category: 'cancellation', published: '-1 hour', expires: '1 hour', ...over };
+      await sql`insert into public.post (operator_id, title, body, route_id, audience_id, category, published_at, expires_at)
+        values (${OP}, ${sql.json({ en: title })}, ${sql.json({ en: 'Text' })}, ${p.route_id}, ${p.audience_id}, ${p.category},
+                now() + ${p.published}::interval, now() + ${p.expires}::interval)`;
+    };
+    const feeds = new PublishedFeeds({ store, log: silentLogger, now: () => new Date(), maxAgeS: 300, debounceMs: 10 });
+    await feeds.refresh();
+    try {
+      assert.deepEqual(feeds.posts(OP), []);
+      await add('group', { audience_id: audience });
+      await add('no route', { route_id: null });
+      await add('general', { category: 'general' });
+      await add('event', { category: 'event' });
+      await add('draft', { published: null });
+      await add('over', { published: '-2 hours', expires: '-1 hour' });
+      await add('later', { published: '30 minutes' });
+      await add('no end', { category: 'delay', expires: null });
+      await add('now');
+      const end = Date.now() + 5_000;
+      while (feeds.posts(OP).length < 3 && Date.now() < end) await new Promise((r) => { setTimeout(r, 10); });
+      assert.deepEqual(feeds.posts(OP).map((p) => p.title.en).sort(), ['later', 'no end', 'now']);
+      assert.ok(feeds.posts(OP).every((p) => p.publishedAt instanceof Date && p.routeId === route));
+    } finally {
+      await feeds.close();
+    }
+  });
+
   it('the switch and the plan end it at once', async () => {
     const feeds = new PublishedFeeds({ store, log: silentLogger, now: () => new Date(), maxAgeS: 300, debounceMs: 10 });
     await feeds.refresh();

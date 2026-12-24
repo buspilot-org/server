@@ -6,7 +6,7 @@
 import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
 import { buildFeed, type BuiltFeed } from '../../../gtfs/src/export/build.ts';
 import type { ExportSource } from '../../../gtfs/src/export/timetable.ts';
-import type { FeedStore, PublishedFeed } from '../../src/gtfs-rt/feeds.ts';
+import type { FeedStore, PublishedFeed, RoutePost } from '../../src/gtfs-rt/feeds.ts';
 import { PublishedFeeds } from '../../src/gtfs-rt/feeds.ts';
 import { createApp } from '../../src/http/app.ts';
 import { LiveHub } from '../../src/live/hub.ts';
@@ -57,6 +57,7 @@ export function exportSource(s: Scenario, snapshot: LiveSnapshot, from: string):
 
 export class MemoryFeedStore implements FeedStore {
   feeds: PublishedFeed[] = [];
+  posts: RoutePost[] = [];
   loads: string[][] = [];
   fail = false;
   /** The index cannot be read. */
@@ -64,6 +65,7 @@ export class MemoryFeedStore implements FeedStore {
   #changed: (() => void) | null = null;
   publishedFeeds(): Promise<Omit<PublishedFeed, 'index'>[]> { return this.fail ? Promise.reject(new Error('down')) : Promise.resolve([...this.feeds]); }
   loadFeeds(codes: readonly string[]): Promise<PublishedFeed[]> { this.loads.push([...codes]); return this.failIndex ? Promise.reject(new Error('too slow')) : Promise.resolve(this.feeds.filter((f) => codes.includes(f.code))); }
+  routePosts(operatorIds: readonly string[]): Promise<RoutePost[]> { return Promise.resolve(this.posts.filter((p) => operatorIds.includes(p.operatorId))); }
   listenFeedChanges(onChange: () => void): Promise<() => Promise<void>> { this.#changed = onChange; return Promise.resolve(() => Promise.resolve()); }
   notify(): void { this.#changed?.(); }
 }

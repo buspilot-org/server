@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:3faba8223bce71da24cc779c4e0b51dbeb326dd7ca910a3a2441be35493b2e7d
+prose_version: threat-model.md@sha256:60592f33423b6eb35d815992fb1fab9cd1618700cf006811f68068f55f67d683
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -638,9 +638,10 @@ entry_points:
     - rate
     caller_must_enforce: 'none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for
       an operator whose timetable file is published; built from what a visitor without an account gets, for
-      scheduled trips of that file only, at most every 5 s per feed and only when asked for; no crew and no vehicle
-      row id, the vehicle''s id in the feed changes every service day (it is a hash without a secret: someone who
-      knows the vehicle''s row id can work it out)'
+      scheduled trips of that file only, and as alerts from published news that everyone may read about a public
+      route, at most every 5 s per feed and only when asked for; no crew and no vehicle row id, the vehicle''s id in
+      the feed changes every service day (it is a hash without a secret: someone who knows the vehicle''s row id can
+      work it out)'
     provenance:
       kind: documented
       source: engine/README.md "GTFS-Realtime"
