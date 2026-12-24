@@ -10,7 +10,9 @@
 -- as long as for rider devices. The app registers its target once per start,
 -- so an app that keeps running does not renew the row; but it refreshes its
 -- Auth session about every hour while it is open, so that counts too. After a
--- longer break the app registers again when it starts.
+-- longer break the app registers again when it is started anew. A push that
+-- FCM accepted does not count, unlike for riders: a lost phone would keep its
+-- target for as long as the office writes notices.
 
 -- As in 20270304140000_late_messages.sql, plus the 90 days.
 create or replace function private.purge_crew_messages()

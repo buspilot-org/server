@@ -558,7 +558,7 @@ A notice from the office is pushed to the crew's phones (Buspilot Crew), code `s
 
 - **When:** on `LISTEN buspilot_crew` and every 60 s (the end of a shift, retries, a lost connection).
 - **To whom** (`private.claim_crew_notice_pushes`): every sign-in with a push target of the person, or of everyone at the operator; not whoever wrote it, not who has read it, and **nobody on an open shift**: that push goes after the shift if the notice is still unread and less than a day old. A sign-in that is over (signed out, a staff card's session ended, no longer staff) gets nothing.
-- **Once:** claiming writes the `private.crew_notice_push` row, so a second engine or a restart does not send it again. An engine that dies between claiming and sending loses that push; the notice stays unread in the app. Network errors and FCM outages are tried again after 1, 5 and 15 minutes; an invalid target is deleted. The daily purge deletes targets nobody has used for 90 days (server#460).
+- **Once:** claiming writes the `private.crew_notice_push` row, so a second engine or a restart does not send it again. An engine that dies between claiming and sending loses that push; the notice stays unread in the app. Network errors and FCM outages are tried again after 1, 5 and 15 minutes; an invalid target is deleted. The daily purge deletes targets of sign-ins that ended or were not used for 90 days (server#460).
 
 ```json
 {

@@ -164,7 +164,7 @@ select pg_temp.s(k), pg_temp.u(k), pg_temp.x(), 'tok-' || right(k, 1) from unnes
 update private.crew_push_token set updated_at = now() - interval '91 days' where token <> 'tok-c';
 update auth.sessions set updated_at = now() - interval '91 days', refreshed_at = null where id in (pg_temp.s('0a'), pg_temp.s('0b'), pg_temp.s('0c'), pg_temp.s('01'));
 update auth.sessions set refreshed_at = now() at time zone 'UTC' where id = pg_temp.s('0b');
-update auth.sessions set refreshed_at = (now() - interval '89 days') at time zone 'UTC' where id = pg_temp.s('01');
+update auth.sessions set updated_at = now() - interval '89 days' where id = pg_temp.s('01');
 select private.purge_expired_data();
 select is((select string_agg(token, ',' order by token) from private.crew_push_token), 'tok-b,tok-c,tok-o', 'the daily purge deletes a token whose sign-in was not used for 90 days, and only that');
 select pg_temp.as_user('0a');
