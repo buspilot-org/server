@@ -216,7 +216,7 @@ export class AreaFiles {
         }
         await this.#download(f, name);
       }
-      const catalogue = await this.#source.get(next.catalogue.key);
+      const catalogue = await this.#source.get(next.catalogue.key, next.catalogue.bytes);
       if (!catalogue) throw new Error(`catalogue ${next.catalogue.key} named in the manifest is missing`);
       if (catalogue.length !== next.catalogue.bytes || sha256Hex(catalogue) !== next.catalogue.sha256) throw new Error('catalogue: size or sha256 does not match the manifest');
       await writeAtomic(join(this.#dir, catalogueName(next.catalogue.sha256)), catalogue);
@@ -242,7 +242,7 @@ export class AreaFiles {
     const path = join(this.#dir, name);
     const tmp = `${path}.${String(process.pid)}.tmp`;
     try {
-      const written = await this.#source.download(f.key, tmp);
+      const written = await this.#source.download(f.key, tmp, f.bytes);
       if (!written) throw new Error(`area file ${f.key} named in the manifest is missing`);
       if (written.bytes !== f.bytes || written.sha256 !== f.sha256) throw new Error(`area file ${f.key}: size or sha256 does not match the manifest`);
       await rename(tmp, path);

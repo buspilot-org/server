@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { GtfsDataJp, RepoError, userAgent } from '../../src/gtfsdatajp.ts';
+import { fileHosts, GtfsDataJp, RepoError, userAgent } from '../../src/gtfsdatajp.ts';
 import { feedKey, FsStorage, S3Storage, sha256File, sha256Hex } from '../../src/storage.ts';
 
 interface Call { url: string; method: string; headers: Headers }
@@ -88,6 +88,35 @@ describe('GtfsDataJp', () => {
     const repo = new GtfsDataJp({ fetch, pauseMs: 0, maxDownloadBytes: 1000 });
     await assert.rejects(repo.download('https://api.gtfs-data.jp/v2/organizations/a/feeds/b/files/feed.zip?rid=current'), RepoError);
     await assert.rejects(repo.download('https://example.org/feed.zip'), /only from the repository/);
+  });
+
+  it('follows a redirect once, only over https to the file storage or on the API itself', async () => {
+    const url = 'https://api.gtfs-data.jp/v2/organizations/a/feeds/b/files/feed.zip?rid=current';
+    const [host] = fileHosts;
+    assert.ok(host);
+    const redirectTo = (location: string) => fakeFetch((u) => u === url
+      ? new Response(null, { status: 302, headers: { location } })
+      : new Response('zip'));
+    for (const location of ['https://evil.example/feed.zip', `http://${host}/feed.zip`, `https://${host}:8443/feed.zip`, `https://${host}.evil.example/feed.zip`, 'https://127.0.0.1/feed.zip']) {
+      const { fetch, calls } = redirectTo(location);
+      await assert.rejects(new GtfsDataJp({ fetch, pauseMs: 0 }).download(url), /unexpected host/, location);
+      assert.equal(calls.length, 1, location);
+    }
+    for (const location of [`https://${host}/a/b/uid/feed.zip?sig=x`, '/v2/stored/feed.zip']) {
+      const { fetch, calls } = redirectTo(location);
+      assert.equal((await new GtfsDataJp({ fetch, pauseMs: 0 }).download(url)).toString(), 'zip');
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1]?.url, new URL(location, url).toString());
+    }
+  });
+
+  it('a second redirect or an unreadable one fails with a clear message', async () => {
+    const [host] = fileHosts;
+    const twice = fakeFetch(() => new Response(null, { status: 302, headers: { location: `https://${host ?? ''}/feed.zip` } }));
+    await assert.rejects(new GtfsDataJp({ fetch: twice.fetch, pauseMs: 0 }).download('https://api.gtfs-data.jp/v2/x.zip'), /download: HTTP 302/);
+    assert.equal(twice.calls.length, 2);
+    const bad = fakeFetch(() => new Response(null, { status: 302, headers: { location: 'https://[' } }));
+    await assert.rejects(new GtfsDataJp({ fetch: bad.fetch, pauseMs: 0 }).download('https://api.gtfs-data.jp/v2/x.zip'), /unreadable address/);
   });
 
   it('waits between requests', async () => {
