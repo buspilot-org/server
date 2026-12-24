@@ -9,7 +9,12 @@
  * - A shift's phone that had no signal sends its buffered positions after
  *   the shift ended (the driver ended it offline, server#348): a position
  *   fixed during a shift that ended within ENDED_SHIFT_LATE_S is still that
- *   shift's.
+ *   shift's. If the engine had ended the shift by itself, positions after
+ *   that end count too while they show the bus still on its trip, and the
+ *   end moves with them (server#374, late.ts).
+ * - A shift started without signal reaches the server later and may share its
+ *   bus with another open shift. While two phones track for one bus, nobody
+ *   knows which is on it: riders get no live data of it (sharedVehicles).
  * - Installed trackers and dedicated phones send with the vehicle's fixed
  *   device ID (`traccar_device_id`) on a vehicle with `sign_in_required = false`.
  * - Anything else is ignored: nothing about the device is kept.
@@ -39,6 +44,10 @@ export interface OpenShift {
   plannedEndAt: Date | null;
   /** Who is on the shift (ShiftRow.crewKey); compared only. */
   crewKey?: string;
+  /** When the shift moved to this vehicle ("Change bus"); absent: it started on it. */
+  vehicleSince?: Date | null;
+  /** Started without signal: when the start reached the server (later than startedAt). Absent: started online. */
+  receivedAt?: Date | null;
 }
 
 /** A shift that ended recently, for its phone's late positions (server#348). */
@@ -49,6 +58,10 @@ export interface EndedShift {
   deviceId: string;
   startedAt: Date;
   endedAt: Date;
+  /** As for OpenShift. */
+  vehicleSince?: Date | null;
+  /** The engine ended it by itself: the bus may have driven on without signal (server#374). */
+  automatic?: boolean;
 }
 
 /** How long after a shift ended its phone's positions from the shift still count (s): a day without signal. */
@@ -109,6 +122,8 @@ export interface DeviceRouting {
 export type Resolution =
   | { kind: 'shift'; vehicle: Vehicle; shift: OpenShift }
   | { kind: 'ended_shift'; vehicle: Vehicle; shift: EndedShift }
+  /** Fixed after the engine ended the shift by itself: the shift's only if the bus was still on its trip (server#374). */
+  | { kind: 'after_automatic_end'; vehicle: Vehicle; shift: EndedShift }
   | { kind: 'fixed'; vehicle: Vehicle }
   | { kind: 'none' };
 
@@ -126,9 +141,15 @@ export function resolveDevice(routing: DeviceRouting, deviceId: string, fixTime?
     if (vehicle && (fixTime === undefined || fixTime >= shift.startedAt)) return { kind: 'shift', vehicle, shift };
   }
   if (fixTime !== undefined) {
-    const ended = routing.endedByDevice.get(deviceId)?.find((e) => fixTime >= e.startedAt && fixTime <= e.endedAt);
+    const list = routing.endedByDevice.get(deviceId) ?? [];
+    const ended = list.find((e) => fixTime >= e.startedAt && fixTime <= e.endedAt);
     const vehicle = ended && routing.vehiclesById.get(ended.vehicleId);
     if (ended && vehicle) return { kind: 'ended_shift', vehicle, shift: ended };
+    // After the phone's last shift before the fix, if the engine ended that one.
+    let last: EndedShift | undefined;
+    for (const e of list) if (e.endedAt < fixTime && (!last || e.endedAt > last.endedAt)) last = e;
+    const lastVehicle = last && routing.vehiclesById.get(last.vehicleId);
+    if (last?.automatic === true && lastVehicle) return { kind: 'after_automatic_end', vehicle: lastVehicle, shift: last };
   }
   if (shift) return { kind: 'none' };
   const vehicle = routing.fallbackByDevice.get(deviceId);
@@ -162,6 +183,27 @@ export function buildRouting(vehicles: Iterable<Vehicle>, shifts: Iterable<OpenS
   return { shiftsByDevice, endedByDevice, fallbackByDevice, vehiclesById };
 }
 
+/**
+ * Vehicles with more than one open shift whose phone tracks: one of the
+ * shifts was started without signal and reached the server after the other
+ * (vehicle-app#186). Both are kept; which phone is on the bus is not known.
+ */
+export function sharedVehicles(shifts: Iterable<OpenShift>): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const s of shifts) {
+    if (s.deviceId === null) continue;
+    if (seen.has(s.vehicleId)) shared.add(s.vehicleId);
+    seen.add(s.vehicleId);
+  }
+  return shared;
+}
+
+/** Since when the shift has been on its vehicle. */
+export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>): Date {
+  return s.vehicleSince ?? s.startedAt;
+}
+
 export type ShiftEndReason = 'idle' | 'after_last_trip' | 'planned_end' | 'too_long';
 
 export interface ShiftContext {
@@ -170,6 +212,10 @@ export interface ShiftContext {
   lastSeenAt: Date | null;
   /** The vehicle runs a trip now. */
   tripRunning: boolean;
+  /** Two shifts share the vehicle, and the other one's phone was heard after this one's. */
+  otherPhoneSends?: boolean;
+  /** Two shifts share the vehicle, and this one's phone is sending positions it kept without signal: once it ended, they would be lost. */
+  uploading?: boolean;
   /** When the vehicle's last trip ended, if it ended during this shift. */
   lastTripEndedAt: Date | null;
   /** A trip the vehicle may run (its own, or one any vehicle of the operator may run) is left for the shift (tripLeftForShift). */
@@ -237,9 +283,16 @@ export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string,
 
 /** Why the shift should end now, or null to keep it open. */
 export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: ShiftSettings): ShiftEndReason | null {
-  if (ctx.tripRunning) return null;
+  const received = shift.receivedAt?.getTime() ?? 0;
   const now = ctx.now.getTime();
-  const seen = Math.max(shift.startedAt.getTime(), ctx.lastSeenAt?.getTime() ?? 0);
+  // Started without signal: its phone gets time to send what it kept.
+  if (now < received + settings.endMarginS * 1000) return null;
+  const seen = Math.max(shift.startedAt.getTime(), received, ctx.lastSeenAt?.getTime() ?? 0);
+  if (ctx.uploading === true) return null;
+  // Two shifts share the bus and only the other's phone sends: riders see
+  // nothing of the bus until one is left, so the trips do not keep this one.
+  if (ctx.otherPhoneSends === true && now - seen >= settings.idleEndS * 1000) return 'idle';
+  if (ctx.tripRunning) return null;
   if (now - shift.startedAt.getTime() >= MAX_SHIFT_S * 1000) return 'too_long';
   // A phone may go quiet while parked between the morning and afternoon runs.
   if (ctx.tripLeft) return null;

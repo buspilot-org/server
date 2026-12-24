@@ -310,10 +310,43 @@ export class MemoryStore implements Store, AlertStore {
 
   endShift(shiftId: string, at: Date): Promise<boolean> {
     const before = this.rows.shifts.length;
+    const shift = this.rows.shifts.find((s) => s.id === shiftId);
     this.rows.shifts = this.rows.shifts.filter((s) => s.id !== shiftId);
     if (this.rows.shifts.length === before) return Promise.resolve(false);
     this.endedShifts.push({ id: shiftId, at });
+    if (shift?.deviceId) {
+      const { id, operatorId, vehicleId, deviceId, startedAt } = shift;
+      this.endedShiftRows.push({ id, operatorId, vehicleId, deviceId, startedAt, endedAt: at, automatic: true });
+    }
     return Promise.resolve(true);
+  }
+
+  /** Ends moved by late positions (server#374), in order. */
+  movedEnds: { id: string; at: Date }[] = [];
+
+  extendShift(shiftId: string, at: Date): Promise<Date | null> {
+    const e = this.endedShiftRows.find((x) => x.id === shiftId);
+    if (e?.automatic !== true || at <= e.endedAt) return Promise.resolve(null);
+    e.endedAt = at;
+    this.movedEnds.push({ id: shiftId, at });
+    return Promise.resolve(at);
+  }
+
+  /** Late positions kept for the track of a trip that is over (also in recentPositions). */
+  latePositions: RecentPositionWrite[] = [];
+
+  keepLatePosition(rp: RecentPositionWrite): Promise<void> {
+    if (this.failNext > 0) {
+      this.failNext--;
+      return Promise.reject(new Error('simulated database failure'));
+    }
+    const row = rp.tripInstanceId === null ? undefined : this.instance(rp.tripInstanceId);
+    if (row?.status === 'completed' && row.vehicleId === rp.vehicleId
+      && !this.recentPositions.some((x) => x.vehicleId === rp.vehicleId && x.fixTime.getTime() === rp.fixTime.getTime())) {
+      this.recentPositions.push(rp);
+      this.latePositions.push(rp);
+    }
+    return Promise.resolve();
   }
 
   createTripInstances(): Promise<number> {

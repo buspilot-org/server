@@ -63,6 +63,8 @@ export interface ViewContext {
   fix(vehicleId: string): VehicleFix | undefined;
   /** The vehicle waiting at a planned trip's first stop, fresh (Engine.atStartStop). */
   atStartStop(tripInstanceId: string): AtStartStop | undefined;
+  /** Riders get no live data of the vehicle: two shifts share it, or what is known arrived late (Engine.withheld). */
+  withheld?(vehicleId: string): boolean;
   /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
   patternLine?(patternId: string): readonly (readonly [number, number])[] | undefined;
   /** False until the engine has loaded its timetables: no line is known yet (503, not 404). */
@@ -376,14 +378,15 @@ function tripState(ctx: ViewContext, i: LiveInstanceRow): TripState {
   const p = rt.progress;
   const status = statusOf(ctx, i);
   const active = status === 'active';
-  const fix = active && p.vehicleId !== null ? ctx.fix(p.vehicleId) ?? null : null;
+  const withheld = active && p.vehicleId !== null && ctx.withheld?.(p.vehicleId) === true;
+  const fix = active && !withheld && p.vehicleId !== null ? ctx.fix(p.vehicleId) ?? null : null;
   let lastSeen = p.lastFixAt;
   if (fix && (!lastSeen || fix.at > lastSeen)) lastSeen = fix.at;
-  const stale = active && (lastSeen === null || (ctx.now.getTime() - lastSeen.getTime()) / 1000 > ctx.staleAfterS);
+  const stale = withheld || active && (lastSeen === null || (ctx.now.getTime() - lastSeen.getTime()) / 1000 > ctx.staleAfterS);
   return {
     status, startedAt: p.startedAt, endedAt: p.endedAt ?? i.endedAt, offRoute: active && p.offRouteSince !== null,
-    tracked: true, stale, lastSeenAt: active ? lastSeen : null,
-    events: new Map(p.stops.map((s) => [s.sequence, s])), scheduledStart, timeOf, fix,
+    tracked: true, stale, lastSeenAt: active && !withheld ? lastSeen : null,
+    events: new Map(p.stops.map((s) => [s.sequence, withheld ? { ...s, eta: null } : s])), scheduledStart, timeOf, fix,
   };
 }
 
