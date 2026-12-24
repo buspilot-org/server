@@ -56,7 +56,7 @@ export type Change = { all: true } | { all: false; routeIds: readonly string[]; 
 export type ChangeListener = (c: Change) => void;
 
 /** What a staff topic counts (server#286): changes of an operator's trips, its vehicles' positions, its open shifts and the last build of its published timetable (gtfs_feed, server#44). */
-export interface StaffCounters { trips: number; positions: number; shifts: number; feed: number }
+export interface StaffCounters { trips: number; positions: number; shifts: number; feed: number; messages: number }
 export type StaffPart = keyof StaffCounters;
 /** Operators whose staff counter `part` moved; null: all of them (a part reload). */
 export type StaffListener = (operatorIds: ReadonlySet<string> | null, part: StaffPart) => void;
@@ -414,7 +414,7 @@ export class LiveHub implements TripObserver {
    */
   staffCounters(operatorId: string): StaffCounters {
     const c = this.#staff.get(operatorId);
-    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0, feed: c?.feed ?? 0 };
+    return { trips: (c?.trips ?? 0) + this.#staffReloads, positions: c?.positions ?? 0, shifts: c?.shifts ?? 0, feed: c?.feed ?? 0, messages: c?.messages ?? 0 };
   }
 
   onStaffChange(l: StaffListener): () => void {
@@ -440,7 +440,7 @@ export class LiveHub implements TripObserver {
   #bumpStaff(part: StaffPart, operatorIds: Iterable<string>): void {
     const ops = new Set<string>();
     for (const op of operatorIds) {
-      const c = this.#staff.get(op) ?? { trips: 0, positions: 0, shifts: 0, feed: 0 };
+      const c = this.#staff.get(op) ?? { trips: 0, positions: 0, shifts: 0, feed: 0, messages: 0 };
       c[part]++;
       this.#staff.set(op, c);
       ops.add(op);
@@ -802,6 +802,11 @@ export class LiveHub implements TripObserver {
 
   shiftsChanged(operatorIds: readonly string[]): void {
     this.#bumpStaff('shifts', operatorIds);
+  }
+
+  /** Notices, late messages or notes of the operator's crew changed (server#425 to #427). */
+  crewMessagesChanged(operatorId: string): void {
+    this.#bumpStaff('messages', [operatorId]);
   }
 
   atStartStopChanged(instance: TripInstance): void {

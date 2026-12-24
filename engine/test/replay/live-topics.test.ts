@@ -25,7 +25,7 @@ const OTHER = '0f000000-0000-4000-8000-00000000000b';
 const UNKNOWN_OP = '00000000-0000-4000-8000-00000000dead';
 const EDITOR = '0f000000-0000-4000-8000-00000000000e';
 
-interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number; feed: number }
+interface StaffEvent { topic: string; v: number; trips: number; positions: number; shifts: number; feed: number; messages: number }
 const ALL = `me,operator:${OPERATOR},route:${ROUTE},trip:${TRIP}`;
 
 interface Setup {
@@ -416,6 +416,12 @@ describe('live API: topic stream (server#253)', () => {
     await pause(30);
     assert.deepEqual(r.events('staff').at(-1), { ...last, feed: last.feed + 1 });
     assert.equal(t.live.loads, loads);
+    // A notice, late message or note of its crew: the messages counter only (server#425 to #427).
+    t.hub.crewMessagesChanged(UNKNOWN_OP);
+    t.hub.crewMessagesChanged(OPERATOR);
+    await r.until(() => (r.events('staff').at(-1) as StaffEvent).messages === last.messages + 1);
+    await pause(30);
+    assert.deepEqual(r.events('staff').at(-1), { ...last, feed: last.feed + 1, messages: last.messages + 1 });
     await r.cancel();
   });
 
@@ -462,6 +468,13 @@ describe('live API: topic stream (server#253)', () => {
     t.hub.vehicleUpdated({ vehicleId: 'v-1', operatorId: OPERATOR, tripInstanceId: null, lon: 135, lat: 34.7, speedKmh: 0, heading: null, accuracyM: null, at: new Date() });
     await pause(30);
     assert.equal(r.events('shift').length, 2);
+    // A notice or note at its operator does (server#425, #427); at another one not.
+    t.hub.crewMessagesChanged(UNKNOWN_OP);
+    await pause(30);
+    assert.equal(r.events('shift').length, 2);
+    t.hub.crewMessagesChanged(OPERATOR);
+    await r.until(() => r.events('shift').length === 3);
+    assert.notEqual((r.events('shift')[2] as { state: string }).state, (r.events('shift')[1] as { state: string }).state);
     // It ends.
     shifts = [];
     t.hub.shiftsChanged([OPERATOR]);

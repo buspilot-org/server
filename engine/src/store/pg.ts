@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, CrewNoticePush, CrewPushStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -43,7 +43,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, SupportMailStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, LiveStore, StaffStore, ScanStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -229,6 +229,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
   /** LISTEN for shift changes (channel buspilot_shift, 20261130100000_shifts.sql). */
   async listenShiftChanges(onChange: () => void, onConnect: () => void): Promise<() => Promise<void>> {
     const req = await this.sql.listen('buspilot_shift', () => { onChange(); }, () => { onConnect(); });
+    return () => req.unlisten();
+  }
+
+  /** LISTEN for crew messages (channel buspilot_crew, 20270304130000_crew_notices.sql): `<what>:<operator id>`. */
+  async listenCrewMessages(onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>> {
+    const req = await this.sql.listen('buspilot_crew', onChange, () => { onConnect(); });
     return () => req.unlisten();
   }
 
@@ -939,6 +945,24 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
     await this.sql`
       update public.post_delivery set result = 'queued', not_before = ${notBefore}
        where post_id = ${postId} and device_id = ${deviceId} and result = 'pending'`;
+  }
+
+  /** Pushes about notices from the office (server#425, migration 20270304130000_crew_notices.sql). */
+  async claimCrewNoticePushes(limit: number, maxAgeS: number): Promise<CrewNoticePush[]> {
+    const rows = await this.sql<{ notice_id: string; session_id: string; operator_id: string; token: string; language: string | null; attempts: number }[]>`
+      select notice_id, session_id, operator_id, token, language, attempts
+        from private.claim_crew_notice_pushes(${limit}, make_interval(secs => ${maxAgeS}::double precision))`;
+    return rows.map((r) => ({
+      noticeId: r.notice_id, sessionId: r.session_id, operatorId: r.operator_id, pushToken: r.token, language: r.language, attempts: r.attempts,
+    }));
+  }
+
+  async finishCrewNoticePush(noticeId: string, sessionId: string, result: string, retryInS: number | null): Promise<void> {
+    await this.sql`select private.finish_crew_notice_push(${noticeId}, ${sessionId}, ${result}, make_interval(secs => ${retryInS ?? 0}::double precision))`;
+  }
+
+  async clearCrewPushToken(sessionId: string, token: string): Promise<void> {
+    await this.sql`select private.clear_crew_push_token(${sessionId}, ${token})`;
   }
 
   /** Emails to owners about support access (server#198, migration 20270215100000_support_access_mails.sql). */
