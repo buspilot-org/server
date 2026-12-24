@@ -28,6 +28,7 @@
     "@types/node": "^26.6.12",
     "centrifuge": "5.8.0",
     "eslint": "^10.17.0",
+    "gtfs-realtime-bindings": "3.0.0",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.75.0"
   }

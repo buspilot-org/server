@@ -16,6 +16,7 @@ import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
+import { PgFeedStore, PublishedFeeds } from './gtfs-rt/feeds.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { CentrifugoPublisher } from './live/centrifugo.ts';
 import { SharedViews } from './live/shared-views.ts';
@@ -51,6 +52,8 @@ const TIMETABLE_EVAL_SECONDS = 30;
 const NEWS_POLL_SECONDS = 30;
 /** How often emails to owners about support access are looked for and sent (s). */
 const SUPPORT_MAIL_POLL_SECONDS = 30;
+/** How often the published GTFS files are looked up again, besides the notifications (s). */
+const PUBLISHED_FEEDS_SECONDS = 60;
 const log = createLogger(config.logLevel);
 // How the last process ended, read before anything else can fail (server#342).
 const lifecycle = new Lifecycle(config.timetables.dataDir, log);
@@ -245,10 +248,14 @@ const centrifugo = config.live.centrifugo === null ? null : new CentrifugoPublis
 if (centrifugo) log.info('route channels on Centrifugo', { clientUrl: config.live.centrifugo?.clientUrl });
 const memory = new MemoryWatch(log);
 memory.start();
+// GTFS-Realtime feeds of the operators that publish their timetable (server#45); off unless GTFS_RT is on.
+const publishedFeeds = config.gtfsRt ? new PublishedFeeds({ store: new PgFeedStore(store.sql), log, now: () => systemClock.now(), maxAgeS: config.live.maxAgeS }) : null;
+if (publishedFeeds) log.info('GTFS-Realtime feeds are on');
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}),
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, ...(centrifugo ? { centrifugo } : {}) },
+  ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}),
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
@@ -364,6 +371,10 @@ function startChangeLogTimers(): void {
   });
 }
 void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS) not loaded yet', { error: errorMessage(err) }); });
+if (publishedFeeds) {
+  void publishedFeeds.refresh().catch((err: unknown) => { log.warn('loading the published feeds failed', { error: errorMessage(err) }); });
+  timers.push(every('published feeds refresh', PUBLISHED_FEEDS_SECONDS, () => publishedFeeds.refresh()));
+}
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
 
 timers.push(every('live reload', config.live.reloadS, async () => {
@@ -535,6 +546,7 @@ function shutdown(signal: string): void {
   replica?.close();
   subscriptionChanges?.close();
   centrifugo?.close();
+  void publishedFeeds?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the

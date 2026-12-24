@@ -5,6 +5,7 @@
  *   protocol, positions.ts, which also lists its answers).
  * - `GET /healthz`
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
+ * - GTFS-Realtime feeds (`/v1/public/gtfs-rt/…`, see gtfs-rt.ts)
  * - the system check for staff (`/v1/staff/…`, see staff.ts)
  * - area files for the rider app's search (`/v1/public/areas…`, and signed in `/v1/member/areas…`, see areas.ts)
  */
@@ -17,6 +18,8 @@ import type { LastExit } from '../lifecycle.ts';
 import type { MemoryState } from '../memory.ts';
 import { errorMessage } from '../log.ts';
 import { registerAreaRoutes, registerMemberAreaRoutes } from './areas.ts';
+import type { GtfsRtDeps } from './gtfs-rt.ts';
+import { registerGtfsRtRoutes } from './gtfs-rt.ts';
 import type { LiveDeps } from './live.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
@@ -45,6 +48,8 @@ export interface AppDeps {
   areas?: AreaFiles;
   /** Area files of feeds only signed-in clients get (absent: no /v1/member/areas routes; server#217). */
   restrictedAreas?: AreaFiles;
+  /** GTFS-Realtime feeds (absent, or no live API: no /v1/public/gtfs-rt routes). */
+  gtfsRt?: GtfsRtDeps['feeds'];
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
   /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
@@ -124,6 +129,7 @@ export function createApp(deps: AppDeps): Hono {
   if (deps.restrictedAreas) {
     registerMemberAreaRoutes(app, deps.restrictedAreas, { verifier: deps.live?.verifier ?? null, log, ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) });
   }
+  if (deps.live && deps.gtfsRt) registerGtfsRtRoutes(app, { hub: deps.live.hub, feeds: deps.gtfsRt });
   if (deps.live) registerLiveRoutes(app, deps.live);
   if (deps.staff) {
     registerStaffRoutes(app, {
