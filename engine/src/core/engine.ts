@@ -730,7 +730,7 @@ export class Engine {
     }
     // Its stored coordinates go too: riders with the map may read them.
     void this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, () => this.#shared.has(vehicleId))).catch((err: unknown) => {
-      this.#log.error('stored position not cleared', { vehicleId, error: errorMessage(err) });
+      this.#log.error('stored position not cleared yet; tried again', { vehicleId, error: errorMessage(err) });
     });
     this.#liveChanged(vehicleId);
   }
@@ -1039,8 +1039,11 @@ export class Engine {
     // Stored coordinates go as soon as no trip or after-trip window holds
     // them, even while another trip of the vehicle is due (its window gives
     // no right to coordinates); other phases once no window is open at all.
+    // Also what should be gone since two shifts share the vehicle, if that
+    // write failed (#hideVehicle).
     const mustClear = (w: StateWritten): boolean => w.phase !== 'off_duty'
-      && (phaseHasPosition(w.phase) ? !this.#positionWindowOpen(w.vehicleId, now) : !this.#anyWindowOpen(w.vehicleId, now));
+      && (this.withheld(w.vehicleId)
+        || (phaseHasPosition(w.phase) ? !this.#positionWindowOpen(w.vehicleId, now) : !this.#anyWindowOpen(w.vehicleId, now)));
     for (const [vehicleId, w] of this.#stateWritten) {
       if (!mustClear(w)) continue;
       jobs.push(this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, mustClear)));
@@ -1648,7 +1651,8 @@ export class Engine {
       this.#trustRow.delete(released.instance.id);
     }
     if (late) this.#notLive.add(vehicle.id);
-    else this.#notLive.delete(vehicle.id);
+    // A second shift may have come onto the bus while this one was saved (#hideVehicle).
+    else if (!this.#shared.has(vehicle.id)) this.#notLive.delete(vehicle.id);
     if (!late) this.#historyUntil.delete(vehicle.id);
     for (const [tr, u] of updates) {
       // A refused release keeps nothing of this position's trip changes.
