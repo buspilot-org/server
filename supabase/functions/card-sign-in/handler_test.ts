@@ -1,0 +1,164 @@
+// Unit tests for the card-sign-in handler (no database).
+// Run: deno test supabase/functions/card-sign-in/
+import { assert, assertEquals } from "@std/assert";
+import { type CardRequest, DepError, type Deps, handleCardSignIn, parseRequest, type Passed } from "./handler.ts";
+
+const PHONE = "ab".repeat(32);
+const CARD = "ABCDEFGHJKLMNPQRSTUVWXYZ23";
+const NOW = 1_800_000_000;
+const base = { phone_secret: PHONE, card_secret: CARD };
+const OK: Passed = {
+  status: "ok",
+  card_id: "c",
+  phone_id: "p",
+  user_id: "u",
+  pin_version: "v",
+  email: "d@example.test",
+};
+
+const token = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
+const claims = { session_id: "s1", sub: "u" };
+
+function fakeDeps(
+  o: Partial<Record<"check" | "signIn" | "record" | "refresh" | "end", unknown>> & { exp?: number } = {},
+) {
+  const calls: string[] = [];
+  const logs: string[] = [];
+  let request: CardRequest | undefined;
+  let kept: string | null = null;
+  const answer = <T>(name: "check" | "signIn" | "record" | "refresh" | "end", value: T): Promise<T> => {
+    calls.push(name);
+    const v = name in o ? o[name] : value;
+    return v instanceof Error ? Promise.reject(v) : Promise.resolve(v as T);
+  };
+  const deps: Deps = {
+    check: (r, keep) => {
+      request = r;
+      kept = keep;
+      return answer("check", OK);
+    },
+    signIn: () => answer("signIn", { access_token: token({ ...claims, exp: NOW + 3600 }), refresh_token: "r1" }),
+    record: () => answer("record", true),
+    refresh: () =>
+      answer("refresh", { access_token: token({ ...claims, exp: o.exp ?? NOW + 900 }), refresh_token: "r2" }),
+    end: () => answer("end", undefined),
+    sessionOf: () => Promise.resolve("own"),
+    log: (m, d) => logs.push(`${m} ${JSON.stringify(d)}`),
+    now: () => NOW * 1000,
+  };
+  return { deps, calls, logs, request: () => request, kept: () => kept };
+}
+
+function post(body: unknown, headers: Record<string, string> = {}): Request {
+  return new Request("http://x/card-sign-in", { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+Deno.test("card and PIN: the refreshed tokens, with the token's own end", async () => {
+  const f = fakeDeps();
+  const res = await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+  assertEquals(res.status, 200);
+  assertEquals(res.headers.get("Cache-Control"), "no-store");
+  const { session } = await res.json();
+  assertEquals([session.refresh_token, session.expires_at], ["r2", NOW + 900]);
+  assertEquals(f.calls, ["check", "signIn", "record", "refresh"]);
+  assertEquals(f.logs, []);
+});
+
+Deno.test("what to ask for", async () => {
+  for (const [status, next] of [["pin_needed", "pin"], ["start_code_needed", "start_code"]]) {
+    const f = fakeDeps({ check: { status } });
+    const res = await handleCardSignIn(post(base), f.deps);
+    assertEquals([res.status, await res.json()], [200, { next }]);
+    // The same status when the other one was sent is a refusal.
+    assertEquals((await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps)).status, 409);
+    assert(!f.calls.includes("signIn"));
+  }
+});
+
+Deno.test("refusals open no session", async () => {
+  for (
+    const [status, code] of [
+      ["phone_not_registered", 403],
+      ["card_not_valid", 403],
+      ["locked", 403],
+      ["wrong_pin", 403],
+      ["wrong_start_code", 403],
+      ["start_code_ended", 403],
+      ["use_email", 403],
+      ["pin_too_easy", 422],
+    ] as const
+  ) {
+    const f = fakeDeps({ check: { status } });
+    const res = await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+    assertEquals([res.status, await res.json()], [code, { error: status }]);
+    assertEquals(f.calls, ["check"]);
+  }
+  const f = fakeDeps({ check: { status: "waiting", retry_after: 840 } });
+  const res = await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+  assertEquals([res.status, res.headers.get("Retry-After")], [429, "840"]);
+  for (const check of [{ status: "new" }, { status: "toString" }, new DepError("x", "08006")]) {
+    assertEquals((await handleCardSignIn(post({ ...base, pin: "4711" }), fakeDeps({ check }).deps)).status, 500);
+  }
+});
+
+Deno.test("no token when anything fails after the PIN, and the session ends", async () => {
+  const cases: [Parameters<typeof fakeDeps>[0], string[]][] = [
+    [{ signIn: new DepError("rate", "over_request_rate_limit", 429) }, ["check", "signIn"]],
+    // The database has deleted the session already.
+    [{ record: false }, ["check", "signIn", "record"]],
+    [{ record: new DepError("x") }, ["check", "signIn", "record", "end"]],
+    [{ refresh: new DepError("x") }, ["check", "signIn", "record", "refresh", "end"]],
+    // The hook is off: a token of an hour.
+    [{ exp: NOW + 3600 }, ["check", "signIn", "record", "refresh", "end"]],
+    [{ refresh: new DepError("x"), end: new DepError("y") }, ["check", "signIn", "record", "refresh", "end"]],
+    [{ check: { ...OK, user_id: "other" } }, ["check", "signIn", "end"]],
+    [{ check: { ...OK, email: null } }, ["check"]],
+  ];
+  for (const [o, calls] of cases) {
+    const f = fakeDeps(o);
+    const res = await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+    assertEquals([res.status, await res.json()], [503, { error: "busy" }]);
+    assertEquals(f.calls, calls);
+  }
+});
+
+Deno.test("changing the PIN keeps the session it is changed from", async () => {
+  const f = fakeDeps({ check: { status: "changed" } });
+  const body = { ...base, pin: "4711", new_pin: "8261" };
+  const res = await handleCardSignIn(post(body, { Authorization: "Bearer a.b.c" }), f.deps);
+  assertEquals([res.status, await res.json()], [200, { changed: true }]);
+  assertEquals(f.kept(), "own");
+  await handleCardSignIn(post(body, { Authorization: "Bearer sb_publishable_x" }), f.deps);
+  assertEquals(f.kept(), null);
+});
+
+Deno.test("only complete requests", async () => {
+  const bad = [
+    null,
+    [],
+    {},
+    { phone_secret: PHONE },
+    { card_secret: CARD },
+    { ...base, phone_secret: PHONE.toUpperCase() },
+    { ...base, card_secret: CARD + "2" },
+    { ...base, pin: 4711 },
+    { ...base, pin: "47110" },
+    { ...base, start_code: "123456" },
+    { ...base, new_pin: "4711" },
+    { ...base, pin: "4711", start_code: "123456", new_pin: "8261" },
+  ];
+  for (const b of bad) assertEquals(parseRequest(b), null);
+  assert(parseRequest({ ...base, start_code: "123456", new_pin: "4711" }));
+  const f = fakeDeps();
+  assertEquals((await handleCardSignIn(post({}), f.deps)).status, 400);
+  assertEquals((await handleCardSignIn(new Request("http://x"), f.deps)).status, 405);
+  assertEquals(f.calls, []);
+});
+
+Deno.test("no secret, PIN or address in logs", async () => {
+  const f = fakeDeps({ refresh: new DepError("boom") });
+  await handleCardSignIn(post({ ...base, pin: "4711" }), f.deps);
+  const all = f.logs.join();
+  assert(all.includes("boom"));
+  for (const s of [PHONE, CARD, "4711", "example.test", "r1"]) assert(!all.includes(s));
+});

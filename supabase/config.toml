@@ -455,6 +455,14 @@ enabled = true
 verify_jwt = true
 entrypoint = "./functions/staff-card/index.ts"
 
+# A driver signs in on a shared phone with a staff card and a PIN
+# (server#392). No session yet: the phone's secret, the card's secret and the
+# PIN are the credentials.
+[functions.card-sign-in]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/card-sign-in/index.ts"
+
 # Self-service sign-up (server#259): a person without an account gets one
 # (no session yet), then a signed-in person creates an operator. Both check a
 # Turnstile token when TURNSTILE_SECRET_KEY is set; sign-up itself is off
