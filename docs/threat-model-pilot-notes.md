@@ -230,8 +230,8 @@ silence rule; two new obligations, `R-EDGE-CACHE` (Q11) and
 - **Self-review**: a fresh report-only subagent checked the new claims
   against the code; one blocking finding (a failed feed file holds back the
   build for everyone), eight corrections and six small ones, all applied.
-- **Gap left open**: the RPCs for support access, plans and pausing a
-  vehicle have no input row yet (stated in §1.7).
+- **Gap left open**, closed on 2026-12-25 (see "Support access, plans and
+  pausing a vehicle" below): the RPCs of these features had no input row.
 
 ## Fares and the plan's trip history (2026-12-24)
 
@@ -244,6 +244,20 @@ for signed-in clients, #383, are covered in pull requests of their own.)
 A lesson from the line references: the validator sees that a cited line is
 code, not that it is the right line. After a change to a cited file, compare
 the text of the line before and after.
+
+## Support access, plans and pausing a vehicle (2026-12-25)
+
+buspilot-org/server#401 closed the gap: eleven input rows, the support
+account as an actor of its own, `P-SUPPORT-GRANT-ONLY`, two limits
+(`D-SUPPORT-LOG-SCOPE`, `D-SUPPORT-CREATIONS-STAY`) and `R-SUPPORT-ACCOUNTS`.
+Everything is documented in the README, the migrations and their tests, so
+there was no question to ask.
+
+What helped: a local database with every migration applied. Later migrations
+replace functions and policies of earlier ones, so one migration alone does
+not show what a function does now; `pg_proc`, `pg_policies` and the column
+grants do. Calling each function once as every kind of caller gave the error
+codes in the rows.
 
 ## Later waves in the pilot: not needed
 
@@ -322,8 +336,8 @@ filed the ones marked with an issue number.
     buspilot-org/server#97).
 
 From the gtfs part (2026-12-24), filed as buspilot-org/server#396 to #402
-in this order (21, 22, 24, 25 and the size check of 23 are done; 22 with git
-instead of a checksum):
+in this order (21, 22, 24, 25, 26 and the size check of 23 are done; 22 with
+git instead of a checksum):
 
 21. Run the validators in a stricter sandbox than the service's container:
     no network, no access to the service's credentials (Q14).
