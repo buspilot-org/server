@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { defaultThresholds as t } from '../../src/config.ts';
-import { allStopsFinal, lastConfirmedStop, updateStops, type StopInput } from '../../src/core/stops.ts';
+import { allStopsFinal, lastConfirmedStop, reachedEndAt, updateStops, type StopInput } from '../../src/core/stops.ts';
 import type { PatternStop, StopProgress } from '../../src/core/types.ts';
 
 // Example route A: stops at 0, 800, 1,600, 2,400, 3,100, 4,000 m.
@@ -93,5 +93,26 @@ describe('stop state machine', () => {
     assert.deepEqual(r.changes.map((c) => `${c.sequence}:${c.to}`), ['1:passed', '2:passed', '3:passed']);
     assert.equal(lastConfirmedStop(r.stops), 3);
     assert.equal(lastConfirmedStop(fresh()), null);
+  });
+});
+
+describe('when a trip reached its end (server#436)', () => {
+  const min = (n: number): Date => new Date(at.getTime() + n * 60_000);
+  const blank: StopProgress = { sequence: 1, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null };
+  const first: StopProgress = { ...blank, state: 'passed', passedAt: min(1) };
+  const last: StopProgress = { ...blank, sequence: 2, state: 'departed', arrivedAt: min(10), departedAt: min(40) };
+
+  it('the engine saw it at the final stop', () => {
+    assert.deepEqual(reachedEndAt({ reachedFinalStopAt: min(9), stops: [first, last] }), min(9));
+  });
+
+  it('from the stops, after a restart or without a route: the last arrival, not the departure', () => {
+    assert.deepEqual(reachedEndAt({ reachedFinalStopAt: null, stops: [first, last] }), min(10));
+    assert.deepEqual(reachedEndAt({ reachedFinalStopAt: null, stops: [{ ...last, sequence: 1 }, { ...first, sequence: 2 }] }), min(10), 'stops in any order');
+  });
+
+  it('not yet, or not known', () => {
+    assert.equal(reachedEndAt({ reachedFinalStopAt: null, stops: [first, { ...blank, sequence: 2 }] }), null);
+    assert.equal(reachedEndAt({ reachedFinalStopAt: null, stops: [] }), null, 'a live trip without stops');
   });
 });
