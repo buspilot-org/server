@@ -80,7 +80,7 @@ describe('PgStore: shifts', () => {
       const open = (await store.loadShifts()).find((s) => s.id === shift.id);
       assert.deepEqual(open, {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE,
-        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), receivedAt: null, vehicleActive: true,
+        startedAt: new Date('2027-02-28T22:05:00Z'), plannedEndAt: new Date('2027-03-01T02:00:00Z'), receivedAt: null, vehicleSince: null, vehicleActive: true,
         // Who is on the shift (user, role, tracking; server#286).
         crewKey: `${USER}:driver:true`,
       });
@@ -98,7 +98,7 @@ describe('PgStore: shifts', () => {
       // Its phone's late positions still count (server#348).
       assert.deepEqual((await store.loadEndedShifts()).find((s) => s.id === shift.id), {
         id: shift.id, operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: PHONE, startedAt: new Date('2027-02-28T22:05:00Z'), endedAt: at,
-        automatic: true,
+        automatic: true, vehicleSince: null,
       });
       await sql`update public.shift set started_at = now() - interval '3 days', ended_at = now() - interval '25 hours' where id = ${shift.id}`;
       assert.equal((await store.loadEndedShifts()).some((s) => s.id === shift.id), false, 'not after a day');
@@ -156,6 +156,11 @@ describe('PgStore: shifts', () => {
     assert.deepEqual(open.map((s) => s.id), ids);
     assert.equal(open[0]?.receivedAt, null);
     assert.ok(open[1]?.receivedAt && open[1].receivedAt > first, 'when the start arrived');
+    // Changed onto this bus: since then.
+    const changed = new Date(first.getTime() + 600_000);
+    await sql`insert into public.shift_vehicle_change (operator_id, shift_id, from_vehicle_id, from_vehicle_name, to_vehicle_id, to_vehicle_name, changed_at)
+              values (${OPERATOR}, ${ids[0] ?? ''}, ${DEMO_BUS}, 'Demo', ${VEHICLE}, 'Shift test bus', ${changed})`;
+    assert.deepEqual((await store.loadShifts()).filter((s) => s.vehicleId === VEHICLE).map((s) => s.vehicleSince), [changed, null]);
     assert.equal((await store.vehicleAccess(USER, VEHICLE))?.openShiftId, ids[0]);
     assert.deepEqual(await store.vehicleAccess(ASSISTANT, VEHICLE), { operatorId: OPERATOR, openShiftId: ids[1], allowed: true });
     assert.equal((await store.vehicleAccess(LEFT, VEHICLE))?.openShiftId, ids[0], 'anyone else: the older one');

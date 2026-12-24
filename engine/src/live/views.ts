@@ -63,7 +63,7 @@ export interface ViewContext {
   fix(vehicleId: string): VehicleFix | undefined;
   /** The vehicle waiting at a planned trip's first stop, fresh (Engine.atStartStop). */
   atStartStop(tripInstanceId: string): AtStartStop | undefined;
-  /** Two shifts share the vehicle: riders get no live data of it (Engine.withheld). */
+  /** Riders get no live data of the vehicle: two shifts share it, or what is known arrived late (Engine.withheld). */
   withheld?(vehicleId: string): boolean;
   /** An Office pattern's shape as [lon, lat] pairs (Engine.patternLine, server#263). */
   patternLine?(patternId: string): readonly (readonly [number, number])[] | undefined;
@@ -385,7 +385,7 @@ function tripState(ctx: ViewContext, i: LiveInstanceRow): TripState {
   const stale = withheld || active && (lastSeen === null || (ctx.now.getTime() - lastSeen.getTime()) / 1000 > ctx.staleAfterS);
   return {
     status, startedAt: p.startedAt, endedAt: p.endedAt ?? i.endedAt, offRoute: active && p.offRouteSince !== null,
-    tracked: true, stale, lastSeenAt: active ? lastSeen : null,
+    tracked: true, stale, lastSeenAt: active && !withheld ? lastSeen : null,
     events: new Map(p.stops.map((s) => [s.sequence, withheld ? { ...s, eta: null } : s])), scheduledStart, timeOf, fix,
   };
 }

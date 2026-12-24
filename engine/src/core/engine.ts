@@ -36,7 +36,7 @@ import { allStopsFinal, lastConfirmedStop, updateStops } from './stops.ts';
 import type { LateTrip } from './late.ts';
 import { advanceLateTrip, lateTripOf, SHIFT_END_WRITE_S, startLateTrip } from './late.ts';
 import type { DeviceRouting, EndedShift, OpenShift, ShiftTrip } from './shifts.ts';
-import { buildRouting, changedShiftOperators, defaultShiftSettings, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
+import { buildRouting, changedShiftOperators, defaultShiftSettings, onVehicleSince, resolveDevice, sharedVehicles, shiftEndDue, shiftServiceDay, tripLeftForShift } from './shifts.ts';
 import { secondsBetween } from './time.ts';
 import type {
   TripInstance,
@@ -182,6 +182,14 @@ export class Engine {
   /** Vehicles whose held positions are being processed. */
   readonly #draining = new Map<string, Promise<void>>();
   readonly #startedAt: Date;
+  /** Vehicles whose newest position arrived after its shift had ended, or was overtaken: known for the history, not live. */
+  readonly #notLive = new Set<string>();
+  /** The shift that sent the vehicle's last processed position. */
+  readonly #lastFixShift = new Map<string, string | null>();
+  /** The only open shift with a tracking phone, per vehicle. */
+  #sole: ReadonlyMap<string, string> = new Map();
+  /** Positions up to then are history: another phone's newer ones were processed before (#adopt). */
+  readonly #historyUntil = new Map<string, Date>();
   /** Start streaks per vehicle, by trip instance. */
   readonly #streaks = new Map<string, Map<string, StartStreak>>();
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -339,6 +347,8 @@ export class Engine {
       // closed meanwhile gets its coordinates cleared by the next tick.
       if (v.lastFixAt && v.phase && !this.#stateWritten.has(v.id)) {
         this.#stateWritten.set(v.id, { vehicleId: v.id, at: v.lastFixAt, phase: v.phase, tripInstanceId: null, atStopSequence: null, offRoute: false });
+        // On a trip, but its last position left no coordinates: it was a late one.
+        if (v.phase === 'off_duty' && rows.instances.some((i) => i.status === 'active' && i.vehicleId === v.id)) this.#notLive.add(v.id);
       }
     }
     for (const r of rows.instances) {
@@ -347,6 +357,8 @@ export class Engine {
     }
     for (const [vehicleId, at] of processed) {
       const known = this.#lastFix.get(vehicleId);
+      const until = this.#historyUntil.get(vehicleId);
+      if (until !== undefined && at <= until) continue; // Another phone's (#adopt).
       if (!known || known < at) this.#lastFix.set(vehicleId, at);
     }
     const seen = new Set<string>();
@@ -646,9 +658,12 @@ export class Engine {
    * (no position, no arrival times; the timetable stays), rather than a
    * position that may be wrong. From the moment the second shift is known
    * until one is left.
+   *
+   * Also while the newest position of the vehicle is one that arrived late,
+   * for the trip history: until the next live one.
    */
   withheld(vehicleId: string): boolean {
-    return this.#shared.has(vehicleId);
+    return this.#shared.has(vehicleId) || this.#notLive.has(vehicleId);
   }
 
   /** After the open shifts changed (`before`: as they were). */
@@ -658,6 +673,13 @@ export class Engine {
     const open = new Set(this.#shifts.map((s) => s.id));
     for (const id of this.#receivedByShift.keys()) if (!open.has(id)) this.#receivedByShift.delete(id);
     for (const vehicleId of this.#shared) if (!prev.has(vehicleId)) this.#hideVehicle(vehicleId);
+    const sole = new Map<string, string>();
+    for (const s of this.#shifts) {
+      if (s.deviceId === null || this.#shared.has(s.vehicleId)) continue;
+      sole.set(s.vehicleId, s.id);
+      if (s.receivedAt && this.#sole.get(s.vehicleId) !== s.id) void this.#enqueue(s.vehicleId, () => { this.#adopt(s); return Promise.resolve(); });
+    }
+    this.#sole = sole;
     for (const vehicleId of prev) {
       if (this.#shared.has(vehicleId)) continue;
       this.#log.info('one shift left on the vehicle', { vehicleId });
@@ -667,6 +689,27 @@ export class Engine {
       });
       this.#liveChanged(vehicleId);
     }
+  }
+
+  /**
+   * A shift started without signal is now the only one on the bus, and its
+   * phone may still send positions older than the newest one of the driver
+   * before (a phone left on in the depot, say). They count, as history, if
+   * no trip ran on the bus since the shift started; else the other phone
+   * was on the bus, and they stay duplicates.
+   */
+  #adopt(shift: OpenShift): void {
+    const id = shift.vehicleId;
+    const last = this.#lastFix.get(id);
+    const by = this.#lastFixShift.get(id);
+    if (last === undefined || by === undefined || by === shift.id || last <= shift.startedAt) return;
+    for (const { progress: p } of this.#trips.values()) {
+      if (p.vehicleId === id && p.startedAt !== null && (p.lastFixAt ?? p.endedAt ?? p.startedAt) > shift.startedAt) return;
+    }
+    this.#historyUntil.set(id, last);
+    this.#lastFix.delete(id);
+    this.#lastFixShift.delete(id);
+    this.#streaks.delete(id);
   }
 
   /** Riders' views of the vehicle's trip are built again. */
@@ -683,6 +726,10 @@ export class Engine {
       this.#atStart.delete(vehicleId);
       this.#notifyAtStart(waiting.tripInstanceId);
     }
+    // Its stored coordinates go too: riders with the map may read them.
+    void this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, () => this.#shared.has(vehicleId))).catch((err: unknown) => {
+      this.#log.error('stored position not cleared', { vehicleId, error: errorMessage(err) });
+    });
     this.#liveChanged(vehicleId);
   }
 
@@ -700,6 +747,18 @@ export class Engine {
     this.#held.set(vehicleId, held
       .filter((h) => h.shiftId === null || h.shiftId === left?.id || (left !== undefined && h.p.fixTime < left.startedAt))
       .sort((a, b) => a.p.fixTime.getTime() - b.p.fixTime.getTime()));
+  }
+
+  /** The vehicle's stored state loses its coordinates (off duty), if `still` holds. */
+  async #clearStored(vehicleId: string, still: (w: StateWritten) => boolean): Promise<void> {
+    const cur = this.#stateWritten.get(vehicleId);
+    if (!cur || cur.phase === 'off_duty' || !still(cur)) return;
+    const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
+    await this.#store.persist({
+      vehicleId, release: null, vehicleState: null, vehicleOffDuty: { vehicleId, lastTripEndedAt }, trip: null, stopEvents: [], etas: [],
+    });
+    this.#stateWritten.set(vehicleId, { ...cur, phase: 'off_duty', tripInstanceId: null, atStopSequence: null, offRoute: false });
+    this.#notify((o) => o.vehicleCleared?.(vehicleId));
   }
 
   #hold(vehicleId: string, h: HeldPosition): PositionOutcome {
@@ -772,6 +831,11 @@ export class Engine {
   /** The device's positions may be used: it sends for a vehicle now, or for a shift that ended recently (server#348). */
   knowsDevice(deviceId: string): boolean {
     return this.vehicleForDevice(deviceId) !== undefined || this.#routing.endedByDevice.has(deviceId);
+  }
+
+  /** The engine takes positions of this shift's phone: it is open, or ended within a day. */
+  followsShift(shiftId: string, vehicleId: string): boolean {
+    return [...this.#shifts, ...this.#endedShifts].some((s) => s.id === shiftId && s.vehicleId === vehicleId);
   }
 
   /** An active vehicle the engine follows, by ID. */
@@ -860,8 +924,8 @@ export class Engine {
 
   /** Another shift on the same vehicle with a tracking phone covers that time: whose phone was on the bus is not known. */
   #otherShiftAt(shift: EndedShift, at: Date): boolean {
-    return this.#shifts.some((s) => s.vehicleId === shift.vehicleId && s.deviceId !== null && s.id !== shift.id && s.startedAt < at)
-      || this.#endedShifts.some((s) => s.vehicleId === shift.vehicleId && s.id !== shift.id && s.startedAt < at && s.endedAt > at);
+    return this.#shifts.some((s) => s.vehicleId === shift.vehicleId && s.deviceId !== null && s.id !== shift.id && onVehicleSince(s) < at)
+      || this.#endedShifts.some((s) => s.vehicleId === shift.vehicleId && s.id !== shift.id && onVehicleSince(s) < at && s.endedAt > at);
   }
 
   /**
@@ -976,16 +1040,7 @@ export class Engine {
       && (phaseHasPosition(w.phase) ? !this.#positionWindowOpen(w.vehicleId, now) : !this.#anyWindowOpen(w.vehicleId, now));
     for (const [vehicleId, w] of this.#stateWritten) {
       if (!mustClear(w)) continue;
-      jobs.push(this.#enqueue(vehicleId, async () => {
-        const cur = this.#stateWritten.get(vehicleId);
-        if (!cur || !mustClear(cur)) return;
-        const lastTripEndedAt = this.#lastTripEnded(vehicleId, new Map());
-        await this.#store.persist({
-          vehicleId, release: null, vehicleState: null, vehicleOffDuty: { vehicleId, lastTripEndedAt }, trip: null, stopEvents: [], etas: [],
-        });
-        this.#stateWritten.set(vehicleId, { ...cur, phase: 'off_duty', tripInstanceId: null, atStopSequence: null, offRoute: false });
-        this.#notify((o) => o.vehicleCleared?.(vehicleId));
-      }));
+      jobs.push(this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, mustClear)));
     }
     this.#endShifts(now, jobs);
     for (const vehicleId of this.#held.keys()) if (!this.#shared.has(vehicleId)) jobs.push(this.#drain(vehicleId));
@@ -1037,7 +1092,7 @@ export class Engine {
         if (ended && shift.deviceId !== null) {
           const endedAt = new Date(Math.max(now.getTime(), shift.startedAt.getTime()));
           this.#endedShifts = [...this.#endedShifts.filter((e) => e.id !== shift.id),
-            { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt, automatic: true }];
+            { id: shift.id, operatorId: shift.operatorId, vehicleId: shift.vehicleId, deviceId: shift.deviceId, startedAt: shift.startedAt, endedAt, vehicleSince: shift.vehicleSince ?? null, automatic: true }];
           this.#endedHere.set(shift.id, this.#shiftLoads);
         }
         this.#rebuildRouting();
@@ -1093,6 +1148,8 @@ export class Engine {
       lastSeenAt: this.#shared.has(vehicleId)
         ? this.#receivedByShift.get(shift.id)?.fixAt ?? this.#startedAt
         : this.#lastFix.get(vehicleId) ?? null,
+      otherPhoneSends: this.#shared.has(vehicleId) && this.#shifts.some((s) => s.vehicleId === vehicleId && s.id !== shift.id
+        && (this.#receivedByShift.get(s.id)?.receivedAt ?? this.#startedAt) > (this.#receivedByShift.get(shift.id)?.receivedAt ?? this.#startedAt)),
       tripRunning: activeTrip(this.#trips.values(), vehicleId) !== undefined,
       lastTripEndedAt,
       tripLeft: trips.some((t) => tripLeftForShift(shift, t, day, lastTripEndedAt, now)),
@@ -1294,9 +1351,14 @@ export class Engine {
     tr.progress = u.next;
   }
 
-  /** `late`: the shift has ended; the position is for the trip history only, never for riders' times or alerts. */
-  async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null, late = false): Promise<PositionOutcome> {
+  /**
+   * `ended`: the shift has ended; the position is for the trip history only,
+   * never for riders' times or alerts. So are those another phone overtook (#adopt).
+   */
+  async #process(vehicle: Vehicle, p: PositionInput, shiftId: string | null, ended = false): Promise<PositionOutcome> {
     const t = this.#t;
+    const until = this.#historyUntil.get(vehicle.id);
+    const late = ended || (until !== undefined && p.fixTime <= until);
     const last = this.#lastFix.get(vehicle.id);
     if (last && p.fixTime <= last) {
       this.metrics.positionsDuplicate++;
@@ -1419,6 +1481,8 @@ export class Engine {
         logs.push(['trip completed', { tripInstanceId: trip.instance.id, reason: 'last_stop' }]);
       } else {
         progress.stops = progress.stops.map((s) => {
+          // Earlier times are out of date once the bus is known to be further on.
+          if (late) return s.eta === null ? s : { ...s, eta: null };
           const eta = etas.get(s.sequence);
           if (eta === undefined) {
             // The bus turned away from a stop in any order: its time is open again.
@@ -1446,14 +1510,16 @@ export class Engine {
     // vehicleStateIntervalS (offDutyStateIntervalS off duty), at once when
     // the phase, the trip, the off-route state changes, or when the vehicle
     // comes back after being stale.
-    const offRoute = ph.phase === 'on_trip' && progress?.offRouteSince != null;
+    // A late position leaves no coordinates there: riders with the map may read them.
+    const shown: PhaseOf = late ? { phase: 'off_duty', tripInstanceId: null, atStopSequence: null } : ph;
+    const offRoute = shown.phase === 'on_trip' && progress?.offRouteSince != null;
     const written = this.#stateWritten.get(vehicle.id);
-    const interval = ph.phase === 'off_duty' ? t.offDutyStateIntervalS : t.vehicleStateIntervalS;
+    const interval = shown.phase === 'off_duty' ? t.offDutyStateIntervalS : t.vehicleStateIntervalS;
     const stateDue = !written
       || secondsBetween(written.at, at) >= interval
-      || written.phase !== ph.phase
-      || written.tripInstanceId !== ph.tripInstanceId
-      || written.atStopSequence !== ph.atStopSequence
+      || written.phase !== shown.phase
+      || written.tripInstanceId !== shown.tripInstanceId
+      || written.atStopSequence !== shown.atStopSequence
       || written.offRoute !== offRoute
       || (last !== undefined && secondsBetween(last, at) > t.staleAfterS)
       // With stop changes it costs nothing extra, and recorded_at then
@@ -1463,10 +1529,10 @@ export class Engine {
       const state: VehicleStateWrite = {
         vehicleId: vehicle.id,
         operatorId: vehicle.operatorId,
-        phase: ph.phase,
-        tripInstanceId: ph.tripInstanceId,
-        atStopSequence: ph.atStopSequence,
-        position: phaseHasPosition(ph.phase)
+        phase: shown.phase,
+        tripInstanceId: shown.tripInstanceId,
+        atStopSequence: shown.atStopSequence,
+        position: phaseHasPosition(shown.phase)
           ? { lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM }
           : null,
         recordedAt: at,
@@ -1521,7 +1587,7 @@ export class Engine {
     // The trip compared next time is the one the engine assigned (not what the
     // database linked), so a refused trip write does not force a write per fix.
     if (writes.vehicleState) {
-      this.#stateWritten.set(vehicle.id, { vehicleId: vehicle.id, at, phase: ph.phase, tripInstanceId: ph.tripInstanceId, atStopSequence: ph.atStopSequence, offRoute });
+      this.#stateWritten.set(vehicle.id, { vehicleId: vehicle.id, at, phase: shown.phase, tripInstanceId: shown.tripInstanceId, atStopSequence: shown.atStopSequence, offRoute });
     }
     // A refused release or a plan limit writes no position (the store drops it).
     if (writes.recentPosition && (writes.release === null || releaseApplied) && !planLimited) {
@@ -1558,7 +1624,7 @@ export class Engine {
         this.#trustRow.delete(id);
       }
       const progress = released.progress;
-      this.#notify((o) => { o.tripUpdated({ instance: released.instance, progress, etas: new Map(), fixAt: at }); });
+      this.#notify((o) => { o.tripUpdated({ instance: released.instance, progress, etas: new Map(), fixAt: late ? NOT_LIVE : at }); });
       // The scheduled start was not written: keep its streak, so it starts
       // with the next position as it would have without the live trip.
       if (takeoverStreaks !== null) streaks = takeoverStreaks;
@@ -1566,6 +1632,9 @@ export class Engine {
       this.#released.set(released.instance.id, released.progress.startedAt);
       this.#trustRow.delete(released.instance.id);
     }
+    if (late) this.#notLive.add(vehicle.id);
+    else this.#notLive.delete(vehicle.id);
+    if (!late) this.#historyUntil.delete(vehicle.id);
     for (const [tr, u] of updates) {
       // A refused release keeps nothing of this position's trip changes.
       if (releaseRefused) break;
@@ -1601,11 +1670,10 @@ export class Engine {
     if (streaks !== null) this.#streaks.set(vehicle.id, streaks);
     else this.#streaks.delete(vehicle.id);
     this.#lastFix.set(vehicle.id, at);
+    this.#lastFixShift.set(vehicle.id, shiftId);
     this.#arrived.set(vehicle.id, this.#clock.now());
     if (!late) this.#updateAtStart(vehicle.id, ph, at, p.deviceId, this.#noteStay(vehicle.id, xy, p));
-    if (late && ph.phase === 'on_trip') {
-      // For the trip history only.
-    } else if (ph.phase === 'on_trip') {
+    if (ph.phase === 'on_trip' && !late) {
       // Only a position on a trip reaches the live API (it shows it only
       // for that trip, active, on route and fresh).
       const fix = {

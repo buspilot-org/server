@@ -262,7 +262,22 @@ begin
       raise exception 'this device ID cannot be used for tracking';
     end if;
 
-    perform 1 from public.shift s where s.tracking_device_id = v_device and s.ended_at is null for update;
+    -- Every shift changed below, before their crews: end_shift and the
+    -- engine lock in that order too.
+    perform 1 from public.shift s
+     where s.tracking_device_id = v_device and (s.ended_at is null or s.ended_how = 'automatic')
+     order by s.id
+       for update;
+    -- As online: only a shift of the caller, or on a bus they may drive.
+    if exists (
+      select 1 from public.shift s
+       where s.tracking_device_id = v_device and s.started_at <= v_start
+         and (s.ended_at is null or (s.ended_how = 'automatic' and s.ended_at > v_start))
+         and s.started_by is distinct from v_uid
+         and not private.can_drive(s.operator_id, s.vehicle_id)
+    ) then
+      raise exception 'not allowed to take over the shift this phone tracks in' using errcode = 'insufficient_privilege';
+    end if;
     -- A phone is in one shift at a time. One it was in before ended when
     -- this one started, also if the engine has ended it later since; ...
     update public.shift_crew c set left_at = greatest(c.joined_at, v_start)
@@ -1226,6 +1241,8 @@ declare
   v_screen public.bus_screen := private.my_bus_screen();
   v_claims text;
   v_result jsonb;
+  -- As start_shift keeps it: never in the future.
+  v_start timestamptz := least(p_started_at, now());
 begin
   -- A start sent later: also someone planned on this bus on that day.
   if p_started_at is null or not exists (
@@ -1234,9 +1251,9 @@ begin
       join public.staff_role sr on sr.operator_id = ps.operator_id and sr.user_id = ps.user_id
       join public.operator o on o.id = ps.operator_id
      where ps.operator_id = v_screen.operator_id and ps.vehicle_id = v_screen.vehicle_id and ps.user_id = p_user_id
-       and p_started_at > now() - interval '7 days'
-       and (ps.service_date = (p_started_at at time zone o.timezone)::date
-            or (ps.service_date = (p_started_at at time zone o.timezone)::date - 1 and ps.ends_at > p_started_at))
+       and v_start > now() - interval '7 days'
+       and (ps.service_date = (v_start at time zone o.timezone)::date
+            or (ps.service_date = (v_start at time zone o.timezone)::date - 1 and ps.ends_at > v_start))
   ) then
     perform private.bus_crew_member(v_screen, p_user_id);
   end if;

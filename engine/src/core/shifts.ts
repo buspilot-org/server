@@ -44,6 +44,8 @@ export interface OpenShift {
   plannedEndAt: Date | null;
   /** Who is on the shift (ShiftRow.crewKey); compared only. */
   crewKey?: string;
+  /** When the shift moved to this vehicle ("Change bus"); absent: it started on it. */
+  vehicleSince?: Date | null;
   /** Started without signal: when the start reached the server (later than startedAt). Absent: started online. */
   receivedAt?: Date | null;
 }
@@ -56,6 +58,8 @@ export interface EndedShift {
   deviceId: string;
   startedAt: Date;
   endedAt: Date;
+  /** As for OpenShift. */
+  vehicleSince?: Date | null;
   /** The engine ended it by itself: the bus may have driven on without signal (server#374). */
   automatic?: boolean;
 }
@@ -195,6 +199,11 @@ export function sharedVehicles(shifts: Iterable<OpenShift>): Set<string> {
   return shared;
 }
 
+/** Since when the shift has been on its vehicle. */
+export function onVehicleSince(s: Pick<OpenShift, 'startedAt' | 'vehicleSince'>): Date {
+  return s.vehicleSince ?? s.startedAt;
+}
+
 export type ShiftEndReason = 'idle' | 'after_last_trip' | 'planned_end' | 'too_long';
 
 export interface ShiftContext {
@@ -203,6 +212,8 @@ export interface ShiftContext {
   lastSeenAt: Date | null;
   /** The vehicle runs a trip now. */
   tripRunning: boolean;
+  /** Two shifts share the vehicle, and the other one's phone was heard after this one's. */
+  otherPhoneSends?: boolean;
   /** When the vehicle's last trip ended, if it ended during this shift. */
   lastTripEndedAt: Date | null;
   /** A trip the vehicle may run (its own, or one any vehicle of the operator may run) is left for the shift (tripLeftForShift). */
@@ -270,12 +281,15 @@ export function tripLeftForShift(shift: OpenShift, trip: ShiftTrip, day: string,
 
 /** Why the shift should end now, or null to keep it open. */
 export function shiftEndDue(shift: OpenShift, ctx: ShiftContext, settings: ShiftSettings): ShiftEndReason | null {
-  if (ctx.tripRunning) return null;
-  const now = ctx.now.getTime();
   const received = shift.receivedAt?.getTime() ?? 0;
+  const now = ctx.now.getTime();
   // Started without signal: its phone gets time to send what it kept.
   if (now < received + settings.endMarginS * 1000) return null;
   const seen = Math.max(shift.startedAt.getTime(), received, ctx.lastSeenAt?.getTime() ?? 0);
+  // Two shifts share the bus and only the other's phone sends: riders see
+  // nothing of the bus until one is left, so the trips do not keep this one.
+  if (ctx.otherPhoneSends === true && now - seen >= settings.idleEndS * 1000) return 'idle';
+  if (ctx.tripRunning) return null;
   if (now - shift.startedAt.getTime() >= MAX_SHIFT_S * 1000) return 'too_long';
   // A phone may go quiet while parked between the morning and afternoon runs.
   if (ctx.tripLeft) return null;

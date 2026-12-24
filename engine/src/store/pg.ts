@@ -118,10 +118,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
   async loadShifts(): Promise<ShiftRow[]> {
     const rows = await this.sql<{
       id: string; operator_id: string; vehicle_id: string; tracking_device_id: string | null; started_at: Date; planned_end_at: Date | null;
-      received_at: Date | null; vehicle_active: boolean; crew_key: string | null;
+      received_at: Date | null; vehicle_since: Date | null; vehicle_active: boolean; crew_key: string | null;
     }[]>`
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, ps.ends_at as planned_end_at,
              case when s.started_offline then s.created_at end as received_at,
+             (select max(vc.changed_at) from public.shift_vehicle_change vc where vc.shift_id = s.id) as vehicle_since,
              v.active as vehicle_active,
              (select string_agg(c.user_id::text || ':' || c.role::text || ':' || c.tracking::text, ',' order by c.user_id)
                 from public.shift_crew c where c.shift_id = s.id and c.left_at is null) as crew_key
@@ -132,16 +133,17 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
        order by s.started_at, s.id`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at,
-      plannedEndAt: r.planned_end_at, receivedAt: r.received_at, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
+      plannedEndAt: r.planned_end_at, receivedAt: r.received_at, vehicleSince: r.vehicle_since, vehicleActive: r.vehicle_active, crewKey: r.crew_key ?? '',
     }));
   }
 
   async loadEndedShifts(): Promise<EndedShiftRow[]> {
     const rows = await this.sql<{
-      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string; started_at: Date; ended_at: Date; automatic: boolean;
+      id: string; operator_id: string; vehicle_id: string; tracking_device_id: string; started_at: Date; ended_at: Date; automatic: boolean; vehicle_since: Date | null;
     }[]>`
       select s.id, s.operator_id, s.vehicle_id, s.tracking_device_id, s.started_at, s.ended_at,
-             s.ended_how is not distinct from 'automatic' as automatic
+             s.ended_how is not distinct from 'automatic' as automatic,
+             (select max(vc.changed_at) from public.shift_vehicle_change vc where vc.shift_id = s.id) as vehicle_since
         from public.shift s
        where s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S})
          and s.tracking_device_id is not null
@@ -150,7 +152,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Su
               or exists (select 1 from public.bus_screen b where b.device_id = s.tracking_device_id))`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, vehicleId: r.vehicle_id, deviceId: r.tracking_device_id, startedAt: r.started_at, endedAt: r.ended_at,
-      automatic: r.automatic,
+      automatic: r.automatic, vehicleSince: r.vehicle_since,
     }));
   }
 

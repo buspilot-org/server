@@ -146,6 +146,72 @@ describe('two shifts share a bus', () => {
     assert.ok(s.store.recentPositions.every((r) => r.shiftId === 'shift-b'));
   });
 
+  it('the driver without signal was on the bus, the other phone was left on in the depot: the trip is not lost', async () => {
+    const { s, trip } = await setup();
+    const { fixes } = exampleRun(s, TRIP);
+    const { first, second } = run(s);
+    // The other phone sent all the time, also after the offline driver's kept positions.
+    await s.feed(from(elsewhere(first), A));
+    await open(s, { startedAt: min(s, -15), receivedAt: s.clock.now() });
+    assert.ok((await s.feed(from(first, B), { latencyS: 600 })).every((o) => o === 'held'));
+    await end(s, 'shift-a');
+    assert.equal(s.store.instance(TRIP).status, 'active', 'the trip ran');
+    const caughtUp = await trip();
+    assert.equal(caughtUp.vehicle, null, 'older than what was known before: history, not live');
+    assert.equal(caughtUp.stale, true);
+    // The regular reload does not bring the other phone's last position back.
+    await s.engine.reload();
+    await s.feed(from(second, B));
+    assert.equal(s.store.instance(TRIP).status, 'completed');
+    assert.deepEqual(Object.values(s.states(TRIP)), ['departed', 'departed', 'departed', 'departed', 'departed', 'departed']);
+    assert.ok(s.store.recentPositions.filter((r) => r.phase === 'on_trip').every((r) => r.shiftId === 'shift-b'));
+    assert.ok(fixes.length > 0);
+  });
+
+  it('the other driver ran the trip: older positions of the phone without signal stay out', async () => {
+    const { s } = await setup();
+    const { first } = run(s);
+    await s.feed(from(first, A));
+    const progress = s.store.instance(TRIP).progressM;
+    await open(s, { startedAt: min(s, -15), receivedAt: s.clock.now() });
+    await s.feed(from(elsewhere(first), B), { latencyS: 60 });
+    await end(s, 'shift-a');
+    assert.equal(s.store.instance(TRIP).progressM, progress);
+    assert.ok(s.store.recentPositions.every((r) => r.shiftId === 'shift-a'));
+  });
+
+  it('the stored position goes too: riders with the map may read it', async () => {
+    const { s } = await setup();
+    await s.feed(from(run(s).first, A));
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.phase, 'on_trip');
+    await open(s, { receivedAt: s.clock.now() });
+    await s.engine.tick();
+    assert.ok(s.store.offDutyClears.includes(VEHICLE));
+    assert.equal(s.store.vehicleState.get(VEHICLE)?.position ?? null, null);
+  });
+
+  it('a phone that sends nothing does not hide the bus until its trips are over', async () => {
+    const { s } = await setup();
+    const at = (m: number): Date => min(s, m);
+    s.store.rows.instances = s.store.rows.instances.map((i) => ({ ...i, startTimeS: i.startTimeS === null ? null : i.startTimeS + 10 * 3600 }));
+    await s.restart();
+    await s.engine.reloadShifts();
+    s.clock.set(at(0));
+    await open(s, { receivedAt: at(0) });
+    // A's shift started 20 minutes before the trip's first planned time.
+    for (let m = 5; m <= 95; m += 5) {
+      await s.feed([{ t: at(m), xy: { x: 500, y: 9000 }, speedKmh: 0, deviceId: B }]);
+      await s.engine.tick();
+    }
+    assert.equal(s.store.endedShifts.length, 0);
+    for (let m = 100; m <= 105; m += 5) {
+      await s.feed([{ t: at(m), xy: { x: 500, y: 9000 }, speedKmh: 0, deviceId: B }]);
+      await s.engine.tick();
+    }
+    assert.deepEqual(s.store.endedShifts.map((e) => e.id), ['shift-a']);
+    assert.equal(s.engine.withheld(VEHICLE), false);
+  });
+
   it('a bus waiting at the first stop is no longer said to be there', async () => {
     const { s } = await setup();
     await s.feed([{ t: min(s, -6), xy: { x: 0, y: 0 }, speedKmh: 0, deviceId: A }]);
@@ -197,7 +263,53 @@ describe('two shifts share a bus', () => {
   });
 });
 
+describe('late positions after live ones', () => {
+  it('an old place and old arrival times do not come back as live', async () => {
+    const { s, trip } = await setup();
+    const { first, second } = run(s);
+    await s.feed(from(first, A));
+    assert.ok((await trip()).vehicle);
+    // No signal for a while; the driver ended the shift meanwhile, and the trip's window is still open.
+    const kept = second.slice(0, 60);
+    const last = kept.at(-1);
+    assert.ok(last);
+    s.clock.set(new Date(last.t.getTime() + 5000));
+    await end(s, 'shift-a', new Date(last.t.getTime() + 1000));
+    await s.feed(from(kept, A));
+    assert.equal(s.store.instance(TRIP).status, 'active');
+    assert.ok((s.store.instance(TRIP).progressM) > 0);
+    const check = async (when: string): Promise<void> => {
+      const v = await trip();
+      assert.equal(v.vehicle, null, when);
+      assert.equal(v.stale, true, when);
+      assert.equal(v.lastSeenAt, null, when);
+      assert.equal(v.delayS, null, when);
+      assert.ok(v.stops.every((x) => x.eta === null), when);
+      assert.equal(s.store.vehicleState.get(VEHICLE)?.position ?? null, null, when);
+    };
+    await check('after the late positions');
+    await s.restart();
+    await check('after a restart');
+    // The next driver's live position shows the bus again.
+    await open(s, { id: 'shift-c', startedAt: s.clock.now() });
+    await s.feed(from(second.slice(60, 70), B));
+    assert.ok((await trip()).vehicle);
+  });
+});
+
 describe('an ended shift that overlapped another', () => {
+  it('a shift that came onto the bus only later does not count from its start (change of bus)', async () => {
+    const { s } = await setup();
+    const { fixes } = exampleRun(s, TRIP);
+    const last = fixes.at(-1);
+    assert.ok(last);
+    s.store.rows.shifts = s.store.rows.shifts.map((x) => ({ ...x, vehicleSince: last.t }));
+    s.store.endedShiftRows.push({ id: 'shift-b', operatorId: OPERATOR, vehicleId: VEHICLE, deviceId: B, startedAt: min(s, -10), endedAt: last.t });
+    await s.engine.reloadShifts();
+    await s.feed(from(fixes, B), { latencyS: 3600 });
+    assert.equal(s.store.instance(TRIP).status, 'completed');
+  });
+
   it('its late positions do not run the trip of the driver on the bus', async () => {
     const { s, trip } = await setup();
     const { first, second } = run(s);

@@ -221,13 +221,14 @@ export function registerStaffRoutes(app: Hono, deps: StaffDeps): void {
     if (!access?.allowed) return c.json({ error: 'not found' }, 404);
     const now = new Date(nowMs());
     const vehicle = engine.vehicle(id);
+    const asked = c.req.query('shift')?.toLowerCase();
     return c.json({
       v: 1,
       generatedAt: now.toISOString(),
       service: await service(),
-      // followed: the engine knows the shift, so its phone's positions count from now on.
-      shift: access.openShiftId === null ? null
-        : { id: access.openShiftId, followed: engine.openShifts.some((s) => s.id === access.openShiftId) },
+      shift: access.openShiftId === null ? null : { id: access.openShiftId },
+      // ?shift=<id>: whether the engine takes positions of that shift's phone (open, or ended within a day).
+      ...(asked === undefined ? {} : { shiftFollowed: engine.followsShift(asked, id) }),
       // Not followed: an inactive vehicle, or the engine has not loaded it yet.
       vehicle: vehicle ? vehicleJson(vehicle, access.openShiftId, now) : { id, followed: false },
     });

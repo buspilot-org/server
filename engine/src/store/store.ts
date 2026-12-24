@@ -146,6 +146,8 @@ export interface EndedShiftRow {
   endedAt: Date;
   /** `ended_how` is `automatic`: the engine ended it. */
   automatic?: boolean;
+  /** When the shift last moved to this vehicle (shift_vehicle_change); null: it started on it. */
+  vehicleSince?: Date | null;
 }
 
 /** An open shift (`shift` with `ended_at` null). */
@@ -160,6 +162,8 @@ export interface ShiftRow {
   plannedEndAt: Date | null;
   /** Started without signal (`started_offline`): when the start arrived (`created_at`). */
   receivedAt?: Date | null;
+  /** As for EndedShiftRow. */
+  vehicleSince?: Date | null;
   /** The vehicle is active (a shift on an inactive vehicle routes no positions, but still ends automatically). */
   vehicleActive: boolean;
   /** Who is on the shift now (user, role, tracking), as one string: compared only, to tell staff streams of crew changes (server#286). */

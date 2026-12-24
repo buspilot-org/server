@@ -190,7 +190,7 @@ A bus without signal looks parked: the engine ends its trip when the window clos
 - **History only.** Such a position never changes the trip, its stops, the vehicle's live position or arrival times, and sends no alert. Counted as `positionsLateShift`.
 - A trip without stops or a route shape gives no evidence, so its shift stays as it ended. Memory only: after an engine restart in the middle of a phone's queue, the bus must show again that it moves.
 
-Late positions from **during** an ended shift still run the trip's stops, for the history and because the trip may still be running, but do not look live: no arrival times, no "at the first stop", and the bus does not become "live" again through them.
+Late positions from **during** an ended shift still run the trip's stops, for the history and because the trip may still be running, but do not look live: no arrival times, no "at the first stop", no stored coordinates (`vehicle_state`), and riders see the bus as without signal (`withheld`) until a live position arrives.
 
 ### Two shifts on one bus
 
@@ -198,8 +198,9 @@ A driver without signal starts at once; the crew app sends the start later (`sta
 
 - **Riders see the timetable only**: no position, no arrival times, no delay, no "at the first stop" for the vehicle's trips (`withheld`), and no arrival alerts. The apps show the bus like one without signal. A missing position is better than the wrong bus's.
 - Positions of both phones are answered `200` and **held in memory** (metric `positionsHeld`, at most 20,000 per bus); they touch no trip.
-- As soon as **one shift is left**, its held positions are processed in order, those of the other phone are dropped, and the bus is live again. The driver who is not on the bus ends their shift, Office does, or the engine ends it after its phone has been silent. If both end, what each phone sent is processed as late positions of an ended shift.
-- Known limits: held positions are lost when the engine restarts; the trip track then has a gap. An ended shift's positions at a time that another tracking shift covered are not used.
+- As soon as **one shift is left**, its held positions are processed in order, those of the other phone are dropped, and the bus is live again. The driver who is not on the bus ends their shift, Office does, or the engine ends it once its phone has been silent for `shift_idle_end_minutes` while the other one sends, also if trips are left. If both end, what each phone sent is processed as late positions of an ended shift.
+- The driver without signal may have been on the bus while the other phone was left on in the depot. Their positions are then older than the newest one processed. They count for the history if no trip ran on the bus since their shift started; else the other phone was on the bus, and they are duplicates.
+- Known limits: held positions are lost when the engine restarts; the trip track then has a gap. If the trip's window closes while they are held, the trip ends with the stops known then; the track still gets the positions. An ended shift's positions at a time that another tracking shift covered are not used.
 
 ## System check
 
@@ -227,10 +228,8 @@ Unknown IDs and IDs the caller may not check both answer `404`. Who may ask is r
     "riderData": "fresh",      // fresh | stale | not_loaded (the live API's access data)
     "push": "available"        // available | off (no FCM service account: no arrival alerts) | dry_run (ALERTS_DRY_RUN: logged, not sent)
   },
-  "shift": {                   // the caller's open shift on the vehicle, else its oldest one, or null (check endpoint only)
-    "id": "…",
-    "followed": true           // the engine takes the shift's phone: a crew app that kept positions before the shift was sent uploads them now
-  },
+  "shift": { "id": "…" },      // the caller's open shift on the vehicle, else its oldest one, or null (check endpoint only)
+  "shiftFollowed": true,       // only with ?shift=<id>: the engine takes the positions of that shift's phone (open, or ended within a day)
   "vehicle": {
     "id": "…",
     "followed": true,          // false: inactive, or not loaded yet (then nothing else)

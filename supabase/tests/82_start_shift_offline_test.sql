@@ -9,7 +9,7 @@
 --   an alcohol check and a vehicle check before the shift
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(72);
+select plan(76);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b8100000-0000-4000-8000-0000000000a1', 'ow-sso@example.test', false, '{}'),
@@ -201,6 +201,15 @@ set local role authenticated;
 select pg_temp.as_user('d1');
 select throws_ok($$ select pg_temp.late(17, 1, 'OTHER', '1 hour') $$, 'P0001', 'this device ID cannot be used for tracking', 'a phone of another operator');
 
+-- A phone in another person's shift on a bus the caller may not drive: as online.
+select is((pg_temp.late(40, 1, 'Z', '3 hours')) ->> 'status', 'started', 'D1 on V1');
+select pg_temp.as_user('d3');
+select throws_ok($$ select pg_temp.late(41, 2, 'Z', '1 hour') $$, '42501', 'not allowed to take over the shift this phone tracks in',
+  'nobody ends a shift on a bus they may not drive');
+reset role;
+select is((select ended_at from public.shift where id = pg_temp.s(40)), null, '… and it stays open');
+set local role authenticated;
+
 -- -----------------------------------------------------------------------------
 -- Checks
 -- -----------------------------------------------------------------------------
@@ -290,6 +299,15 @@ select lives_ok(
 select throws_ok(
   $$ select public.bus_start_shift('b8100000-0000-4000-8000-0000000000e1', null, false, pg_temp.s(31), now()) $$, '42501', null,
   'not for someone who is not in the bus''s crew');
+
+reset role;
+insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at) values
+  ('a8100000-0000-4000-8000-000000000001', (now() at time zone 'Asia/Tokyo')::date + 7, 'b8100000-0000-4000-8000-0000000000e1', pg_temp.v(1),
+   now() + interval '7 days', now() + interval '7 days 4 hours');
+set local role authenticated;
+select throws_ok(
+  $$ select public.bus_start_shift('b8100000-0000-4000-8000-0000000000e1', null, false, pg_temp.s(32), now() + interval '7 days') $$, '42501', null,
+  'nor with a time in the future for someone planned then');
 
 select * from finish();
 rollback;
