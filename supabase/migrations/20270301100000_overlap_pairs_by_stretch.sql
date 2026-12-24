@@ -4,8 +4,11 @@
 -- start_shift (a start sent later) and end_shift (the driver's later end)
 -- recorded a pair in shift_overlap only if the other shift was on that bus
 -- at that moment. Now both look at the stretches the two shifts really spent
--- on each bus (private.shift_stretches, 20270228100000), as
--- shift_overlap_note does. Nothing else changes in the two functions.
+-- on each bus (private.shift_stretches, 20270228100000). end_shift does it
+-- also when the driver's end is earlier than the automatic one: late
+-- positions may have moved that one on (the engine). Nothing else changes in
+-- the two functions. Pairs missed before are not added, and a bus deleted
+-- before the start or end arrives gives none.
 
 -- Records the shifts of other drivers that were on one bus with this one at
 -- the same time, however short: a later end can still make it longer, and
@@ -229,9 +232,7 @@ begin
        where c.shift_id = p_shift_id and c.left_at = v_shift.ended_at;
       -- Another driver had the bus by then: both shifts stay, and the office
       -- gets the same quiet note as for a start without signal.
-      if v_end > v_shift.ended_at then
-        perform private.record_shift_overlaps(p_shift_id);
-      end if;
+      perform private.record_shift_overlaps(p_shift_id);
       return jsonb_build_object('status', 'ended', 'shift', private.shift_json(p_shift_id));
     end if;
     return jsonb_build_object('status', 'already_ended', 'shift', private.shift_json(p_shift_id));

@@ -6,7 +6,7 @@
 -- arrives late, through start_shift or end_shift. Each case has a day of its own.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(30);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8700000-0000-4000-8000-0000000000e1', 'e-ops@example.test', false),
@@ -85,11 +85,12 @@ select pg_temp.was(2, 'd2', 1, '{{1,0},{2,40}}', null),
        pg_temp.was(4, 'd2', 2, '{{1,0},{2,40}}', 90),
        pg_temp.was(6, 'd2', 3, '{{1,0},{2,40}}', 90),
        pg_temp.was(8, 'd1', 4, '{{1,0},{2,40}}', 90);
--- Late ends, days 10 to 13: D1's shift ended by itself at minute 60.
+-- Late ends, days 10 to 14: D1's shift ended by itself at minute 60 (day 14: moved on to 130 by late positions).
 select pg_temp.was(11, 'd1', 10, '{{1,0}}', 60, 'automatic'), pg_temp.was(12, 'd2', 10, '{{1,70},{2,100}}', 200),
        pg_temp.was(13, 'd1', 11, '{{1,0}}', 60, 'automatic'), pg_temp.was(14, 'd2', 11, '{{2,70},{1,130}}', 200),
        pg_temp.was(15, 'd1', 12, '{{1,0}}', 60, 'automatic'), pg_temp.was(16, 'd1', 12, '{{2,130},{3,150}}', 200),
-       pg_temp.was(17, 'd1', 13, '{{1,0},{2,30}}', 60, 'automatic'), pg_temp.was(18, 'd2', 13, '{{1,40},{3,90}}', 200);
+       pg_temp.was(17, 'd1', 13, '{{1,0},{2,30}}', 60, 'automatic'), pg_temp.was(18, 'd2', 13, '{{1,40},{3,90}}', 200),
+       pg_temp.was(19, 'd1', 14, '{{1,0}}', 130, 'automatic'), pg_temp.was(20, 'd2', 14, '{{1,70},{2,100}}', 200);
 
 set local role authenticated;
 select pg_temp.as_user('d1');
@@ -124,6 +125,9 @@ select is(pg_temp.pairs(11), 0, 'fixture: no pair while D1''s automatic end stan
 select is(pg_temp.ends(11, 10, 120), 'ended', 'D1''s own end arrives, later; D2 had come to V1 and changed to V2');
 select is(pg_temp.note(11, 10), 'V1 70-100', 'the office hears of the time both were on V1');
 
+select is(pg_temp.ends(19, 14, 120), 'ended', 'D1''s own end, earlier than the automatic one that late positions had moved on');
+select is(pg_temp.note(19, 14), 'V1 70-100', '… the same note');
+
 select is(pg_temp.ends(13, 11, 120), 'ended', 'D1''s later end; D2 came to V1 only after it');
 select is(pg_temp.pairs(13), 0, 'never together: no pair, though D2''s shift is on V1');
 select is(pg_temp.ends(15, 12, 160), 'ended', 'D1''s later end, up to D1''s next shift');
@@ -135,6 +139,12 @@ select is(pg_temp.pairs(17), 0, 'never together: no pair');
 -- One pair, whichever came late; put away stays put away
 -- -----------------------------------------------------------------------------
 
+reset role;
+update public.shift set ended_at = pg_temp.t(2, 60), ended_how = 'automatic' where id = pg_temp.s(3);
+set local role authenticated;
+select is(pg_temp.ends(3, 2, 120), 'ended', 'a late start, an automatic end, then the driver''s own: the end is taken');
+select is(pg_temp.pairs(3), 1, '… and it stays one pair');
+select is(pg_temp.note(3, 2), 'V1 10-40', '… with its note');
 reset role;
 insert into public.shift_overlap (operator_id, shift_id, other_shift_id, resolved_at)
 values ('a8700000-0000-4000-8000-000000000001', pg_temp.s(18), pg_temp.s(17), now());
