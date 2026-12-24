@@ -732,9 +732,9 @@
       "parameter": "code",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE)",
+      "caller_must_enforce": "none — P-INVITE-CODE-HASHED; at most 10 failures per hour per account (D-ANON-ACCOUNTS-FREE); a Buspilot support account that is not on the operator's staff is refused with 42501 (P-SUPPORT-GRANT-ONLY)",
       "provenance": "documented",
-      "source": "README \"Riders\"; supabase/migrations/20261123111632_invite_codes.sql header"
+      "source": "README \"Riders\", \"Support access (managed mode)\"; supabase/migrations/20261123111632_invite_codes.sql header"
     },
     {
       "entry_point": "create_invite_code, revoke_invite_code, reissue_invite_code",
@@ -768,9 +768,9 @@
       "parameter": "stop, scope, routes, trip, audience, schedule, trigger",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a device follows only stops and routes it can see, and (scope audience) only audiences it is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE)",
+      "caller_must_enforce": "none — a device follows only stops and routes it can see, and (scope audience) only audiences it is an active member of, at stops their live trips planned; at most 100 follows per device and 50 routes per follow, trigger_value at most 120 minutes or 50 stops (P-INPUT-SIZE); a Buspilot support account that is not on the operator's staff can make no new follow there while a grant is open (42501)",
       "provenance": "documented",
-      "source": "README \"Follows\", \"Access (RLS)\""
+      "source": "README \"Follows\", \"Access (RLS)\", \"Support access (managed mode)\""
     },
     {
       "entry_point": "follow_stop_ref(…), join_public_route_ref(…), resolve_public_code_ref(code)",
@@ -2016,7 +2016,7 @@
       "severity_tier": "security",
       "conditions": "accounts listed in private.support_agent; a grant opened with grant_support_access by a real owner; private.has_role and its copies in private.route_access and private.trip_instance_access say the same",
       "provenance": "documented",
-      "source": "README \"Support access (managed mode)\": \"When the grant ends or runs out, the access is gone at once\"; supabase/tests/48_support_access_test.sql"
+      "source": "README \"Support access (managed mode)\": \"When the grant ends or runs out, the access is gone at once\"; supabase/tests/48_support_access_test.sql, supabase/tests/92_support_not_a_rider_test.sql"
     },
     {
       "property": "P-PUBLIC-ONLY-BY-VISIBILITY",
