@@ -48,6 +48,7 @@ import type { InstanceDelta } from './directory.ts';
 import { Directory } from './directory.ts';
 import type { CatalogVersions, LiveInstanceRow, LivePart, LiveSnapshot, LiveStore, VehicleFix } from './types.ts';
 import { CORE_PARTS, FAST_PARTS, LIVE_PARTS, PART_OF_TABLE, SLOW_PARTS } from './types.ts';
+import type { PublisherSource } from './publisher-views.ts';
 import type { ViewContext } from './views.ts';
 
 /** What changed: specific routes and trips, or everything (a reload). */
@@ -101,6 +102,8 @@ export interface HubOptions {
   onTimetableChange?: () => void;
   /** Imported operators from the timetable file (server#173). */
   imported?: ImportedLookup;
+  /** Publishers' live data for imported routes (server#47). */
+  publisher?: PublisherSource;
   /**
    * Parts the change log keeps current (live/replica.ts, server#283): while
    * it is live (setReplicationLive), notifications and the periodic reload
@@ -150,6 +153,7 @@ export class LiveHub implements TripObserver {
   readonly #trips: () => ReadonlyMap<string, TripRuntime>;
   readonly #shifts: () => readonly OpenShift[];
   readonly #imported: ImportedLookup | null;
+  readonly #publisher: PublisherSource | undefined;
   readonly #atStartStop: (tripInstanceId: string) => AtStartStop | undefined;
   readonly #withheld: (vehicleId: string) => boolean;
   readonly #patternLine: (patternId: string) => readonly (readonly [number, number])[] | undefined;
@@ -212,6 +216,7 @@ export class LiveHub implements TripObserver {
     this.#trips = o.trips;
     this.#shifts = o.shifts ?? (() => []);
     this.#imported = o.imported ?? null;
+    this.#publisher = o.publisher;
     this.#atStartStop = o.atStartStop ?? (() => undefined);
     this.#withheld = o.withheld ?? (() => false);
     this.#patternLine = o.patternLine ?? (() => undefined);
@@ -390,6 +395,7 @@ export class LiveHub implements TripObserver {
       withheld: (id) => this.#withheld(id),
       patternLine: (id) => this.#patternLine(id),
       linesLoaded: () => this.#linesLoaded(),
+      ...(this.#publisher === undefined ? {} : { publisher: this.#publisher }),
       now: this.#clock.now(),
       staleAfterS: this.#staleAfterS,
       ...(this.#routeWindowS === undefined ? {} : { routeWindowS: this.#routeWindowS }),
@@ -406,6 +412,11 @@ export class LiveHub implements TripObserver {
     // Imported operators and routes come from the file: build the directory again.
     this.#dir = new Directory(this.#snapshot, this.#imported);
     this.#emit({ all: true });
+  }
+
+  /** A publisher's live data of these imported routes changed, or grew too old (server#47). */
+  publisherChanged(routeIds: readonly string[]): void {
+    this.#emit({ all: false, routeIds, tripIds: [] }, null);
   }
 
   /** Registered listeners (health and tests: a closed stream leaves none behind). */

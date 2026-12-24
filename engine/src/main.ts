@@ -21,6 +21,9 @@ import { PgFeedStore, PublishedFeeds } from './gtfs-rt/feeds.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { CentrifugoPublisher } from './live/centrifugo.ts';
 import { SharedViews } from './live/shared-views.ts';
+import { fetchFeed } from './publisher-rt/fetch.ts';
+import { PUBLISHER_STALE_S, PUBLISHER_TICK_MS, PublisherLive } from './publisher-rt/poller.ts';
+import { PublisherTimetable } from './publisher-rt/timetable.ts';
 import { LiveHub } from './live/hub.ts';
 import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
@@ -128,6 +131,18 @@ if (config.alertsDryRun) {
 } else if (alerts === null) {
   log.warn('no FCM service account configured (FCM_SERVICE_ACCOUNT_FILE): arrival alerts and news pushes are off (ALERTS_DRY_RUN=1 logs alerts instead)');
 }
+// Live data the publishers of imported timetables offer (server#47); off unless PUBLISHER_REALTIME names feeds.
+const publisherLive = config.publisherRealtime === null || timetableFile === null ? null : new PublisherLive({
+  timetable: new PublisherTimetable(() => timetableFile.db),
+  feeds: config.publisherRealtime,
+  fetch: fetchFeed,
+  clock: systemClock,
+  log,
+  staleAfterS: PUBLISHER_STALE_S,
+  onChange: (routeIds) => { liveHub.publisherChanged(routeIds); },
+});
+if (publisherLive) log.info('live data of publishers is on', { feeds: config.publisherRealtime === 'all' ? 'all' : [...config.publisherRealtime ?? []].join(',') });
+else if (config.publisherRealtime !== null) log.warn('PUBLISHER_REALTIME has no effect without TIMETABLES_SOURCE');
 // Alert subscriptions follow the change log, the timetable and catalog
 // versions (server#243); the periodic reload below is the fallback.
 const subscriptionChanges = alerts === null ? null : new SubscriptionChanges({
@@ -158,6 +173,7 @@ const liveHub = new LiveHub({
   // A pattern's stops or shape, a trip or a route changed (Office): reload the
   // engine's cache now, not at the next periodic reload (server#76).
   imported: importedLookup,
+  ...(publisherLive ? { publisher: publisherLive } : {}),
   ...(config.replication ? { replicated: REPLICATED_PARTS } : {}),
   onTimetableChange: () => {
     engineRef?.reload().catch((err: unknown) => { log.warn('cache reload after a timetable change failed', { error: errorMessage(err) }); });
@@ -270,7 +286,7 @@ const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
-  ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}),
+  ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
@@ -389,6 +405,21 @@ void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS)
 if (publishedFeeds) {
   void publishedFeeds.refresh().catch((err: unknown) => { log.warn('loading the published feeds failed', { error: errorMessage(err) }); });
   timers.push(every('published feeds refresh', PUBLISHED_FEEDS_SECONDS, () => publishedFeeds.refresh()));
+}
+if (publisherLive) {
+  // Not `every`: a slow publisher must not hold up the others; tick() itself never asks one twice at a time.
+  timers.push(setInterval(() => {
+    try {
+      publisherLive.tick();
+    } catch (err) {
+      log.error('asking publishers for live data failed', { error: errorMessage(err) });
+    }
+  }, PUBLISHER_TICK_MS));
+  timers.push(every('publisher metrics', 600, () => {
+    const feeds = publisherLive.state;
+    if (feeds.length > 0) log.info('live data of publishers', { ...publisherLive.metrics, feeds: JSON.stringify(feeds) });
+    return Promise.resolve();
+  }));
 }
 timers.push(every('sheet scan flush', 60, () => scans.flush()));
 
@@ -610,6 +641,7 @@ function shutdown(signal: string): void {
   subscriptionChanges?.close();
   centrifugo?.close();
   void publishedFeeds?.close();
+  publisherLive?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the

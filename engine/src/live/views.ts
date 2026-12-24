@@ -24,6 +24,8 @@ import { localDate, serviceTime } from '../core/time.ts';
 import type { StopState, TripRuntime, TripStatus } from '../core/types.ts';
 import type { StopEventRow } from '../store/store.ts';
 import type { Directory, PlannedVisit } from './directory.ts';
+import type { PublisherSource } from './publisher-views.ts';
+import { publisherArrivals, publisherTripNear, publisherTripView } from './publisher-views.ts';
 import type { Attribution, Level, LiveInstanceRow, LiveRouteRow, LiveStopRow, VehicleFix } from './types.ts';
 
 export const FORMAT_VERSION = 1;
@@ -69,6 +71,8 @@ export interface ViewContext {
   patternLine?(patternId: string): readonly (readonly [number, number])[] | undefined;
   /** False until the engine has loaded its timetables: no line is known yet (503, not 404). */
   linesLoaded?(): boolean;
+  /** Publishers' live data for imported routes (server#47); undefined: off. */
+  publisher?: PublisherSource;
   now: Date;
   staleAfterS: number;
   /**
@@ -125,6 +129,8 @@ export interface StopVisitView {
   arrivedAt: string | null;
   departedAt: string | null;
   passedAt: string | null;
+  /** Only with a publisher's live data (server#47): the bus does not stop here today. */
+  skipped?: true;
   /**
    * Only on the last stops of a live trip that the bus serves in any order
    * (server#120). `scheduledArrival` is then only where the stop stands in
@@ -226,6 +232,8 @@ export interface TripOnlyView {
 
 export interface StopArrivalView {
   tripInstanceId: string;
+  /** As TripView.tripId; only runs of imported trips with their publisher's live data (server#47). */
+  tripId?: string;
   kind: 'scheduled' | 'live';
   tripStatus: TripStatus;
   routeId: string | null;
@@ -240,6 +248,8 @@ export interface StopArrivalView {
   passedAt: string | null;
   /** As StopVisitView.anyOrder. */
   anyOrder?: true;
+  /** As StopVisitView.skipped. */
+  skipped?: true;
   tracked: boolean;
   stale: boolean;
   offRoute: boolean;
@@ -597,6 +607,16 @@ export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, par
       trips.push(slim);
     }
   }
+  for (const p of ctx.publisher?.ofRoute(routeId) ?? []) {
+    const near = publisherTripNear(p, ctx.now, ctx.routeWindowS);
+    if (part === 'live' && !near) continue;
+    const t: RouteTripView = publisherTripView(p, {
+      now: ctx.now, map: level >= 2, headsign: ctx.dir.trip(p.ref)?.headsign ?? null,
+      stopRef: (id) => { const stop = ctx.dir.stop(id); return stop ? stopRef(ctx, v, stop, stopRefs) : null; },
+    });
+    if (part === 'day' || !near) delete t.stops;
+    trips.push(t);
+  }
   trips.sort((a, b) => startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id));
   const head = { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString() };
   const rest = { operator, route: routeRef(route), access: accessName(level) };
@@ -704,6 +724,12 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
     // The route is named only if the viewer may see it.
     const route = i.routeId === null ? undefined : ctx.dir.routes.get(i.routeId);
     if (route && ctx.dir.access.routeAccess(viewer.uid, route.id) >= 1) routes.set(route.id, routeRef(route));
+  }
+  for (const p of ctx.publisher?.atStop(stopId) ?? []) {
+    const route = ctx.dir.routes.get(p.pattern.routeId);
+    if (!route || ctx.dir.access.routeAccess(viewer.uid, route.id) === 0) continue;
+    for (const a of publisherArrivals(p, stopId, { now: ctx.now, headsign: ctx.dir.trip(p.ref)?.headsign ?? null })) arrivals.push({ ...a.view, sortAt: a.sortAt });
+    routes.set(route.id, routeRef(route));
   }
   arrivals.sort((a, b) => a.sortAt - b.sortAt || a.tripInstanceId.localeCompare(b.tripInstanceId) || a.sequence - b.sequence);
   // The nearest visits: the latest served ones and what comes next.
