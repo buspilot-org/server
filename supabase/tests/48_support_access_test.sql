@@ -3,7 +3,7 @@
 -- grant is open, never an owner; its writes are logged for owners.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(54);
 
 -- Operator 1: owner a1, editor a2, driver a3. Operator 2: owner a4.
 -- s1: a support account. u9: signed in, no role.
@@ -196,6 +196,8 @@ insert into public.support_access (operator_id, valid_until) values
   ('e1890000-0000-4000-8000-000000000002', now() + interval '7 days');
 insert into public.operator_link (id, operator_id, label, url) values
   ('e1890000-0000-4000-8000-0000000000c1', 'e1890000-0000-4000-8000-000000000001', '{"en": "Link"}', 'https://example.org');
+insert into public.audience (id, operator_id, name) values
+  ('e1890000-0000-4000-8000-0000000000b8', 'e1890000-0000-4000-8000-000000000001', '{"en": "Group"}');
 insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, title) values
   ('e1890000-0000-4000-8000-0000000000c2', 'e1890000-0000-4000-8000-000000000001', current_date, 'live',
    'e1890000-0000-4000-8000-0000000000b1', 'planned', '{"en": "Trip"}');
@@ -210,6 +212,7 @@ select pg_temp.as_user('e1890000-0000-4000-8000-0000000000f1');
 select lives_ok(
   $$ update public.operator_link set operator_id = 'e1890000-0000-4000-8000-000000000002'
       where id = 'e1890000-0000-4000-8000-0000000000c1' $$, 'support gives a link to the other operator');
+update public.audience set id = 'e1890000-0000-4000-8000-0000000000b9' where id = 'e1890000-0000-4000-8000-0000000000b8';
 select is(public.withdraw_late_message('e1890000-0000-4000-8000-0000000000c3') ->> 'status', 'not_sent', 'takes back a late message');
 select is(public.revoke_bus_screen('e1890000-0000-4000-8000-0000000000b1') ->> 'status', 'none', 'and a code nobody has used');
 select is(public.revoke_bus_screen('e1890000-0000-4000-8000-0000000000b1') ->> 'status', 'none', 'again: there is nothing left');
@@ -218,6 +221,9 @@ select pg_temp.as_user('e1890000-0000-4000-8000-0000000000a1');
 select is(
   (select array_agg(action || ':' || row_id || ':' || columns::text) from public.support_change where table_name = 'operator_link'),
   array['update:e1890000-0000-4000-8000-0000000000c1:{operator_id}'], 'the operator that lost the link has it in the log');
+select is(
+  (select count(*) || ' ' || count(*) filter (where row_id = 'e1890000-0000-4000-8000-0000000000b9')
+     from public.support_change where table_name = 'audience' and columns = '{id}'), '2 1', 'a changed key is in it with the new and the old one');
 select is(
   (select array_agg(action || ':' || row_id || ':' || columns::text) from public.support_change where table_name = 'late_message'),
   array['update:e1890000-0000-4000-8000-0000000000c3:{ended_at,ended_how}'], 'the late message is in it');

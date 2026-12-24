@@ -2,7 +2,8 @@
 -- entries in three more cases, so that owners can follow the work better:
 --
 -- - An update that gives a row to another operator is logged for both
---   operators. Each owner sees it, with operator_id among the columns.
+--   operators. Each owner sees it, with operator_id among the columns. An
+--   update that changes a row's key is logged with the new and the old key.
 -- - Late messages (20270304140000_late_messages.sql) have the log's trigger.
 -- - Taking back the code for a bus screen that nobody has used yet is logged
 --   by revoke_bus_screen, as remove_shared_phone does for its codes.
@@ -32,22 +33,29 @@ begin
       return null;
     end if;
   end if;
-  -- One entry, or two when the row changes its operator: the operator that
-  -- loses it finds it under the key it had there.
+  -- One entry, or two when the row changes its operator or its key: the
+  -- second names what it was before.
   insert into public.support_change (operator_id, user_id, table_name, action, row_id, columns)
-  select (r.data ->> v_key)::uuid, (select auth.uid()), tg_table_name, lower(tg_op),
-         (select string_agg(r.data ->> c, ',' order by ord)
-            from unnest(string_to_array(tg_argv[0], ',')) with ordinality as pk(c, ord)),
-         v_columns
-    from (values (1, coalesce(v_new, v_old)), (2, case when tg_op = 'UPDATE' then v_old end)) as r(n, data)
-   where r.data ->> v_key is not null
-     and (r.n = 1 or r.data ->> v_key is distinct from v_new ->> v_key);
+  select e.operator_id, (select auth.uid()), tg_table_name, lower(tg_op), e.row_id, v_columns
+    from (
+      select distinct on (r.data ->> v_key, k.row_id) r.n, (r.data ->> v_key)::uuid as operator_id, k.row_id
+        from (values (1, coalesce(v_new, v_old)), (2, case when tg_op = 'UPDATE' then v_old end)) as r(n, data)
+        cross join lateral (
+          select string_agg(r.data ->> c, ',' order by ord) as row_id
+            from unnest(string_to_array(tg_argv[0], ',')) with ordinality as pk(c, ord)) k
+       where r.data ->> v_key is not null
+       order by r.data ->> v_key, k.row_id, r.n
+    ) e
+   order by e.n;
   return null;
 end;
 $$;
 
 create trigger z_support_change after insert or update or delete on public.late_message
   for each row execute function private.log_support_change('id');
+
+comment on column public.support_change.row_id is
+  'The primary key values of the row; for a bus screen code that was taken back, the vehicle''s ID.';
 
 create or replace function public.revoke_bus_screen(p_vehicle_id uuid)
 returns jsonb
