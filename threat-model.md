@@ -124,7 +124,7 @@
   *(maintainer, 2026-12)*.
 - **Glossary**: a short plain-language glossary is at the end of this
   document (Appendix A).
-- **Draft confidence**: 566 documented / 79 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
+- **Draft confidence**: 567 documented / 79 maintainer / 0 inferred / 0 assumption. Counted as the plugin's
   validator counts, over §1.2 to §1.19: one count per parenthesised tag, by
   its first kind; the tags in this header and its legend are not counted.
 - **Backtest note**: no historical corpus was available; the backtest routed N synthesized cases only (N = 32). The repository has no advisories, no issues labelled security, and no issues closed as "by design" or "wontfix". The first 22 cases (2026-12-02) cover the seven families of the first draft, the out-of-scope seed and both project-specific dimensions, in 18 clusters; ten more (2026-12-24, one cluster each) cover `gtfs-service`, `gtfs-export` and the Host tools workflow. The families added in between (bus screens, shared phones, staff cards, drivers without an email address, sign-up, auth emails, the gtfs daily job, the outside checks) have no cases of their own. Dispositions: 8 `VALID`, 1 `KNOWN-NON-FINDING` (closed), 14 `BY-DESIGN: property-disclaimed` (closed), 5 `OUT-OF-MODEL: adversary-not-in-scope` (closed), 1 `OUT-OF-MODEL: non-default-build` (closed), 1 `OUT-OF-MODEL: dependency-contract` (closed), 2 `OUT-OF-MODEL: unsupported-component` (closed), 0 `VALID-HARDENING`, 0 `MODEL-GAP`. Fail-safe figure: 0 of 0 historically-fixed items route to a closing disposition (there are none). 24 of 32 close, each licensed by a **documented** or **maintainer** claim; the other 8 are the `VALID` ones. No contradictions, because there is no historical call to contradict. The routing table is producer-side (`.threat-model/backtest.md`, ignored by git) and not in the repository; the figures here are its only published part.
@@ -887,7 +887,7 @@ configuration is in-model even when the configuration is not the default.
 
 ### Per-input-operand trust table
 
-Coverage: 110 rows. They cover every Engine route in `engine/src/http/`
+Coverage: 111 rows. They cover every Engine route in `engine/src/http/`
 (positions, health, the member, public and staff routes, scans, area files), the Edge Functions (`invite-staff`, `bus-screen-sign-in`, `register-shared-phone`,
 `staff-card`, `card-sign-in`, `add-driver`, `sign-up-account`, `create-operator`, `send-auth-email`), the Data API as one surface
 (table writes are decided by RLS and column grants, not row by row here),
@@ -984,6 +984,7 @@ report about one of them that `P-TENANT-RLS` does not settle is a
 | `vehicle_trackers(operator)` | operator id | yes: staff | resource-name | none — owners and editors of the operator | *(documented, README "Bus phones")* |
 | `vehicle_booking` (Data API), `log_vehicle_booking(…)` | vehicle, time span, purpose, driver, contact, trip log | yes: staff | resource-name, data, size | none — reads: staff of the operator; writes: owners, editors and staff with `staff_role.can_book` (RLS; delete owners and editors only), vehicle and driver of the same operator, no two active bookings of a vehicle overlap (`23P01`); the trip log also by the booking's driver | *(documented, README "Vehicle bookings"; `supabase/migrations/20261231100000_vehicle_booking.sql` header)* |
 | `save_live_trip(…)` | trip, vehicle, route, pattern, stops, audiences | yes: staff | resource-name, data, size | none — owners, editors, drivers of the vehicle; pattern, stops and audiences of the same operator | *(documented, README "Live trips")* |
+| `save_weekly_shift(…)`, `delete_weekly_shift(id, updated_at)` | weekdays, times, person, vehicle, trips, dates, note | yes: staff | resource-name, data, size | none — owners and editors of the operator, else `42501` (deleting: the same `BP409` for an unknown id); person, vehicle and trips of the same operator (foreign keys); at most 1000 per operator and 200 trips each; the tables are read-only for the apps | *(documented, README "Weekly plan"; `supabase/migrations/20270305100000_weekly_shifts.sql` header)* |
 | `save_pattern_stops(…)`, `trip_pattern.archived_at` | pattern, route, stop list | yes: staff | resource-name, data, size | none — owners and editors (caller's rights, RLS) | *(documented, README "Editing a pattern's stops", "Archiving a pattern")* |
 | `publish_post_now(post)` | post ID | yes: any signed-in account | resource-name | none — `P-TENANT-RLS`: security invoker, so the update goes through the post's RLS (owners and editors of its operator); unknown and forbidden posts both `P0002`; sets only `published_at` (the database's `now()`) of a draft or scheduled post, an already published post is returned unchanged; an expiry already passed fails the table check (`23514`) | *(documented, README "Posts", "Publish now"; `supabase/migrations/20270124100000_publish_post_now.sql` header)* |
 | `revoke_public_code(code)` | code | yes: staff | resource-name | none — editors of the code's operator; one "not found" for every failure | *(documented, README "Short codes", "Staff")* |
