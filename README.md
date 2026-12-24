@@ -192,6 +192,26 @@ An owner can let Buspilot support edit the operator in Office for 7 or 30 days (
 - **Emails** (server#198, migration `20270215100000_support_access_mails.sql`): every owner gets an email when access starts, is renewed (one mail with the new end, not "ended" plus "started"), is ended early and runs out. Triggers queue them in `private.support_mail`, the engine sends them over SMTP: see [engine/README.md](engine/README.md#emails-about-support-access-server198) for the settings and the rules. Without the settings no email goes out and support access works the same.
 - **Log:** a support account's changes to the operator's own data go to `public.support_change` (table, action, primary key, changed columns; not the contents), through the `z_support_change` triggers; the functions that take back a bus screen code (logged with the vehicle's ID) or a shared phone code add their entry themselves. A row that changes its operator is logged for both, one that changes its key with the new and the old key. Owners read it. The engine's and riders' tables have no trigger; writes by anyone else return at the start of the trigger.
 
+### Keys of the public API
+
+An operator's own systems will read trips and send notices with a key (server#451, migration `20270308110000_api_keys.sql`). **So far there are only the keys:** nothing accepts one yet; the engine's check and the endpoints follow with server#452. What they must fulfil is in [threat-model.md](threat-model.md), "The public API: requirements before it is built".
+
+- **Functions**, for real owners only (not editors, not drivers, not Buspilot support, also not while support access is open; `42501`):
+  - `create_api_key(p_operator_id, p_name, p_all_routes, p_route_ids, p_permissions, p_expires_at)` returns `{"id", "key"}`. The key is shown only this once.
+  - `update_api_key(p_key_id, p_updated_at, p_name, p_all_routes, p_route_ids, p_permissions, p_expires_at)` saves the whole form and returns the new `updated_at`. `p_updated_at` is the one last read; if somebody changed the key meanwhile, `BP409`.
+  - `replace_api_key(p_key_id, p_end_old_now, p_expires_at)` returns `{"id", "key"}` of a new key with the same name, permissions and routes. The old one ends at once or after 7 days, never later than its own end. The end date is not copied: the owner sets the new one.
+  - `end_api_key(p_key_id)` ends a key at once, also a replaced one in its last days.
+  - `list_api_keys(p_operator_id)`: name, first characters, state (`active`, `replaced`, `expired`, `ended`), permissions, routes, end, who made it, last day used.
+  - `api_key_log(p_operator_id, p_key_id, p_before, p_limit)`: what owners did with keys, and later which notices a key wrote. `api_key_usage(p_operator_id, p_days)`: requests per key and day.
+- **The key** is `bpk_<8 characters>_<48 characters>`. The first part tells keys apart and is not secret; the second holds 192 random bits. The database keeps only a SHA-256 hash of the whole key.
+- **Permissions:** `trips:read` (the default), `positions:read` and `vehicles:read` (both need `trips:read`), `notices:read`, `notices:draft`, `notices:publish`. The one place to add another is `private.api_permissions()`.
+- **Routes:** all, also later ones, or chosen ones. When the last chosen route is deleted, the key covers none, never all.
+- **A key belongs to the operator, not to a person:** it goes on working when its maker leaves. That person may have kept a copy, so replace the keys they made and end the old ones at once.
+- **Limits:** 10 active keys per operator (`54000`, hint `limit:api_keys_per_operator:10`; a replaced key in its last days does not count) and 30 new ones a day (`BP429`). Without `public_api` in the plan no key can be made or replaced (`54000`, hint `plan:public_api:false`); existing ones are kept, to be refused by the engine, and can still be changed and ended.
+- **Emails:** every owner gets one when a key is made or replaced, when it gets a further permission or more routes, and once 14 days before it ends (not when an owner has just set an end that close). See [engine/README.md](engine/README.md#emails-about-api-keys-server451).
+- **For the engine:** `private.api_keys_in_use(operator)` returns the keys that work now, with their hash and whether the plan allows them. The channel `buspilot_api` says `key:<operator id>` when a key changed and `plan` when a plan did; a plan exception that runs out by date tells nobody, so the engine must also read again from time to time and compare the end with the clock itself. `private.add_api_key_requests(counts)` adds the requests it counted.
+- **Kept for:** log, requests per day and ended keys one year, emails 7 days (daily job `buspilot-purge-api-keys`). The log keeps the name of the owner who did something for that year, also when their account is deleted. It holds no contents and no addresses.
+
 ### Staff sign-in email
 
 Supabase Auth sends two staff emails, both from our templates in Japanese and English: the invitation (`invite.html`, subject `Buspilotへの招待 / Invitation to Buspilot`; it tells drivers to open Buspilot Crew and office staff to open Buspilot Office) and the sign-in code (`magic_link.html`). An invited person signs in like everyone else: the sign-in page sends the code email.
