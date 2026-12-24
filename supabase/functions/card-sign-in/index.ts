@@ -2,7 +2,7 @@
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set by the Edge runtime
 // (locally and hosted); nothing else is needed.
 import { createClient } from "@supabase/supabase-js";
-import { DepError, type Deps, handleCardSignIn, readToken, type Session, tokenRefused } from "./handler.ts";
+import { DepError, type Deps, handleCardSignIn, type Session, sessionFromCheck } from "./handler.ts";
 
 const url = Deno.env.get("SUPABASE_URL");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -95,10 +95,7 @@ const deps: Deps = {
   },
 
   async sessionOf(accessToken) {
-    const { data, error } = await checker.auth.getUser(accessToken);
-    if (error && tokenRefused(error)) return null;
-    if (error || !data.user) throw new DepError(error?.message ?? "no user", error?.code, error?.status);
-    return readToken(accessToken).sessionId;
+    return sessionFromCheck(await checker.auth.getUser(accessToken), accessToken);
   },
 
   log(message, details) {

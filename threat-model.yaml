@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:506044a0d0a89803e38cf15b8847e2fb91b6cef0251a20002b334760961d0a11
+prose_version: threat-model.md@sha256:2687930a3018ea41b0a20f122f18701bec73605b55c9856b0915b042dbc3352a
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2161,11 +2161,14 @@ contract_dimensions:
   conditions: checking and counting are one transaction, and wrong tries are returned, not raised, so nothing undoes the
     count; setting the PIN and using up the start code are one transaction; when a later step fails, the session is ended
     and no token is returned, but a PIN that was set stays; if the function dies in between, Auth keeps a session whose
-    tokens nobody has, or the log says signed_in without anybody signed in
+    tokens nobody has, or the log says signed_in without anybody signed in; a PIN change whose access token Auth gives
+    no clear answer about is refused as 503 busy before anything is changed or counted, and without a token, or with one
+    that Auth refuses, it ends all of the card's sessions (the token only names the session to keep, it allows nothing)
   property_id: P-CARD-SIGN-IN
   provenance:
     kind: documented
-    source: 'supabase/migrations/20270227100000_card_sign_in.sql header: "Wrong tries are returned, never raised"'
+    source: 'supabase/migrations/20270227100000_card_sign_in.sql header: "Wrong tries are returned, never raised"; supabase/functions/card-sign-in/handler.ts
+      header: "the token only names the"'
 - component: edge-card-sign-in
   dimension: recursive-cyclic-topology
   status: not-applicable

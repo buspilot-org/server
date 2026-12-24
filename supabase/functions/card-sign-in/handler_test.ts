@@ -1,6 +1,7 @@
 // Unit tests for the card-sign-in handler (no database).
 // Run: deno test supabase/functions/card-sign-in/
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { createClient } from "@supabase/supabase-js";
 import {
   type CardRequest,
   DepError,
@@ -8,7 +9,7 @@ import {
   handleCardSignIn,
   parseRequest,
   type Passed,
-  tokenRefused,
+  sessionFromCheck,
 } from "./handler.ts";
 
 const PHONE = "ab".repeat(32);
@@ -229,18 +230,34 @@ Deno.test("a token that can't be checked: busy, before the PIN is looked at", as
   assert(!g.calls.includes("sessionOf"));
 });
 
-Deno.test("which of Auth's errors refuse the token", () => {
-  for (const code of ["bad_jwt", "user_not_found", "session_not_found"]) assert(tokenRefused({ code }));
-  assert(tokenRefused({ name: "AuthSessionMissingError" }));
+Deno.test("the session to keep, from Auth's answers as supabase-js gives them", async () => {
+  const valid = token({ session_id: "s1", sub: "u", exp: NOW });
+  const check = async (answer: () => Response | Promise<Response>, t = valid) => {
+    const client = createClient("http://auth.test", "key", {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { fetch: () => Promise.resolve().then(answer) },
+    });
+    return sessionFromCheck(await client.auth.getUser(t), t);
+  };
+  const refusal = (status: number, error_code: string) => () =>
+    Response.json({ code: status, error_code, msg: error_code }, { status });
+
+  assertEquals(await check(() => Response.json({ id: "u" })), "s1");
+  assertEquals(await check(() => Response.json({ id: "u" }), token({ sub: "u", exp: NOW })), null);
+  for (const code of ["bad_jwt", "session_not_found", "session_expired", "user_not_found", "user_banned"]) {
+    assertEquals(await check(refusal(403, code)), null);
+  }
   for (
-    const error of [
-      { name: "AuthRetryableFetchError" },
-      { name: "AuthUnknownError" },
-      { name: "AuthApiError" },
-      { name: "AuthApiError", code: "over_request_rate_limit" },
-      { name: "AuthApiError", code: "unexpected_failure" },
+    const answer of [
+      () => Promise.reject(new TypeError("no connection")),
+      () => Promise.reject(new DOMException("too late", "TimeoutError")),
+      refusal(429, "over_request_rate_limit"),
+      refusal(500, "unexpected_failure"),
+      () => new Response("<h1>Bad gateway</h1>", { status: 502 }),
+      () => Response.json({ message: "Invalid API key" }, { status: 401 }),
+      () => Response.json({}),
     ]
-  ) assert(!tokenRefused(error));
+  ) await assertRejects(() => check(answer), DepError);
 });
 
 Deno.test("only complete requests", async () => {

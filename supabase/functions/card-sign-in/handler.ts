@@ -37,12 +37,11 @@
 //   422 { error: "pin_too_easy" }       nothing was used up or counted
 //   429 { error: "waiting", retry_after }   seconds; also as Retry-After
 //   500 { error: "failed" }
-//   503 { error: "busy" }               try again. Signing in: right PIN or start
-//                                       code, but no session; after a start code
-//                                       the new PIN is already set, so with
-//                                       { pin }. Changing the PIN: the token could
-//                                       not be checked; nothing was changed or
-//                                       counted
+//   503 { error: "busy" }               try again
+//     signing in: the PIN or start code was right, but there is no session.
+//       After a start code the new PIN is already set: try again with { pin }
+//     changing the PIN: Auth could not check the token. Nothing was changed or
+//       counted
 //
 // The handler takes its dependencies as arguments so it can be tested without
 // a database (handler_test.ts); index.ts wires the real clients.
@@ -102,10 +101,7 @@ export interface Deps {
   refresh(refreshToken: string): Promise<Session>;
   /** public.end_card_session. */
   end(sessionId: string): Promise<void>;
-  /**
-   * The session id of a valid access token, checked with Auth; null when Auth
-   * refuses the token (tokenRefused). Throws when Auth gives no clear answer.
-   */
+  /** The session an access token names, checked with Auth: see sessionFromCheck. */
   sessionOf(accessToken: string): Promise<string | null>;
   log(message: string, details?: Record<string, unknown>): void;
   now?(): number;
@@ -163,12 +159,36 @@ export function readToken(token: string): { sessionId: string; userId: string; e
  * connection, a gateway's page, a server error, a rate limit, a wrong key)
  * says nothing about the token.
  */
-export function tokenRefused(error: { name?: string; code?: string }): boolean {
+function tokenRefused(error: { name?: string; code?: string }): boolean {
   // auth-js turns session_not_found into this error, without a code.
   if (error.name === "AuthSessionMissingError") return true;
   return ["bad_jwt", "session_not_found", "session_expired", "user_not_found", "user_banned"].includes(
     error.code ?? "",
   );
+}
+
+/** What auth.getUser answers, as far as it is used here. */
+export interface UserCheck {
+  data: { user: { id?: unknown } | null };
+  error: { message: string; name?: string; code?: string; status?: number } | null;
+}
+
+/**
+ * The id of the session to keep, from Auth's answer about a token; null when
+ * Auth refuses the token or the token names no session. Throws when Auth gave
+ * no clear answer.
+ */
+export function sessionFromCheck({ data, error }: UserCheck, token: string): string | null {
+  if (error && tokenRefused(error)) return null;
+  // supabase-js takes any JSON object for a user, also an empty one.
+  if (error || typeof data.user?.id !== "string") {
+    throw new DepError(error?.message ?? "no user", error?.code, error?.status);
+  }
+  try {
+    return readToken(token).sessionId;
+  } catch {
+    return null;
+  }
 }
 
 const REFUSALS: Record<string, number> = {
