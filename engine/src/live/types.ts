@@ -281,6 +281,8 @@ export const PART_OF_TABLE: Readonly<Record<string, LivePart | null>> = {
   catalog_version: 'versions',
   // The live directory holds no shapes; the engine's cache does (server#264).
   shape: null,
+  // Its trigger stays, but no public address has the operator's slug (server#71).
+  operator_slug_history: null,
   // Not notified by the current migration; mapped in case an older trigger exists.
   subscription: 'follows', subscription_route: 'follows', followed_stop_log: 'follows',
 };

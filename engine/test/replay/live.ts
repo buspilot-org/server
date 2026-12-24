@@ -84,6 +84,8 @@ export interface LiveExtras {
   /** Live trips (and other instances) not in the scenario. */
   instances: LiveSnapshot['instances'];
   stops: LiveSnapshot['stops'];
+  /** Routes besides the scenario's, without patterns. */
+  routes: LiveSnapshot['routes'];
 }
 
 export class MemoryLiveStore implements LiveStore {
@@ -105,7 +107,7 @@ export class MemoryLiveStore implements LiveStore {
   constructor(s: Scenario, extras: Partial<LiveExtras> = {}) {
     this.s = s;
     this.extras = {
-      visibility: null, defaultVisibility: 'invited_eta', active: true,
+      visibility: null, defaultVisibility: 'invited_eta', active: true, routes: [],
       memberships: [], audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: false }],
       staffRoles: [], driverVehicles: [], tripAudiences: [], subscriptions: [], followedStops: [], instances: [], stops: [],
       routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], publicCodes: [], catalogVersions: [],
@@ -143,7 +145,7 @@ export class MemoryLiveStore implements LiveStore {
       routes: [{
         id: ROUTE, operatorId: OPERATOR, slug: ROUTE_SLUG, name: { en: 'Line A' }, shortName: 'A', color: '1E6FD9', textColor: 'FFFFFF',
         visibility: e.visibility, active: e.active,
-      }],
+      }, ...e.routes],
       stops: [
         ...s.def.stops.filter((st) => idOf(st.sequence) === stopId(st.sequence)).map((st) => {
           const ll = s.plane.toLonLat(st.at);

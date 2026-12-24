@@ -48,7 +48,7 @@ import type { Claims, TokenVerifier } from '../live/auth.ts';
 import { AuthError } from '../live/auth.ts';
 import type { Change, LiveHub } from '../live/hub.ts';
 import type { EndReason, SseSource, StreamRegistry } from '../live/streams.ts';
-import { runSse, runStream } from '../live/streams.ts';
+import { ipKey, runSse, runStream } from '../live/streams.ts';
 import type { ScanCounter } from '../live/scans.ts';
 import type { ViewContext, Viewer } from '../live/views.ts';
 import type { RoutePart } from '../live/views.ts';
@@ -112,7 +112,7 @@ const CACHE_PUBLIC_LINK = 'public, max-age=30, s-maxage=30';
  * Readable links that lead nowhere, per client (server#71): a person mistypes
  * a few, a script that guesses names is slowed to some 360 an hour.
  */
-export const LINK_MISS_LIMIT: RateLimit = { perSecond: 0.1, burst: 20 };
+export const LINK_MISS_LIMIT: RateLimit = { perSecond: 0.1, burst: 200 };
 const NO_STORE = 'no-store';
 /** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
 const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
@@ -504,7 +504,8 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
     const ctx = hub.context();
     if (!ctx) return notReady(c);
     const { dir } = ctx;
-    const ip = clientIp(c);
+    const client = clientIp(c);
+    const ip = client === null ? null : ipKey(client);
     const now = Date.now();
     // Before the lookup: over the limit, a link that works answers 429 too.
     const wait = ip === null ? 0 : linkMisses.wait(ip, now);

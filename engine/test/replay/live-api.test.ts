@@ -646,7 +646,25 @@ describe('live API: readable public links (server#71)', () => {
     }
   });
 
-  it('a private route next to a public one answers like a slug that does not exist', async () => {
+  it('a private or inactive route next to a public one answers like a slug that does not exist, also by an earlier slug', async () => {
+    const staff = '20000000-0000-4000-8000-0000000000f1';
+    const row = { id: staff, operatorId: OPERATOR, slug: 'staff-line', name: { en: 'Staff line' }, shortName: null, color: null, textColor: null };
+    for (const state of [{ visibility: 'invited_map' as const, active: true }, { visibility: 'public' as const, active: false }]) {
+      const t = await setup({ extras: { ...links, routes: [{ ...row, ...state }],
+        routeSlugHistory: [...links.routeSlugHistory, { operatorId: OPERATOR, slug: 'old-staff', routeId: staff }],
+        publicCodes: [...links.publicCodes, { code: 'pr1vate', kind: 'route' as const, operatorId: OPERATOR, targetId: staff, revoked: false }] } });
+      const read = async (slug: string) => {
+        const res = await t.get(`/v1/public/links/routes/${NAME}/${slug}`, null);
+        return { status: res.status, cache: res.headers.get('cache-control'), body: await res.text() };
+      };
+      const unknown = await read('no-such-line');
+      assert.equal(unknown.status, 404);
+      assert.deepEqual(await read('staff-line'), unknown);
+      assert.deepEqual(await read('old-staff'), unknown);
+    }
+  });
+
+  it('a stop no public route serves answers like a slug that does not exist', async () => {
     const t = await setup({ extras: { ...links, stops: [{ id: stopId(77), operatorId: OPERATOR, slug: 'staff-home', name: { en: 'Staff home' }, lon: 135, lat: 34 }],
       publicCodes: [...links.publicCodes, { code: 'pr1vate', kind: 'stop' as const, operatorId: OPERATOR, targetId: stopId(77), revoked: false }] } });
     const hidden = await t.get(`/v1/public/links/stops/${NAME}/staff-home`, null);
@@ -687,6 +705,10 @@ describe('live API: readable public links (server#71)', () => {
       assert.ok(Number(res.headers.get('retry-after')) >= 1);
     }
     assert.equal((await from('192.0.2.2', good)).status, 200);
+    // One IPv6 client usually has a whole /64: its addresses share the limit.
+    for (let i = 0; i < LINK_MISS_LIMIT.burst; i++) assert.equal((await from(`2001:db8:0:1::${i.toString(16)}`, '/v1/public/links/routes/guess/x')).status, 404);
+    assert.equal((await from('2001:db8:0:1:ffff::1', good)).status, 429);
+    assert.equal((await from('2001:db8:0:2::1', good)).status, 200);
     assert.equal((await from('192.0.2.1', '/v1/public/routes/c/k7qp2xz')).status, 200, 'short codes are not limited');
   });
 });

@@ -4,23 +4,29 @@
 -- other operators.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(62);
+select plan(78);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fe000000-0000-4000-8000-0000000000a1', 'owner1-links@example.test', false),
   ('fe000000-0000-4000-8000-0000000000e1', 'editor1-links@example.test', false),
   ('fe000000-0000-4000-8000-0000000000d1', 'driver1-links@example.test', false),
   ('fe000000-0000-4000-8000-0000000000a2', 'owner2-links@example.test', false),
-  ('fe000000-0000-4000-8000-0000000000a3', 'owner3-links@example.test', false);
+  ('fe000000-0000-4000-8000-0000000000a3', 'owner3-links@example.test', false),
+  ('fe000000-0000-4000-8000-0000000000a4', 'owner4-links@example.test', false);
 insert into public.operator (id, slug, name, default_visibility)
 select ('fe000000-0000-4000-8000-00000000000' || n)::uuid, 'readable-op-' || n, jsonb_build_object('ja', 'O' || n), 'invited_eta'
-  from generate_series(1, 3) n;
+  from generate_series(1, 4) n;
+-- Operator 4 has only a private route and one that is switched off.
+insert into public.route (operator_id, name, visibility, active)
+select ('fe000000-0000-4000-8000-00000000000' || n)::uuid, jsonb_build_object('ja', 'R' || n), v::public.route_visibility, a
+  from (values (1, 'public', true), (2, 'public', true), (3, 'public', true), (4, 'invited_map', true), (4, 'public', false)) r(n, v, a);
 insert into public.staff_role (operator_id, user_id, role) values
   ('fe000000-0000-4000-8000-000000000001', 'fe000000-0000-4000-8000-0000000000a1', 'owner'),
   ('fe000000-0000-4000-8000-000000000001', 'fe000000-0000-4000-8000-0000000000e1', 'editor'),
   ('fe000000-0000-4000-8000-000000000001', 'fe000000-0000-4000-8000-0000000000d1', 'driver'),
   ('fe000000-0000-4000-8000-000000000002', 'fe000000-0000-4000-8000-0000000000a2', 'owner'),
-  ('fe000000-0000-4000-8000-000000000003', 'fe000000-0000-4000-8000-0000000000a3', 'owner');
+  ('fe000000-0000-4000-8000-000000000003', 'fe000000-0000-4000-8000-0000000000a3', 'owner'),
+  ('fe000000-0000-4000-8000-000000000004', 'fe000000-0000-4000-8000-0000000000a4', 'owner');
 
 create function pg_temp.act_as(who text) returns void language sql as $$
   select set_config('request.jwt.claims', format('{"sub": "fe000000-0000-4000-8000-0000000000%s", "role": "authenticated"}', who), true)
@@ -42,7 +48,9 @@ select is(private.check_readable_link_name(name), expected, name || ': ' || expe
     ('hotel-sakura', 'ok'), ('hotel-sakura-kobe', 'ok'), ('kitano-gakuen', 'ok'), ('anago-hotel', 'ok'), ('hishiya', 'ok'), ('naraya', 'ok'),
     ('buspilot', 'refuse'), ('my-bus-pilot', 'refuse'), ('buspilot-support', 'refuse'), ('admin', 'refuse'), ('sign-in', 'refuse'), ('s-u-p-p-o-r-t', 'refuse'),
     ('nishitetsu', 'review'), ('hotel-nishitetsu', 'review'), ('nishitetsuhotel', 'review'), ('ana-hotel', 'review'), ('hato-bus', 'review'), ('hatobus', 'review'),
-    ('kobe', 'review'), ('kobe-city', 'review'), ('kobeshi', 'review'), ('kyoto-city-bus', 'review'), ('tokyo-to', 'review')
+    ('kobe', 'review'), ('kobe-city', 'review'), ('kobeshi', 'review'), ('kyoto-city-bus', 'review'), ('tokyo-to', 'review'),
+    ('keiobus', 'review'), ('tobubus', 'review'), ('anahotel', 'review'), ('hotel-ana', 'review'), ('jreast', 'review'),
+    ('busp1lot', 'review'), ('buspi1ot', 'review'), ('supp0rt', 'review'), ('n1shitetsu', 'review'), ('hotel-55', 'ok')
   ) v(name, expected);
 
 -- -----------------------------------------------------------------------------
@@ -78,8 +86,14 @@ select pg_temp.act_as('a2');
 select is(public.set_readable_links(pg_temp.op(2), true, 'hotel-sakura'), 'unavailable', 'a name another operator uses');
 select is(public.set_readable_links(pg_temp.op(2), true, 'hotelsakura'), 'unavailable', 'one that reads the same');
 select is(public.set_readable_links(pg_temp.op(2), true, 'buspilot-team'), 'unavailable', 'our own name: the same answer');
-select is((select count(*)::int from public.readable_link), 0, 'nothing was switched on, and no row of the other operator is visible');
-select is((select count(*)::int from public.readable_link_name), 0, 'nor its name');
+select is(public.set_readable_links(pg_temp.op(2), true, 'hote1-sakura'), 'waiting', 'one that looks the same waits');
+select is(public.set_readable_links(pg_temp.op(2), false), 'off', 'and is given up');
+select pg_temp.act_as('a4');
+select is(public.set_readable_links(pg_temp.op(4), true, 'kitano-gakuen'), 'no_public_route', 'no new name without an active public route');
+select is(public.set_readable_links(pg_temp.op(4), true, 'hotel-sakura'), 'no_public_route', 'and no answer about others');
+select pg_temp.act_as('a2');
+select is((select count(*)::int from public.readable_link where enabled), 0, 'nothing is switched on, and no row of the other operator is visible');
+select is((select count(*)::int from public.readable_link_name where name <> 'hote1-sakura'), 0, 'nor its name');
 
 -- -----------------------------------------------------------------------------
 -- Rename, off and on
@@ -109,6 +123,14 @@ select is(pg_temp.working(), '{ana-sakura,hotel-sakura,sakura-resort}', 'approve
 select private.review_readable_link_name('ana-sakura', false);
 set local role authenticated;
 select is(public.set_readable_links(pg_temp.op(1), true, 'ana-sakura'), 'unavailable', 'taken back by the team: not to be had again');
+-- (Out of the limit of three in 30 days for this one question.)
+reset role;
+update public.readable_link_name set created_at = created_at - interval '40 days' where operator_id = pg_temp.op(1);
+set local role authenticated;
+select is(public.set_readable_links(pg_temp.op(1), true, 'anasakura'), 'unavailable', 'nor with the hyphen moved');
+reset role;
+update public.readable_link_name set created_at = created_at + interval '40 days' where operator_id = pg_temp.op(1);
+set local role authenticated;
 select pg_temp.act_as('a3');
 select is(public.set_readable_links(pg_temp.op(3), true, 'kobe'), 'waiting', 'a place waits');
 select is(public.set_readable_links(pg_temp.op(3), true, 'minato-hotel'), 'on', 'another name instead');
@@ -131,6 +153,9 @@ reset role;
 delete from private.readable_link_try;
 delete from public.operator where id = pg_temp.op(1);
 select is((select operator_id from public.readable_link_name where name = 'sakura-resort'), null, 'a deleted operator''s names stay');
+delete from public.operator where id = pg_temp.op(3);
+insert into public.readable_link_name (name, state) values ('left-waiting', 'waiting');
+select is((select name from private.readable_link_waiting where operator_id is null and name = 'left-waiting'), 'left-waiting', 'the team still sees a waiting name of a deleted operator');
 set local role authenticated;
 select is(public.set_readable_links(pg_temp.op(2), true, 'sakura-resort'), 'unavailable', 'and go to nobody else');
 reset role;

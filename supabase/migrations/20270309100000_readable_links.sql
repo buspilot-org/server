@@ -14,8 +14,9 @@
 -- 2. private.readable_link_word: names we keep for ourselves, and names of
 --    well-known companies and places, which wait until the team approves.
 -- 3. set_readable_links(): the only way in, for owners. It gives one answer,
---    'unavailable', for a name that is taken, was taken or is kept back, so
---    that nobody learns from it which operators exist.
+--    'unavailable', for a name that is taken, was taken or is kept back. A
+--    new name needs a public route, so an operator that only has private
+--    ones is not in the list of names and can't be found by asking.
 -- 4. The engine resolves the links (GET /v1/public/links/…), where the
 --    limit against guessing is. resolve_public_link() goes: it answered for
 --    every operator by its internal slug, whether the operator wanted
@@ -44,6 +45,8 @@ create table public.readable_link_name (
 create index readable_link_name_operator_id_idx on public.readable_link_name (operator_id);
 -- hotel-sakura and hotelsakura are the same name to a reader.
 create index readable_link_name_plain_idx on public.readable_link_name (replace(name, '-', ''));
+-- hote1-sakura and hotel-sakura look the same: the second one waits.
+create index readable_link_name_look_idx on public.readable_link_name (translate(name, '01i345-', 'olleas'));
 
 comment on table public.readable_link_name is
   'Names operators took for readable links (server#71), current and earlier. Never given to another operator. Only approved ones work. Written by set_readable_links() and the team.';
@@ -102,7 +105,8 @@ create trigger z_support_change
 -- own:   refused when the name contains it (our own name);
 -- word:  refused when it is the whole name;
 -- brand: waits when the name contains it as a word, or anywhere if it has at
---        least six letters (hotel-nishitetsu, nishitetsuhotel);
+--        least six letters (hotel-nishitetsu, nishitetsuhotel), a shorter
+--        one also with words such as bus or hotel (keiobus);
 -- place: waits when the name is only the place, also with a word such as
 --        city or bus (kobe, kobe-city, kobeshi), not hotel-kobe.
 create table private.readable_link_word (
@@ -151,29 +155,33 @@ select unnest(array[
   'sapporo', 'sendai', 'yokohama', 'kawasaki', 'sagamihara', 'hamamatsu', 'nagoya', 'sakai', 'kobe', 'kitakyushu', 'naha',
   'kanazawa', 'matsuyama', 'takamatsu', 'himeji', 'utsunomiya', 'maebashi', 'mito', 'morioka', 'kofu', 'otsu', 'matsue']), 'place';
 
--- 'ok', 'review' or 'refuse' for a well-formed name.
+-- 'ok', 'review' or 'refuse' for a well-formed name. A name that is on the
+-- list only once its digits are read as letters (busp1lot, supp0rt) waits.
 create function private.check_readable_link_name(p_name text)
 returns text
 language sql
 stable
 set search_path = ''
 as $$
-  with n as (select p_name as name, replace(p_name, '-', '') as plain),
+  with n as (select v.name, replace(v.name, '-', '') as plain, v.name <> p_name as digits_read
+               from (values (p_name), (translate(p_name, '01345', 'oleas')), (translate(p_name, '01345', 'oieas'))) v(name)),
        hit as (
-         select w.rule
+         select w.rule, n.digits_read
            from private.readable_link_word w, n,
-                lateral (select replace(w.word, '-', '') as plain) p
+                lateral (select replace(w.word, '-', '') as plain) p,
+                (select '(bus|basu|kotsu|koutsu|taxi|hotel|hotels|railway|rail|train|line|lines|east|west|group|travel|tours|kanko|tourism|transport|station|airport|official|app|japan|jp)*' as words) g
           where case w.rule
                   when 'own' then strpos(n.plain, p.plain) > 0
                   when 'word' then n.plain = p.plain
                   when 'brand' then ('-' || n.name || '-') like ('%-' || w.word || '-%')
-                                 or n.plain = p.plain
                                  or (length(p.plain) >= 6 and strpos(n.plain, p.plain) > 0)
+                                 -- keiobus, anahotel, jreast; not anago-hotel
+                                 or n.plain ~ ('^' || g.words || p.plain || g.words || '$')
                   when 'place' then n.plain ~ ('^' || p.plain
                                  || '(city|shi|ken|fu|to|ku|pref|prefecture|town|cho|machi|mura|village|bus|basu|kotsu|koutsu|kanko|tourism|transport|station|airport|official|jp|japan)*$')
                 end
        )
-  select case when exists (select 1 from hit where rule in ('own', 'word')) then 'refuse'
+  select case when exists (select 1 from hit where rule in ('own', 'word') and not digits_read) then 'refuse'
               when exists (select 1 from hit) then 'review'
               else 'ok' end
 $$;
@@ -200,10 +208,11 @@ comment on table private.readable_link_try is
 --                earlier name work meanwhile
 --   invalid      not 3 to 40 letters a-z, digits and single hyphens with at
 --                least one letter
+--   no_public_route  a new name needs an active public route
 --   unavailable  taken, taken before, too close to one, or kept back
 --   too_many     20 new names asked for in 24 hours, 3 taken in 30 days or
 --                10 in all
--- The last three change nothing.
+-- The last four change nothing.
 create function public.set_readable_links(p_operator_id uuid, p_enabled boolean, p_name text default null)
 returns text
 language plpgsql
@@ -238,6 +247,9 @@ begin
 
   select n.* into v_row from public.readable_link_name n where n.name = v_name and n.operator_id = p_operator_id;
   if v_row.name is null then
+    if not exists (select 1 from public.route r where r.operator_id = p_operator_id and r.active and private.route_is_public(r.id)) then
+      return 'no_public_route';
+    end if;
     delete from private.readable_link_try t where t.tried_at < now() - interval '1 day';
     if (select count(*) from private.readable_link_try t where t.operator_id = p_operator_id) >= 20
        or (select count(*) from public.readable_link_name n
@@ -252,8 +264,13 @@ begin
     if v_check = 'refuse'
        or exists (select 1 from public.readable_link_name n
                    where replace(n.name, '-', '') = replace(v_name, '-', '')
-                     and n.operator_id is distinct from p_operator_id) then
+                     and (n.operator_id is distinct from p_operator_id or n.state = 'refused')) then
       return 'unavailable';
+    end if;
+    if exists (select 1 from public.readable_link_name n
+                where translate(n.name, '01i345-', 'olleas') = translate(v_name, '01i345-', 'olleas')
+                  and (n.operator_id is distinct from p_operator_id or n.state = 'refused')) then
+      v_check := 'review';
     end if;
     insert into public.readable_link_name (name, operator_id, state)
     values (v_name, p_operator_id, case v_check when 'review' then 'waiting' else 'approved' end)
@@ -273,7 +290,7 @@ end;
 $$;
 
 comment on function public.set_readable_links(uuid, boolean, text) is
-  'Owners: switches readable links on (with a name, or the one before) or off (server#71). Returns off, on, waiting, invalid, unavailable or too_many.';
+  'Owners: switches readable links on (with a name, or the one before) or off (server#71). Returns off, on, waiting, invalid, no_public_route, unavailable or too_many.';
 
 -- -----------------------------------------------------------------------------
 -- The team (SQL as postgres only)
@@ -282,12 +299,12 @@ comment on function public.set_readable_links(uuid, boolean, text) is
 create view private.readable_link_waiting as
   select n.name, n.operator_id, o.name as operator_name, n.created_at
     from public.readable_link_name n
-    join public.operator o on o.id = n.operator_id
+    left join public.operator o on o.id = n.operator_id
    where n.state = 'waiting'
    order by n.created_at;
 revoke all on private.readable_link_waiting from public, anon, authenticated;
 comment on view private.readable_link_waiting is
-  'Readable link names that wait for the team (server#71); decide with private.review_readable_link_name().';
+  'Readable link names that wait for the team (server#71); decide with private.review_readable_link_name(). Without an operator (deleted): private.free_readable_link_name().';
 
 -- Approves a name, or refuses it: one that waits, or takes away one in use.
 create function private.review_readable_link_name(p_name text, p_approve boolean)
