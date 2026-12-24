@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import postgres from 'postgres';
 import type { PublishDeps } from '../../src/export/publish.ts';
-import { exportKey, publishOperator, publishingOperators, removeWithdrawn } from '../../src/export/publish.ts';
+import { exportKey, publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from '../../src/export/publish.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FsStorage, sha256Hex } from '../../src/storage.ts';
 
@@ -252,8 +252,11 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
       },
     });
     assert.equal(await publishOperator(slow, OP), 'retry');
-    assert.deepEqual(await remove(), { rebuild: [OP], failed: false }, 'at once: the upload has arrived');
-    assert.equal(await stored(), null);
+    assert.deepEqual(await remove(), { rebuild: [], failed: false });
+    assert.equal(await stored(), null, 'gone at once');
+    assert.equal(await publish(), 'retry');
+    await later();
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
     assert.equal(await publish(), 'published');
     assert.deepEqual((await feed()).route_ids, [id(1, 1)]);
 
@@ -267,6 +270,9 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
       },
     });
     assert.equal(await publishOperator(off, OP), 'retry');
+    await remove();
+    assert.equal(await stored(), null);
+    await later();
     await remove();
     assert.deepEqual([await stored(), await feed()], [null, {}]);
     await sql`update public.gtfs_publication set enabled = true where operator_id = ${OP}`;
@@ -283,6 +289,93 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     assert.deepEqual(await remove(), { rebuild: [OP], failed: false }, 'and is stored anew');
     assert.ok(await stored());
     assert.equal(await publish(), 'published');
+  });
+
+  it('a removal that acts on what it saw earlier leaves a newer file alone', async () => {
+    await sql`update public.gtfs_publication set enabled = false where operator_id = ${OP}`;
+    await remove();
+    await sql`insert into public.gtfs_feed (feed_code, operator_id, status) values (${code}, ${OP}, 'blocked')`;
+    // The look has read the row; before it acts, publishing is on again and a build is done.
+    let first = true;
+    const slow = new Proxy(sql, {
+      apply: (target, self, args: unknown[]) => {
+        const query = (Reflect.apply as (f: unknown, self: unknown, args: unknown[]) => Promise<unknown>)(target, self, args);
+        if (!first || !String((args[0] as string[])[0]).includes('as gone')) return query;
+        first = false;
+        return query.then(async (rows) => {
+          await sql`update public.gtfs_publication set enabled = true where operator_id = ${OP}`;
+          assert.equal(await publish(), 'published');
+          return rows;
+        });
+      },
+    });
+    await removeWithdrawn({ ...deps, sql: slow });
+    assert.equal(first, false);
+    assert.ok(await stored());
+    assert.equal((await feed()).status, 'ok');
+  });
+
+  it('an upload does not start long after its check', async () => {
+    await sql`update public.route set color = '223344' where id = ${id(1, 1)}`;
+    let t = 0;
+    const slow = { ...broken({ put: () => Promise.reject(new Error('sent')) }), clock: () => (t += 31_000) };
+    assert.equal(await publishOperator(slow, OP), 'retry');
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    assert.equal(await publish(), 'published');
+  });
+
+  it('an unanswered upload is accounted for after a removal and a new file', async () => {
+    await sql`update public.route set color = '334455' where id = ${id(1, 1)}`;
+    const asleep = broken({
+      put: async (...args) => {
+        await visibility('invited_eta');
+        await later();
+        await remove();
+        assert.equal(await publish(), 'published');
+        await deps.storage.put(...args);
+        throw new Error('timeout');
+      },
+    });
+    await assert.rejects(publishOperator(asleep, OP), /timeout/);
+    await remove();
+    assert.equal(await stored(), null, 'the file with the private route is gone');
+    await later();
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    assert.equal(await publish(), 'published');
+    await visibility(null);
+    assert.equal(await publish(), 'published');
+  });
+
+  it('nothing new is stored while a deletion may still take effect', async () => {
+    // The deletion hangs, the upload it interrupted is answered meanwhile.
+    await sql`update public.route set color = '556677' where id = ${id(1, 1)}`;
+    let hang = (): void => undefined;
+    let removing: Promise<unknown> = Promise.resolve();
+    const both = broken({
+      put: async (...args) => {
+        await visibility('invited_eta');
+        await new Promise<void>((started) => {
+          removing = removeWithdrawn(broken({ delete: () => new Promise((_, reject) => { hang = () => { reject(new Error('timeout')); }; started(); }) }));
+        });
+        await deps.storage.put(...args);
+      },
+    });
+    assert.equal(await publishOperator(both, OP), 'retry');
+    hang();
+    await removing;
+    assert.deepEqual(await remove(), { rebuild: [], failed: false });
+    assert.equal(await publish(), 'retry');
+    // A deletion late in the two minutes gets its own.
+    await sql`update public.gtfs_feed set storage_since = now() - interval '119 seconds' where feed_code = ${code}`;
+    await removeWithdrawn(broken({ delete: () => Promise.reject(new Error('timeout')) }));
+    const [row] = await sql<{ s: number }[]>`select extract(epoch from now() - storage_since)::float8 as s from public.gtfs_feed where feed_code = ${code}`;
+    assert.ok(row && row.s < 60);
+    await later();
+    assert.deepEqual(await remove(), { rebuild: [OP], failed: false });
+    assert.deepEqual(await unbuiltOperators(sql), [OP]);
+    await visibility(null);
+    assert.equal(await publish(), 'published');
+    assert.deepEqual(await unbuiltOperators(sql), []);
   });
 
   it('two processes do not store at the same time', async () => {
@@ -353,10 +446,14 @@ describe('GTFS publishing (database)', { skip: databaseUrl ? false : 'DATABASE_U
     await sql`update public.gtfs_feed set checked_at = now() where feed_code = ${code}`;
     await sql`update public.gtfs_feed set status = 'blocked' where feed_code = ${code}`;
     await sql`update public.gtfs_feed set status = 'ok' where feed_code = ${code}`;
+    await sql.begin(async (tx) => {
+      await tx`delete from public.gtfs_feed where feed_code = ${code}`;
+      await tx`select pg_notify('buspilot_live', 'gtfs_feed:deleted')`;
+    });
     await sql`select pg_notify('buspilot_live', 'end')`;
     while (!told.includes('end')) await new Promise((r) => { setTimeout(r, 5); });
     await live.unlisten();
-    assert.deepEqual(told, [`gtfs_feed:${OP}`, `gtfs_feed:${OP}`, 'end']);
+    assert.deepEqual(told, [...Array.from({ length: 3 }, () => `gtfs_feed:${OP}`), 'gtfs_feed:deleted', 'end']);
   });
 
   it('a finding blocks, a check that did not run is tried again', async () => {

@@ -10,10 +10,12 @@
  * work, so each one first claims the feed's row (storage_claim,
  * storage_since):
  * - An upload needs an unclaimed row, and checks in the same statement that
- *   all its routes are public. Only the answer from the storage ends its
- *   claim; no answer leaves it.
- * - A removal takes over any claim. The upload it interrupts finds its claim
- *   gone and does not count.
+ *   all its routes are public. It starts right then or not at all. Only the
+ *   answer from the storage ends its claim; no answer leaves it.
+ * - A removal takes over any claim, but only of a row that is still as it
+ *   was when it was found (xmin, the row's version). The upload it interrupts
+ *   finds its claim gone, does not count, and claims the row again, as its
+ *   file may be there.
  * - A claim that is left (no answer, or the process ended) is settled after
  *   two minutes: by then nothing sent before can still arrive. Until then
  *   nothing new is uploaded, and what must go is deleted again at each look.
@@ -36,6 +38,8 @@ export interface PublishDeps {
   tools: ToolConfig;
   log: Logger;
   now?: () => Date;
+  /** Milliseconds that only go forward. */
+  clock?: () => number;
 }
 
 /** `retry`: it was not stored for a reason that says nothing about the timetable. */
@@ -50,6 +54,8 @@ const PRIVATE_PREFIX = 'exports/';
 const CACHE_CONTROL = 'private, no-cache';
 const UPLOAD_TIMEOUT_MS = 30_000;
 const DELETE_TIMEOUT_MS = 10_000;
+/** Claim to upload. With the upload's own limit well under the two minutes after which a claim is settled. */
+const CLAIM_FRESH_MS = 30_000;
 
 const prefixOf = (deps: PublishDeps): string => (deps.feeds ? '' : PRIVATE_PREFIX);
 
@@ -84,9 +90,12 @@ interface Withdrawn {
   on: boolean;
   /** Publishing is off, the file may show a route that is not public, or it is in the other bucket. */
   gone: boolean;
-  claim: string | null;
+  /** When the row's last upload or unanswered deletion started. */
+  since: Date | null;
   /** Something may still be on its way to the storage. */
   open: boolean;
+  /** The row's version. */
+  row: string;
 }
 
 /**
@@ -101,7 +110,8 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
   const { sql, log } = deps;
   const rows = await sql<Withdrawn[]>`
     select q.*, (not q.on or q.private or q.moved) as gone from (
-      select f.feed_code as code, f.storage_key as key, f.operator_id as operator, f.storage_claim as claim,
+      select f.feed_code as code, f.storage_key as key, f.operator_id as operator, f.storage_claim as claim, f.xmin::text as row,
+             case when isfinite(f.storage_since) then f.storage_since end as since,
              coalesce(f.storage_since > now() - interval '2 minutes', false) as open,
              exists (select from public.gtfs_publication g where g.feed_code = f.feed_code and private.gtfs_publishing_on(g.operator_id)) as on,
              f.storage_key is not null and ${onePrivate(sql, sql`f.route_ids`)} as private,
@@ -114,8 +124,8 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
     try {
       if (!row.gone) {
         // The old file, the new one or none is there, and all may be seen: stored anew by the next build.
-        await sql`update public.gtfs_feed set storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and storage_claim = ${row.claim}`;
-        if (row.operator !== null) rebuild.push(row.operator);
+        const settled = await sql`update public.gtfs_feed set storage_claim = null, storage_since = null, content_hash = null where feed_code = ${row.code} and xmin::text = ${row.row}`;
+        if (settled.count > 0 && row.operator !== null) rebuild.push(row.operator);
       } else if (await remove(deps, row) && row.on && row.operator !== null) {
         rebuild.push(row.operator);
       }
@@ -128,34 +138,39 @@ export async function removeWithdrawn(deps: PublishDeps): Promise<{ rebuild: str
 }
 
 /** Deletes one file; false while something sent before may still arrive: then it is deleted again. */
-async function remove(deps: PublishDeps, { code, key, on, claim, open }: Withdrawn): Promise<boolean> {
+async function remove(deps: PublishDeps, { code, key, on, since, open, row }: Withdrawn): Promise<boolean> {
   const { sql, log } = deps;
   const mine = randomUUID();
+  // From now on, as the deletion could also take effect later, on a file stored after it.
   const taken = await sql`
-    update public.gtfs_feed set storage_claim = ${mine}, storage_since = ${open ? sql`storage_since` : sql`now()`}, content_hash = null
-     where feed_code = ${code} and storage_claim is not distinct from ${claim}`;
+    update public.gtfs_feed set storage_claim = ${mine}, storage_since = now(), content_hash = null
+     where feed_code = ${code} and xmin::text = ${row}`;
   // Changed since we looked: the publisher looks again after each upload and every minute.
   if (taken.count === 0) return false;
-  if (key !== null) {
-    try {
-      await bucketOf(deps, key).delete(key, DELETE_TIMEOUT_MS);
-    } catch (err) {
-      // It may still take effect, also on a file stored after it.
-      await sql`update public.gtfs_feed set storage_since = now() where feed_code = ${code} and storage_claim = ${mine}`;
-      throw err;
-    }
-  }
+  if (key !== null) await bucketOf(deps, key).delete(key, DELETE_TIMEOUT_MS);
   if (!on && !open) {
     await sql`delete from public.gtfs_feed where feed_code = ${code} and storage_claim = ${mine}`;
   } else {
     await sql`
       update public.gtfs_feed set status = 'pending', version = null, published_at = null, licence = null, starts_on = null,
              ends_on = null, size_bytes = null, sha256 = null
-             ${open ? sql`` : sql`, storage_key = null, route_ids = '{}', storage_claim = null, storage_since = null`}
+             ${open ? sql`, storage_since = ${since}` : sql`, storage_key = null, route_ids = '{}', storage_claim = null, storage_since = null`}
        where feed_code = ${code} and storage_claim = ${mine}`;
   }
   log.info(on ? 'feed removed: a route in it is no longer public, or the bucket changed' : 'feed withdrawn', { feed: code, again: open });
   return !open;
+}
+
+/**
+ * Operators that publish and wait for a build. The publisher knows them too,
+ * unless it lost count: a look without an answer, or a process that ended.
+ */
+export async function unbuiltOperators(sql: postgres.Sql): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    select f.operator_id as id from public.gtfs_feed f
+     where f.storage_claim is null and f.content_hash is null and f.status in ('pending', 'ok')
+       and private.gtfs_publishing_on(f.operator_id)`;
+  return rows.map((r) => r.id);
 }
 
 /** Builds and stores one operator's file. removeWithdrawn() goes first (publisher.ts). */
@@ -205,6 +220,8 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
   // The row first, so that a stored file is always known. Until the upload is
   // confirmed either file may be there: the routes of both, and no hash.
   await sql`insert into public.gtfs_feed (feed_code, operator_id) values (${code}, ${operatorId}) on conflict (feed_code) do nothing`;
+  const clock = deps.clock ?? (() => performance.now());
+  const before = clock();
   const claimed = await sql`
     update public.gtfs_feed f
        set storage_claim = ${mine}, storage_since = now(), storage_key = ${key}, content_hash = null, route_ids = f.route_ids || ${result.routeIds}::uuid[]
@@ -215,7 +232,29 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
     log.info('feed not stored: something changed while it was built', { feed: code });
     return 'retry';
   }
-  await bucketOf(deps, key).put(key, result.zip, sha256, { cacheControl: CACHE_CONTROL, timeoutMs: UPLOAD_TIMEOUT_MS });
+  if (clock() - before > CLAIM_FRESH_MS) {
+    // The check above is too old. Nothing was sent, so the next look settles it.
+    await sql`update public.gtfs_feed set storage_since = '-infinity' where feed_code = ${code} and storage_claim = ${mine}`;
+    log.warn('feed not stored: the database answered too slowly', { feed: code });
+    return 'retry';
+  }
+  /**
+   * After a removal took over: our file may be there, or still arrive. The row
+   * says so again, and never waits less than it did (a deletion may be under way).
+   */
+  const reclaim = (since: 'now' | '-infinity'): Promise<unknown> => sql`
+    insert into public.gtfs_feed as f (feed_code, operator_id, storage_key, route_ids, storage_claim, storage_since)
+    values (${code}, (select id from public.operator where id = ${operatorId}), ${key}, ${result.routeIds}::uuid[], ${mine}, ${since}::text::timestamptz)
+    on conflict (feed_code) do update
+      set storage_key = excluded.storage_key, route_ids = f.route_ids || excluded.route_ids, content_hash = null,
+          storage_claim = excluded.storage_claim, storage_since = greatest(f.storage_since, excluded.storage_since)
+      where f.storage_claim is distinct from excluded.storage_claim`;
+  try {
+    await bucketOf(deps, key).put(key, result.zip, sha256, { cacheControl: CACHE_CONTROL, timeoutMs: UPLOAD_TIMEOUT_MS });
+  } catch (err) {
+    await reclaim('now');
+    throw err;
+  }
   const confirmed = await sql`
     update public.gtfs_feed
        set status = 'ok', checked_at = now(), problems = ${report.problems}, findings = ${report.findings},
@@ -224,14 +263,7 @@ export async function publishOperator(deps: PublishDeps, operatorId: string): Pr
            storage_claim = null, storage_since = null
      where feed_code = ${code} and storage_claim = ${mine}`;
   if (confirmed.count === 0) {
-    // A removal took over, and the file may have arrived after its deletion. It
-    // has arrived now, so there is nothing to wait for: the next look decides.
-    await sql`
-      insert into public.gtfs_feed as f (feed_code, operator_id, storage_key, route_ids, storage_claim, storage_since)
-      values (${code}, (select id from public.operator where id = ${operatorId}), ${key}, ${result.routeIds}::uuid[], ${mine}, '-infinity')
-      on conflict (feed_code) do update
-        set storage_key = excluded.storage_key, route_ids = f.route_ids || excluded.route_ids, content_hash = null,
-            storage_claim = excluded.storage_claim, storage_since = excluded.storage_since`;
+    await reclaim('-infinity');
     log.info('feed not published: it was withdrawn during the upload', { feed: code });
     return 'retry';
   }

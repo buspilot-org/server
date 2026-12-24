@@ -120,11 +120,11 @@ Measured on Hyogo and Toyama (52 feeds, 2026-12-05): feed files 17 MB in all, th
 - **Except when it shows a route that is no longer public or was deleted.** Then the file is removed and a new one is built right after. Until that is done, or while the timetable has errors, there is no file.
 - Switching publishing off, losing the plan's `gtfs_publishing`, or deleting the operator removes the file.
 
-**How fast a file goes.** Usually within seconds: removals run beside a build and don't wait for each other. If the notification is lost or the deletion fails, the next look a minute later does it (this also covers a plan override that runs out). During an upload the file is deleted at once and again when the upload ends, at most 30 seconds later. If the storage never answers an upload, it might still arrive: the file is deleted at each look for two minutes after the upload started, and nothing new is stored meanwhile. Every upload checks right before it starts that all its routes are public. `gtfs_feed.storage_claim` keeps this across restarts and between processes. All this needs the service running, the database and the storage reachable, and storage that applies nothing later than two minutes after it was sent. Copies someone downloaded can't be taken back.
+**How fast a file goes.** Usually within seconds: removals run beside a build. One look handles all feeds side by side; a change during a look waits for the next one, at most 45 seconds if the database or the storage hangs. If the notification is lost or the deletion fails, the next look a minute later does it (this also covers a plan override that runs out). During an upload the file is deleted at once and again when the upload ends, at most 30 seconds later. An upload or a deletion that the storage never answered might still take effect: for two minutes after it started, a file that must go is deleted at each look, and nothing new is stored. So the new file comes two to three minutes later in these cases. Every upload checks right before it starts that all its routes are public. `gtfs_feed.storage_claim` keeps this across restarts and between processes. All this needs the service running, the database and the storage reachable, and storage that applies nothing later than two minutes after it was sent. Copies someone downloaded can't be taken back.
 
 Office hears of a new result through the engine's stream (counter `feed` of the `staff` topic, [engine/README.md](../engine/README.md)).
 
-`node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits; it can run while the service does.
+`node src/main.ts publish` runs only this part, `publish --once` builds every feed and exits; it can run while the service does (a feed the service is just storing counts as failed, exit code 1).
 
 `test/image/` runs both validators on an exported sample inside the image (CI does this on every pull request).
 
@@ -202,7 +202,7 @@ The operators' own feeds need a public address, and the bucket above must stay p
 - **No caching.** Cloudflare caches `.zip` files on a custom domain for two hours by default, which would keep a removed file available. Add a cache rule for the domain with "Bypass cache" and check it: `cf-cache-status` must be `DYNAMIC` or `BYPASS`, also on the second request and for a missing file. The files also carry `Cache-Control: private, no-cache`.
 - **API token:** as above, for this bucket only. Set the `GTFS_FEEDS_S3_*` lines in `gtfs.env`.
 
-After switching to it, the service removes the files under `exports/` and builds them anew in the new bucket. To switch back, keep the settings until publishing is off for everyone and the files are gone: without them the service can't delete the public files (it logs an error every minute).
+After switching to it, the service removes the files under `exports/` and builds them anew in the new bucket. **Before changing to another feeds bucket**, switch publishing off for everyone and wait until the files are gone: the service does not notice the change and leaves the files in the old one. To switch back, keep the settings until publishing is off for everyone and the files are gone: without them the service can't delete the public files (it logs an error every minute).
 
 ## Image
 

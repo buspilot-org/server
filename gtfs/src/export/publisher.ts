@@ -20,6 +20,8 @@ export interface PublisherSteps {
   listen(onChange: (payload: string) => void, onConnect: () => void): Promise<() => Promise<void>>;
   operators(): Promise<string[]>;
   removeWithdrawn(): Promise<{ rebuild: string[]; failed: boolean }>;
+  /** Operators without a finished build, for whatever reason. */
+  unbuilt: () => Promise<string[]>;
   publish(operatorId: string): Promise<Outcome>;
 }
 
@@ -47,6 +49,8 @@ export class Publisher {
   private readonly waiting = new Map<string, { timer: NodeJS.Timeout; since: number }>();
   /** In the queue and not started: once is enough. */
   private readonly queued = new Set<string>();
+  /** The step running, until its retry is set. */
+  private current: string | undefined;
   private looking: Promise<void> | undefined;
   /** Looks asked for; one that began after the last request answers all. */
   private asked = 0;
@@ -135,9 +139,21 @@ export class Publisher {
 
   private scheduleLook(): void {
     this.lookTimer = setTimeout(() => {
-      void this.look();
+      void this.look().then(() => this.catchUp());
       this.scheduleLook();
     }, this.times.lookMs);
+  }
+
+  /** Queues feeds without a finished build that nothing here knows about any more. */
+  private async catchUp(): Promise<void> {
+    if (this.stopped || !this.building) return;
+    try {
+      for (const id of await this.steps.unbuilt()) {
+        if (id !== this.current && !this.waiting.has(id)) this.enqueue(id);
+      }
+    } catch (err) {
+      this.log.error('looking for feeds to build failed', { error: errorMessage(err) });
+    }
   }
 
   /**
@@ -209,11 +225,13 @@ export class Publisher {
   private then(id: string, step: () => Promise<void>): void {
     this.queue = this.queue.then(async () => {
       if (this.stopped) return;
+      this.current = id;
       try {
         await step();
       } catch (err) {
         this.failed(id, err);
       }
+      this.current = undefined;
     });
   }
 

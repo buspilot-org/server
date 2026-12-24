@@ -21,7 +21,7 @@ language plpgsql
 set search_path = ''
 as $$
 begin
-  perform pg_notify('buspilot_live', 'gtfs_feed:' || new.operator_id::text);
+  perform pg_notify('buspilot_live', 'gtfs_feed:' || coalesce(new.operator_id, old.operator_id)::text);
   return null;
 end;
 $$;
@@ -31,6 +31,8 @@ revoke execute on function private.notify_gtfs_feed() from public;
 -- What staff can read, except the time of the last check alone (once a day).
 create trigger notify_live_insert after insert on public.gtfs_feed
   for each row when (new.operator_id is not null) execute function private.notify_gtfs_feed();
+create trigger notify_live_delete after delete on public.gtfs_feed
+  for each row when (old.operator_id is not null) execute function private.notify_gtfs_feed();
 create trigger notify_live_update after update on public.gtfs_feed
   for each row
   when (new.operator_id is not null

@@ -19,6 +19,8 @@ describe('Publisher', () => {
   let connect: () => void;
   let publisher: Publisher;
   let looks: number;
+  let lookHangs = false;
+  let unbuilt: string[] = [];
   let building = true;
 
   const setUp = (): void => {
@@ -38,8 +40,10 @@ describe('Publisher', () => {
         return Promise.resolve(() => { done.push('unlisten'); return Promise.resolve(); });
       },
       operators: () => Promise.resolve([A, B]),
+      unbuilt: () => Promise.resolve(unbuilt),
       removeWithdrawn: () => {
         looks++;
+        if (lookHangs) return new Promise(() => undefined);
         const rebuild = gone;
         gone = [];
         if (rebuild.length > 0) done.push('removed');
@@ -55,6 +59,8 @@ describe('Publisher', () => {
   beforeEach(() => {
     mock.timers.enable({ apis: ['setTimeout', 'Date'] });
     building = true;
+    lookHangs = false;
+    unbuilt = [];
     setUp();
   });
   afterEach(async () => {
@@ -143,6 +149,30 @@ describe('Publisher', () => {
     steps.publish = publish;
     finish();
     assert.deepEqual(await took(), ['b']);
+  });
+
+  it('a removed feed is built also when the look that removed it gave no answer', async () => {
+    await publisher.start();
+    await took();
+    lookHangs = true;
+    mock.timers.tick(MIN);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    lookHangs = false;
+    unbuilt = [B];
+    mock.timers.tick(0.75 * MIN);
+    await after(1);
+    unbuilt = [];
+    assert.deepEqual(await after(1), ['b']);
+  });
+
+  it('a build that keeps failing is not tried at every look', async () => {
+    await publisher.start();
+    await took();
+    outcome = () => 'retry';
+    unbuilt = [B];
+    const built: string[] = [];
+    for (let i = 0; i < 25; i++) built.push(...await after(1));
+    assert.equal(built.length, 3, 'at first, then every 10 minutes');
   });
 
   it('switched off, it still removes but builds nothing', async () => {
@@ -267,7 +297,7 @@ describe('Publisher', () => {
     const slow = new Publisher({
       listen: (_c, onConnect) => { onConnect(); return Promise.resolve(() => Promise.resolve()); },
       operators: () => Promise.resolve([A]),
-      removeWithdrawn: () => Promise.resolve({ rebuild: [], failed: false }),
+      unbuilt: () => Promise.resolve([]), removeWithdrawn: () => Promise.resolve({ rebuild: [], failed: false }),
       publish: () => new Promise((resolve) => { finish = () => { finished = true; resolve('published'); }; }),
     }, { delayMs: 1, maxDelayMs: 1, retryMs: 1, lookMs: MIN, lookTimeoutMs: MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger);
     await slow.start();

@@ -21,7 +21,7 @@ import { loadConfig, mappedFeedKey } from './config.ts';
 import { PgSourceStore } from './db.ts';
 import postgres from 'postgres';
 import { Publisher } from './export/publisher.ts';
-import { publishOperator, publishingOperators, removeWithdrawn } from './export/publish.ts';
+import { publishOperator, publishingOperators, removeWithdrawn, unbuiltOperators } from './export/publish.ts';
 import { PgImporter } from './importer.ts';
 import { GtfsDataJp } from './gtfsdatajp.ts';
 import { OdptClient, runOdptCheck } from './odpt.ts';
@@ -106,6 +106,7 @@ function publisherFor(config: Config, log: Logger, building = true): { publisher
     },
     operators: () => publishingOperators(sql),
     removeWithdrawn: () => removeWithdrawn(deps),
+    unbuilt: () => unbuiltOperators(sql),
     publish: (id) => publishOperator(deps, id),
   }, {
     delayMs: config.publishDelayMs, maxDelayMs: 6 * config.publishDelayMs, retryMs: 10 * 60_000,
