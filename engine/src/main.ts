@@ -9,6 +9,7 @@ import { LoadGate } from './core/load-gate.ts';
 import { ActivityRecorder } from './alerts/activity.ts';
 import { AlertDispatcher } from './alerts/dispatcher.ts';
 import { FcmSender } from './alerts/fcm.ts';
+import { CrewPusher } from './alerts/crew.ts';
 import { NewsPusher } from './alerts/news.ts';
 import { pushMode } from './alerts/push-mode.ts';
 import { RetentionWarner } from './alerts/retention.ts';
@@ -50,6 +51,10 @@ const config = loadConfig();
 const TIMETABLE_EVAL_SECONDS = 30;
 /** How often news posts with "send notification" are looked for and pushed (s). */
 const NEWS_POLL_SECONDS = 30;
+/** A late message goes out this long after sending (send_late_message, 20 s), plus a moment. */
+const LATE_MESSAGE_HOLD_MS = 20_500;
+/** Crew pushes are sent on LISTEN buspilot_crew; this is for the end of a shift, retries and a lost connection (s). */
+const CREW_POLL_SECONDS = 60;
 /** How often emails to owners about support access are looked for and sent (s). */
 const SUPPORT_MAIL_POLL_SECONDS = 30;
 /** How often the published GTFS files are looked up again, besides the notifications (s). */
@@ -84,6 +89,8 @@ const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
 const retention = pushSender === null ? null : new RetentionWarner({ store, sender: pushSender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
+// Notices from the office to the crew (server#425).
+const crewPushes = pushSender === null ? null : new CrewPusher({ store, sender: pushSender, log });
 // Emails to owners when support access starts and ends (server#198); like every other send, not in a dry run.
 const supportMails = config.mail === null || config.alertsDryRun ? null
   : new SupportMailer({ store, sender: new SmtpSender(config.mail), clock: systemClock, log, officeUrl: config.officeUrl });
@@ -433,6 +440,41 @@ async function refreshShifts(): Promise<void> {
   });
 }
 
+// Notices, late messages and notes (server#425 to #427): Office and the crew's
+// open apps hear of them at once, and the pushes go out.
+const crewTimers = new Set<ReturnType<typeof setTimeout>>();
+/** Late messages whose 20 seconds are over become posts, then the pushes go out. */
+async function publishLateMessages(): Promise<void> {
+  if (await store.publishLateMessages() > 0) await news?.runAgain();
+}
+function publishAfterHold(): void {
+  const t = setTimeout(() => {
+    crewTimers.delete(t);
+    publishLateMessages().catch((err: unknown) => { log.warn('late messages failed', { error: errorMessage(err) }); });
+  }, LATE_MESSAGE_HOLD_MS);
+  crewTimers.add(t);
+}
+function sendCrewPushes(): void {
+  crewPushes?.run().catch((err: unknown) => { log.warn('crew pushes failed', { error: errorMessage(err) }); });
+}
+let unlistenCrew: (() => Promise<void>) | null = null;
+async function listenCrew(): Promise<void> {
+  if (unlistenCrew || stopping) return;
+  unlistenCrew = await store.listenCrewMessages((payload) => {
+    if (stopping) return;
+    const [what, operatorId] = payload.split(':');
+    if (operatorId === undefined) return;
+    liveHub.crewMessagesChanged(operatorId);
+    if (what === 'late_message') publishAfterHold();
+    if (what === 'crew_notice') sendCrewPushes();
+  }, () => {
+    // Connected (again): whatever changed meanwhile was not heard.
+    liveHub.allCrewMessagesChanged();
+    publishAfterHold();
+    sendCrewPushes();
+  });
+}
+
 // A trip ended early by the crew or cancelled in Office (server#237): reload
 // now, so the bus is free and riders are told within seconds, not at the next
 // periodic reload.
@@ -528,6 +570,16 @@ void started.then(async () => {
     void retention.run().catch((err: unknown) => { log.warn('retention warnings failed', { error: errorMessage(err) }); });
   }
   if (news) timers.push(every('news pushes', NEWS_POLL_SECONDS, () => news.run()));
+  await listenCrew().catch((err: unknown) => { log.warn('LISTEN for crew messages failed', { error: errorMessage(err) }); });
+  if (crewPushes) timers.push(every('crew push metrics', 600, () => {
+    log.info('crew push metrics', { ...crewPushes.metrics });
+    return Promise.resolve();
+  }));
+  timers.push(every('late messages', NEWS_POLL_SECONDS, publishLateMessages));
+  timers.push(every('crew pushes', CREW_POLL_SECONDS, async () => {
+    if (!unlistenCrew) await listenCrew().catch((err: unknown) => { log.warn('LISTEN for crew messages failed', { error: errorMessage(err) }); });
+    await crewPushes?.run();
+  }));
   if (supportMails) timers.push(every('support access mails', SUPPORT_MAIL_POLL_SECONDS, () => supportMails.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
@@ -540,6 +592,8 @@ function shutdown(signal: string): void {
   memory.stop();
   // News first: no new sends, waiting retries cut short and queued again.
   const newsStopped = news?.stop() ?? Promise.resolve();
+  for (const t of crewTimers) clearTimeout(t);
+  const crewStopped = crewPushes?.stop() ?? Promise.resolve();
   const mailsStopped = supportMails?.stop() ?? Promise.resolve();
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
@@ -554,6 +608,7 @@ function shutdown(signal: string): void {
       void (alerts?.idle() ?? Promise.resolve())
         .then(() => retention?.stop())
         .then(() => newsStopped)
+        .then(() => crewStopped)
         .then(() => mailsStopped)
         .then(() => scans.flush())
         .then(() => activity.flush())

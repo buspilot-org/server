@@ -54,13 +54,13 @@ describe('published feeds (database)', () => {
   });
 
   it('posts: only cancellations and delays on a route, for everyone, with a time and not over', async () => {
-    const [route, audience] = ['b4500000-0000-4000-8000-000000000002', 'b4500000-0000-4000-8000-000000000003'];
+    const [route, audience, trip] = ['b4500000-0000-4000-8000-000000000002', 'b4500000-0000-4000-8000-000000000003', 'b4500000-0000-4000-8000-000000000004'];
     await sql`insert into public.route (id, operator_id, name) values (${route}, ${OP}, ${sql.json({ en: 'Route' })})`;
     await sql`insert into public.audience (id, operator_id, name) values (${audience}, ${OP}, ${sql.json({ en: 'Group' })})`;
     const add = async (title: string, over: Record<string, string | null> = {}): Promise<void> => {
-      const p = { route_id: route, audience_id: null, category: 'cancellation', published: '-1 hour', expires: '1 hour', ...over };
-      await sql`insert into public.post (operator_id, title, body, route_id, audience_id, category, published_at, expires_at)
-        values (${OP}, ${sql.json({ en: title })}, ${sql.json({ en: 'Text' })}, ${p.route_id}, ${p.audience_id}, ${p.category},
+      const p = { route_id: route, audience_id: null, trip_instance_id: null, category: 'cancellation', published: '-1 hour', expires: '1 hour', ...over };
+      await sql`insert into public.post (operator_id, title, body, route_id, audience_id, trip_instance_id, category, published_at, expires_at)
+        values (${OP}, ${sql.json({ en: title })}, ${sql.json({ en: 'Text' })}, ${p.route_id}, ${p.audience_id}, ${p.trip_instance_id}, ${p.category},
                 now() + ${p.published}::interval, now() + ${p.expires}::interval)`;
     };
     const feeds = new PublishedFeeds({ store, log: silentLogger, now: () => new Date(), maxAgeS: 300, debounceMs: 10 });
@@ -73,6 +73,9 @@ describe('published feeds (database)', () => {
       await add('event', { category: 'event' });
       await add('draft', { published: null });
       await add('over', { published: '-2 hours', expires: '-1 hour' });
+      // A late message (server#426) says which trip it is about; the feed decides whether everyone may see that.
+      await sql`insert into public.trip_instance (id, operator_id, route_id, kind, service_date, not_before, status) values (${trip}, ${OP}, ${route}, 'live', current_date, now(), 'planned')`;
+      await add('one trip', { category: 'delay', trip_instance_id: trip });
       await add('later', { published: '30 minutes' });
       await add('no end', { category: 'delay', expires: null });
       await add('now');
@@ -83,7 +86,9 @@ describe('published feeds (database)', () => {
         while (now() !== titles.join() && Date.now() < end) await new Promise((r) => { setTimeout(r, 10); });
         assert.equal(now(), titles.join());
       };
-      await shown(['later', 'no end', 'now']);
+      await shown(['later', 'no end', 'now', 'one trip']);
+      assert.deepEqual(feeds.posts(OP).filter((p) => p.tripInstanceId !== null).map((p) => [p.title.en, p.tripInstanceId]), [['one trip', trip]]);
+      await sql`delete from public.trip_instance where id = ${trip}`;
       assert.ok(feeds.posts(OP).every((p) => p.publishedAt instanceof Date && p.routeId === route));
       // Taken back, one way each; the database tells, nothing is asked for here.
       await sql`update public.post set published_at = null, expires_at = null where operator_id = ${OP} and title ->> 'en' = 'later'`;

@@ -44,6 +44,8 @@ export interface RoutePost {
   id: string;
   operatorId: string;
   routeId: string;
+  /** Only about this trip, which may be one that not everyone sees. */
+  tripInstanceId: string | null;
   category: 'cancellation' | 'delay';
   title: I18nText;
   body: I18nText;
@@ -84,7 +86,7 @@ export class PgFeedStore implements FeedStore {
 
   async routePosts(operatorIds: readonly string[]): Promise<RoutePost[]> {
     return [...await this.#sql<RoutePost[]>`
-      select p.id, p.operator_id as "operatorId", p.route_id as "routeId", p.category::text as category, p.title, p.body,
+      select p.id, p.operator_id as "operatorId", p.route_id as "routeId", p.trip_instance_id as "tripInstanceId", p.category::text as category, p.title, p.body,
              p.published_at as "publishedAt", p.expires_at as "expiresAt"
         from public.post p
        where p.operator_id = any(${[...operatorIds]}::uuid[]) and p.category in ('cancellation', 'delay')

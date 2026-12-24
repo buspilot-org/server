@@ -252,6 +252,27 @@ export interface NewsStore {
   clearPushToken(deviceId: string, token: string): Promise<void>;
 }
 
+/** A claimed push about a notice from the office (server#425): one notice to one sign-in of a crew member. */
+export interface CrewNoticePush {
+  noticeId: string;
+  sessionId: string;
+  operatorId: string;
+  /** Never logged. */
+  pushToken: string;
+  language: string | null;
+  /** This attempt, from 1. */
+  attempts: number;
+}
+
+/** Pushes to the crew (server#425). The database picks and claims them. */
+export interface CrewPushStore {
+  /** Claims what to send now (private.claim_crew_notice_pushes); whoever got it sends it. */
+  claimCrewNoticePushes(limit: number, maxAgeS: number): Promise<CrewNoticePush[]>;
+  /** Stores the outcome; `retry`: due again after `retryInS`. */
+  finishCrewNoticePush(noticeId: string, sessionId: string, result: string, retryInS: number | null): Promise<void>;
+  clearCrewPushToken(sessionId: string, token: string): Promise<void>;
+}
+
 export interface AlertStore {
   /** Follows of devices with a push target; `withoutPushTarget`: also those without (dry run, push target ''). */
   loadSubscriptions(opts?: { withoutPushTarget?: boolean }): Promise<FollowSet>;
@@ -278,11 +299,12 @@ export interface PushPayload {
   android: {
     priority: 'HIGH' | 'NORMAL';
     ttl: string;
-    notification: { channel_id: string; tag: string; sound: string };
+    /** Without `sound`: the app's channel decides. */
+    notification: { channel_id: string; tag: string; sound?: string };
   };
   apns: {
     headers: Record<string, string>;
-    payload: { aps: { 'thread-id': string; sound: string } };
+    payload: { aps: { 'thread-id': string; sound?: string } };
   };
 }
 
