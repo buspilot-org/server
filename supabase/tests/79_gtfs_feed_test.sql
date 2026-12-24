@@ -4,7 +4,7 @@
 -- notification only leaves with the commit.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(13);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fb000000-0000-4000-8000-0000000000a1', 'owner-feed@example.test', false),
@@ -20,6 +20,7 @@ insert into public.gtfs_feed (feed_code, operator_id, storage_key) values
 
 select is((select status from public.gtfs_feed where feed_code = 'fbtest1'), 'pending', 'a new feed waits for its first build');
 select throws_ok($$ update public.gtfs_feed set status = 'fine' $$, '23514', null, 'only known states');
+select throws_ok($$ update public.gtfs_feed set storage_since = now() $$, '23514', null, 'a claim has both its fields or none');
 select throws_ok($$ update public.gtfs_feed set problems = '{}' $$, '23514', null, 'problems are a list');
 
 set local role authenticated;
@@ -27,6 +28,7 @@ set local request.jwt.claims to '{"sub": "fb000000-0000-4000-8000-0000000000a1",
 select is((select count(*)::int from (select feed_code, status, problems, findings, version from public.gtfs_feed) x), 1, 'staff read their feed');
 select throws_ok('select storage_key from public.gtfs_feed', '42501', null, 'but not where it is stored');
 select throws_ok('select route_ids from public.gtfs_feed', '42501', null, 'nor its routes');
+select throws_ok('select storage_claim, storage_since from public.gtfs_feed', '42501', null, 'nor who is changing it');
 select throws_ok($$ update public.gtfs_feed set status = 'ok' $$, '42501', null, 'and change nothing');
 select throws_ok($$ delete from public.gtfs_feed $$, '42501', null, 'nor delete');
 set local request.jwt.claims to '{"sub": "fb000000-0000-4000-8000-0000000000a2", "role": "authenticated"}';

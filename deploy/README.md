@@ -288,7 +288,7 @@ To remove the timer for good: `sudo rm /etc/systemd/system/buspilot-engine-updat
 
 The gtfs service (`../gtfs`, server#46) imports open GTFS-JP feeds, and builds the GTFS-JP files of operators that publish theirs (server#44, [gtfs/README.md](../gtfs/README.md#export-publishing-gtfs-jp)). It is in `compose.yaml` under the Compose profile `gtfs`, so `docker compose up -d` leaves it off. **Don't switch it on before server#93 is deployed**: until then, imported timetables would make the scheduler create planned trips every day that are never deleted.
 
-1. Create the bucket and its token ([gtfs/README.md](../gtfs/README.md#the-bucket-cloudflare-r2)).
+1. Create the bucket and its token ([gtfs/README.md](../gtfs/README.md#the-bucket-cloudflare-r2)); for operators that publish their timetable, also [the feeds bucket](../gtfs/README.md#the-feeds-bucket).
 2. `cp gtfs.env.example gtfs.env && chmod 600 gtfs.env`, fill in.
 3. One check by hand, then the daily service:
 

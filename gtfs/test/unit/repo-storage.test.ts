@@ -132,6 +132,10 @@ describe('storage', () => {
     assert.equal(put.method, 'PUT');
     assert.match(put.headers.get('authorization') ?? '', /^AWS4-HMAC-SHA256 Credential=AKID\/\d{8}\/auto\/s3\/aws4_request/);
     assert.equal(put.headers.get('x-amz-content-sha256'), sha256Hex(body));
+    assert.equal(put.headers.get('cache-control'), null);
+    await s.put('abc/gtfs.zip', body, sha256Hex(body), { cacheControl: 'private, no-cache' });
+    assert.equal(calls.at(-1)?.headers.get('cache-control'), 'private, no-cache');
+    assert.match(calls.at(-1)?.headers.get('authorization') ?? '', /SignedHeaders=[^,]*cache-control/);
   });
 
   it('keeps a path in the endpoint', async () => {

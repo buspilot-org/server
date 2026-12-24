@@ -15,8 +15,9 @@
  * `timetables/builds/<build>.sqlite`, and `timetables/manifest.json`, the
  * only object there that is replaced.
  *
- * Our operators' own feeds (server#44, export/publish.ts) are under
- * `exports/<feed code>/gtfs.zip`, replaced with each build.
+ * Our operators' own feeds (server#44, export/publish.ts) are
+ * `<feed code>/gtfs.zip` in a bucket of their own, or without one under
+ * `exports/` here; replaced with each build.
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, openAsBlob } from 'node:fs';
@@ -27,9 +28,16 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { AwsClient } from 'aws4fetch';
 
+export interface PutOptions {
+  /** Cache-Control the object is served with, for a bucket with a public address. */
+  cacheControl?: string;
+  /** Default two minutes. */
+  timeoutMs?: number;
+}
+
 export interface Storage {
   /** Stores bytes under key; sha256 is the hex hash of body, checked by the backend. */
-  put(key: string, body: Buffer, sha256: string): Promise<void>;
+  put(key: string, body: Buffer, sha256: string, options?: PutOptions): Promise<void>;
   /** Stores the file at path under key without reading it into memory (large timetable files, server#160). */
   putFile(key: string, path: string, sha256: string): Promise<void>;
   /** The bytes, or null if there is no such object. */
@@ -37,7 +45,7 @@ export interface Storage {
   /** Writes the object to path without holding it in memory; its size and hash, or null if there is no such object. */
   getToFile(key: string, path: string): Promise<{ bytes: number; sha256: string } | null>;
   /** Removes an object; no error if there is none. */
-  delete(key: string): Promise<void>;
+  delete(key: string, timeoutMs?: number): Promise<void>;
 }
 
 /** The content type an object is stored with, by its extension. */
@@ -197,12 +205,10 @@ export class S3Storage implements Storage {
     return `${this.base}/${checkKey(key).split('/').map(encodeURIComponent).join('/')}`;
   }
 
-  async put(key: string, body: Buffer, sha256: string): Promise<void> {
-    const res = await this.send(this.url(key), {
-      method: 'PUT',
-      body,
-      headers: { 'content-type': contentType(key), 'x-amz-content-sha256': sha256 },
-    });
+  async put(key: string, body: Buffer, sha256: string, options: PutOptions = {}): Promise<void> {
+    const headers: Record<string, string> = { 'content-type': contentType(key), 'x-amz-content-sha256': sha256 };
+    if (options.cacheControl !== undefined) headers['cache-control'] = options.cacheControl;
+    const res = await this.send(this.url(key), { method: 'PUT', body, headers }, options.timeoutMs);
     if (!res.ok) throw new Error(`storage put ${key}: HTTP ${res.status}`);
     await res.body?.cancel();
   }
@@ -245,8 +251,8 @@ export class S3Storage implements Storage {
     return Buffer.from(await res.arrayBuffer());
   }
 
-  async delete(key: string): Promise<void> {
-    const res = await this.send(this.url(key), { method: 'DELETE' });
+  async delete(key: string, timeoutMs?: number): Promise<void> {
+    const res = await this.send(this.url(key), { method: 'DELETE' }, timeoutMs);
     await res.body?.cancel();
     if (!res.ok && res.status !== 404) throw new Error(`storage delete ${key}: HTTP ${res.status}`);
   }

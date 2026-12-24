@@ -15,8 +15,8 @@
  *   them, and the locations of the stops the viewer follows
  *   (`followedStops`, server#311: route views no longer carry them);
  * - `staff:<operator id>` (server#286): counters of changes to the
- *   operator's trips, its vehicles' positions and its open shifts, for its
- *   owners and editors (who may read all of these), so Office re-reads only
+ *   operator's trips, its vehicles' positions, its open shifts and the
+ *   build of its published timetable (`feed`, server#44), for its owners and editors (who may read all of these), so Office re-reads only
  *   what changed instead of polling. Counters, never data;
  * - `shift:<shift id>` (server#286): a short hash of an open shift's state
  *   (bus, phone, crew, planned end) for its crew, its bus's screen and the

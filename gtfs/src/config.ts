@@ -62,11 +62,13 @@ export interface Config {
   databaseUrl: string;
   logLevel: LogLevel;
   storage: { kind: 's3'; s3: S3Config } | { kind: 'fs'; dir: string };
+  /** The bucket with a public address for the operators' own feeds (server#44); null: they stay in `storage`. */
+  feeds: S3Config | null;
   tools: ToolConfig;
   sources: SourceList;
   /** Hour of the daily check, Japan time (0–23). */
   dailyHourJst: number;
-  /** Build the operators' own feeds for publishing (server#44). */
+  /** Build the operators' own feeds for publishing (server#44). Off: files that must go are still removed. */
   publish: boolean;
   /** Wait after the last change before a feed is built. */
   publishDelayMs: number;
@@ -211,6 +213,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     throw new Error('GTFS_STORAGE must be s3 or fs');
   }
 
+  // All or nothing: a half-set bucket must not quietly keep the feeds private.
+  let feeds: Config['feeds'] = null;
+  if (env.GTFS_FEEDS_S3_BUCKET || env.GTFS_FEEDS_S3_ACCESS_KEY_ID || env.GTFS_FEEDS_S3_SECRET_ACCESS_KEY || env.GTFS_FEEDS_S3_ENDPOINT) {
+    const endpoint = env.GTFS_FEEDS_S3_ENDPOINT || env.GTFS_S3_ENDPOINT;
+    const bucket = env.GTFS_FEEDS_S3_BUCKET;
+    const accessKeyId = env.GTFS_FEEDS_S3_ACCESS_KEY_ID;
+    const secretAccessKey = env.GTFS_FEEDS_S3_SECRET_ACCESS_KEY;
+    if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+      throw new Error('The feeds bucket needs GTFS_FEEDS_S3_BUCKET, GTFS_FEEDS_S3_ACCESS_KEY_ID, GTFS_FEEDS_S3_SECRET_ACCESS_KEY and an endpoint (GTFS_FEEDS_S3_ENDPOINT or GTFS_S3_ENDPOINT)');
+    }
+    // It is public; the other one holds files that must not be.
+    if (bucket === env.GTFS_S3_BUCKET) throw new Error('GTFS_FEEDS_S3_BUCKET must be another bucket than GTFS_S3_BUCKET');
+    addSecrets(accessKeyId, secretAccessKey);
+    feeds = { endpoint, bucket, accessKeyId, secretAccessKey, region: env.GTFS_FEEDS_S3_REGION || env.GTFS_S3_REGION || 'auto' };
+  }
+
   const publish = env.GTFS_PUBLISH || 'on';
   if (publish !== 'on' && publish !== 'off') throw new Error('GTFS_PUBLISH must be on or off');
 
@@ -218,6 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, sourcesPath = n
     databaseUrl,
     logLevel: level,
     storage,
+    feeds,
     tools: {
       gtfsJpKit: env.GTFS_JP_KIT === 'off' ? null : (env.GTFS_JP_KIT ?? 'gtfs-jp'),
       mobilityDataJar: env.MOBILITYDATA_JAR === 'off' ? null : (env.MOBILITYDATA_JAR ?? '/opt/gtfs-validator/gtfs-validator-cli.jar'),

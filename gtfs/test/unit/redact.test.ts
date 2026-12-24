@@ -56,3 +56,22 @@ describe('credentials stay out of logs (server#107)', () => {
     assert.equal(redact('pg is up'), 'pg is up');
   });
 });
+
+describe('the feeds bucket (server#44)', () => {
+  const base = { DATABASE_URL: 'postgres://localhost/db', ...s3 };
+  const feeds = { GTFS_FEEDS_S3_BUCKET: 'public', GTFS_FEEDS_S3_ACCESS_KEY_ID: 'AKIDFEEDSKEY', GTFS_FEEDS_S3_SECRET_ACCESS_KEY: 'feeds-secret-example' };
+  afterEach(() => { clearSecrets(); });
+
+  it('is optional, has its own token, and shares the endpoint', () => {
+    assert.equal(loadConfig(base).feeds, null);
+    assert.deepEqual(loadConfig({ ...base, ...feeds }).feeds, {
+      endpoint: s3.GTFS_S3_ENDPOINT, bucket: 'public', accessKeyId: 'AKIDFEEDSKEY', secretAccessKey: 'feeds-secret-example', region: 'auto',
+    });
+    assert.ok(!/AKIDFEEDSKEY|feeds-secret/.test(redact('AKIDFEEDSKEY feeds-secret-example')));
+  });
+
+  it('refuses half settings and the private bucket', () => {
+    for (const key of Object.keys(feeds)) assert.throws(() => loadConfig({ ...base, ...feeds, [key]: '' }), /feeds bucket needs/, key);
+    assert.throws(() => loadConfig({ ...base, ...feeds, GTFS_FEEDS_S3_BUCKET: 'b' }), /another bucket/);
+  });
+});

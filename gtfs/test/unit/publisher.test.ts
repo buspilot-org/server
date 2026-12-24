@@ -18,9 +18,13 @@ describe('Publisher', () => {
   let change: (payload: string) => void;
   let connect: () => void;
   let publisher: Publisher;
+  let looks: number;
+  let lookHangs = false;
+  let unbuilt: string[] = [];
+  let building = true;
 
-  beforeEach(() => {
-    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const setUp = (): void => {
+    looks = 0;
     done = [];
     outcome = () => 'published';
     gone = [];
@@ -36,7 +40,10 @@ describe('Publisher', () => {
         return Promise.resolve(() => { done.push('unlisten'); return Promise.resolve(); });
       },
       operators: () => Promise.resolve([A, B]),
+      unbuilt: () => Promise.resolve(unbuilt),
       removeWithdrawn: () => {
+        looks++;
+        if (lookHangs) return new Promise(() => undefined);
         const rebuild = gone;
         gone = [];
         if (rebuild.length > 0) done.push('removed');
@@ -47,7 +54,14 @@ describe('Publisher', () => {
         done.push(id.slice(-1));
         return new Promise((resolve) => { resolve(outcome(id)); });
       },
-    }, { delayMs: 5 * MIN, maxDelayMs: 30 * MIN, retryMs: 10 * MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger);
+    }, { delayMs: 5 * MIN, maxDelayMs: 30 * MIN, retryMs: 10 * MIN, lookMs: MIN, lookTimeoutMs: 0.75 * MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger, building);
+  };
+  beforeEach(() => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    building = true;
+    lookHangs = false;
+    unbuilt = [];
+    setUp();
   });
   afterEach(async () => {
     await publisher.stop();
@@ -88,7 +102,8 @@ describe('Publisher', () => {
   });
 
   it('nor behind the feeds that are still to be built', async () => {
-    outcome = (id) => { if (id === A) gone = [A]; return 'published'; };
+    let once = true;
+    outcome = (id) => { if (id === A && once) { gone = [A]; once = false; } return 'published'; };
     await publisher.start();
     assert.deepEqual(await took(), ['a', 'removed', 'b', 'a']);
   });
@@ -99,10 +114,77 @@ describe('Publisher', () => {
     removalFails = true;
     change(A);
     await took();
-    assert.deepEqual(await after(5), ['a']);
     removalFails = false;
+    gone = [B];
+    assert.deepEqual(await after(1), ['removed', 'b']);
+  });
+
+  it('looks every minute, also when no notification arrives', async () => {
+    await publisher.start();
+    await took();
+    gone = [B];
+    assert.deepEqual(await after(1), ['removed', 'b']);
+    looks = 0;
+    for (let i = 0; i < 10; i++) await after(1);
+    assert.equal(looks, 10);
+  });
+
+  it('removes while a build is running', async () => {
+    let finish = (): void => undefined;
+    await publisher.start();
+    await took();
+    outcome = () => 'published';
+    const steps = (publisher as unknown as { steps: { publish: (id: string) => Promise<Outcome> } }).steps;
+    const publish = steps.publish;
+    steps.publish = (id) => new Promise((resolve) => { done.push(id.slice(-1)); finish = () => { resolve('published'); }; });
+    mock.timers.tick(MIN);
+    change(A);
+    mock.timers.tick(5 * MIN);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.deepEqual(done.splice(0), ['a']);
+    gone = [B];
+    change(B);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.deepEqual(done.splice(0), ['removed']);
+    steps.publish = publish;
+    finish();
+    assert.deepEqual(await took(), ['b']);
+  });
+
+  it('a removed feed is built also when the look that removed it gave no answer', async () => {
+    await publisher.start();
+    await took();
+    lookHangs = true;
+    mock.timers.tick(MIN);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    lookHangs = false;
+    unbuilt = [B];
+    mock.timers.tick(0.75 * MIN);
+    await after(1);
+    unbuilt = [];
+    assert.deepEqual(await after(1), ['b']);
+  });
+
+  it('a build that keeps failing is not tried at every look', async () => {
+    await publisher.start();
+    await took();
+    outcome = () => 'retry';
+    unbuilt = [B];
+    const built: string[] = [];
+    for (let i = 0; i < 25; i++) built.push(...await after(1));
+    assert.equal(built.length, 3, 'at first, then every 10 minutes');
+  });
+
+  it('switched off, it still removes but builds nothing', async () => {
+    building = false;
+    setUp();
     gone = [A];
-    assert.deepEqual(await after(5), ['removed', 'a']);
+    await publisher.start();
+    assert.deepEqual(await took(), ['removed']);
+    gone = [A];
+    change(A);
+    assert.deepEqual(await took(), ['removed']);
+    assert.deepEqual(await after(24 * 60), []);
   });
 
   it('does not pile up work while a removal hangs', async () => {
@@ -215,9 +297,9 @@ describe('Publisher', () => {
     const slow = new Publisher({
       listen: (_c, onConnect) => { onConnect(); return Promise.resolve(() => Promise.resolve()); },
       operators: () => Promise.resolve([A]),
-      removeWithdrawn: () => Promise.resolve({ rebuild: [], failed: false }),
+      unbuilt: () => Promise.resolve([]), removeWithdrawn: () => Promise.resolve({ rebuild: [], failed: false }),
       publish: () => new Promise((resolve) => { finish = () => { finished = true; resolve('published'); }; }),
-    }, { delayMs: 1, maxDelayMs: 1, retryMs: 1, untilDaily: () => 24 * 60 * MIN }, silentLogger);
+    }, { delayMs: 1, maxDelayMs: 1, retryMs: 1, lookMs: MIN, lookTimeoutMs: MIN, untilDaily: () => 24 * 60 * MIN }, silentLogger);
     await slow.start();
     await new Promise((r) => { setImmediate(r); });
     const stopped = slow.stop().then(() => finished);

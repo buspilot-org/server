@@ -258,11 +258,12 @@ Roles, as this model uses them *(maintainer, 2026-12)*:
   Traccar route was removed *(documented, deploy/README.md, first section:
   "the engine's former Traccar route is gone")*.
 - **Things not built** *(documented, engine/README.md "Not yet")*: the
-  vehicle events endpoint, Realtime broadcast, staff alerts. GTFS export is
-  an open issue (buspilot-org/server#44). A report about it is a §1.16
-  trigger once it exists, not a finding now.
+  vehicle events endpoint, Realtime broadcast, staff alerts.
 - **The gtfs service** (`gtfs/`, buspilot-org/server#46): built, but not
-  modelled yet (buspilot-org/server#337). A report about what it parses,
+  modelled yet (buspilot-org/server#337). That includes the operators' own
+  feeds, which it can store in a bucket with a public address
+  (buspilot-org/server#44): what goes in and how fast it goes away is in
+  gtfs/README.md, "Export". A report about what it parses,
   validates or writes is `OUT-OF-MODEL: unsupported-component` until then,
   and a §1.16 trigger. Where its daily run executes on GitHub Actions, the
   job's secrets and logs are in scope (`gtfs-daily-job`).
