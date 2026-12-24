@@ -10,9 +10,9 @@
 
 -- The buses a shift was on, in order: the bus at the start, then each change
 -- (shift_vehicle_change). left_at is null while the shift is on the bus;
--- ended_how is set only on the stretch the shift ended in. The end counts
--- also when it is dated before a change (an end sent later): such a stretch
--- has no length or a negative one.
+-- ended_how is set on the stretch the shift ended in. The end counts also
+-- when it is dated before a change (an end sent later): the stretches after
+-- it have no length or a negative one.
 -- Security invoker: it reads what the caller may read.
 create function private.shift_stretches(p_shift_id uuid)
 returns table (vehicle_id uuid, vehicle_name text, from_at timestamptz, left_at timestamptz, ended_how public.shift_ended_how)
@@ -73,7 +73,8 @@ create or replace view public.shift_overlap_note with (security_invoker = true) 
              least(a.left_at, b.left_at) as overlap_to
         from private.shift_stretches(s.id) a
         join private.shift_stretches(x.id) b
-          -- A deleted vehicle leaves only its name.
+          -- A deleted vehicle leaves only its name (as it was then: a bus
+          -- renamed between the two and deleted later no longer matches).
           on a.vehicle_id = b.vehicle_id or (a.vehicle_id is null and b.vehicle_id is null and a.vehicle_name = b.vehicle_name)
        where coalesce(least(a.left_at, b.left_at), now()) - greatest(a.from_at, b.from_at) > interval '5 minutes'
          and case when a.from_at <= b.from_at then a.ended_how else b.ended_how end is distinct from 'automatic'

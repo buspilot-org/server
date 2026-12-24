@@ -5,7 +5,7 @@
 -- 50 minutes ago; each case sets the ends and the changes anew.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(29);
+select plan(33);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8600000-0000-4000-8000-0000000000e1', 'e-ons@example.test', false),
@@ -60,7 +60,7 @@ create function pg_temp.note() returns text language sql as $$
          || coalesce(((extract(epoch from now() - n.overlap_to) / 60)::integer)::text, 'now')
     from public.shift_overlap_note n
 $$;
-grant execute on all functions in schema pg_temp to authenticated;
+grant execute on all functions in schema pg_temp to authenticated, anon, service_role;
 
 -- -----------------------------------------------------------------------------
 -- With the real functions: both start on V1 without signal, then D1 changes
@@ -117,6 +117,8 @@ select pg_temp.shift_was(1, '{{1,60},{2,47}}'), pg_temp.shift_was(2, '{{1,50}}')
 select is((select count(*) from public.shift_overlap_note), 0::bigint, 'only a moment together');
 select pg_temp.shift_was(1, '{{1,60},{2,46},{1,30},{2,26}}');
 select is((select count(*) from public.shift_overlap_note), 0::bigint, 'two moments do not add up');
+select pg_temp.shift_was(1, '{{1,60},{2,45}}');
+select is((select count(*) from public.shift_overlap_note), 0::bigint, 'exactly five minutes is not more than five');
 
 -- -----------------------------------------------------------------------------
 -- Ends
@@ -127,7 +129,7 @@ select is((select count(*) from public.shift_overlap_note), 0::bigint, 'the firs
 select pg_temp.shift_was(1, '{{1,60},{2,30}}', 20, 'automatic');
 select is(pg_temp.note(), 'V1 50-30', 'it changed the bus before it ended by itself: that time was real');
 select pg_temp.shift_was(1, '{{2,60},{1,40}}', 20, 'automatic');
-select is(pg_temp.note(), 'V1 40-20', 'it came to the bus second: as before for the later shift');
+select is(pg_temp.note(), 'V1 40-20', 'it came to the bus second and then ended by itself: still a note');
 select pg_temp.shift_was(1, '{{1,60},{2,10}}', 30);
 select is(pg_temp.note(), 'V1 50-30', 'an end dated before the change counts');
 select pg_temp.shift_was(1, '{{1,60},{2,10}}', 30, 'automatic');
@@ -139,10 +141,26 @@ select is((select count(*) from public.shift_overlap_note), 0::bigint, '… also
 
 select pg_temp.shift_was(1, '{{1,60},{2,30}}'), pg_temp.shift_was(2, '{{1,50},{3,20}}');
 reset role;
+update public.shift_vehicle_change set from_vehicle_name = 'V1 old' where shift_id = pg_temp.s(1);
+set local role service_role;
+select is(pg_temp.note(), 'V1 50-30', 'a renamed bus is the same bus; the service role reads the note too');
+reset role;
+update public.shift_vehicle_change set from_vehicle_name = 'V1' where shift_id = pg_temp.s(1);
 delete from public.vehicle where id = pg_temp.v(1);
 set local role authenticated;
 select is(pg_temp.note(), 'V1 50-30', 'a deleted vehicle: the note stays, with its name');
 select is((select vehicle_id from public.shift_overlap_note), null, '… and no ID');
+
+-- Two different deleted buses are not one bus.
+reset role;
+update public.shift_vehicle_change set from_vehicle_name = 'V9' where shift_id = pg_temp.s(1);
+set local role authenticated;
+select is((select count(*) from public.shift_overlap_note), 0::bigint, 'two deleted buses with different names: no note');
+reset role;
+update public.shift_vehicle_change set from_vehicle_name = 'V1' where shift_id = pg_temp.s(1);
+set local role anon;
+select throws_ok($$ select private.shift_stretches(pg_temp.s(1)) $$, '42501', null, 'the helper is not for anonymous callers');
+set local role authenticated;
 
 select is(public.resolve_shift_overlap((select id from public.shift_overlap_note)) ->> 'status', 'resolved', 'an editor puts it away');
 select is((select count(*) from public.shift_overlap_note), 0::bigint, '… and it is gone');
