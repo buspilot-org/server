@@ -7,6 +7,8 @@
  * - `GET /v1/live/trips/:tripInstanceId/shape`: the line of an Office trip's
  *   pattern, for viewers who may see the trip on a map (server#263)
  * - `GET /v1/live/stops/:stopId`
+ * - `GET /v1/live/shapes/routes/:route` (id or ref): an imported route's
+ *   shapes, also of a feed only signed-in clients get (server#217)
  * - `GET /v1/live/catalog-versions?operators=<id>,<id>`: catalog versions
  *   of the operators the viewer may see (server#253)
  * - `GET /v1/live/stream?topics=me,operator:<id>,route:<id>,trip:<id>`: one
@@ -24,7 +26,8 @@
  *   `GET /v1/public/stops/:operatorSlug/:stopSlug` (an earlier slug from
  *   the slug history answers 301 to the current path)
  * - `GET /v1/public/shapes/routes/:route` (id or ref): an imported route's
- *   shapes from the timetable file (server#174), cacheable for a minute
+ *   shapes from the timetable file (server#174), cacheable for a minute;
+ *   404 for a feed only signed-in clients get (server#217)
  * - `POST /v1/public/scans` with `{"src": "<sheet id>"}`: counts a scan of a
  *   printed sheet (never cached; always 204)
  *
@@ -56,6 +59,8 @@ import { parseTopics, TopicSource } from '../live/topics.ts';
 import type { SharedKind } from '../live/shared-views.ts';
 import { SharedViews } from '../live/shared-views.ts';
 import type { CentrifugoPublisher } from '../live/centrifugo.ts';
+import type { RateLimit } from './rate-limit.ts';
+import { RateLimiter } from './rate-limit.ts';
 
 export interface LiveDeps {
   hub: LiveHub;
@@ -103,6 +108,9 @@ const CACHE_PUBLIC_MOVED = 'public, max-age=30, s-maxage=30';
 const NO_STORE = 'no-store';
 /** Shapes change with a new timetable build (daily); a route hidden since stops being served within a minute. */
 const CACHE_SHAPES = 'public, max-age=60, s-maxage=60';
+const CACHE_MEMBER_SHAPES = 'private, max-age=60';
+/** Signed-in shape requests per user (server#217): an app asks once per route it shows. */
+export const MEMBER_SHAPES_LIMIT: RateLimit = { perSecond: 1, burst: 60 };
 /** A trip's line (server#263): fetched once per trip; Office edits show within 10 min. */
 const CACHE_TRIP_SHAPE = 'private, max-age=600';
 
@@ -114,6 +122,7 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   const { hub, streams, log } = deps;
   const shared = deps.sharedViews ?? new SharedViews((l) => hub.onChange(l));
   const live = new Hono<Env>();
+  const shapesLimiter = new RateLimiter(MEMBER_SHAPES_LIMIT);
 
   // Browsers (public pages, a web app) call from other origins. No cookies
   // are used, so any origin is fine.
@@ -506,17 +515,31 @@ export function registerLiveRoutes(app: Hono, deps: LiveDeps): void {
   // Shapes of a shown imported route (server#174): the area files have none,
   // so the rider app draws joined and followed imported routes from here.
   // Office routes' shapes are not in the timetable file: 404.
+  // Those of a restricted feed only signed in (server#217): anyone gets the
+  // same 404 as for an unknown route.
+  const shapesView = (ctx: ViewContext, viewer: Viewer, raw: string): object | null => {
+    const id = idOf(ctx, 'route', raw);
+    if (id === undefined || ctx.dir.access.routeAccess(viewer.uid, id) < 1) return null;
+    const shapes = ctx.dir.routeShapes(id);
+    const route = ctx.dir.routes.get(id);
+    if (shapes === undefined || route === undefined || (route.restricted === true && viewer.uid === null)) return null;
+    return { routeId: id, ...(route.ref === undefined ? {} : { ref: route.ref }), shapes };
+  };
   live.get('/v1/public/shapes/routes/:route', (c) => {
     const raw = c.req.param('route');
     if (!isIdOrRef(raw)) return notFound(c, CACHE_PUBLIC_MISS);
-    return answer(c, CACHE_SHAPES, CACHE_PUBLIC_MISS, (ctx) => {
-      const id = idOf(ctx, 'route', raw);
-      if (id === undefined || ctx.dir.access.routeAccess(null, id) < 1) return null;
-      const shapes = ctx.dir.routeShapes(id);
-      const route = ctx.dir.routes.get(id);
-      if (shapes === undefined || route === undefined) return null;
-      return { routeId: id, ...(route.ref === undefined ? {} : { ref: route.ref }), shapes };
-    });
+    return answer(c, CACHE_SHAPES, CACHE_PUBLIC_MISS, (ctx) => shapesView(ctx, visitor, raw));
+  });
+  live.get('/v1/live/shapes/routes/:route', (c) => {
+    const raw = c.req.param('route');
+    if (!isIdOrRef(raw)) return notFound(c, NO_STORE);
+    const wait = shapesLimiter.take(c.get('claims').sub, Date.now());
+    if (wait > 0) {
+      c.header('Cache-Control', NO_STORE);
+      c.header('Retry-After', String(wait));
+      return c.json({ error: 'too many requests' }, 429);
+    }
+    return answer(c, CACHE_MEMBER_SHAPES, NO_STORE, (ctx) => shapesView(ctx, viewerOf(c), raw));
   });
   live.get('/v1/public/stops/:operatorSlug/:stopSlug', (c) => publicLink(c, 'stops'));
 

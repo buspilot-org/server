@@ -78,10 +78,10 @@ export class PgSourceStore implements SourceStore {
     const rows = await this.sql<{ id: string; organization_id: string; feed_id: string; status: string }[]>`
       insert into public.gtfs_source as s (
         provider, organization_id, feed_id, pref_id, organization_name, organization_url, feed_name,
-        feed_page_url, licence_id, licence_url, realtime, status, excluded_reason)
+        feed_page_url, licence_id, licence_url, access, realtime, status, excluded_reason)
       values (
         ${provider}, ${f.organizationId}, ${f.feedId}, ${f.prefId}, ${f.organizationName}, ${f.organizationUrl},
-        ${f.feedName}, ${f.feedPageUrl}, ${f.licenceId}, ${f.licenceUrl}, ${this.sql.json(realtime)},
+        ${f.feedName}, ${f.feedPageUrl}, ${f.licenceId}, ${f.licenceUrl}, ${f.access}, ${this.sql.json(realtime)},
         ${excludedReason === null ? 'new' : 'excluded'}, ${excludedReason})
       on conflict (provider, organization_id, feed_id) do update set
         pref_id = excluded.pref_id,
@@ -91,6 +91,7 @@ export class PgSourceStore implements SourceStore {
         feed_page_url = excluded.feed_page_url,
         licence_id = excluded.licence_id,
         licence_url = excluded.licence_url,
+        access = excluded.access,
         realtime = excluded.realtime,
         excluded_reason = excluded.excluded_reason,
         status = case

@@ -65,6 +65,8 @@ export interface LiveRouteRow {
   active: boolean;
   /** Imported routes of a feed with a key: `<feed key>:<GTFS id>` (server#171). */
   ref?: string;
+  /** The route's feed may be handed out in bulk only to signed-in clients (server#217). */
+  restricted?: true;
 }
 
 export interface LiveStopRow {

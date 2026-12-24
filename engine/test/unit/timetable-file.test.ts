@@ -36,7 +36,7 @@ function publish(bucket: string, build: string, startTime: number, override: Rec
   writeTimetableFile(path, spec(startTime));
   if (schema < 6) {
     const db = new DatabaseSync(path);
-    db.exec(`alter table feed drop column flat_fare; alter table pattern_stop drop column pickup_type;
+    db.exec(`alter table feed drop column access; alter table feed drop column flat_fare; alter table pattern_stop drop column pickup_type;
              alter table pattern_stop drop column drop_off_type; alter table pattern_stop drop column headsign; pragma user_version = ${String(schema)}`);
     db.close();
   }
@@ -53,7 +53,7 @@ const startOf = (f: TimetableFile): number | undefined => {
 };
 
 describe('timetable schema', () => {
-  it('reads the gtfs service\'s schema version (server#204) and the one before it', () => {
+  it('reads the gtfs service\'s schema version (server#204) and earlier ones', () => {
     assert.equal(SCHEMA_VERSIONS.at(-1), SCHEMA_VERSION);
     assert.ok(SCHEMA_VERSIONS.includes(SCHEMA_VERSION - 1), 'the engine is updated before the gtfs service');
   });

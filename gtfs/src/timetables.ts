@@ -14,6 +14,8 @@
  *    issued when a feed's file is built (server#174).
  * 3. The area files of the rider app's search are built from the merged
  *    file (areas/publish.ts, server#173).
+ *    Feeds for signed-in clients only (`gtfs_source.access`, server#217)
+ *    get files of their own.
  * 4. Follows by ref whose stop, route or trip left are ended (follows.ts,
  *    server#174), before riders see the build.
  * 5. `timetables/manifest.json` names the build and its area files. Replaced
@@ -32,6 +34,7 @@ import { openFeed } from './feed.ts';
 import { AREA_BUILD, AREA_FORMAT } from './areas/build.ts';
 import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
+import type { FeedAccess } from './config.ts';
 import { extrasKey } from './extras.ts';
 import { endRefFollows } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';
@@ -71,8 +74,10 @@ export interface Manifest {
   sha256: string;
   builtAt: string;
   feeds: { key: string; version: string; fileUid: string; prefId: number | null; file: string }[];
-  /** The build's area files (server#173). */
+  /** The build's area files (server#173): open feeds only, served to anyone. */
   areas?: ManifestAreas;
+  /** The area files of restricted feeds, served only signed in (server#217). A key of its own, so an engine that doesn't know it never serves them. */
+  restrictedAreas?: ManifestAreas;
   /** `areas`: the bucket keys of the replaced build's area files, deleted with it unless still named. */
   previous: { build: string; file: string; replacedAt: string; areas?: string[] }[];
 }
@@ -103,6 +108,7 @@ interface ActiveFeed {
   feed_id: string;
   feed_name: string | null;
   pref_id: number | null;
+  access: FeedAccess;
   operator_id: string;
   feed_key: string | null;
   version_id: string;
@@ -119,7 +125,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   const now = deps.now ?? (() => new Date());
   // The feeds riders see: listed, imported, with an active version.
   const feeds = await sql<ActiveFeed[]>`
-    select s.id as source_id, s.organization_id, s.feed_id, s.feed_name, s.pref_id, s.operator_id, s.feed_key,
+    select s.id as source_id, s.organization_id, s.feed_id, s.feed_name, s.pref_id, s.access, s.operator_id, s.feed_key,
            v.id as version_id, v.file_uid, v.storage_key, v.timetable_file,
            jsonb_build_object(
              'publisher_name', s.organization_name, 'publisher_url', s.organization_url,
@@ -173,7 +179,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const extras = await readPgExtras(sql, operatorIds);
     const buildId = (): string => hex16(JSON.stringify([
       SCHEMA_VERSION,
-      ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, attribution: f.attribution })),
+      ready.map((f) => ({ key: f.feed_key, file: f.timetable_file.sha256, prefId: f.pref_id, access: f.access, attribution: f.attribution })),
       extrasKey(extras),
       AREA_FORMAT, AREA_BUILD,
     ]));
@@ -184,7 +190,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     }
 
     const started = Date.now();
-    const local: { path: string; attribution: unknown; prefId: number | null }[] = [];
+    const local: { path: string; attribution: unknown; access: FeedAccess; prefId: number | null }[] = [];
     for (const [i, f] of ready.entries()) {
       const path = join(work, `feed-${String(i)}.sqlite`);
       let got = await deps.storage.getToFile(f.timetable_file.key, path);
@@ -203,7 +209,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
           return summary;
         }
       }
-      local.push({ path, attribution: f.attribution, prefId: f.pref_id });
+      local.push({ path, attribution: f.attribution, access: f.access, prefId: f.pref_id });
     }
     const build = buildId();
     const builtAt = now().toISOString();
@@ -213,7 +219,9 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     const sha = await sha256File(mergedPath);
     const mergedBytes = (await stat(mergedPath)).size;
     await deps.storage.putFile(file, mergedPath, sha);
-    const areas = await publishAreas({ path: mergedPath, storage: deps.storage, log });
+    const areas = await publishAreas({ path: mergedPath, access: 'open', storage: deps.storage, log });
+    // Also without any restricted feed: the empty catalogue replaces an earlier one.
+    const restrictedAreas = await publishAreas({ path: mergedPath, access: 'restricted', storage: deps.storage, log });
     // Before the manifest: riders never see a build whose follows are still to end. If writing the
     // manifest fails, the next run publishes the same build (the follows are already ended).
     await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
@@ -221,6 +229,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: mergedBytes, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
       areas,
+      restrictedAreas,
       previous: replacedBuilds(manifest, file, builtAt),
     };
     await writeManifest(deps.storage, next);
@@ -276,7 +285,7 @@ export function replacedBuilds(manifest: Manifest | null, file: string, at: stri
   if (!manifest) return [];
   const out: Manifest['previous'] = [];
   const replaced: Manifest['previous'][number] = { build: manifest.build, file: manifest.file, replacedAt: at };
-  if (manifest.areas) replaced.areas = areaKeys(manifest.areas);
+  if (manifest.areas) replaced.areas = [...areaKeys(manifest.areas), ...areaKeys(manifest.restrictedAreas)];
   for (const p of [replaced, ...manifest.previous]) {
     if (p.file !== file && !out.some((q) => q.file === p.file)) out.push(p);
   }
@@ -350,7 +359,7 @@ async function dropOld(deps: TimetableDeps, m: Manifest, now: Date): Promise<voi
   if (old.length === 0) return;
   const kept = m.previous.filter((p) => !old.includes(p));
   // Area files are content-addressed: one the current or a kept build still names stays.
-  const named = new Set([...areaKeys(m.areas), ...kept.flatMap((p) => p.areas ?? [])]);
+  const named = new Set([...areaKeys(m.areas), ...areaKeys(m.restrictedAreas), ...kept.flatMap((p) => p.areas ?? [])]);
   for (const p of old) {
     await deps.storage.delete(p.file);
     for (const key of p.areas ?? []) {

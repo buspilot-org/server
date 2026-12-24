@@ -435,6 +435,7 @@ function readHead(db: DatabaseSync): ImportedHead {
     });
   }
   const byRef = byRefFeedsOf(db);
+  const restricted = restrictedFeedsOf(db);
   const routes = (db.prepare(`
     select r.pg_id, r.gtfs_id, r.slug, r.name, r.short_name, r.color, r.text_color, r.visibility, r.active, f.key as feed_key, f.operator_pg_id
       from route r join feed f on f.id = r.feed
@@ -448,7 +449,7 @@ function readHead(db: DatabaseSync): ImportedHead {
       if (ref === undefined) return [];
       return [{
         id: ref, operatorId: r.operator_pg_id, slug: ref, name: parseName(r.name) ?? {}, shortName: r.short_name,
-        color: r.color, textColor: r.text_color, visibility: null, active: true, ref,
+        color: r.color, textColor: r.text_color, visibility: null, active: true, ref, ...(restricted.has(r.feed_key) ? { restricted: true as const } : {}),
       } satisfies LiveRouteRow];
     }
     if (r.pg_id === null || r.slug === null) return [];
@@ -457,9 +458,17 @@ function readHead(db: DatabaseSync): ImportedHead {
       color: r.color, textColor: r.text_color, visibility: r.visibility, active: r.active === 1,
     };
     if (ref !== undefined) row.ref = ref;
+    if (restricted.has(r.feed_key)) row.restricted = true;
     return [row];
   });
   return { operators: [...operators.values()], routes };
+}
+
+/** Keys of the feeds not marked open (server#217). A file before schema 7 has only open feeds. */
+function restrictedFeedsOf(db: DatabaseSync): Set<string> {
+  const { user_version: version } = db.prepare('pragma user_version').get() as { user_version: number };
+  if (version < 7) return new Set();
+  return new Set((db.prepare("select key from feed where access <> 'open'").all() as { key: string }[]).map((r) => r.key));
 }
 
 /** Keys of the file's feeds that have no Postgres rows (none of their stops has a Postgres id). */

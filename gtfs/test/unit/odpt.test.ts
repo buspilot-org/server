@@ -9,7 +9,7 @@ import type { OdptFeed } from '../../src/config.ts';
 import { parseSources } from '../../src/config.ts';
 import { silentLogger } from '../../src/log.ts';
 import type { OdptDeps } from '../../src/odpt.ts';
-import { OdptClient, pickDates, resourceDates, runOdptCheck, versionUid } from '../../src/odpt.ts';
+import { OdptClient, pickDates, resourceDates, runOdptCheck, versionUid, odptRepoFile } from '../../src/odpt.ts';
 import { FsStorage } from '../../src/storage.ts';
 import { MemoryStore } from '../memory-store.ts';
 import { minimalFeed } from '../zipbuilder.ts';
@@ -113,13 +113,21 @@ describe('ODPT feeds in sources.json (server#161)', () => {
 
   it('reads the allow-list, and only clear licences, file paths and each dataset once', () => {
     assert.deepEqual(parse([feed()]), [feed()]);
-    assert.throws(() => parse([feed({ licence: 'ODPT Basic License' as OdptFeed['licence'] })]), /licence/);
+    assert.throws(() => parse([feed({ licence: 'GTFS-RU' as OdptFeed['licence'] })]), /licence must be one of/);
+    assert.throws(() => parse([feed({ licence: 'toString' as OdptFeed['licence'] })]), /licence must be one of/);
     assert.throws(() => parse([feed({ path: 'odpt/../x.zip' })]), /path/);
     assert.throws(() => parse([feed({ path: 'odpt/AomoriCity/AllLines.zip?date=20261201' })]), /path/);
     assert.throws(() => parse([feed(), feed()]), /listed twice/);
     assert.throws(() => parse([feed({ pref_id: 0 })]), /pref_id/);
     assert.throws(() => parse([feed({ feed_key: 'Bad' })]), /feed_key/);
     assert.throws(() => parse([feed({ organization_id: '..' })]), /organization_id/);
+  });
+
+  it('the licence decides who gets the timetable in bulk (server#217)', () => {
+    const access = (licence: OdptFeed['licence']) => odptRepoFile(parse([feed({ licence })])[0] ?? feed(), 'https://example.jp/x.zip').access;
+    assert.equal(access('CC BY 4.0'), 'open');
+    assert.equal(access('CC0 1.0'), 'open');
+    assert.equal(access('ODPT Basic License'), 'restricted');
   });
 
   it('the repository\'s list is valid and names no dataset twice', () => {

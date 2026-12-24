@@ -8,10 +8,14 @@
  *   (the version is a hash of the uncompressed JSON, so the same data keeps
  *   its key and phones download nothing).
  * - `timetables/areas/catalogue-<sha256 prefix>.json`: the catalogue.
+ *
+ * Feeds that only signed-in app clients may get (server#217) go into files and
+ * a catalogue of their own under `timetables/restricted-areas/`.
  */
 import { promisify } from 'node:util';
 import { constants, gzip as gzipCb } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import type { FeedAccess } from '../config.ts';
 import type { Logger } from '../log.ts';
 import type { Storage } from '../storage.ts';
 import { checkKey, sha256Hex } from '../storage.ts';
@@ -40,8 +44,10 @@ export function areaKeys(a: ManifestAreas | undefined): string[] {
   return a ? [a.catalogue.key, ...a.files.map((f) => f.key)] : [];
 }
 
-/** Builds the area files from the merged file at `path` and uploads them. */
-export async function publishAreas(o: { path: string; storage: Storage; log: Logger }): Promise<ManifestAreas> {
+const FOLDERS: Record<FeedAccess, string> = { open: 'timetables/areas', restricted: 'timetables/restricted-areas' };
+
+/** Builds the area files of the feeds with this access from the merged file at `path` and uploads them. */
+export async function publishAreas(o: { path: string; access: FeedAccess; storage: Storage; log: Logger }): Promise<ManifestAreas> {
   const started = Date.now();
   const db = new DatabaseSync(o.path, { readOnly: true, allowExtension: false });
   const areas: (BuiltArea & { bytes: number })[] = [];
@@ -50,15 +56,15 @@ export async function publishAreas(o: { path: string; storage: Storage; log: Log
   let skipped = 0;
   try {
     // One prefecture at a time: only one area's rows are in memory.
-    for (const pref of areaPrefectures(db)) {
-      const built = buildAreas(readAreaRows(db, pref).values());
+    for (const pref of areaPrefectures(db, o.access)) {
+      const built = buildAreas(readAreaRows(db, pref, o.access).values(), o.access);
       skipped += built.skipped.length;
       for (const s of built.skipped) o.log.debug('operator not in the area files', { operatorId: s.operatorId, reason: s.reason });
       provider ??= built.provider;
       for (const a of built.areas) {
         const gz = await gzip(a.json, { level: constants.Z_BEST_COMPRESSION });
         const sha256 = sha256Hex(gz);
-        const key = checkKey(`timetables/areas/${a.id}/${a.version}.json.gz`);
+        const key = checkKey(`${FOLDERS[o.access]}/${a.id}/${a.version}.json.gz`);
         await o.storage.put(key, gz, sha256);
         areas.push({ ...a, json: '', bytes: gz.length });
         files.push({ id: a.id, version: a.version, key, bytes: gz.length, sha256 });
@@ -69,10 +75,10 @@ export async function publishAreas(o: { path: string; storage: Storage; log: Log
   }
   const catalogue = Buffer.from(catalogueJson(areas, provider));
   const sha256 = sha256Hex(catalogue);
-  const key = checkKey(`timetables/areas/catalogue-${sha256.slice(0, 16)}.json`);
+  const key = checkKey(`${FOLDERS[o.access]}/catalogue-${sha256.slice(0, 16)}.json`);
   await o.storage.put(key, catalogue, sha256);
   o.log.info('area files published', {
-    areas: files.map((f) => `${f.id}:${f.version}:${String(f.bytes)}`).join(','), skipped, ms: Date.now() - started,
+    access: o.access, areas: files.map((f) => `${f.id}:${f.version}:${String(f.bytes)}`).join(','), skipped, ms: Date.now() - started,
   });
   return { v: AREA_FORMAT, catalogue: { key, bytes: catalogue.length, sha256 }, files };
 }

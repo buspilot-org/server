@@ -22,7 +22,7 @@ import { parseSources } from '../../src/config.ts';
 import { PgSourceStore } from '../../src/db.ts';
 import { GtfsDataJp } from '../../src/gtfsdatajp.ts';
 import { silentLogger } from '../../src/log.ts';
-import { OdptClient, runOdptCheck } from '../../src/odpt.ts';
+import { OdptClient, odptRepoFile, runOdptCheck } from '../../src/odpt.ts';
 import type { Storage } from '../../src/storage.ts';
 import { FsStorage, S3Storage } from '../../src/storage.ts';
 import { minimalFeed } from '../zipbuilder.ts';
@@ -227,6 +227,19 @@ describe('daily check of ODPT feeds (database, server#161)', { skip: databaseUrl
     const s2: CheckSummary = { feeds: 0, excluded: 0, fetched: 0, rejected: 0, failed: 0, gone: [] };
     await runOdptCheck(deps, [], s2);
     assert.deepEqual(s2.gone, ['TestCity/test_city_all_lines']);
+  });
+
+  it('records a feed under the Basic License as restricted; it can\'t be made open (server#217)', async () => {
+    const access = async () => (await store.sql<{ access: string }[]>`
+      select access from public.gtfs_source where provider = 'odpt' and organization_id = 'TestCity'`)[0]?.access;
+    const upsert = (licence: OdptFeed['licence']) => store.upsertSource('odpt', odptRepoFile({ ...feed, licence }, url), undefined, null);
+    await upsert('CC0 1.0');
+    assert.equal(await access(), 'open');
+    await upsert('ODPT Basic License');
+    assert.equal(await access(), 'restricted');
+    await assert.rejects(store.sql`update public.gtfs_source set access = 'open' where provider = 'odpt' and organization_id = 'TestCity'`, /gtfs_source_open_licence/);
+    await upsert('CC0 1.0');
+    assert.equal(await access(), 'open');
   });
 
   it('refuses a provider that isn\'t in gtfs_provider', async () => {

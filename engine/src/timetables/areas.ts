@@ -11,6 +11,9 @@
  *   cached at the edge or on a phone may still name it), then it is deleted.
  * - `open()` at start serves the last catalogue of the data folder; files
  *   left from before the start count as replaced at the start.
+ *
+ * One instance per kind, each with its own folder: the open files, and those
+ * of feeds that only signed-in clients get (server#217).
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -41,7 +44,7 @@ interface StoredObject {
   sha256: string;
 }
 
-/** The manifest's `areas` (gtfs/src/areas/publish.ts). */
+/** The manifest's `areas` or `restrictedAreas` (gtfs/src/areas/publish.ts). */
 export interface ManifestAreas {
   v: 1;
   catalogue: StoredObject;
@@ -93,9 +96,14 @@ const fileName = (id: string, version: string): string => `${id}-${version}.json
 const catalogueName = (sha256: string): string => `catalogue-${sha256.slice(0, 16)}.json`;
 const sha256Hex = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
 
+/** open: for anyone. restricted: only for signed-in clients (server#217). */
+export type AreaKind = 'open' | 'restricted';
+const FOLDERS: Record<AreaKind, string> = { open: 'areas', restricted: 'restricted-areas' };
+
 export class AreaFiles {
   readonly #source: TimetableSource;
   readonly #dir: string;
+  readonly #kind: AreaKind;
   readonly #log: Logger;
   readonly #now: () => number;
   #current: ManifestAreas | null = null;
@@ -110,9 +118,10 @@ export class AreaFiles {
   #warnedMissing = false;
   readonly metrics: AreaFilesMetrics = { catalogue: null, areas: 0, downloads: 0, failures: 0, lastSwitchAt: null };
 
-  constructor(o: { source: TimetableSource; dataDir: string; log: Logger; now?: () => number }) {
+  constructor(o: { source: TimetableSource; dataDir: string; log: Logger; kind?: AreaKind; now?: () => number }) {
     this.#source = o.source;
-    this.#dir = join(o.dataDir, 'areas');
+    this.#kind = o.kind ?? 'open';
+    this.#dir = join(o.dataDir, FOLDERS[this.#kind]);
     this.#log = o.log;
     this.#now = o.now ?? Date.now;
   }
@@ -158,7 +167,7 @@ export class AreaFiles {
       if (name.endsWith('.tmp')) await rm(join(this.#dir, name), { force: true });
     }
     if (!current) {
-      this.#log.warn('no area files yet: /v1/public/areas answers 503 until the first sync');
+      this.#log.warn('no area files yet: their endpoint answers 503 until the first sync', { kind: this.#kind });
       return;
     }
     try {
@@ -166,9 +175,9 @@ export class AreaFiles {
       const json = await this.#checkLocal(catalogueName(current.catalogue.sha256), current.catalogue);
       await this.#switch(current, json);
       this.#recorded = catalogueName(current.catalogue.sha256);
-      this.#log.info('area files opened', { catalogue: this.metrics.catalogue, areas: current.files.length });
+      this.#log.info('area files opened', { kind: this.#kind, catalogue: this.metrics.catalogue, areas: current.files.length });
     } catch (err) {
-      this.#log.warn('last area files not usable: waiting for the next sync', { error: errorMessage(err) });
+      this.#log.warn('last area files not usable: waiting for the next sync', { kind: this.#kind, error: errorMessage(err) });
     }
   }
 
@@ -184,8 +193,8 @@ export class AreaFiles {
       if (!next) {
         if (!this.#warnedMissing) {
           this.#log.warn(manifestAreas === undefined || manifestAreas === null
-            ? 'the timetable manifest names no area files (a gtfs service before server#173?)'
-            : 'the timetable manifest has area files of another format: kept the current ones');
+            ? 'the timetable manifest names no area files of this kind (an older gtfs service?)'
+            : 'the timetable manifest has area files of another format: kept the current ones', { kind: this.#kind });
         }
         this.#warnedMissing = true;
         return false;
@@ -209,7 +218,7 @@ export class AreaFiles {
       if (catalogue.length !== next.catalogue.bytes || sha256Hex(catalogue) !== next.catalogue.sha256) throw new Error('catalogue: size or sha256 does not match the manifest');
       await writeAtomic(join(this.#dir, catalogueName(next.catalogue.sha256)), catalogue);
       await this.#switch(next, catalogue.toString('utf8'));
-      this.#log.info('area files switched', { catalogue: this.metrics.catalogue, areas: next.files.map((f) => `${f.id}:${f.version}:${String(f.bytes)}`).join(',') });
+      this.#log.info('area files switched', { kind: this.#kind, catalogue: this.metrics.catalogue, areas: next.files.map((f) => `${f.id}:${f.version}:${String(f.bytes)}`).join(',') });
       try {
         await writeAtomic(join(this.#dir, CURRENT), Buffer.from(JSON.stringify(next)));
         this.#recorded = catalogueName(next.catalogue.sha256);
@@ -219,7 +228,7 @@ export class AreaFiles {
       return true;
     } catch (err) {
       this.metrics.failures++;
-      this.#log.error('area files sync failed: kept the current ones', { error: errorMessage(err), catalogue: this.metrics.catalogue });
+      this.#log.error('area files sync failed: kept the current ones', { kind: this.#kind, error: errorMessage(err), catalogue: this.metrics.catalogue });
       return false;
     } finally {
       await this.#dropExpired();

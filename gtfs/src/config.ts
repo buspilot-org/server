@@ -34,7 +34,7 @@ export interface OdptFeed {
   organization_name: string;
   feed_name: string;
   pref_id: number;
-  licence: 'CC BY 4.0' | 'CC0 1.0';
+  licence: 'CC BY 4.0' | 'CC0 1.0' | 'ODPT Basic License';
   /**
    * The file on api-public.odpt.org (no key needed). With `dated`, the path
    * without the date (files are `<path>?date=YYYYMMDD`, one per resource in
@@ -47,9 +47,21 @@ export interface OdptFeed {
   reason: string;
 }
 
-export const ODPT_LICENCES: Record<OdptFeed['licence'], string> = {
-  'CC BY 4.0': 'https://creativecommons.org/licenses/by/4.0/deed.ja',
-  'CC0 1.0': 'https://creativecommons.org/publicdomain/zero/1.0/deed.ja',
+/**
+ * Who gets a feed's timetable in bulk (server#217, `gtfs_source.access`).
+ * open: anyone, in the public area files. restricted: only signed-in app
+ * clients.
+ */
+export type FeedAccess = 'open' | 'restricted';
+
+/**
+ * The licences of ODPT feeds we can use, and the access each allows. The
+ * Basic License lets us show the data in our app, not hand it out for reuse.
+ */
+export const ODPT_LICENCES: Record<OdptFeed['licence'], { url: string; access: FeedAccess }> = {
+  'CC BY 4.0': { url: 'https://creativecommons.org/licenses/by/4.0/deed.ja', access: 'open' },
+  'CC0 1.0': { url: 'https://creativecommons.org/publicdomain/zero/1.0/deed.ja', access: 'open' },
+  'ODPT Basic License': { url: 'https://developer.odpt.org/terms/data_basic_license.html', access: 'restricted' },
 };
 
 /** The feed key sources.json sets for a feed, if any (gtfs-data.jp's and ODPT's ids don't overlap). */
@@ -133,7 +145,7 @@ function parseOdpt(raw: unknown, feedKeys: Set<string>): OdptFeed[] {
       if (typeof f[k] !== 'string' || f[k] === '') throw new Error(`sources: odpt ${name}: ${k} is required`);
     }
     if (!Number.isInteger(f.pref_id) || (f.pref_id as number) < 1 || (f.pref_id as number) > 47) throw new Error(`sources: odpt ${name}: pref_id must be a JIS code 1–47`);
-    if (f.licence !== 'CC BY 4.0' && f.licence !== 'CC0 1.0') throw new Error(`sources: odpt ${name}: licence must be CC BY 4.0 or CC0 1.0 (other licences need a decision first)`);
+    if (typeof f.licence !== 'string' || !Object.hasOwn(ODPT_LICENCES, f.licence)) throw new Error(`sources: odpt ${name}: licence must be one of ${Object.keys(ODPT_LICENCES).join(', ')} (other licences need a decision first)`);
     if (typeof f.path !== 'string' || !ODPT_PATH.test(f.path) || f.path.split('/').some((p) => p === '..' || p === '.')) throw new Error(`sources: odpt ${name}: path must be a .zip path on the file server`);
     if (typeof f.dated !== 'boolean') throw new Error(`sources: odpt ${name}: dated must be true or false`);
     if (f.feed_key !== undefined) {
