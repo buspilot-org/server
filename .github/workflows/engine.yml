@@ -1,6 +1,7 @@
 # Checks the engine on every pull request (not drafts) that changes engine/
 # (#138) or gtfs/src/ (the engine tests build their timetable files with it,
-# #204): lint, typecheck, unit and replay tests. The same check runs again in
+# #204): lint, typecheck, unit and replay tests, and the GTFS-Realtime feeds
+# with MobilityData's validator. All but the last run again in
 # "Engine image" on main before the image is published; keep the steps of
 # both in step (Node version, pins). The database tests
 # (npm run test:db) need a local Supabase and stay local. No secrets;
@@ -45,3 +46,7 @@ jobs:
           node-version: 26.14.0
       - run: npm ci --ignore-scripts
       - run: npm run check
+      # MobilityData's validator on the feeds of replayed drives (server#45).
+      # Only here, not in "Engine image".
+      - name: GTFS-Realtime validator
+        run: test/validator/run.sh
