@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:2687930a3018ea41b0a20f122f18701bec73605b55c9856b0915b042dbc3352a
+prose_version: threat-model.md@sha256:3e5fc193fc2f808c083d3f97d25ee0891361f28cbda779dd51d891fbbb9992ae
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 567
+  documented: 585
   maintainer: 79
   inferred: 0
   assumption: 0
@@ -216,8 +216,8 @@ host_side_effects:
   stance: conditional
   components:
   - edge-staff-card
-  conditions: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the
-    SMTP server the SMTP_* secrets name, for one plain-text notice to the driver after the answer
+  conditions: only the database and Supabase Auth (the check of the caller's token), with the service-role key, and the SMTP
+    server the SMTP_* secrets name, for one plain-text notice to the driver after the answer
   provenance:
     kind: documented
     source: supabase/functions/staff-card/index.ts header; supabase/functions/staff-card/handler.ts header
@@ -234,8 +234,8 @@ host_side_effects:
   stance: conditional
   components:
   - edge-card-sign-in
-  conditions: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the
-    check of a caller's token when a PIN is changed), with the service-role key
+  conditions: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the check
+    of a caller's token when a PIN is changed), with the service-role key
   provenance:
     kind: documented
     source: supabase/functions/card-sign-in/index.ts header; supabase/functions/card-sign-in/handler.ts header
@@ -243,8 +243,8 @@ host_side_effects:
   stance: present
   components:
   - edge-card-sign-in
-  conditions: 'failures only: the step and the error''s message, code and status; never a secret, a PIN, a code, a token
-    or an address'
+  conditions: 'failures only: the step and the error''s message, code and status; never a secret, a PIN, a code, a token or
+    an address'
   provenance:
     kind: documented
     source: supabase/functions/card-sign-in/index.ts comment "No secrets, codes, PINs, tokens or addresses in logs"
@@ -261,8 +261,8 @@ host_side_effects:
   stance: present
   components:
   - edge-add-driver
-  conditions: 'failures only: the error''s message and code, and the id of an account it could not delete; never a name
-    or an address'
+  conditions: 'failures only: the error''s message and code, and the id of an account it could not delete; never a name or
+    an address'
   provenance:
     kind: documented
     source: supabase/functions/add-driver/handler.ts header
@@ -636,13 +636,12 @@ entry_points:
     control_kinds:
     - resource-name
     - rate
-    caller_must_enforce: 'none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for
-      an operator whose timetable file is published; built from what a visitor without an account gets, for
-      scheduled trips of that file only, and as alerts from published news that everyone may read about a public
-      route (news about one trip, such as a late message from the crew, only if that trip is itself in the feed),
-      at most every 5 s per feed and only when asked for; no crew and no vehicle row id, the vehicle''s id in
-      the feed changes every service day (it is a hash without a secret: someone who knows the vehicle''s row id can
-      work it out)'
+    caller_must_enforce: 'none — P-PUBLIC-ONLY-BY-VISIBILITY, P-POSITION-ONLY-ACTIVE-TRIP; only with GTFS_RT on, for an operator
+      whose timetable file is published; built from what a visitor without an account gets, for scheduled trips of that file
+      only, and as alerts from published news that everyone may read about a public route (news about one trip, such as a
+      late message from the crew, only if that trip is itself in the feed), at most every 5 s per feed and only when asked
+      for; no crew and no vehicle row id, the vehicle''s id in the feed changes every service day (it is a hash without a
+      secret: someone who knows the vehicle''s row id can work it out)'
     provenance:
       kind: documented
       source: engine/README.md "GTFS-Realtime"
@@ -1036,6 +1035,326 @@ entry_points:
       kind: documented
       source: supabase/migrations/20270225100000_shared_phones.sql grants
     obligation_id: ob-ac946a-trusted
+- component: edge-staff-card
+  id: POST /functions/v1/staff-card body { action, operator_id, user_id }
+  parameters:
+  - name: action, operator id, the driver's user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request;
+      without a valid token of a non-anonymous account 401; the caller a real owner or editor of the operator, not support,
+      else 403; the person a driver there who has signed in themself (or was added without an email address) and has no support,
+      app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most 10 cards
+      and start codes a day per person and operator, then 429'
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/functions/staff-card/handler.ts header
+- component: database
+  id: make_staff_card(operator, user, by), make_staff_card_start_code(operator, user, by)
+  parameters:
+  - name: operator id, user id, the caller's user id
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270226100000_staff_cards.sql grants
+    obligation_id: ob-90a1c4-trusted
+- component: database
+  id: mark_own_sign_in(operator)
+  parameters:
+  - name: operator id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — writes only the caller's own mark, at an operator where they are staff, and only when the
+      token's session still exists in Auth, belongs to them and was not opened with a card; a bus account gets none
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: database
+  id: cancel_staff_card(operator, user), list_staff_cards(operator)
+  parameters:
+  - name: operator id, user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — real owners and editors of the operator, not support, else 42501; the list shows neither roles
+      elsewhere nor whether one keeps a card from working
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: database
+  id: staff_card_log(operator, user, before, limit)
+  parameters:
+  - name: operator id, user id, page
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - size
+    caller_must_enforce: none — real owners and editors of the operator read all of its entries, a driver there only their
+      own, everyone else (support too) 42501; at most 200 entries at a time
+    provenance:
+      kind: documented
+      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
+- component: edge-card-sign-in
+  id: POST /functions/v1/card-sign-in body { phone_secret, card_secret, pin, start_code, new_pin }
+  parameters:
+  - name: phone secret, card secret, PIN, start code, new PIN
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-CARD-SIGN-IN: every field has a fixed form, anything else 400 invalid_request; the phone
+      first (403 phone_not_registered, nothing counted), then the card (403 card_not_valid), then the waiting time or lock,
+      then the PIN or start code; that the account cannot use a card now is said only after the right one (403 use_email)'
+    provenance:
+      kind: documented
+      source: README "Signing in with a staff card"; supabase/functions/card-sign-in/handler.ts header
+- component: edge-add-driver
+  id: POST /functions/v1/add-driver body { operator_id, display_name }
+  parameters:
+  - name: operator id, the driver's name
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-CARD-ONLY-DRIVER: the operator id a UUID, the name 1–60 characters without control characters,
+      anything else 400 invalid_request; without a valid token of a non-anonymous account 401; the caller an owner of the
+      operator, checked before and again after the account is made, else 403; at most 50 a day per operator, then 429'
+    provenance:
+      kind: documented
+      source: README "Drivers without an email address"; supabase/functions/add-driver/handler.ts header
+- component: database
+  id: may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user,
+    card, pin_version), return_card_only_address(user, address)
+  parameters:
+  - name: all
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270302100000_card_only_drivers.sql grants
+    obligation_id: ob-cfefa5-trusted
+- component: database
+  id: register_crew_push(operator, token, language), remove_crew_push()
+  parameters:
+  - name: operator id, push token, language tag
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-CREW-PUSH-CONTAINED: staff of the operator only, with a session that still exists, not
+      a bus account, else 42501; the token at most 1024 characters; the row belongs to the caller''s own Auth session, and
+      a token held by another session moves to it'
+    provenance:
+      kind: documented
+      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql function register_crew_push
+- component: database
+  id: crew_notice, crew_notice_read (Data API)
+  parameters:
+  - name: notice text, recipient, withdrawal; notice id
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a
+      day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for
+      oneself and a notice one can read
+    provenance:
+      kind: documented
+      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
+- component: database
+  id: send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)
+  parameters:
+  - name: client-made id, trip id, minutes, reason
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-LATE-MESSAGE-TEMPLATE: the crew of the open shift on the trip''s bus, 1–180 minutes, a
+      reason from a closed set, at most 20 per trip; taking back: the sender, the crew, owners and editors'
+    provenance:
+      kind: documented
+      source: README "Telling riders about a delay"; supabase/migrations/20270304140000_late_messages.sql function send_late_message
+- component: database
+  id: add_shift_note(id, shift, body, written_at)
+  parameters:
+  - name: client-made id, shift id, text, time
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7
+      days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    provenance:
+      kind: documented
+      source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
+- component: database
+  id: grant_support_access(operator, days)
+  parameters:
+  - name: operator id, days
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-SUPPORT-GRANT-ONLY: a real owner of the operator only, not an editor, a driver or support,
+      else 42501; 7 or 30 days, anything else 22023; an open grant is ended first, so at most one is open and granting again
+      starts a new period; it admits every account on the support list, not one person'
+    provenance:
+      kind: documented
+      source: README "Support access (managed mode)"; supabase/tests/48_support_access_test.sql
+- component: database
+  id: end_support_access(operator)
+  parameters:
+  - name: operator id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-SUPPORT-GRANT-ONLY: a real owner of the operator only, else 42501; ends the open grant
+      at once and answers how many it ended (0 or 1)'
+    provenance:
+      kind: documented
+      source: README "Support access (managed mode)"; supabase/tests/48_support_access_test.sql
+- component: database
+  id: my_support_operators(), is_support_account()
+  parameters:
+  - name: none (the caller)
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: 'none — only about the caller: the operators with an open grant and when it ends, empty for everyone
+      who is not a support account; whether the caller is a support account'
+    provenance:
+      kind: documented
+      source: README "Support access (managed mode)"; supabase/tests/48_support_access_test.sql
+- component: database
+  id: support_access, support_change (Data API)
+  parameters:
+  - name: filters
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — grants: read by all staff of the operator, and by support while one is open; the log of support''s
+      changes: read by the operator''s owners only; no app may write or delete either'
+    provenance:
+      kind: documented
+      source: 'README "Support access (managed mode)": "nobody writes them directly", "Owners read it"; supabase/tests/48_support_access_test.sql'
+- component: database
+  id: operator_entitlements(operator), operator_plan_usage(operator)
+  parameters:
+  - name: operator id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — staff of the operator (drivers too, and support with open access), else 42501, the same for
+      an unknown operator; they read only: the plan, whether limits apply and which, today''s vehicles that count and the
+      days used this month; an override shows only as its effect, never its reason or who set it'
+    provenance:
+      kind: documented
+      source: README "Plans and entitlements"; supabase/migrations/20270101100000_plans_entitlements.sql comments on operator_entitlement_override;
+        supabase/tests/45_plans_entitlements_test.sql
+- component: database
+  id: plan, operator_entitlement_override, operator.plan (Data API)
+  parameters:
+  - name: filters, writes
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — anyone reads the plans and their limits (public information); an operator''s plan is read
+      by whoever may see the operator, without an account where it has a public route; no app reads an override or writes
+      any of the three, also not an owner: only the service role or SQL'
+    provenance:
+      kind: documented
+      source: 'README "Plans and entitlements": "Only the service role or SQL writes plans and overrides"; supabase/tests/45_plans_entitlements_test.sql'
+- component: database
+  id: 'Data API and RPC writes under plan limits: a vehicle added or made active again, a timetabled trip added, a trip''s
+    start set, cleared or moved'
+  parameters:
+  - name: the row
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: 'none — only while the operator of the deployment enforces limits, and never for plan demo: a write
+      above the limit is refused with 54000 and a hint plan:<key>:<limit> (also plan:start_window:1 and plan:started_trip:false,
+      which are rules for a trip''s start and no entitlements); a shift is never refused and a running trip never stopped;
+      for honest use, not against crafted requests (D-PLAN-LIMITS-NOT-ACCESS-RULES)'
+    provenance:
+      kind: documented
+      source: README "Plans and entitlements"; supabase/tests/47_plan_limit_checks_test.sql
+- component: database
+  id: set_declared_buses(operator, buses)
+  parameters:
+  - name: operator id, number of buses
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — a real owner of the operator only, not support, else 42501; 0 to 10,000, else 23514
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on set_declared_buses; supabase/tests/46_bus_count_vehicle_pause_test.sql
+- component: database
+  id: pause_vehicle(vehicle, from, until)
+  parameters:
+  - name: vehicle id, first and last day
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — a real owner of the vehicle's operator only, not support, else 42501, the same for an unknown
+      vehicle and another operator's; the first day today or later in the operator's time zone, the last not before it, else
+      23514; no first day 22004; no overlap with another pause of the vehicle (23P01); a paused vehicle can still drive
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on pause_vehicle; supabase/tests/46_bus_count_vehicle_pause_test.sql
+- component: database
+  id: end_vehicle_pause(pause, last day)
+  parameters:
+  - name: pause id, last day
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: none — a real owner of the operator only, not support, else 42501, the same for an unknown pause;
+      the last day yesterday or later, a pause that is over cannot change, and one that began before today is never deleted
+      (23514); a last day before the first cancels a pause that starts today or later; no overlap with another pause of the
+      vehicle (23P01); 54000 where the vehicle would count again above an enforced plan limit
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql comment on end_vehicle_pause; README "Plans and
+        entitlements"; supabase/tests/46_bus_count_vehicle_pause_test.sql
+- component: database
+  id: vehicle_month_usage(operator, month), vehicle_pause, operator_bus_count (Data API)
+  parameters:
+  - name: operator id, month, filters
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-TENANT-RLS: usage and the bus count for owners and editors (support with open access too),
+      usage else 42501, and 22004 without a month; pauses for all staff of the operator; no app writes the two tables directly;
+      usage is a preview from data staff can still change, not a bill'
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270102100000_bus_count_vehicle_pause.sql header and comments; supabase/tests/46_bus_count_vehicle_pause_test.sql
+- component: database
+  id: card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card,
+    phone, user, pin_version), end_card_session(session)
+  parameters:
+  - name: secrets, PIN, codes, ids
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270227100000_card_sign_in.sql grants
+    obligation_id: ob-3e1244-trusted
 - component: edge-sign-up-account
   id: POST /functions/v1/sign-up-account body { email }
   parameters:
@@ -1109,173 +1428,6 @@ entry_points:
     provenance:
       kind: documented
       source: README "Self-service sign-up"; supabase/functions/create-operator/handler.ts comment on parseRequest
-- component: edge-staff-card
-  id: POST /functions/v1/staff-card body { action, operator_id, user_id }
-  parameters:
-  - name: action, operator id, the driver's user id
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    caller_must_enforce: 'none — P-STAFF-CARD-ISSUE: make_card or make_start_code, the ids UUIDs, anything else 400 invalid_request;
-      without a valid token of a non-anonymous account 401; the caller a real owner or editor of the operator, not support,
-      else 403; the person a driver there who has signed in themself (or was added without an email address) and has no
-      support, app review or bus account (make_card) or has a card (make_start_code), else 409 without the reason; at most
-      10 cards and start codes a day per person and operator, then 429'
-    provenance:
-      kind: documented
-      source: README "Staff cards"; supabase/functions/staff-card/handler.ts header
-- component: database
-  id: make_staff_card(operator, user, by), make_staff_card_start_code(operator, user, by)
-  parameters:
-  - name: operator id, user id, the caller's user id
-    attacker_controllable: false
-    control_kinds:
-    - data
-    caller_must_enforce: trusted
-    provenance:
-      kind: documented
-      source: supabase/migrations/20270226100000_staff_cards.sql grants
-    obligation_id: ob-90a1c4-trusted
-- component: database
-  id: mark_own_sign_in(operator)
-  parameters:
-  - name: operator id
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    caller_must_enforce: none — writes only the caller's own mark, at an operator where they are staff, and only when the
-      token's session still exists in Auth, belongs to them and was not opened with a card; a bus account gets none
-    provenance:
-      kind: documented
-      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
-- component: database
-  id: cancel_staff_card(operator, user), list_staff_cards(operator)
-  parameters:
-  - name: operator id, user id
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    caller_must_enforce: none — real owners and editors of the operator, not support, else 42501; the list shows neither
-      roles elsewhere nor whether one keeps a card from working
-    provenance:
-      kind: documented
-      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
-- component: database
-  id: staff_card_log(operator, user, before, limit)
-  parameters:
-  - name: operator id, user id, page
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    - size
-    caller_must_enforce: none — real owners and editors of the operator read all of its entries, a driver there only their
-      own, everyone else (support too) 42501; at most 200 entries at a time
-    provenance:
-      kind: documented
-      source: README "Staff cards"; supabase/tests/84_staff_cards_test.sql
-- component: edge-card-sign-in
-  id: POST /functions/v1/card-sign-in body { phone_secret, card_secret, pin, start_code, new_pin }
-  parameters:
-  - name: phone secret, card secret, PIN, start code, new PIN
-    attacker_controllable: true
-    control_kinds:
-    - resource-name
-    caller_must_enforce: 'none — P-CARD-SIGN-IN: every field has a fixed form, anything else 400 invalid_request; the phone
-      first (403 phone_not_registered, nothing counted), then the card (403 card_not_valid), then the waiting time or lock,
-      then the PIN or start code; that the account cannot use a card now is said only after the right one (403 use_email)'
-    provenance:
-      kind: documented
-      source: README "Signing in with a staff card"; supabase/functions/card-sign-in/handler.ts header
-- component: edge-add-driver
-  id: POST /functions/v1/add-driver body { operator_id, display_name }
-  parameters:
-  - name: operator id, the driver's name
-    attacker_controllable: true
-    control_kinds:
-    - data
-    - resource-name
-    caller_must_enforce: 'none — P-CARD-ONLY-DRIVER: the operator id a UUID, the name 1–60 characters without control characters,
-      anything else 400 invalid_request; without a valid token of a non-anonymous account 401; the caller an owner of the
-      operator, checked before and again after the account is made, else 403; at most 50 a day per operator, then 429'
-    provenance:
-      kind: documented
-      source: README "Drivers without an email address"; supabase/functions/add-driver/handler.ts header
-- component: database
-  id: may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user,
-    card, pin_version), return_card_only_address(user, address)
-  parameters:
-  - name: all
-    attacker_controllable: false
-    control_kinds:
-    - data
-    caller_must_enforce: trusted
-    provenance:
-      kind: documented
-      source: supabase/migrations/20270302100000_card_only_drivers.sql grants
-    obligation_id: ob-cfefa5-trusted
-- component: database
-  id: register_crew_push(operator, token, language), remove_crew_push()
-  parameters:
-  - name: operator id, push token, language tag
-    attacker_controllable: true
-    control_kinds:
-    - data
-    - resource-name
-    caller_must_enforce: 'none — P-CREW-PUSH-CONTAINED: staff of the operator only, with a session that still exists, not a bus account, else 42501; the token at most 1024 characters; the row belongs to the caller''s own Auth session, and a token held by another session moves to it'
-    provenance:
-      kind: documented
-      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql function register_crew_push
-- component: database
-  id: crew_notice, crew_notice_read (Data API)
-  parameters:
-  - name: notice text, recipient, withdrawal; notice id
-    attacker_controllable: true
-    control_kinds:
-    - data
-    - resource-name
-    - size
-    caller_must_enforce: 'none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for oneself and a notice one can read'
-    provenance:
-      kind: documented
-      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
-- component: database
-  id: send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)
-  parameters:
-  - name: client-made id, trip id, minutes, reason
-    attacker_controllable: true
-    control_kinds:
-    - data
-    - resource-name
-    caller_must_enforce: 'none — P-LATE-MESSAGE-TEMPLATE: the crew of the open shift on the trip''s bus, 1–180 minutes, a reason from a closed set, at most 20 per trip; taking back: the sender, the crew, owners and editors'
-    provenance:
-      kind: documented
-      source: README "Telling riders about a delay"; supabase/migrations/20270304140000_late_messages.sql function send_late_message
-- component: database
-  id: add_shift_note(id, shift, body, written_at)
-  parameters:
-  - name: client-made id, shift id, text, time
-    attacker_controllable: true
-    control_kinds:
-    - data
-    - resource-name
-    - size
-    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
-    provenance:
-      kind: documented
-      source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
-- component: database
-  id: card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card,
-    phone, user, pin_version), end_card_session(session)
-  parameters:
-  - name: secrets, PIN, codes, ids
-    attacker_controllable: false
-    control_kinds:
-    - data
-    caller_must_enforce: trusted
-    provenance:
-      kind: documented
-      source: supabase/migrations/20270227100000_card_sign_in.sql grants
-    obligation_id: ob-3e1244-trusted
 - component: database
   id: signup_open()
   parameters:
@@ -1431,7 +1583,9 @@ entry_points:
     - resource-name
     - data
     - size
-    caller_must_enforce: 'none — owners and editors of the operator, else 42501 (deleting: the same BP409 for an unknown id); person, vehicle and trips of the same operator (foreign keys); at most 1000 per operator and 200 trips each; the tables are read-only for the apps'
+    caller_must_enforce: 'none — owners and editors of the operator, else 42501 (deleting: the same BP409 for an unknown id);
+      person, vehicle and trips of the same operator (foreign keys); at most 1000 per operator and 200 trips each; the tables
+      are read-only for the apps'
     provenance:
       kind: documented
       source: README "Weekly plan"; supabase/migrations/20270305100000_weekly_shifts.sql header
@@ -2158,12 +2312,12 @@ contract_dimensions:
 - component: edge-card-sign-in
   dimension: failure-atomicity
   status: claimed
-  conditions: checking and counting are one transaction, and wrong tries are returned, not raised, so nothing undoes the
-    count; setting the PIN and using up the start code are one transaction; when a later step fails, the session is ended
-    and no token is returned, but a PIN that was set stays; if the function dies in between, Auth keeps a session whose
-    tokens nobody has, or the log says signed_in without anybody signed in; a PIN change whose access token Auth gives
-    no clear answer about is refused as 503 busy before anything is changed or counted, and without a token, or with one
-    that Auth refuses, it ends all of the card's sessions (the token only names the session to keep, it allows nothing)
+  conditions: checking and counting are one transaction, and wrong tries are returned, not raised, so nothing undoes the count;
+    setting the PIN and using up the start code are one transaction; when a later step fails, the session is ended and no
+    token is returned, but a PIN that was set stays; if the function dies in between, Auth keeps a session whose tokens nobody
+    has, or the log says signed_in without anybody signed in; a PIN change whose access token Auth gives no clear answer about
+    is refused as 503 busy before anything is changed or counted, and without a token, or with one that Auth refuses, it ends
+    all of the card's sessions (the token only names the session to keep, it allows nothing)
   property_id: P-CARD-SIGN-IN
   provenance:
     kind: documented
@@ -2561,7 +2715,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:770)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:794)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -2902,8 +3056,7 @@ contract_dimensions:
 - component: gtfs-service
   dimension: concurrency-reentrancy
   status: claimed
-  conditions: one import at a time, by a lock in the database that ends with the run's connection; a second one changes
-    nothing
+  conditions: one import at a time, by a lock in the database that ends with the run's connection; a second one changes nothing
   property_id: P-IMPORT-ONE-AT-A-TIME
   provenance:
     kind: documented
@@ -3264,6 +3417,20 @@ outputs:
     provenance:
       kind: documented
       source: README "Bus phones"
+- channel: support_change rows
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Support access (managed mode)", "Log"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-support-change-rows
+    statement: that it names a person (it has only the account's id, empty once the account is deleted); that it shows what
+      support read or typed (D-SUPPORT-LOG-SCOPE)
+    provenance:
+      kind: documented
+      source: README "Support access (managed mode)", "Log"
 - channel: list_staff result
   component: database
   taint: constrained
@@ -3348,8 +3515,8 @@ outputs:
   invariants: []
   downstream_must_not_assume:
   - id: nma-staff-card-notice
-    statement: 'that it was sent (without SMTP_*, and for accounts with a reserved .invalid address, nobody is told, and
-      a failed send is only logged) or read; that the names are true: staff type them'
+    statement: 'that it was sent (without SMTP_*, and for accounts with a reserved .invalid address, nobody is told, and a
+      failed send is only logged) or read; that the names are true: staff type them'
     provenance:
       kind: documented
       source: supabase/functions/staff-card/notice.ts header; README "Staff cards"
@@ -3377,9 +3544,8 @@ outputs:
   invariants: []
   downstream_must_not_assume:
   - id: nma-card-sign-in-answer
-    statement: that the person holding the phone is the driver, only that they had phone, card and PIN; that the session
-      outlives 16 hours, or a cancelled card; that expires_in in Auth's own answers is the end of a card token (it says
-      3600)
+    statement: that the person holding the phone is the driver, only that they had phone, card and PIN; that the session outlives
+      16 hours, or a cancelled card; that expires_in in Auth's own answers is the end of a card token (it says 3600)
     provenance:
       kind: documented
       source: README "Signing in with a staff card"
@@ -3642,6 +3808,30 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Access (RLS)": "Staff cannot read follows or notices"'
+- name: buspilot-support-account
+  scope: in
+  capabilities:
+  - 'without a grant: what any email account holds'
+  - 'while an operator''s owner has let support in, at that operator: read what an editor reads (private routes, shifts, tracks,
+    alcohol checks, trackers'' IDs) and edit what an editor edits, also make an invite code or a bus phone ID and see it,
+    remove screens, phones and codes, end trips and book vehicles'
+  excluded_capabilities:
+  - opening, extending or widening a grant
+  - an owner's rights (staff, bus count, pauses, plan, branding, publishing the timetable)
+  - driving or being crew, starting a shift
+  - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
+    notices to the crew and the crew's notes, reading late messages, making a bus screen or shared phone code
+  - the log of its own changes
+  - the service role
+  - the Engine's staff endpoints, which do not know support access
+  goals:
+  - read or change an operator without its owner's consent
+  - keep access after the grant ends
+  - hide a change from the owner
+  provenance:
+    kind: documented
+    source: 'README "Support access (managed mode)"; engine/README.md "Catalog versions": "the engine does not load support
+      access"'
 - name: holder-of-a-device-id
   scope: in
   capabilities:
@@ -3660,8 +3850,8 @@ adversaries:
   capabilities:
   - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, staff-card,
     card-sign-in, add-driver, send-auth-email, bus-screen-sign-in and register-shared-phone
-  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a
-    solving service)
+  - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
+    service)
   excluded_capabilities:
   - a valid account
   - a device ID
@@ -3678,8 +3868,8 @@ adversaries:
   - send email from the project's sender through send-auth-email
   provenance:
     kind: documented
-    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth
-      emails with a plain-text part"
+    source: engine/README.md "Live API", "Endpoints"; README "Self-service sign-up"; README "Staff sign-in email", "Auth emails
+      with a plain-text part"
 - name: public-visitor-with-a-printed-code
   scope: in
   capabilities:
@@ -3774,8 +3964,7 @@ adversaries:
 - name: former-owner-or-editor
   scope: in
   capabilities:
-  - keep a phone they registered while they had the role in the operator's list, and its secret, until someone removes it
-    (D-SHARED-PHONE-NOT-PROOF)
+  - keep that phone in the operator's list, and its secret, until someone removes it (D-SHARED-PHONE-NOT-PROOF)
   excluded_capabilities:
   - make codes
   - use a code of theirs that is still open (the role is checked again)
@@ -3798,6 +3987,22 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Signing in with a staff card": "Nothing is counted for a phone that is not registered"'
+- name: person-with-a-registered-phone-and-a-driver-s-card
+  scope: in
+  capabilities:
+  - guess the PIN within the limits (D-STAFF-CARD-PIN-GUESS)
+  - make the card wait or lock it, visible in the log with the phone's name
+  excluded_capabilities:
+  - more guesses through parallel requests, a PIN change or another phone
+  - learning before the right PIN that the driver has a role elsewhere
+  - a session after the card is cancelled, the phone removed or the role gone, beyond the 15 minutes of an access token already
+    issued
+  goals:
+  - sign in as the driver on a shared phone
+  - keep a driver from using their card
+  provenance:
+    kind: documented
+    source: README "Signing in with a staff card"
 - name: owner-or-editor-who-makes-a-staff-card
   scope: in
   capabilities:
@@ -3815,22 +4020,6 @@ adversaries:
   provenance:
     kind: documented
     source: 'README "Staff cards": "could use it in the driver''s name"'
-- name: person-with-a-registered-phone-and-a-drivers-card
-  scope: in
-  capabilities:
-  - guess the PIN within the limits (D-STAFF-CARD-PIN-GUESS)
-  - make the card wait or lock it, visible in the log with the phone's name
-  excluded_capabilities:
-  - more guesses through parallel requests, a PIN change or another phone
-  - learning before the right PIN that the driver has a role elsewhere
-  - a session after the card is cancelled, the phone removed or the role gone, beyond the 15 minutes of an access token
-    already issued
-  goals:
-  - sign in as the driver on a shared phone
-  - keep a driver from using their card
-  provenance:
-    kind: documented
-    source: README "Signing in with a staff card"
 - name: operator-of-the-deployment-holder-of-the-host-the-supabase-p
   scope: out
   capabilities:
@@ -4649,6 +4838,19 @@ properties_claimed:
     kind: documented
     source: 'README "Access (RLS)": "Staff cannot read follows or notices (device + stop would hint at where a family lives)";
       engine/README.md "System check"'
+- id: P-SUPPORT-GRANT-ONLY
+  components:
+  - database
+  kind: confidentiality
+  conditions: accounts listed in private.support_agent; a grant opened with grant_support_access by a real owner; private.has_role
+    and its copies in private.route_access and private.trip_instance_access say the same
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: 'README "Support access (managed mode)": "When the grant ends or runs out, the access is gone at once"; supabase/tests/48_support_access_test.sql'
 - id: P-PUBLIC-ONLY-BY-VISIBILITY
   components:
   - database
@@ -4847,13 +5049,12 @@ properties_claimed:
   - database
   - edge-staff-card
   kind: authentication
-  conditions: made only by a real owner or editor of the operator, not support, checked under the locks; a card only for
-    a driver there with a live account who opened the operator in a session of their own or was added by its owner without
-    an email address (P-CARD-ONLY-DRIVER), never for a support, app review or bus account; the secret has 130 random bits,
-    the start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator,
-    a new one stops the old one; a new start code needs only an existing card, which opens no session while the account
-    is not allowed one; every card and start code is logged with who made it, for one year; at most 10 a day per person
-    and operator
+  conditions: made only by a real owner or editor of the operator, not support, checked under the locks; a card only for a
+    driver there with a live account who opened the operator in a session of their own or was added by its owner without an
+    email address (P-CARD-ONLY-DRIVER), never for a support, app review or bus account; the secret has 130 random bits, the
+    start code 6 digits and 7 days, both returned once and stored only as hashes; one card per person and operator, a new
+    one stops the old one; a new start code needs only an existing card, which opens no session while the account is not allowed
+    one; every card and start code is logged with who made it, for one year; at most 10 a day per person and operator
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4861,38 +5062,58 @@ properties_claimed:
   provenance:
     kind: documented
     source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql header "Who can have a card"
-- id: P-CARD-SESSION-CONTAINED
+- id: P-CARD-SIGN-IN
   components:
   - database
+  - edge-card-sign-in
   kind: authentication
-  conditions: a card session (a row in private.card_session) and its Auth session end together, in one transaction, with
-    a new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account,
-    leaving or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while
-    Auth has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password
-    or phone number set, no second factor added and no confirmed one changed or removed for them (renaming a passkey or
-    factor is not blocked); an access token that was already issued stays valid until it expires, at most 15 minutes; only
-    edge-card-sign-in opens a card session (P-CARD-SIGN-IN)
+  conditions: 'a session through a staff card is opened only with the secret of a phone registered for the operator, the secret
+    of an active card of the same operator, and the card''s PIN or, once, its start code with a new PIN; wrong tries are counted
+    under a lock (5 PINs in a row: 15 minutes; 10 in a row or 20 in 30 days since the PIN was first set: locked; 5 for a start
+    code), and nothing is counted without a registered phone; card, phone, PIN and role are checked again under the locks
+    before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card''s secret, which the database
+    does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access token hook refuses
+    a new one when the session has ended, the card or phone is gone, or driver here is no longer the person''s only staff
+    role; every other session passes this check as before (for drivers without an email address see P-CARD-ONLY-DRIVER)'
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
   provenance:
     kind: documented
-    source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql comment "A card session cannot give
-      itself another way in"
+    source: README "Signing in with a staff card"; supabase/migrations/20270227100000_card_sign_in.sql comment "one refusal
+      more"
+- id: P-CARD-SESSION-CONTAINED
+  components:
+  - database
+  kind: authentication
+  conditions: a card session (a row in private.card_session) and its Auth session end together, in one transaction, with a
+    new card or start code, a cancelled card, a removed phone, a role elsewhere, a support, app review or bus account, leaving
+    or becoming owner or editor, and at the latest with the first hourly job after its end time; the row stays while Auth
+    has the session; while the person has one, and for 10 minutes after, no passkey is added or deleted, no password or phone
+    number set, no second factor added and no confirmed one changed or removed for them (renaming a passkey or factor is not
+    blocked); an access token that was already issued stays valid until it expires, at most 15 minutes; only edge-card-sign-in
+    opens a card session (P-CARD-SIGN-IN)
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: README "Staff cards"; supabase/migrations/20270226100000_staff_cards.sql comment "A card session cannot give itself
+      another way in"
 - id: P-CARD-ONLY-DRIVER
   components:
   - database
   - edge-add-driver
   - edge-card-sign-in
   kind: authentication
-  conditions: a driver without an email address is added only by an owner of the operator (not an editor, not support),
-    by name; the account has no password, no phone number and, except while it is made and while a card sign-in runs, no
-    address; the made-up address of those moments is random, at a domain that receives nothing, in no answer or token of
-    this server, and no function sends mail to it; the access token hook gives such an account a token only for a card session
-    or within a minute of a card sign-in that passed phone, card and PIN or start code; the database refuses a password,
-    a phone number or another address on it, and any role but driver at the operator that added it; the role, the card and
-    its sessions end at once when the person leaves, and the account is deleted by an hourly job once no shift, checklist
-    record or entry of the staff card log refers to it, at the earliest a day after it was made
+  conditions: a driver without an email address is added only by an owner of the operator (not an editor, not support), by
+    name; the account has no password, no phone number and, except while it is made and while a card sign-in runs, no address;
+    the made-up address of those moments is random, at a domain that receives nothing, in no answer or token of this server,
+    and no function sends mail to it; the access token hook gives such an account a token only for a card session or within
+    a minute of a card sign-in that passed phone, card and PIN or start code; the database refuses a password, a phone number
+    or another address on it, and any role but driver at the operator that added it; the role, the card and its sessions end
+    at once when the person leaves, and the account is deleted by an hourly job once no shift, checklist record or entry of
+    the staff card log refers to it, at the earliest a day after it was made
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4901,27 +5122,6 @@ properties_claimed:
     kind: documented
     source: README "Drivers without an email address"; supabase/migrations/20270302100000_card_only_drivers.sql header "What
       keeps every other way in closed"
-- id: P-CARD-SIGN-IN
-  components:
-  - database
-  - edge-card-sign-in
-  kind: authentication
-  conditions: 'a session through a staff card is opened only with the secret of a phone registered for the operator, the
-    secret of an active card of the same operator, and the card''s PIN or, once, its start code with a new PIN; wrong tries
-    are counted under a lock (5 PINs in a row: 15 minutes; 10 in a row or 20 in 30 days since the PIN was first set: locked;
-    5 for a start code), and nothing is counted without a registered phone; card, phone, PIN and role are checked again
-    under the locks before a token is returned; the PIN is stored only as bcrypt over its HMAC with the card''s secret,
-    which the database does not hold; a card session lasts 16 hours at most and its access tokens 15 minutes, and the access
-    token hook refuses a new one when the session has ended, the card or phone is gone, or driver here is no longer the
-    person''s only staff role; every other session passes this check as before (for drivers without an email address see
-    P-CARD-ONLY-DRIVER)'
-  tier: security-critical
-  violation_symptoms:
-  - x-authentication-bypass
-  provenance:
-    kind: documented
-    source: README "Signing in with a staff card"; supabase/migrations/20270227100000_card_sign_in.sql comment "one refusal
-      more"
 - id: P-SIGNUP-GATED
   components:
   - edge-sign-up-account
@@ -5002,8 +5202,8 @@ properties_claimed:
   - engine-alerts
   kind: integrity
   conditions: the text to riders is built by the database from minutes and a reason from a closed set, never from text of
-    the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; whoever can
-    see the trip can read it, only riders who wait for it are pushed it, and the post does not say who sent it
+    the client; only the crew of the open shift on the trip's bus sends it, while the operator allows it; whoever can see
+    the trip can read it, only riders who wait for it are pushed it, and the post does not say who sent it
   tier: security-critical
   violation_symptoms:
   - integrity-bypass
@@ -5045,14 +5245,14 @@ properties_claimed:
   - database
   - edge-sign-up-account
   kind: confidentiality
-  conditions: 'retention jobs delete raw positions, deliveries, follow notices, devices and the shift log (with the crew''s notes and the office''s notices) on schedule; stop events
-    of completed and cancelled trips 30 days after the trip ended; sign-up-account''s request log after a day (hourly job);
-    the outbox of emails about support access (no addresses) after 7 days; expired shared phone codes within an hour; of
-    the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the
-    name of who did it stays that long, also after their account is deleted); ended card sessions from 24 hours after their
-    end; not purged by time: trip_instance, stop events of trips that are not finished, scan counts, sign-up records, shared
-    phones and staff cards; accounts of drivers without an email address once they have no role and no shift, checklist
-    record or entry of the staff card log refers to them'
+  conditions: 'retention jobs delete raw positions, deliveries, follow notices, devices and the shift log (with the crew''s
+    notes and the office''s notices) on schedule; stop events of completed and cancelled trips 30 days after the trip ended;
+    sign-up-account''s request log after a day (hourly job); the outbox of emails about support access (no addresses) after
+    7 days; expired shared phone codes within an hour; of the log of staff cards and shared phones, wrong tries, waits and
+    locks after 30 days and the rest after one year (the name of who did it stays that long, also after their account is deleted);
+    ended card sessions from 24 hours after their end; not purged by time: trip_instance, stop events of trips that are not
+    finished, scan counts, sign-up records, shared phones and staff cards; accounts of drivers without an email address once
+    they have no role and no shift, checklist record or entry of the staff card log refers to them'
   tier: security-critical
   violation_symptoms:
   - x-data-retained
@@ -5193,8 +5393,8 @@ properties_claimed:
   - gtfs-service
   - gtfs-daily-job
   kind: integrity
-  conditions: imports that use the same database, none from before server#400; a run that loses its lock finishes at most the
-    feed or the step it is at
+  conditions: imports that use the same database, none from before server#400; a run that loses its lock finishes at most
+    the feed or the step it is at
   tier: correctness-only
   violation_symptoms:
   - bad-data-accepted
@@ -5567,10 +5767,10 @@ properties_disclaimed:
   - database
   - edge-register-shared-phone
   statement: 'proof of who holds a registered phone: the list shows the name staff typed, not the device; a copied secret
-    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner
-    or editor (or support with open access) removes it, also after the person who made its code lost their role; registering
-    and removing one shows in the log (staff_card_log), which says who made the code or removed the phone, not who holds
-    it, and open codes are not listed or logged'
+    cannot be told from the real phone; a phone stays registered and its secret valid, without an expiry, until an owner or
+    editor (or support with open access) removes it, also after the person who made its code lost their role; registering
+    and removing one shows in the log (staff_card_log), which says who made the code or removed the phone, not who holds it,
+    and open codes are not listed or logged'
   conditions: 'database, edge-register-shared-phone; the phone alone gets no session and no data (P-SHARED-PHONE-REGISTERED).
     Basis: stated'
   tier: security-critical
@@ -5578,6 +5778,34 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Shared phones": "The list does not prove who holds a phone"'
+- id: D-SUPPORT-LOG-SCOPE
+  components:
+  - database
+  statement: 'a full account of what support did: the log names writes to the operator''s tables (table, action, row id, changed
+    columns), not what support read, not the old or new contents, and not who the person is beyond the account''s id; it helps
+    the owner follow the work and does not prove that nothing else happened; what the team does with SQL or the service role
+    is not in it'
+  conditions: 'database, table support_change; who may read or change data at all is P-SUPPORT-GRANT-ONLY. Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Support access (managed mode)": "not the contents", "writes by anyone else return at the start of the
+      trigger"'
+- id: D-SUPPORT-CREATIONS-STAY
+  components:
+  - database
+  - engine-positions
+  statement: 'undoing what support made when a grant ends: it stays like any edit and keeps working until staff take it back,
+    also an invite code or a bus phone ID that support has seen; what support read stays known, also a tracker''s ID, which
+    works until it is changed'
+  conditions: 'database; the log shows that they were made (D-SUPPORT-LOG-SCOPE), and the grant''s end takes away the editor''s
+    rights (P-SUPPORT-GRANT-ONLY). Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Support access (managed mode)": "what support created stays, like any edit"'
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
@@ -5588,13 +5816,40 @@ properties_disclaimed:
     only the notice to the driver (when mail is set up; never to a driver without an email address) and, for one year, the
     log say who made a card or start code; an owner can also add a driver by name who does not exist and use the card themself;
     the log names the driver for whatever is done with it'
-  conditions: 'database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered
-    phone. Basis: stated'
+  conditions: 'database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered phone.
+    Basis: stated'
   tier: security-critical
   false_friend: true
   provenance:
     kind: documented
     source: 'README "Staff cards": "only the email and the log say who made it"'
+- id: D-STAFF-CARD-PIN-GUESS
+  components:
+  - database
+  - edge-card-sign-in
+  statement: 'protection against someone who has a registered phone and the card and guesses or has seen the PIN: 10 guesses
+    in a row, or up to 19 in 30 days without a lock, and again after each new start code, which is about 1 in 1,000 and 1
+    in 500 for a random PIN and more for an obvious one; whoever knows the PIN is the driver to the server until it is changed;
+    they can also lock the card on purpose, and the email code then still works'
+  conditions: 'database, edge-card-sign-in; the tries show in the log with the phone (P-CARD-SIGN-IN). Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: README "Signing in with a staff card"
+- id: D-CARD-SIGN-IN-BURST
+  components:
+  - edge-card-sign-in
+  statement: 'room for many card sign-ins at once: Supabase Auth limits /verify per address, and where its limit header is
+    set all card sign-ins count as the function''s one address, so the 31st in quick succession gets 503 busy, for every operator
+    of the deployment (each also makes one refresh, limited in the same way); a higher setting refills faster but never allows
+    more than 30 at the same moment'
+  conditions: 'edge-card-sign-in, Supabase Auth''s rate limits; no wrong try is counted. Basis: stated'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: README "Limit on card sign-ins"
 - id: D-CARD-SESSION-RECOVERY-CODES
   components:
   - database
@@ -5611,42 +5866,15 @@ properties_disclaimed:
   components:
   - database
   statement: 'that the made-up address of a driver without an email address is never seen by any client: while a card sign-in
-    runs, about a second, Supabase Auth''s own answers (/user, a refresh) show it to another phone where the same driver
-    is signed in'
-  conditions: 'database, Supabase Auth; the phone that signs in does not get it, the token''s email claim is empty, and
-    the address receives no mail and opens nothing (P-CARD-ONLY-DRIVER). Basis: stated'
+    runs, about a second, Supabase Auth''s own answers (/user, a refresh) show it to another phone where the same driver is
+    signed in'
+  conditions: 'database, Supabase Auth; the phone that signs in does not get it, the token''s email claim is empty, and the
+    address receives no mail and opens nothing (P-CARD-ONLY-DRIVER). Basis: stated'
   tier: correctness-only
   false_friend: false
   provenance:
     kind: documented
     source: 'README "Drivers without an email address": "could see it from Auth"'
-- id: D-STAFF-CARD-PIN-GUESS
-  components:
-  - database
-  - edge-card-sign-in
-  statement: 'protection against someone who has a registered phone and the card and guesses or has seen the PIN: 10 guesses
-    in a row, or up to 19 in 30 days without a lock, and again after each new start code, which is about 1 in 1,000 and
-    1 in 500 for a random PIN and more for an obvious one; whoever knows the PIN is the driver to the server until it is
-    changed; they can also lock the card on purpose, and the email code then still works'
-  conditions: 'database, edge-card-sign-in; the tries show in the log with the phone (P-CARD-SIGN-IN). Basis: stated'
-  tier: security-critical
-  false_friend: true
-  provenance:
-    kind: documented
-    source: README "Signing in with a staff card"
-- id: D-CARD-SIGN-IN-BURST
-  components:
-  - edge-card-sign-in
-  statement: 'room for many card sign-ins at once: Supabase Auth limits /verify per address, and where its limit header
-    is set all card sign-ins count as the function''s one address, so the 31st in quick succession gets 503 busy, for every
-    operator of the deployment (each also makes one refresh, limited in the same way); a higher setting refills faster but
-    never allows more than 30 at the same moment'
-  conditions: 'edge-card-sign-in, Supabase Auth''s rate limits; no wrong try is counted. Basis: stated'
-  tier: correctness-only
-  false_friend: false
-  provenance:
-    kind: documented
-    source: README "Limit on card sign-ins"
 - id: D-SIGNUP-REPEATS-FLAGGED
   components:
   - edge-create-operator
@@ -5747,7 +5975,8 @@ properties_disclaimed:
   - gtfs-service
   - gtfs-export
   statement: 'that the findings on a feed are true once the feed has taken over a validator: it can falsify its own result,
-    and by staying in the validators'' container those of later feeds until the container restarts, or make every check fail after a long wait'
+    and by staying in the validators'' container those of later feeds until the container restarts, or make every check fail
+    after a long wait'
   conditions: 'gtfs-service, gtfs-export; findings do not decide what is imported (the project''s own guards do, in the service:
     P-FEED-GUARDED), but they do decide whether an operator''s file is published; and a feed changes only its own operator
     (P-FEED-CONTAINED)'
@@ -5845,7 +6074,9 @@ properties_disclaimed:
   - database
   statement: 'plan limits as a protection of data: the trip history limit hides older trip_track and stop_event rows from
     people who may read them otherwise, and only while limits are enforced; staff can get round it, and trip_instance, the
-    shift log, the alert log and boarding checks stay readable as far back as they are kept'
+    shift log, the alert log and boarding checks stay readable as far back as they are kept; nor are the limits a hard cap:
+    a pause that ends by itself and a paused vehicle that drives are not stopped, and crafted requests can get around the
+    checks'
   conditions: 'database; who may read a row at all is P-TENANT-RLS and does not depend on the plan. Basis: stated'
   tier: correctness-only
   false_friend: true
@@ -5876,6 +6107,18 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: README "Hosted project (demo)", "Deploys"
+- id: R-SUPPORT-ACCOUNTS
+  component: database
+  statement: 'keep private.support_agent short: only accounts of people who do support now, one per person, since an owner''s
+    grant lets every account on the list in; take a person''s account off the list when they stop, which closes every open
+    grant for them. After a grant, the operator''s staff go through the log and take back what support made and nobody needs,
+    such as invite codes and bus phone IDs, and change a tracker''s ID where support should no longer know it.'
+  enforces:
+  - P-SUPPORT-GRANT-ONLY
+  - D-SUPPORT-CREATIONS-STAY
+  provenance:
+    kind: documented
+    source: README "Support access (managed mode)", "Support accounts", "Rights"
 - id: R-GTFS-IMPORT-ENVIRONMENT
   component: gtfs-daily-job
   statement: keep the GitHub environment gtfs-import limited to the main branch, without required reviewers (they would hold
@@ -5944,7 +6187,7 @@ downstream_responsibilities:
 - id: R-HOOK-ON
   component: database
   statement: run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED
-    and its URI; without it nothing refuses a session of a driver without an email address that was not opened with a card.
+    and its URI. Without it nothing refuses a session of a driver without an email address that was not opened with a card.
   enforces:
   - P-CARD-ONLY-DRIVER
   provenance:
@@ -6001,8 +6244,8 @@ downstream_responsibilities:
     builds, but only since it reads no schema below 7, so don''t roll it back behind that either; when an open feed becomes
     restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz;
     the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge;
-    a build in which a feed''s file fails is not published, so a newly restricted feed stays public until the failing one is
-    fixed or excluded.'
+    a build in which a feed''s file fails is not published, so a newly restricted feed stays public until the failing one
+    is fixed or excluded.'
   enforces: []
   provenance:
     kind: documented
@@ -6089,11 +6332,11 @@ downstream_responsibilities:
 - id: R-SHARED-PHONE-CODE
   component: database
   statement: 'owners and editors show a shared phone''s code only to the phone it is for, never in a photo, chat or notice,
-    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a
-    leaked code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered,
-    someone else may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the
-    list with the phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps
-    only the account id of who made the code (the log, for a year, also their name).'
+    and remove a phone that is lost, stolen or that nobody recognises. A new code does not cancel an open one: cancel a leaked
+    code by its id, or let it run out. If the phone in your hand is refused but the list shows it as registered, someone else
+    may have used the code: remove it at once. When an owner or editor leaves or loses the role, compare the list with the
+    phones you hold and remove the ones nobody can show: phones they registered stay in it, and the list keeps only the account
+    id of who made the code (the log, for a year, also their name).'
   enforces:
   - P-SHARED-PHONE-REGISTERED
   provenance:
@@ -6101,11 +6344,10 @@ downstream_responsibilities:
     source: 'README "Shared phones": "Show the code only to the phone it is for"'
 - id: R-STAFF-CARD-HANDOVER
   component: database
-  statement: 'owners and editors give a staff card and its start code to the driver in person, never as a photo or in a
-    chat; cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made:
-    the log says who made a card for one year only, and by account id alone if they had set no name; for older cards replace
-    every one whose date falls in the time they had the role; set the SMTP_* and MAIL_FROM secrets, so that drivers are
-    told.'
+  statement: 'owners and editors give a staff card and its start code to the driver in person, never as a photo or in a chat;
+    cancel a card that is lost; when an owner or editor leaves, make new cards for the drivers whose cards they made. The
+    log says who made a card for one year only, and by account id alone if they had set no name: for older cards, replace
+    every one whose date falls in the time they had the role. Set the SMTP_* and MAIL_FROM secrets, so that drivers are told.'
   enforces:
   - P-STAFF-CARD-ISSUE
   provenance:
@@ -6113,8 +6355,8 @@ downstream_responsibilities:
     source: 'README "Staff cards": "give card and start code to the driver in person"'
 - id: R-CARD-TOKEN-END
   component: edge-card-sign-in
-  statement: clients take the end of an access token from the token (exp), not from expires_in or expires_at in Supabase
-    Auth's answer to a refresh, which still say one hour for a card session; they treat a refused refresh (403 or refresh_token_not_found)
+  statement: clients take the end of an access token from the token (exp), not from expires_in or expires_at in Supabase Auth's
+    answer to a refresh, which still say one hour for a card session; they treat a refused refresh (403 or refresh_token_not_found)
     as signed out.
   enforces:
   - P-CARD-SIGN-IN
