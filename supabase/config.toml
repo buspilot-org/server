@@ -448,6 +448,13 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/register-shared-phone/index.ts"
 
+# Owners and editors make a driver's staff card or a new start code
+# (server#391). Needs a signed-in caller; the database checks the role.
+[functions.staff-card]
+enabled = true
+verify_jwt = true
+entrypoint = "./functions/staff-card/index.ts"
+
 # Self-service sign-up (server#259): a person without an account gets one
 # (no session yet), then a signed-in person creates an operator. Both check a
 # Turnstile token when TURNSTILE_SECRET_KEY is set; sign-up itself is off
