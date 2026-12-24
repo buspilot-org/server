@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:6316e6b528ad9fc3a1ada453f4acbab4e17e691263e35fa93bc27fd4e9ec7f71
+prose_version: threat-model.md@sha256:514e67d7a54f2d4915ceb112c7a7b7f510a3108511fc1a4ec9e5cf335d825bb2
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2177,8 +2177,8 @@ contract_dimensions:
 - component: edge-add-driver
   dimension: reference-lifecycle
   status: claimed
-  conditions: the role, the card and its sessions go when the person leaves; the account goes when no shift or checklist
-    record refers to it
+  conditions: the role, the card and its sessions go when the person leaves; the account goes when no shift, checklist record
+    or entry of the staff card log refers to it
   property_id: P-CARD-ONLY-DRIVER
   provenance:
     kind: documented
@@ -4794,8 +4794,8 @@ properties_claimed:
     this server, and no function sends mail to it; the access token hook gives such an account a token only for a card session
     or within a minute of a card sign-in that passed phone, card and PIN or start code; the database refuses a password,
     a phone number or another address on it, and any role but driver at the operator that added it; the role, the card and
-    its sessions end at once when the person leaves, and the account is deleted by an hourly job once no shift or checklist
-    record refers to it, at the earliest a day after it was made
+    its sessions end at once when the person leaves, and the account is deleted by an hourly job once no shift, checklist
+    record or entry of the staff card log refers to it, at the earliest a day after it was made
   tier: security-critical
   violation_symptoms:
   - x-authentication-bypass
@@ -4911,8 +4911,8 @@ properties_claimed:
     the log of staff cards and shared phones, wrong tries, waits and locks after 30 days and the rest after one year (the
     name of who did it stays that long, also after their account is deleted); ended card sessions from 24 hours after their
     end; not purged by time: trip_instance, stop events of trips that are not finished, scan counts, sign-up records, shared
-    phones and staff cards; accounts of drivers without an email address once they have no role and no shift or checklist
-    record refers to them'
+    phones and staff cards; accounts of drivers without an email address once they have no role and no shift, checklist
+    record or entry of the staff card log refers to them'
   tier: security-critical
   violation_symptoms:
   - x-data-retained

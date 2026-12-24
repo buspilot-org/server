@@ -23,8 +23,8 @@
 --     on such an account, and any role but driver at its own operator.
 --
 -- When the person leaves, the role ends at once (and with it the card and its
--- sessions). The account goes later, when no shift or checklist record
--- refers to it any more (private.purge_card_only_accounts).
+-- sessions). The account goes later, when no shift, checklist record
+-- or entry of the staff card log refers to it any more (private.purge_card_only_accounts).
 
 create table private.card_only_account (
   user_id uuid primary key references auth.users (id) on delete cascade,
@@ -592,6 +592,51 @@ revoke execute on function public.list_staff(uuid) from public, anon;
 grant execute on function public.list_staff(uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
+-- set_staff_display_name: not blank for a driver without an address
+-- -----------------------------------------------------------------------------
+
+-- As in 20270115100000_names_cleanup.sql, plus the part marked #393.
+create or replace function public.set_staff_display_name(p_user_id uuid, p_display_name text)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_name text := private.clean_display_name(p_display_name);
+begin
+  if v_uid is null or p_user_id is null or p_user_id <> v_uid then
+    raise exception 'only the person sets their name' using errcode = 'insufficient_privilege';
+  end if;
+  if v_name is not null and not private.is_display_name(v_name) then
+    raise exception 'display name must be 1-60 characters without control characters'
+      using errcode = 'invalid_parameter_value';
+  end if;
+
+  -- #393: without a name and an address nobody could tell who it is.
+  if v_name is null and private.is_card_only_account(p_user_id) then
+    raise exception 'a driver without an email address needs a name' using errcode = 'invalid_parameter_value';
+  end if;
+
+  perform private.lock_staff_person(p_user_id);
+  if not exists (select 1 from public.staff_role sr where sr.user_id = p_user_id) then
+    raise exception 'staff member not found or not allowed' using errcode = 'insufficient_privilege';
+  end if;
+  if v_name is null then
+    delete from public.staff_profile where user_id = p_user_id;
+  else
+    insert into public.staff_profile (user_id, display_name, updated_at)
+    values (p_user_id, v_name, now())
+    on conflict (user_id) do update
+      set display_name = excluded.display_name, updated_at = excluded.updated_at;
+  end if;
+  return v_name;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
 -- Every hour: addresses left over, accounts nobody needs any more
 -- -----------------------------------------------------------------------------
 
@@ -616,8 +661,9 @@ begin
 end;
 $$;
 
--- An account goes when the person is no longer staff and no shift or checklist
--- record refers to it (both are kept for up to a year). Its shifts and
+-- An account goes when the person is no longer staff and no shift, checklist
+-- record or entry of the staff card log refers to it (the log says for a year
+-- who made the card, and would go with the account). Its shifts and
 -- records are all at its own operator (staff_role_card_only_check). Also gone:
 -- accounts at the made-up domain that never became a driver, when add-driver
 -- broke off or an address was taken back just before Auth made a link for it.
@@ -643,7 +689,8 @@ begin
      and not exists (select 1 from public.shift_crew c where c.user_id = a.user_id)
      and not exists (select 1 from public.shift s
                       where s.operator_id = a.operator_id and a.user_id in (s.started_by, s.ended_by))
-     and not exists (select 1 from public.checklist_record c where c.user_id = a.user_id);
+     and not exists (select 1 from public.checklist_record c where c.user_id = a.user_id)
+     and not exists (select 1 from private.staff_card_event e where e.user_id = a.user_id);
 end;
 $$;
 

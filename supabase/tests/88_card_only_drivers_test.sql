@@ -7,7 +7,7 @@
 -- to A. N is the driver without an address.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(96);
+select plan(99);
 
 insert into auth.users (id, email, is_anonymous) values
   ('b8700000-0000-4000-8000-0000000000a1', 'ow-only@example.test', false),
@@ -234,6 +234,11 @@ create function pg_temp.remove() returns text language sql as $$
   select format('delete from public.staff_role where user_id = %L', pg_temp.n())
 $$;
 select ok(pg_temp.stays(), 'staff stay');
+select pg_temp.as_user(pg_temp.n());
+set local role authenticated;
+select throws_ok(format('select public.set_staff_display_name(%L, %L)', pg_temp.n(), ' '), '22023', null, 'their name cannot be emptied');
+select is(public.set_staff_display_name(pg_temp.n(), '佐藤'), '佐藤', 'but changed');
+reset role;
 select pg_temp.as_user(pg_temp.ow());
 set local role authenticated;
 select lives_ok(pg_temp.remove(), 'the owner removes them');
@@ -261,6 +266,8 @@ update private.card_only_account set created_at = now() - interval '23 hours';
 select ok(pg_temp.stays(), 'not on the day it was made (the daily limit counts it)');
 update private.card_only_account set created_at = now() - interval '2 days';
 update auth.users set created_at = now() - interval '2 hours' where id in ('b8700000-0000-4000-8000-0000000000c2', 'b8700000-0000-4000-8000-0000000000c3');
+select ok(pg_temp.stays(), 'nor while the card log says who made the card');
+delete from private.staff_card_event where user_id = pg_temp.n();
 select ok(not pg_temp.stays(), 'then the account goes');
 select ok((select array_agg(right(id::text, 2) order by id) = '{51,a1,c2,d1,e1,f1}' from auth.users where id::text like 'b8700000-%'),
   'and no other, but one Auth made and nobody used (c3)');
