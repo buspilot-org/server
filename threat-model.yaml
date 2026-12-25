@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:93b8d0a5e18a4187cdea1725584f286da6588aeea0039212493f050122c9297c
+prose_version: threat-model.md@sha256:03fcf1d1298cbde1b7b406f3963b1a536fa0112481350079bf8fab59b9b7f808
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 638
+  documented: 643
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -176,7 +176,8 @@ host_side_effects:
   - engine-alerts
   conditions: only the database, the JWKS URL, Google's token endpoint and FCM; with CENTRIFUGO_* set, Centrifugo's server
     API (server#312); with SMTP_* and MAIL_FROM set, the SMTP server they name (engine-alerts, TLS required, server#198);
-    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173)
+    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173); with ROUTING_URL, the operator's
+    own routing service (engine-positions, server#124)
   provenance:
     kind: assumption
     question_id: Q4
@@ -1953,6 +1954,18 @@ entry_points:
       kind: documented
       source: engine/README.md "Sending" table
     obligation_id: ob-82017a-trusted-for-shape
+- component: engine-positions
+  id: Valhalla's answers (server#124)
+  parameters:
+  - name: route line, times, toll and ferry marks
+    attacker_controllable: false
+    control_kinds:
+    - collaborator-implementation
+    caller_must_enforce: trusted for truth; still at most 4 MB and 1 second, and a route that makes no sense counts as none
+    provenance:
+      kind: documented
+      source: engine/README.md "Drive times by road"
+    obligation_id: ob-4fe0e9-trusted-for-truth-still-at-mos
 - component: engine-live
   id: JWKS document
   parameters:
@@ -2922,7 +2935,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
-  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:204);
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:206);
     anything else dropped with 200; speed and accuracy have no upper bound
   property_id: P-POSITION-SENDER-BOUND
   provenance:
@@ -2979,7 +2992,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:794)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:798)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -4561,6 +4574,17 @@ dependencies:
   provenance:
     kind: documented
     source: deploy/README.md "Tunnel and DNS"
+- name: valhalla
+  relied_on_for: plausible drive times; keeping no request
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: deploy/README.md "valhalla service"
 - name: fcm-and-apns
   relied_on_for: delivering pushes to the device the target names
   relied_on_properties: []
@@ -4777,6 +4801,14 @@ build_flags:
   provenance:
     kind: documented
     source: engine/README.md "Running", "Route channels on Centrifugo"
+- name: ROUTING_URL
+  default: unset (off)
+  security_relevant: false
+  maintainer_stance: supported
+  affects_properties: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "Drive times by road"
 - name: FCM_SERVICE_ACCOUNT_FILE / _JSON
   default: unset
   security_relevant: false
@@ -6882,6 +6914,16 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: deploy/README.md "Settings"; compose.yaml comment
+- id: R-ROUTING-PRIVATE
+  component: deploy-host
+  statement: 'with ROUTING_URL set, name only the operator''s own routing service, on a network that only the Engine shares
+    with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed
+    as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and
+    discards its access log. The Engine refuses public addresses, but cannot tell where a private name or a proxy leads.'
+  enforces: []
+  provenance:
+    kind: documented
+    source: engine/README.md "Drive times by road"; deploy/README.md "valhalla service"
 - id: R-CENTRIFUGO-PRIVATE
   component: deploy-host
   statement: 'with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY

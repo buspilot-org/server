@@ -34,6 +34,21 @@ describe('config', () => {
     for (const v of ['on', '1', 'a-b;c-d', ',']) assert.throws(() => of(v), /PUBLISHER_REALTIME/);
   });
 
+  it('routing: only a service of our own, never a public address (server#124)', () => {
+    const of = (v?: string) => {
+      const c = loadConfig({ ...base, ...(v === undefined ? {} : { ROUTING_URL: v }) });
+      return [c.routingUrl, c.routingOff === null];
+    };
+    for (const v of [undefined, '', 'off', '0']) assert.deepEqual(of(v), [null, true]);
+    for (const v of ['http://valhalla:8002', 'http://127.0.0.1:8002', 'http://10.1.2.3:8002', 'http://[::1]:8002', 'https://routing.internal', 'http://valhalla:8002/']) {
+      assert.deepEqual(of(v), [new URL(v).origin, true], v);
+    }
+    // Off with a reason, and the engine starts: buses matter more.
+    for (const v of ['https://valhalla1.openstreetmap.de', 'http://8.8.8.8:8002', 'http://[2606:4700::1111]:8002', 'http://134744072', 'http://valhalla:8002/route', 'http://u:p@valhalla:8002', 'valhalla:8002', 'ftp://valhalla', 'http://valhalla.']) {
+      assert.deepEqual(of(v), [null, false], v);
+    }
+  });
+
   it('stream limits: soft warn level below the hard one (server#294)', () => {
     const c = loadConfig(base);
     assert.equal(c.live.streams.maxPerUser, 10);

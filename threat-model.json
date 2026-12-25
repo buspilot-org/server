@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 724,
+    "documented": 729,
     "inferred": 0
   },
   "components": [
@@ -186,7 +186,8 @@
     {
       "name": "engine-positions",
       "entry_points": [
-        "GET/POST /v1/positions"
+        "GET/POST /v1/positions",
+        "Valhalla's answers (server#124)"
       ],
       "touches": [
         "filesystem",
@@ -1546,6 +1547,15 @@
       "source": "engine/README.md \"Sending\" table"
     },
     {
+      "entry_point": "Valhalla's answers (server#124)",
+      "parameter": "route line, times, toll and ferry marks",
+      "attacker_controllable": "no",
+      "component": "engine-positions",
+      "caller_must_enforce": "trusted for truth; still at most 4 MB and 1 second, and a route that makes no sense counts as none",
+      "provenance": "documented",
+      "source": "engine/README.md \"Drive times by road\""
+    },
+    {
       "entry_point": "JWKS document",
       "parameter": "keys",
       "attacker_controllable": "no",
@@ -1746,11 +1756,10 @@
   ],
   "environment": {
     "assumes": [
-      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:204`).",
+      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:206`).",
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency, gtfs service**: one import runs at a time, by a lock in the database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an operator's feed are kept apart by a claim on its row \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
@@ -1769,6 +1778,7 @@
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
       "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended` (and on `buspilot_api` about keys of the public API and plans, to which it listens while `PUBLIC_API` is on, server#452); timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), and, only with `ROUTING_URL` set, the operator's own routing service (`engine/src/routing/client.ts`, server#124; a public address is refused, redirects are not followed), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, gtfs service**: gtfs-data.jp's API and, over https, the storage host its file addresses redirect to (`gtfs/src/gtfsdatajp.ts:236`); ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:229`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators have no network (`P-VALIDATORS-CONTAINED`).",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
       "**Outbound network, `send-auth-email`**: only the SMTP server the `SMTP_*` secrets name (TLS required: port 465 TLS from the start, any other port STARTTLS), through `supabase/functions/_shared/smtp.ts`, with a 3.5-second deadline for the whole send (short SMTP timeouts per step) because Auth waits about 5 seconds; no database, no Auth API, no other host. Search: `grep -rn \"fetch(\\|createTransport\\|Deno.connect\" supabase/functions/send-auth-email supabase/functions/_shared/smtp.ts` — the one transport at `supabase/functions/_shared/smtp.ts:35`.",
@@ -1817,6 +1827,14 @@
       "discouraged": false,
       "provenance": "documented",
       "source": "engine/README.md \"Running\", \"Route channels on Centrifugo\""
+    },
+    {
+      "name": "ROUTING_URL",
+      "default": "unset (off)",
+      "effect": "no effect on claimed properties",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", \"Drive times by road\""
     },
     {
       "name": "FCM_SERVICE_ACCOUNT_FILE / _JSON",
@@ -3129,6 +3147,7 @@
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running.",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI. Without it nothing refuses a session of a driver without an email address that was not opened with a card.",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published.",
+    "with ROUTING_URL set, name only the operator's own routing service, on a network that only the Engine shares with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and discards its access log. The Engine refuses public addresses, but cannot tell where a private name or a proxy leads.",
     "with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_SECRET in the host's .env, shared only with Centrifugo's own settings. The deploy setup does this when followed as written: the centrifugo service publishes no port, serves the server API (with the key), health and metrics only on its internal port 9000, reachable only on the Compose network, gets only its two keys from .env, and the tunnel sends only /connection/websocket to its client port.",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "set PUBLIC_API_HOST and restart the Engine before a tunnel or proxy sends the public API's host name to it, and keep the two names the same; otherwise the Engine's internal addresses answer there.",

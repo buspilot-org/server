@@ -423,9 +423,11 @@ function progressAlong(plan: readonly ItineraryStop[], stops: readonly StopProgr
  * - travel to each stop: the planned time between the two stops (planned
  *   arrival minus the previous stop's planned departure), for the first
  *   leg in proportion to the straight-line distance still to go; without
- *   planned times, the straight-line distance × itineraryDetourFactor at
- *   itinerarySpeedKmh;
- * - never sooner than the straight-line distance at etaMaxSpeedKmh;
+ *   planned times, the time by road (`roads`, routing/road-times.ts,
+ *   server#124) or, while there is none, the straight-line distance ×
+ *   itineraryDetourFactor at itinerarySpeedKmh;
+ * - never sooner than the straight-line distance at etaMaxSpeedKmh, except
+ *   by road: an expressway is faster;
  * - before the first stop is reached, never before the planned arrival;
  * - the bus leaves a stop at its planned departure, or at once if the stop
  *   has none.
@@ -434,12 +436,23 @@ function progressAlong(plan: readonly ItineraryStop[], stops: readonly StopProgr
  * the bus is clearly on its way to has an ETA (leadStop); the others have
  * none, since any time would be a guess. The last open one has one again.
  */
-export function itineraryEtas(itin: Itinerary, stops: readonly StopProgress[], xy: XY, now: Date, t: Thresholds): Map<number, Date> {
-  if (itin.anyOrderFrom === undefined) return planEtas(itin.stops, stops, xy, now, t, NONE).etas;
+export function itineraryEtas(itin: Itinerary, stops: readonly StopProgress[], xy: XY, now: Date, t: Thresholds, roads: LegTimes | null = null): Map<number, Date> {
+  if (itin.anyOrderFrom === undefined) return planEtas(itin.stops, stops, xy, now, t, NONE, NONE, roads).etas;
   const { known, open, together } = servingOrder(itin, stops, t);
   const next = open.length > 1 ? leadStop(itin, stops, known, open, xy, now, t) : open[0];
   const order = next === undefined ? known : [...known, next];
-  return planEtas(withoutStays(itin, order), order.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, order), new Set(together.flatMap((i) => itin.stops[i]?.sequence ?? []))).etas;
+  return planEtas(withoutStays(itin, order), order.flatMap((i) => stops[i] ?? []), xy, now, t, reordered(itin, order), new Set(together.flatMap((i) => itin.stops[i]?.sequence ?? [])), roads).etas;
+}
+
+/**
+ * Drive times by road (s) for legs without planned times; null: not known
+ * (yet), so the straight line counts. Neither call waits.
+ */
+export interface LegTimes {
+  /** From where the bus is to the stop it drives to; `from`: the last stop reached, if any. */
+  toNext(from: ItineraryStop | undefined, to: ItineraryStop, xy: XY, now: Date): number | null;
+  /** From one stop to the next. */
+  between(from: ItineraryStop, to: ItineraryStop): number | null;
 }
 
 const NONE: ReadonlySet<number> = new Set();
@@ -554,6 +567,7 @@ function travelTime(m: number, t: Thresholds): number {
  */
 function planEtas(
   plan: readonly ItineraryStop[], stops: readonly StopProgress[], xy: XY, now: Date, t: Thresholds, moved: ReadonlySet<number>, here: ReadonlySet<number> = NONE,
+  roads: LegTimes | null = null,
 ): { etas: Map<number, Date>; time: Date; pos: XY } {
   const out = new Map<number, Date>();
   const reached = lastReached(stops);
@@ -576,14 +590,16 @@ function planEtas(
     const leaveAt = prev?.plannedDeparture ?? prev?.plannedArrival ?? null;
     const span = leaveAt !== null && stop.plannedArrival !== null ? secondsBetween(leaveAt, stop.plannedArrival) : null;
     let travelS: number;
+    let byRoad: number | null = null;
     if (span !== null && span > 0 && prev !== undefined) {
       const leg = distance(prev.point, stop.point);
       travelS = leg > 1 ? span * Math.min(1, d / leg) : span;
       if (moved.has(stop.sequence)) travelS = Math.min(travelS, travelTime(d, t));
     } else {
-      travelS = travelTime(d, t);
+      byRoad = pos === xy ? roads?.toNext(prev, stop, xy, now) ?? null : prev === undefined ? null : roads?.between(prev, stop) ?? null;
+      travelS = byRoad ?? travelTime(d, t);
     }
-    travelS = Math.max(travelS, d / (t.etaMaxSpeedKmh / 3.6));
+    if (byRoad === null) travelS = Math.max(travelS, d / (t.etaMaxSpeedKmh / 3.6));
     let eta = addSeconds(time, travelS);
     // Before the first stop is reached (the window opens before it), the
     // plan holds: an early bus does not make the ETAs early.

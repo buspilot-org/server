@@ -24,6 +24,8 @@ import type { GtfsRtDeps } from './gtfs-rt.ts';
 import { registerGtfsRtRoutes } from './gtfs-rt.ts';
 import type { LiveDeps } from './live.ts';
 import type { PublisherLive } from '../publisher-rt/poller.ts';
+import type { RoutingState } from '../routing/client.ts';
+import type { RoadTimes } from '../routing/road-times.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
 import { defaultPositionLimits, registerPositionRoutes } from './positions.ts';
@@ -59,6 +61,8 @@ export interface AppDeps {
   gtfsRt?: GtfsRtDeps['feeds'];
   /** Live data of publishers (server#47); undefined: off. */
   publisherLive?: Pick<PublisherLive, 'totals'>;
+  /** Drive times by road (server#124), counters only; undefined: off. */
+  routing?: () => RoutingState & RoadTimes['metrics'];
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
   /**
@@ -146,6 +150,9 @@ export function createApp(deps: AppDeps): Hono {
       listedAreas: deps.listedAreas ? { loaded: deps.listedAreas.loaded, ...deps.listedAreas.metrics } : null,
       // Live data read from publishers (server#47); null: off.
       publisherRealtime: deps.publisherLive ? deps.publisherLive.totals : null,
+      // Drive times by road (server#124); null: off. `answering` false changes
+      // nothing about `status`: the straight line takes over.
+      routing: deps.routing ? deps.routing() : null,
       // The public API's list of keys (server#452); null: off.
       publicApi: apiKeys ? { loaded: apiKeys.loaded, fresh: apiKeys.fresh, listening: apiKeys.listening } : null,
       // When this process started, whether the one before it stopped cleanly

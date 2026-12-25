@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { SmtpConfig } from './mail/smtp.ts';
@@ -12,6 +13,7 @@ import type { PositionLimits } from './http/positions.ts';
 import { defaultPositionLimits } from './http/positions.ts';
 import { addSecrets } from './log.ts';
 import type { S3SourceConfig } from './timetables/source.ts';
+import { isPublicAddress } from './publisher-rt/fetch.ts';
 
 /**
  * Engine configuration. Thresholds come from internal/concept/engine.md and
@@ -267,6 +269,10 @@ export interface AppConfig {
   publicApi: { on: boolean; host: string | null };
   /** Imported feeds whose publishers' live data is read (server#47): their feed keys, `all`, or null: off. */
   publisherRealtime: 'all' | ReadonlySet<string> | null;
+  /** The operator's own Valhalla (server#124), for legs of live trips without planned times; null: off, the straight line. */
+  routingUrl: string | null;
+  /** Why routing is off although ROUTING_URL is set, for the start log; null otherwise. */
+  routingOff: string | null;
   alerts: AlertConfig;
   /** Emails to owners about support access (server#198); null: off (nothing set, or see `mailOff`). */
   mail: SmtpConfig | null;
@@ -391,6 +397,27 @@ function publisherRealtime(env: NodeJS.ProcessEnv): 'all' | ReadonlySet<string> 
   const bad = keys.find((k) => !/^[a-z0-9][a-z0-9._-]*-[a-z0-9._-]+$/i.test(k));
   if (keys.length === 0 || bad !== undefined) throw new Error(`PUBLISHER_REALTIME must be off, all or feed keys separated by commas, not ${bad ?? raw}`);
   return new Set(keys);
+}
+
+/** Names that lead nowhere outside: a Compose service (one word), or a private zone. */
+const PRIVATE_NAME = /^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?|(?:[a-z0-9_-]+\.)+(?:internal|local|localhost|lan|home\.arpa))$/i;
+
+/**
+ * `ROUTING_URL`: the address of the operator's own Valhalla. The engine sends
+ * it stops and, when a bus leaves the routed line, where the bus is, so an
+ * address on the public internet is refused. A wrong value switches routing
+ * off with a reason instead of stopping the engine.
+ */
+export function routingConfig(env: NodeJS.ProcessEnv): { routingUrl: string | null; routingOff: string | null } {
+  const raw = (env.ROUTING_URL ?? '').trim();
+  if (raw === '' || raw === 'off' || raw === '0') return { routingUrl: null, routingOff: null };
+  const off = (routingOff: string): ReturnType<typeof routingConfig> => ({ routingUrl: null, routingOff });
+  const url = URL.parse(raw);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return off('ROUTING_URL must start with http:// or https://');
+  if (url.username !== '' || url.password !== '' || url.pathname !== '/' || url.search !== '' || url.hash !== '') return off('ROUTING_URL must be only a host and port, e.g. http://valhalla:8002');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) !== 0 ? isPublicAddress(host) : !PRIVATE_NAME.test(host)) return off('ROUTING_URL must be your own routing service on a private network: buses\' positions go there');
+  return { routingUrl: url.origin, routingOff: null };
 }
 
 /** A whole number ≥ 0 (e.g. no trip window before the start). */
@@ -566,6 +593,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     gtfsRt: flag(env, 'GTFS_RT', false),
     publicApi: { on: flag(env, 'PUBLIC_API', false), host: publicApiHost(env) },
     publisherRealtime: publisherRealtime(env),
+    ...routingConfig(env),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     ...mailConfig(env),
     subscriptionReloadS: int(env, 'SUBSCRIPTION_RELOAD_SECONDS', 60),
