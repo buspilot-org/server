@@ -1236,7 +1236,7 @@
       "parameter": "answers, readings, record id, a run ID made on the phone, shift",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken \"no\" of the last 24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached to the caller's shift on that vehicle, with its first answers and time",
+      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken \"no\" of the last 24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the shift",
       "provenance": "documented",
       "source": "supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql header"
     },

@@ -9,8 +9,11 @@
 -- Now that second send attaches it.
 
 -- The result submit_checklist returns for a run ID it already has. A start
--- check without a shift is attached to the given one, if both are the
--- caller's and on that vehicle; its answers and its time stay. Any other
+-- check without a shift is attached to the given one, if it is the caller's,
+-- the caller is on that shift's crew and both are on that vehicle; its
+-- answers and its time stay. As for a start, an old check does not count:
+-- not from more than an hour before the shift, plus 15 minutes for a phone
+-- clock that runs fast (then the check looks older than it was). Any other
 -- difference in person, checklist or shift is refused.
 create function private.checklist_run_again(
   p_record public.checklist_record, p_checklist_id uuid, p_vehicle_id uuid, p_shift_id uuid, p_uid uuid
@@ -22,20 +25,23 @@ set search_path = ''
 as $$
 declare
   v_shift_id uuid := p_record.shift_id;
+  v_shift public.shift;
 begin
   if v_shift_id is null and p_shift_id is not null
      and p_record.moment = 'shift_start'
      and p_record.user_id = p_uid
      and p_record.checklist_id = p_checklist_id
-     and p_record.vehicle_id = p_vehicle_id
-     and exists (
-       select 1
-         from public.shift s
-         join public.shift_crew c on c.shift_id = s.id and c.user_id = p_uid
-        where s.id = p_shift_id and s.operator_id = p_record.operator_id and s.vehicle_id = p_vehicle_id
-     ) then
-    update public.checklist_record r set shift_id = p_shift_id
-     where r.id = p_record.id and r.shift_id is null;
+     and p_record.vehicle_id = p_vehicle_id then
+    -- The shift before the record, as change_shift_vehicle locks them.
+    select * into v_shift from public.shift s
+     where s.id = p_shift_id and s.operator_id = p_record.operator_id
+       for key share;
+    if v_shift.vehicle_id = p_vehicle_id
+       and p_record.checked_at > v_shift.started_at - private.shift_start_check_max_age() - interval '15 minutes'
+       and exists (select 1 from public.shift_crew c where c.shift_id = p_shift_id and c.user_id = p_uid) then
+      update public.checklist_record r set shift_id = p_shift_id
+       where r.id = p_record.id and r.shift_id is null;
+    end if;
     -- Read again: another call may have linked it meanwhile.
     select r.shift_id into v_shift_id from public.checklist_record r where r.id = p_record.id;
   end if;

@@ -6,7 +6,7 @@
 --   V1, V2 (sign-in), two start checklists (C1, C2)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(38);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b9300000-0000-4000-8000-0000000000a1', 'ow-asc@example.test', false, '{}'),
@@ -123,6 +123,20 @@ select throws_ok($$ select pg_temp.run(1) $$, '23505', 'checklist run ID already
 select pg_temp.as_user('a1');
 select lives_ok($$ select pg_temp.run(5) $$, 'fixture: the owner''s check on V1');
 select throws_ok($$ select pg_temp.run(5, pg_temp.s(4)) $$, '23505', 'checklist run ID already used', 'an owner''s run is not attached to a driver''s shift');
+
+-- An old check does not count for a later shift (S4 started 5 minutes ago).
+select pg_temp.as_user('d1');
+select pg_temp.run(8, null, 2);
+reset role;
+update public.checklist_record set checked_at = now() - interval '81 minutes' where client_id = pg_temp.r(8);
+set local role authenticated;
+select throws_ok($$ select pg_temp.run(8, pg_temp.s(4), 2) $$, '23505', 'checklist run ID already used', 'a check from 76 minutes before the shift');
+select is(pg_temp.shift_of(8), null, '… stays without a shift');
+reset role;
+update public.checklist_record set checked_at = now() - interval '79 minutes' where client_id = pg_temp.r(8);
+set local role authenticated;
+select lives_ok($$ select pg_temp.run(8, pg_temp.s(4), 2) $$, 'one from 74 minutes before it, as with a fast phone clock,');
+select is(pg_temp.shift_of(8), pg_temp.s(4), '… is attached');
 
 -- An end check that lost its shift (deleted) is not a start check.
 reset role;
