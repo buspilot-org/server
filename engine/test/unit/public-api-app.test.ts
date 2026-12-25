@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { ApiKeys } from '../../src/api/keys.ts';
+import { ApiNotices } from '../../src/api/notices.ts';
 import { systemClock } from '../../src/core/engine.ts';
 import { createApp } from '../../src/http/app.ts';
 import { LiveHub } from '../../src/live/hub.ts';
 import { defaultStreamLimits, StreamRegistry } from '../../src/live/streams.ts';
 import { silentLogger } from '../../src/log.ts';
+import { noNotices } from '../notices.ts';
 import { Scenario } from '../replay/harness.ts';
 
 const API = 'https://api.example.org';
@@ -43,7 +45,7 @@ async function setup(on: boolean): Promise<ReturnType<typeof createApp>> {
   return createApp({
     engine: s.engine, log: silentLogger, clientIpHeader: 'cf-connecting-ip', nowMs: () => nowMs,
     live: { hub, verifier: null, streams: new StreamRegistry(defaultStreamLimits), log: silentLogger },
-    publicApi: { host: 'api.example.org', ...(on ? { keys } : {}) },
+    publicApi: { host: 'api.example.org', ...(on ? { keys, notices: new ApiNotices({ store: noNotices }) } : {}) },
   });
 }
 

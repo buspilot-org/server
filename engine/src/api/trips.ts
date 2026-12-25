@@ -180,6 +180,12 @@ export function apiTrips(ctx: ViewContext, key: ApiKey, names: ApiNames): ApiTri
   return trips.sort((a, b) => start(a).localeCompare(start(b)) || a.id.localeCompare(b.id));
 }
 
+/** `GET /v1/trips` has this trip for the key, or would with trips:read. */
+export function showsTrip(ctx: ViewContext, key: ApiKey, id: string): boolean {
+  const i = ctx.dir.instances.get(id);
+  return i !== undefined && i.routeId !== null && covers(ctx, key, i.routeId) && shown(ctx, key, i);
+}
+
 /** `GET /v1/trips/{id}`: one that `GET /v1/trips` has; null for everything else. */
 export function apiTripById(ctx: ViewContext, key: ApiKey, names: ApiNames, id: string): ApiTrip | null {
   const i = ctx.dir.instances.get(id);

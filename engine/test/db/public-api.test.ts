@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Hono } from 'hono';
 import { ApiKeys, PgApiKeyStore } from '../../src/api/keys.ts';
+import { ApiNotices, PgApiNoticeStore } from '../../src/api/notices.ts';
 import { mountPublicApi } from '../../src/http/public-api.ts';
 import { Directory } from '../../src/live/directory.ts';
 import type { LiveSnapshot } from '../../src/live/types.ts';
@@ -31,7 +32,7 @@ let dir = { operators } as unknown as Directory;
 const app = new Hono();
 mountPublicApi(app, {
   host: null, log: silentLogger,
-  deps: { keys, hub: { fresh: true, context: (): ViewContext => ({ dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now: new Date(), staleAfterS: 120 }) }, log: silentLogger, clientIpHeader: null },
+  deps: { keys, notices: new ApiNotices({ store: new PgApiNoticeStore(sql) }), hub: { fresh: true, context: (): ViewContext => ({ dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now: new Date(), staleAfterS: 120 }) }, log: silentLogger, clientIpHeader: null },
 });
 
 interface Key { id: string; key: string }
