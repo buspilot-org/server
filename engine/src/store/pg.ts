@@ -112,11 +112,13 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
            where c.user_id = ${userId}::uuid and c.role = 'driver' and c.tracking
              and s.tracking_device_id = ${deviceId} and not s.bus_screen
              and (s.ended_at is null or s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S}))
-             and x.vehicle_id is not null and x.from_at <= e.at and (x.left_at is null or e.at <= x.left_at)
-           order by x.from_at desc
+             and x.vehicle_id is not null
+             -- The first reading comes with the start, by the phone's clock and in whole seconds.
+             and e.at >= s.started_at - interval '2 minutes' and x.from_at <= greatest(e.at, s.started_at)
+             and (x.left_at is null or e.at <= x.left_at)
+           order by x.from_at <= e.at desc, x.from_at desc
            limit 1
         ) b
-       where e.at <= now() + interval '5 minutes'
       on conflict do nothing`;
     return result.count;
   }

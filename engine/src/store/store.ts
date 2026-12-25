@@ -345,7 +345,7 @@ export interface PhoneHealthStore {
   /**
    * Stores the events (vehicle_event) under the bus the user's shift was on
    * at their time. Left out: events from outside a shift that this user drove
-   * and this device tracked, from a shift that ended more than a day ago, from the future,
+   * and this device tracked, from a shift that ended more than a day ago,
    * of a bus screen's shift, or of someone no longer on the staff. Idempotent. Returns how many were new.
    */
   keepPhoneHealth(userId: string, deviceId: string, events: readonly PhoneHealthEvent[]): Promise<number>;

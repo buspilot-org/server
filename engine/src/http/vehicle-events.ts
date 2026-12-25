@@ -47,7 +47,12 @@ export interface VehicleEventDeps {
 /** Events in one request (Crew sends up to 100). */
 export const MAX_EVENTS = 100;
 
-const batch = z.object({ deviceId: z.string().min(1).max(64), events: z.array(z.unknown()).max(MAX_EVENTS) });
+/** Older events (ms) belong to no shift that still counts; it also keeps out times the database cannot hold. */
+const MAX_AGE_MS = 3 * 24 * 3600_000;
+const MAX_AHEAD_MS = 5 * 60_000;
+
+// The device ID as the database takes it (private.is_tracking_device_id).
+const batch = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9._:-]{16,64}$/), events: z.array(z.unknown()).max(MAX_EVENTS) });
 
 /** A health event as Crew sends it (vehicle_event.dart). Unknown fields are dropped. */
 const healthEvent = z.object({
@@ -65,12 +70,16 @@ const healthEvent = z.object({
   warnings: z.array(z.string().regex(/^[A-Za-z]{1,40}$/)).max(10).default([]),
 });
 
-/** The health events of a batch; everything else in it is left out. */
-export function healthEvents(events: readonly unknown[]): PhoneHealthEvent[] {
+/** The health events of a batch; everything else in it is left out, so that nothing in it can block the phone's queue. */
+export function healthEvents(events: readonly unknown[], nowMs: number): PhoneHealthEvent[] {
   const out: PhoneHealthEvent[] = [];
   for (const e of events) {
     const r = healthEvent.safeParse(e);
-    if (r.success) out.push({ id: r.data.id.toLowerCase(), at: new Date(r.data.time), payload: { battery: r.data.battery, warnings: r.data.warnings } });
+    if (!r.success) continue;
+    const at = new Date(r.data.time);
+    // Also false for NaN.
+    if (!(at.getTime() > nowMs - MAX_AGE_MS && at.getTime() <= nowMs + MAX_AHEAD_MS)) continue;
+    out.push({ id: r.data.id.toLowerCase(), at, payload: { battery: r.data.battery, warnings: r.data.warnings } });
   }
   return out;
 }
@@ -108,7 +117,7 @@ export function registerVehicleEventRoutes(app: Hono, deps: VehicleEventDeps): v
       }
       const body = batch.safeParse(await c.req.json().catch(() => null));
       if (!body.success) return c.json({ error: 'invalid request' }, 400);
-      const events = healthEvents(body.data.events);
+      const events = healthEvents(body.data.events, now());
       if (events.length > 0) {
         try {
           await store.keepPhoneHealth(claims.sub, body.data.deviceId, events);

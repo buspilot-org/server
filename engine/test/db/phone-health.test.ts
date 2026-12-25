@@ -80,11 +80,31 @@ describe('PgStore: phone health', () => {
     assert.deepEqual(await stored(), []);
   });
 
-  it('leaves out events from before the shift and from the future', async () => {
+  it('leaves out events from before the shift', async () => {
     await shift({ start: ago(60) });
     const good = event(ago(1));
-    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [event(ago(61)), good, event(ago(-10))]), 1);
+    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [event(ago(63)), good]), 1);
     assert.deepEqual((await stored()).map((r) => r.id), [good.id]);
+  });
+
+  it('takes the first reading, made with the start by the phone\'s clock', async () => {
+    await shift({ start: ago(60) });
+    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [event(new Date(ago(60).getTime() - 40_000))]), 1);
+    assert.deepEqual((await stored()).map((r) => r.vehicle_id), [BUS_A]);
+  });
+
+  it('an event twice in one batch is stored once; a takeover ends what counts', async () => {
+    const id = await shift({ start: ago(60) });
+    const e = event(ago(20));
+    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [e, e]), 1);
+    await sql`update public.shift set ended_at = ${ago(10)}, ended_how = 'takeover' where id = ${id}`;
+    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [event(ago(5)), event(ago(15))]), 1);
+  });
+
+  it('after the shift went on with another phone, only that one counts', async () => {
+    const id = await shift({ start: ago(60) });
+    await sql`update public.shift set tracking_device_id = 'bpv-0123456789abcdef0123456789abc9f3' where id = ${id}`;
+    assert.equal(await store.keepPhoneHealth(DRIVER, PHONE, [event(ago(5))]), 0);
   });
 
   it('after "Change bus", each event goes to the bus the shift was on then', async () => {

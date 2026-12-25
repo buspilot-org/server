@@ -10,6 +10,7 @@ import { TokenSigner } from '../replay/live.ts';
 
 const DRIVER = '0f000000-0000-4000-8000-000000000001';
 const DEVICE = 'bpv-0123456789abcdef0123456789abcdef';
+const NOW = Date.parse('2026-12-25T10:31:00Z');
 const ID = '3b241101-e2bb-4255-8caf-4136c566a962';
 
 // As Crew sends it (vehicle-app test/events/vehicle_event_test.dart).
@@ -28,7 +29,7 @@ function setup(over: Partial<VehicleEventDeps> = {}) {
   const app = new Hono();
   registerVehicleEventRoutes(app, {
     store: { keepPhoneHealth: (user, device, events) => { kept.push({ user, device, events }); return Promise.resolve(events.length); } },
-    verifier: signer.verifier(), log, ...over,
+    verifier: signer.verifier(), log, nowMs: () => NOW, ...over,
   });
   const token = signer.token(DRIVER, { is_anonymous: false });
   const post = async (body: unknown, auth: string | null = `Bearer ${token}`): Promise<Response> => app.request('/v1/vehicle-events', {
@@ -63,12 +64,20 @@ describe('POST /v1/vehicle-events', () => {
 
   it('keeps only the known fields, and leaves out a broken event without refusing the others', () => {
     const extra = health({ tag: { id: 'x' }, driver: 'name', battery: { charging: true, source: 'solar', health: 'fine', serial: '123' }, warnings: [] });
-    assert.deepEqual(healthEvents([extra]).map((e) => e.payload), [{ battery: { charging: true, source: 'unknown', health: 'unknown' }, warnings: [] }]);
+    assert.deepEqual(healthEvents([extra], NOW).map((e) => e.payload), [{ battery: { charging: true, source: 'unknown', health: 'unknown' }, warnings: [] }]);
     const broken = [
       null, 'x', {}, health({ id: 'no-uuid' }), health({ time: 'yesterday' }), health({ time: '2026-12-25 10:30' }),
       health({ battery: { level: 101, charging: true } }), health({ battery: { level: 5 } }), health({ warnings: ['Kenji is late'] }), health({ warnings: Array(11).fill('a') }),
     ];
-    assert.equal(healthEvents([...broken, health()]).length, 1);
+    assert.equal(healthEvents([...broken, health()], NOW).length, 1);
+  });
+
+  it('leaves out times that belong to no shift, so none can block the phone\'s queue', async () => {
+    const t = setup();
+    const times = ['0000-01-01T00:00:00Z', '0000-01-01T00:00:00+14:00', '9999-12-31T23:59:59-14:00', '2026-12-20T10:00:00Z', '2026-12-25T10:40:00Z'];
+    const r = await t.post({ deviceId: DEVICE, events: [...times.map((time) => health({ time })), health()] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(t.kept.map((k) => k.events.map((e) => e.at.toISOString())), [['2026-12-25T10:30:01.000Z']]);
   });
 
   it('needs the token of a staff account', async () => {
@@ -84,7 +93,7 @@ describe('POST /v1/vehicle-events', () => {
 
   it('refuses a body that is no batch', async () => {
     const t = setup();
-    for (const body of ['', '{', '[]', {}, { deviceId: DEVICE }, { deviceId: '', events: [] }, { deviceId: 'x'.repeat(65), events: [] }, { deviceId: DEVICE, events: Array(MAX_EVENTS + 1).fill({}) }]) {
+    for (const body of ['', '{', '[]', {}, { deviceId: DEVICE }, { deviceId: '', events: [] }, { deviceId: `${DEVICE}\u0000`, events: [] }, { deviceId: 'x'.repeat(65), events: [] }, { deviceId: DEVICE, events: Array(MAX_EVENTS + 1).fill({}) }]) {
       assert.equal((await t.post(body)).status, 400, JSON.stringify(body).slice(0, 60));
     }
     assert.equal((await t.post('x'.repeat(65 * 1024))).status, 413);
@@ -106,7 +115,7 @@ describe('POST /v1/vehicle-events', () => {
   });
 
   it('429 above the limit of a user', async () => {
-    const t = setup({ limit: { perSecond: 0.2, burst: 2 }, nowMs: () => 0 });
+    const t = setup({ limit: { perSecond: 0.2, burst: 2 }, nowMs: () => NOW });
     const body = { deviceId: DEVICE, events: [] };
     assert.deepEqual([(await t.post(body)).status, (await t.post(body)).status], [200, 200]);
     const r = await t.post(body);

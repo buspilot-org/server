@@ -231,9 +231,9 @@ The crew app on the driver's phone reports the phone's health during a shift (se
 }
 ```
 
-**What is stored.** A row in `vehicle_event` (kept 30 days; owners and editors read it) if the caller drove a shift that tracked with this device at the event's time: the shift is open, or it ended within a day (`ENDED_SHIFT_LATE_S`), and the caller is still on the operator's staff. The bus is the one the shift was on at that time, also after "Change bus". The database is asked for each request. `level` and `temperatureC` may be missing; other fields are dropped.
+**What is stored.** A row in `vehicle_event` (kept 30 days; owners and editors read it) if the caller is the driver of a shift that tracks (or last tracked) with this device, and the event lies within the shift: from 2 minutes before its start, because the first reading comes with the start and by the phone's clock. The shift is open, or it ended within a day (`ENDED_SHIFT_LATE_S`), and the caller is still on the operator's staff. The bus is the one the shift was on at that time, also after "Change bus". If the shift has changed to another phone, or to a bus without sign-in, events of the earlier phone that arrive later are ignored. The database is asked for each request. `level` and `temperatureC` may be missing; other fields are dropped.
 
-**What is ignored.** Tag events (`tag_seen`, `tag_gone`, `tags_on_board`): they are about passengers and nothing uses them, so they are neither stored nor logged. Also events from assistants, from other phones, from bus screens, from outside a shift, more than 5 minutes in the future, or not in this form.
+**What is ignored.** Tag events (`tag_seen`, `tag_gone`, `tags_on_board`): they are about passengers and nothing uses them, so they are neither stored nor logged. Also events from assistants, from other phones, from bus screens, from outside a shift, more than 5 minutes in the future or 3 days old, or not in this form. An ignored event is gone for the phone too, so the phone sends a start or end that waited without signal **before** its events; the crew app does.
 
 | Answer | |
 |---|---|
