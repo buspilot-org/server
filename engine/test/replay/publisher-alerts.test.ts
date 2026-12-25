@@ -180,7 +180,7 @@ describe('timetable alerts and the poller together (server#47)', () => {
     const silent = (from: string, to: string) => (now: Date): Entry[] | null => (now >= at(from) && now < at(to) ? null : [late(1200)]);
     assert.deepEqual(await sim({ tu: silent('08:06:00', '08:13:00') }), ['08:20 approaching live']);
     // It got later meanwhile.
-    assert.deepEqual(await sim({ tu: (now) => (now >= at('08:09:00') && now < at('08:16:15') ? null : [late(now < at('08:09:00') ? 600 : 2100)]) }), ['08:35 approaching live']);
+    assert.deepEqual(await sim({ tu: (now) => (now >= at('08:10:00') && now < at('08:22:00') ? null : [late(now < at('08:10:00') ? 900 : 2100)]) }), ['08:35 approaching live']);
     // Two follow the same bus, and one of them stops meanwhile.
     const follows = [subscription('A', 2, { feedKey: FEED }), subscription('B', 2, { feedKey: FEED })];
     assert.deepEqual(await sim({ tu: silent('08:06:00', '08:13:00'), follows, edits: { '08:10:00': (f) => f.slice(1) } }), ['08:20 approaching live']);
