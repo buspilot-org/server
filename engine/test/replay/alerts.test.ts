@@ -369,6 +369,30 @@ describe('alerts: follows (server#73)', () => {
     assert.equal(m.payload.data.route_ids, 'r2');
     assert.equal(m.payload.notification.body, '「元町」に止まらなくなった路線があります。残りの路線のお知らせは続きます。');
   });
+
+  it('paused follows are pushed once per device and operator, in the device language, without a reason (server#260)', async () => {
+    const s = await Scenario.create(exampleRoute(T1));
+    const operatorName = { ja: 'みなと幼稚園', en: 'Minato Kindergarten' };
+    s.store.pausePushes.push(
+      { deviceId: 'dev', operatorId: 'op', operatorName, stopName: { ja: '元町', en: 'Motomachi' }, pushToken: 'fid-dev', language: 'ja' },
+      { deviceId: 'dev2', operatorId: 'op', operatorName, stopName: null, pushToken: 'fid-dev2', language: 'en' },
+    );
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.idle();
+    const sent = [...s.sender.sent].sort((a, b) => a.target.localeCompare(b.target));
+    assert.deepEqual(sent.map((m) => m.target), ['fid-dev', 'fid-dev2']);
+    const [ja, en] = sent;
+    assert.ok(ja && en);
+    assert.equal(ja.payload.data.type, 'follow_notice', 'every rider app opens it at the followed stops');
+    assert.equal(ja.payload.data.kind, 'paused');
+    assert.equal(ja.payload.android.priority, 'NORMAL');
+    assert.equal(ja.payload.notification.title, 'バスの現在地とお知らせをお休みしています');
+    assert.equal(ja.payload.notification.body, '「元町」のバスの現在地と到着のお知らせは、いまお休みしています。フォローはそのまま残り、再開すると自動で元に戻ります。バスの運行についてはみなと幼稚園にご確認ください。');
+    assert.equal(en.payload.notification.title, 'Live times and alerts are paused');
+    assert.equal(en.payload.notification.body, 'Live times and alerts for the stops you follow are paused for now. You keep following, and they come back by themselves. To check whether your bus runs, please ask Minato Kindergarten.');
+    for (const m of sent) assert.doesNotMatch(JSON.stringify(m.payload.notification), /プラン|料金|支払|無料|plan\b|pay|free/iu);
+  });
 });
 
 describe('alerts: dry run (ALERTS_DRY_RUN, server#15)', () => {

@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { TripKind } from '../core/types.ts';
-import type { AlertVariant, FollowNotice, I18nText, PostDelivery, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
+import type { AlertVariant, FollowNotice, I18nText, PausePush, PostDelivery, PushPayload, RetentionWarning, RouteInfo, Subscription } from './types.ts';
 
 export type Lang = 'ja' | 'en';
 
@@ -299,6 +299,51 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
     }[lang];
   }
   return { title, body };
+}
+
+/**
+ * The live times and alerts of a device's follows with an operator are paused
+ * (server#260). Neutral: not why, only what it means and that the follow
+ * stays. Whether the bus itself runs, only the operator knows.
+ */
+export function pauseText(p: PausePush): { title: string; body: string } {
+  const lang = languageOf(p.language);
+  const operator = pick(p.operatorName, lang);
+  const stop = p.stopName === null ? null : pick(p.stopName, lang);
+  return {
+    ja: {
+      title: 'バスの現在地とお知らせをお休みしています',
+      body: `${stop === null ? 'フォローしている停留所' : `「${stop}」`}のバスの現在地と到着のお知らせは、いまお休みしています。フォローはそのまま残り、再開すると自動で元に戻ります。バスの運行については${operator}にご確認ください。`,
+    },
+    en: {
+      title: 'Live times and alerts are paused',
+      body: `Live times and alerts for ${stop ?? 'the stops you follow'} are paused for now. You keep following, and they come back by themselves. To check whether your bus runs, please ask ${operator}.`,
+    },
+  }[lang];
+}
+
+/** As a follow notice (`data.type`), which every rider app opens at the followed stops; `kind` is `paused`. */
+export function buildPausePayload(p: PausePush, now: Date): PushPayload {
+  const tag = `pause:${p.operatorId}`;
+  // It says "now": of no use the next day.
+  const ttlS = 6 * 3600;
+  return {
+    data: { v: '1', type: 'follow_notice', notice_id: '', kind: 'paused', reason: 'live_paused', operator_id: p.operatorId },
+    notification: pauseText(p),
+    android: {
+      priority: 'NORMAL',
+      ttl: `${ttlS}s`,
+      notification: { channel_id: 'trip_changes', tag, sound: 'default' },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '5',
+        'apns-expiration': String(Math.floor(now.getTime() / 1000) + ttlS),
+        'apns-collapse-id': tag,
+      },
+      payload: { aps: { 'thread-id': tag, sound: 'default' } },
+    },
+  };
 }
 
 /** Scope audience ended (no_access): staff revoked the membership or deleted the audience (server#122). */

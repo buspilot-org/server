@@ -143,6 +143,21 @@ export interface FollowNotice {
   language: string | null;
 }
 
+/**
+ * Live times and alerts of a device's follows with an operator are paused
+ * (`subscription.live_paused_at`, server#260), and the database asks for the
+ * push. One for all of them.
+ */
+export interface PausePush {
+  deviceId: string;
+  operatorId: string;
+  operatorName: I18nText;
+  /** The stop's name when all of them are at one stop, else null. */
+  stopName: I18nText | null;
+  pushToken: string;
+  language: string | null;
+}
+
 /** One trip's state after a position was processed and written. */
 export interface TripUpdate {
   instance: TripInstance;
@@ -300,6 +315,10 @@ export interface AlertStore {
   loadNotices(): Promise<FollowNotice[]>;
   /** Sets `follow_notice.pushed_at` if still null. Only a caller that got true may push. */
   claimNotice(id: string): Promise<boolean>;
+  /** Pauses to push now (server#260): asked for at most 30 minutes ago, devices with a push target. */
+  loadPausePushes(): Promise<PausePush[]>;
+  /** Claims the push for all of the device's paused follows with the operator. Only a caller that got true may push. */
+  claimPausePush(deviceId: string, operatorId: string): Promise<boolean>;
   /**
    * `INSERT … ON CONFLICT DO NOTHING` into alert_delivery. Returns the new
    * row's ID, or null if the key exists already (or the subscription or trip

@@ -4,7 +4,7 @@
  * fed through Engine.handlePosition exactly as the HTTP endpoint does.
  */
 import { AlertDispatcher, defaultAlertConfig, type AlertConfig } from '../../src/alerts/dispatcher.ts';
-import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
+import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PausePush, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
@@ -58,6 +58,8 @@ export class MemoryStore implements Store, AlertStore {
   subscriptions: Subscription[] = [];
   /** follow_notice rows not pushed yet (pushedAt null) and pushed ones. */
   notices: (FollowNotice & { pushedAt: Date | null })[] = [];
+  /** Pauses the database asks to push (server#260). */
+  pausePushes: PausePush[] = [];
   deliveries: DeliveryRow[] = [];
   clearedTokens: string[] = [];
   failClaims = 0;
@@ -244,6 +246,17 @@ export class MemoryStore implements Store, AlertStore {
     const n = this.notices.find((x) => x.id === id);
     if (!n || n.pushedAt !== null) return Promise.resolve(false);
     n.pushedAt = new Date();
+    return Promise.resolve(true);
+  }
+
+  loadPausePushes(): Promise<PausePush[]> {
+    return Promise.resolve(structuredClone(this.pausePushes));
+  }
+
+  claimPausePush(deviceId: string, operatorId: string): Promise<boolean> {
+    const i = this.pausePushes.findIndex((p) => p.deviceId === deviceId && p.operatorId === operatorId);
+    if (i === -1) return Promise.resolve(false);
+    this.pausePushes.splice(i, 1);
     return Promise.resolve(true);
   }
 

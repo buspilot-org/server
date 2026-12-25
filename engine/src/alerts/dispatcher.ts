@@ -76,7 +76,7 @@ import type { DueConfig } from './due.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
-import { buildNoticePayload, buildPayload } from './messages.ts';
+import { buildNoticePayload, buildPausePayload, buildPayload } from './messages.ts';
 import { MAX_DELAY_S } from '../publisher-rt/match.ts';
 import type { LivePass, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
 import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey, vehicleBefore } from './timetable.ts';
@@ -319,6 +319,7 @@ export class AlertDispatcher implements TripObserver {
     this.metrics.lastSubscriptionReloadAt = this.#clock.now().toISOString();
     this.refreshTimetables();
     this.#sendNotices();
+    this.#sendPausePushes();
   }
 
   /** Which device and live trip changes may change the loaded follows (alerts/subscription-changes.ts). */
@@ -329,6 +330,38 @@ export class AlertDispatcher implements TripObserver {
   /** Pushes new follow notices now (a notice was written; also done after every reload). */
   sendNotices(): void {
     this.#sendNotices();
+  }
+
+  /**
+   * Pushes that the live times of followed stops are paused (server#260),
+   * after every reload: the database marks the follows, which asks for one.
+   * Claimed, then sent once without retries, like the notices (the app shows
+   * the note anyway).
+   */
+  #sendPausePushes(): void {
+    this.#track((async () => {
+      for (const p of await this.#store.loadPausePushes()) {
+        this.#track((async () => {
+          if (!(await this.#store.claimPausePush(p.deviceId, p.operatorId))) return;
+          const payload = buildPausePayload(p, this.#clock.now());
+          const sender = this.#sender;
+          if (sender === null) {
+            this.metrics.noticesDryRun++;
+            this.#log.info('pause notice dry run, not sent', { operatorId: p.operatorId, title: payload.notification.title, body: payload.notification.body });
+            return;
+          }
+          const res = await this.#limiter.run(() => sender.send({ target: p.pushToken, payload }));
+          if (res.ok) {
+            this.metrics.noticesSent++;
+            this.#log.info('pause notice sent', { operatorId: p.operatorId });
+          } else {
+            this.metrics.noticesFailed++;
+            this.#log.warn('pause notice send failed', { operatorId: p.operatorId, code: res.code });
+            if (res.invalidTarget) await this.#store.clearPushToken(p.deviceId, p.pushToken);
+          }
+        })());
+      }
+    })());
   }
 
   /**
