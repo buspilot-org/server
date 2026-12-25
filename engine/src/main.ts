@@ -16,6 +16,7 @@ import { RetentionWarner } from './alerts/retention.ts';
 import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
+import { PhotoCleaner } from './checklist-photos.ts';
 import { createApp } from './http/app.ts';
 import { ApiKeys, PgApiKeyStore } from './api/keys.ts';
 import { ApiNotices, PgApiNoticeStore } from './api/notices.ts';
@@ -111,6 +112,9 @@ const supportMails = mailDeps && new SupportMailer(mailDeps);
 const apiKeyMails = mailDeps && new ApiKeyMailer(mailDeps);
 if (config.mailOff !== null) log.warn('emails to owners are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
 else if (mailDeps === null) log.info('emails to owners are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
+// The files of checklist photos whose time is over (server#32), deleted by an Edge Function.
+const photoCleaner = config.live.supabaseUrl === null ? null : new PhotoCleaner({ supabaseUrl: config.live.supabaseUrl, clock: systemClock, log });
+if (photoCleaner === null) log.warn('SUPABASE_URL is not set: the files of old checklist photos are not deleted');
 // Imported timetables from the gtfs service's file (server#173): alerts read the
 // followed stops' timetables from it. Off without TIMETABLES_SOURCE.
 const timetableSource = config.timetables.source === null ? null
@@ -307,18 +311,20 @@ const apiNotices = apiKeys && new ApiNotices({
   onPush: () => { news?.runAgain().catch((err: unknown) => { log.warn('news pushes failed', { error: errorMessage(err) }); }); },
 });
 if (apiKeys) {
-  log.info('public API is on', { host: config.publicApi.host });
+  log.info('public API is on', { host: config.publicApi.host, mcp: config.publicApi.mcp });
   if (config.live.clientIpHeader === null) log.warn('LIVE_CLIENT_IP_HEADER is not set: tries with wrong API keys are not limited per address');
 } else if (config.publicApi.host !== null) {
   log.warn('PUBLIC_API_HOST is set but PUBLIC_API is off: that host name answers 404 to everything');
 }
+if (config.publicApi.mcp && !apiKeys) log.warn('PUBLIC_API_MCP is on but PUBLIC_API is off: assistants cannot connect');
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
   ...(routing && roads ? { routing: () => ({ ...routing.state, ...roads.metrics }) } : {}),
-  publicApi: { host: config.publicApi.host, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
+  publicApi: { host: config.publicApi.host, mcp: config.publicApi.mcp, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
+  phoneHealth: store,
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
@@ -658,6 +664,7 @@ void started.then(async () => {
   }));
   if (supportMails) timers.push(every('support access mails', OWNER_MAIL_POLL_SECONDS, () => supportMails.run()));
   if (apiKeyMails) timers.push(every('API key mails', OWNER_MAIL_POLL_SECONDS, () => apiKeyMails.run()));
+  if (photoCleaner) timers.push(every('checklist photo cleanup', 3600, () => photoCleaner.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
 

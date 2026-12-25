@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:8e10f1c47a5fc13732b2d4b565645981b12f700e2147a06bd89ea72c27b48ef9
+prose_version: threat-model.md@sha256:c1cedfe96a1522eaa7bb860d1a0ed1f58be5c14461885ebc564eba252e926c3a
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 643
+  documented: 677
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -70,6 +70,14 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/add-driver/handler.ts header; supabase/migrations/20270302100000_card_only_drivers.sql header
+- name: edge-delete-checklist-photos
+  scope: in
+  reachability_precondition: reachable by anyone, without a session; reads no input and deletes only files of checklist photos
+    that have no photo in the database any more
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header; supabase/migrations/20270313100000_checklist_photos.sql
+      header
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -104,7 +112,8 @@ components:
 - name: engine-live
   scope: in
   reachability_precondition: reachable by anyone for /v1/public, /v1/public/scans and /healthz, and for /v1/public/areas while
-    a timetable source is set (/v1/public/listed-areas always); with a valid access token for /v1/live, /v1/member and /v1/staff
+    a timetable source is set (/v1/public/listed-areas always); with a valid access token for /v1/live, /v1/member, /v1/staff
+    and /v1/vehicle-events
   provenance:
     kind: documented
     source: engine/README.md "Live API"
@@ -176,8 +185,8 @@ host_side_effects:
   - engine-alerts
   conditions: only the database, the JWKS URL, Google's token endpoint and FCM; with CENTRIFUGO_* set, Centrifugo's server
     API (server#312); with SMTP_* and MAIL_FROM set, the SMTP server they name (engine-alerts, TLS required, server#198);
-    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173); with ROUTING_URL, the operator's
-    own routing service (engine-positions, server#124)
+    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173); once a day the Edge Function delete-checklist-photos
+    at SUPABASE_URL, without a key (server#32); with ROUTING_URL, the operator's own routing service (engine-positions, server#124)
   provenance:
     kind: assumption
     question_id: Q4
@@ -267,6 +276,22 @@ host_side_effects:
   provenance:
     kind: documented
     source: supabase/functions/add-driver/handler.ts header
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-delete-checklist-photos
+  conditions: only the database and Storage of the same project, with the service-role key
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-delete-checklist-photos
+  conditions: the number of files deleted, and the message of an error; never a file name
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
 - effect: network-outbound
   stance: conditional
   components:
@@ -782,6 +807,32 @@ entry_points:
       kind: documented
       source: engine/README.md "Public API"; engine/public-api.openapi.json
 - component: engine-live
+  id: 'POST /api/mcp (on PUBLIC_API_HOST: /mcp)'
+  parameters:
+  - name: 'Authorization: Bearer <key>, Origin, method'
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY: the check of P-API-KEY-CHECKED, before any of the body is read; any Origin
+      is 403, another method 405'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"
+- component: engine-live
+  id: POST /api/mcp
+  parameters:
+  - name: JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes, offset
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 32 KB, one message for each request, read by
+      the MCP SDK; each tool has a strict schema, unknown fields are refused; a route, trip or notice that the key may not
+      read gets the same refusal as one that does not exist'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
+- component: engine-live
   id: GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json
   parameters:
   - name: :id, :version
@@ -833,6 +884,22 @@ entry_points:
     provenance:
       kind: documented
       source: 'engine/README.md "System check": "Unknown IDs and IDs the caller may not check both answer 404"'
+- component: engine-live
+  id: POST /v1/vehicle-events
+  parameters:
+  - name: access token; deviceId, events[] (id, time, battery, warnings); body size, request rate
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    - data
+    - size
+    - rate
+    caller_must_enforce: none — P-JWT-VERIFIED, P-PHONE-HEALTH-OWN-SHIFT; anonymous accounts answer 404; each event has a
+      fixed form, everything else in it is dropped, tag events are ignored; at most 64 KiB (413), 100 events and 1 request
+      every 5 s per user, burst 20 (429)
+    provenance:
+      kind: documented
+      source: engine/README.md "Phone health"
 - component: edge-invite-staff
   id: POST /functions/v1/invite-staff
   parameters:
@@ -898,6 +965,21 @@ entry_points:
     provenance:
       kind: documented
       source: README "Branding"
+- component: database
+  id: Storage bucket checklist-photos
+  parameters:
+  - name: uploads as <photo id>.jpg
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-CHECKLIST-PHOTOS: only a photo that the caller''s own check announced (or a check on the
+      caller''s bus screen), once, within 7 days; JPEG by its declared type, at most 1 MiB; private, nobody replaces or deletes
+      a file; what the picture shows or still carries is not checked (D-CHECKLIST-PHOTO-CONTENT)'
+    provenance:
+      kind: documented
+      source: README "Photos in checklists"; supabase/migrations/20270313100000_checklist_photos.sql header
 - component: database
   id: redeem_invite_code(code)
   parameters:
@@ -1026,8 +1108,8 @@ entry_points:
     control_kinds:
     - data
     - size
-    caller_must_enforce: none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars
-      by RLS
+    caller_must_enforce: none — at most 400 days (supabase/migrations/20270315100000_run_on_holidays.sql:151); calendars by
+      RLS
     provenance:
       kind: documented
       source: 'README "National holidays": "service_days(from, to, operator_id) returns the dates each visible calendar runs"'
@@ -1266,6 +1348,18 @@ entry_points:
     provenance:
       kind: documented
       source: README "Drivers without an email address"; supabase/functions/add-driver/handler.ts header
+- component: edge-delete-checklist-photos
+  id: POST /functions/v1/delete-checklist-photos
+  parameters:
+  - name: none
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none — no input is read; a call deletes at most 1,000 files, only those without a photo in the database,
+      and answers only whether there is more
+    provenance:
+      kind: documented
+      source: supabase/functions/delete-checklist-photos/handler.ts header
 - component: database
   id: may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user,
     card, pin_version), return_card_only_address(user, address)
@@ -1344,8 +1438,9 @@ entry_points:
     - data
     - resource-name
     - size
-    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7
-      days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew, was not taken off by the
+      driver, and is still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved
+      into the shift''s start to now'
     provenance:
       kind: documented
       source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
@@ -1729,7 +1824,7 @@ entry_points:
         header: "Values are HTML-escaped in the HTML part"'
     obligation_id: ob-7a2011-trusted-once-signed-only-magic
 - component: database
-  id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
+  id: start_shift, end_shift, change_shift_vehicle, vehicle_trips_today
   parameters:
   - name: vehicle, phone ID, shift, takeover; for a start sent later a shift ID made on the phone and the start time
     attacker_controllable: true
@@ -1738,13 +1833,40 @@ entry_points:
     - data
     caller_must_enforce: none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its
       first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift
-      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an end
-      time sent by the driver, an owner or an editor replaces an end the Engine set, earlier or later, but not if it is more
+      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an assistant,
+      also one who is an owner or editor, only leaves with end_shift and moves no end; an end time sent by the driver, or
+      by an owner or editor who did not ride along, replaces an end the Engine set, earlier or later, but not if it is more
       than 16 hours after the start, and not past the next shift of the same phone or person
     provenance:
       kind: documented
       source: 'engine/README.md "Shifts"; supabase/migrations/20261130100000_shifts.sql header: "positions of one operator''s
         phone must never reach another''s vehicle"'
+- component: database
+  id: shifts_to_join(operator), join_shift(shift, code)
+  parameters:
+  - name: operator id, shift id, code from the driver's phone
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — staff of the operator, not support or a bus screen, else 42501; the list has the running shifts'
+      ids, bus names and drivers' display names only; joining makes an assistant, never a driver, and never tracks (D-SHIFT-JOIN-ANY-STAFF);
+      a code must be the shift's current one, else 22023; who the driver took off the shift needs one
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/tests/96_join_shift_by_bus_test.sql
+- component: database
+  id: shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)
+  parameters:
+  - name: shift id, user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — only the driver on that open shift (bus_shift_join_code: only the screen of its bus), else
+      42501, the same for an unknown id; the code has 122 random bits and is replaced when someone is taken off; only assistants
+      can be taken off'
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/migrations/20270312100000_join_shift_by_bus.sql
 - component: database
   id: resolve_shift_overlap(id)
   parameters:
@@ -1765,16 +1887,41 @@ entry_points:
     control_kinds:
     - resource-name
     - data
-    caller_must_enforce: none — staff of the operator; answers checked per item; nobody confirms their own failed blocking
-      check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken "no" of the last
-      24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another
-      person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle
-      whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the
-      shift
+    caller_must_enforce: none — staff of the operator; answers checked per item, a photo's answer being at most 3 UUIDs; nobody
+      confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's
+      own mistaken "no" of the last 24 hours, never a reading); a run ID the server already has records nothing again and
+      is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached
+      to a shift on that vehicle whose crew the caller is or was on, with its first answers and time, unless it is from more
+      than 75 minutes before the shift
     provenance:
       kind: documented
       source: supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql
         header
+- component: database
+  id: save_checklist(…)
+  parameters:
+  - name: a checklist with its questions and vehicles, the time last read
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-TENANT-RLS: runs as the caller, owners and editors of the operator only; a question of
+      another checklist is refused (22023), another version than the one read is BP409; all or nothing'
+    provenance:
+      kind: documented
+      source: README "Checklists"; supabase/tests/96_checklist_photos_test.sql
+- component: database
+  id: checklist_photos(record)
+  parameters:
+  - name: a record id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-CHECKLIST-PHOTOS: 42501 for everybody but the operator''s owners, editors and the person
+      who did the check, the same for an unknown record'
+    provenance:
+      kind: documented
+      source: README "Photos in checklists"
 - component: database
   id: issue_vehicle_phone_id(vehicle, replace)
   parameters:
@@ -1825,6 +1972,19 @@ entry_points:
     provenance:
       kind: documented
       source: README "Live trips"
+- component: database
+  id: start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)
+  parameters:
+  - name: pattern, vehicle, day, recording id, version of the line looked at
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — starting: caller''s rights, as save_live_trip; line and decision: owners and editors of the
+      operator; a line is used only in the version that was looked at; the drive has no route and no audience, so riders do
+      not see it; the table is not writable through the Data API'
+    provenance:
+      kind: documented
+      source: README "Recording a pattern's line"
 - component: database
   id: save_weekly_shift(…), delete_weekly_shift(id, updated_at)
   parameters:
@@ -1966,7 +2126,7 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Drive times by road"
-    obligation_id: ob-4fe0e9-trusted-for-truth-still-at-mos
+    obligation_id: ob-15abc3-trusted-for-truth-still-at-mos
 - component: engine-live
   id: JWKS document
   parameters:
@@ -2715,6 +2875,67 @@ contract_dimensions:
   provenance:
     kind: documented
     source: 'supabase/functions/add-driver/handler.ts header: "50 a day per operator"'
+- component: edge-delete-checklist-photos
+  dimension: numeric-domain
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: failure-atomicity
+  status: claimed
+  conditions: files are deleted in batches; when one fails, the rest stays listed and goes with the next call
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: serialization-reconstruction
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a file is deleted only when no photo in the database refers to it; an ID that a photo or a file still has is
+    not given to another check, and an upload needs its row, so a file never comes back
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/tests/96_checklist_photos_test.sql
+- component: edge-delete-checklist-photos
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: several calls at once delete the same files; deleting one that is gone is no error
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most 10 batches of 100 files for each call; no limit on calls, and a call with nothing due is one query
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -2993,7 +3214,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:798)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:795)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -3612,6 +3833,20 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "Public API", "Errors"
+- channel: answers to AI assistants (POST /api/mcp)
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-answers-to-ai-assistants-post-api-mcp
+    statement: 'that a name or text is safe for HTML (R-ESCAPE-STAFF-TEXT) or free of sentences meant to steer an assistant
+      (D-MCP-ASSISTANT); that the fields stay the same: they are written for an assistant to read, not for a program'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
 - channel: staff check and status
   component: engine-live
   taint: constrained
@@ -3705,14 +3940,14 @@ outputs:
   taint: constrained
   taint_provenance:
     kind: documented
-    source: engine/README.md "Follow notices"
+    source: engine/README.md "Follow notices", "Paused routes"
   invariants: []
   downstream_must_not_assume:
   - id: nma-follow-notice-pushes
     statement: as above
     provenance:
       kind: documented
-      source: engine/README.md "Follow notices"
+      source: engine/README.md "Follow notices", "Paused routes"
 - channel: crew pushes
   component: engine-alerts
   taint: constrained
@@ -3923,6 +4158,19 @@ outputs:
     provenance:
       kind: documented
       source: README "Drivers without an email address"
+- channel: delete-checklist-photos answer
+  component: edge-delete-checklist-photos
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-delete-checklist-photos-answer
+    statement: 'that every file past its time is gone: only after the next daily call that succeeds'
+    provenance:
+      kind: documented
+      source: supabase/functions/delete-checklist-photos/handler.ts header
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -4195,8 +4443,8 @@ adversaries:
   - driving or being crew, starting a shift
   - 'being a rider of the operator: a membership of an audience, or a new follow while a grant is open'
   - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
-    keys of the public API, notices to the crew and the crew's notes, reading late messages, making a bus screen or shared
-    phone code
+    keys of the public API, notices to the crew and the crew's notes, checklist photos, reading late messages, making a bus
+    screen or shared phone code
   - the log of its own changes
   - the service role
   - the Engine's staff endpoints, which do not know support access
@@ -4225,7 +4473,7 @@ adversaries:
   scope: in
   capabilities:
   - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, staff-card,
-    card-sign-in, add-driver, send-auth-email, bus-screen-sign-in and register-shared-phone
+    card-sign-in, add-driver, delete-checklist-photos, send-auth-email, bus-screen-sign-in and register-shared-phone
   - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
     service)
   excluded_capabilities:
@@ -4643,6 +4891,18 @@ dependencies:
   provenance:
     kind: documented
     source: engine/README.md, first section
+- name: modelcontextprotocol-server-zod
+  relied_on_for: reading JSON-RPC messages, calling only a tool that was registered for this request, and only with input
+    that fits its schema; giving nothing of one request to another
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"
 - name: postgres
   relied_on_for: parameterised tagged-template queries
   relied_on_properties: []
@@ -4880,6 +5140,16 @@ build_flags:
   provenance:
     kind: documented
     source: engine/README.md "Running", PUBLIC_API_HOST
+- name: PUBLIC_API_MCP
+  default: 'off'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-MCP-SAME-AS-KEY
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "AI assistants (MCP)"
 - name: POSITIONS_*, LIVE_STREAMS_* limits
   default: see engine/README.md
   security_relevant: false
@@ -5436,6 +5706,30 @@ properties_claimed:
   provenance:
     kind: documented
     source: engine/README.md "Public API"; supabase/tests/95_api_notices_test.sql, engine/test/unit/public-api-notices.test.ts
+- id: P-MCP-SAME-AS-KEY
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: PUBLIC_API and PUBLIC_API_MCP on; the conditions of P-API-KEY-CHECKED, P-API-READ-COVERED, P-API-POSITION-MAP-ONLY,
+    P-API-NO-PEOPLE and P-API-READ-NOTICES
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
+- id: P-MCP-READ-ONLY
+  components:
+  - engine-live
+  kind: integrity
+  conditions: PUBLIC_API and PUBLIC_API_MCP on; requests to POST /api/mcp, not other uses of the same key
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
 - id: P-POSITION-ONLY-ACTIVE-TRIP
   components:
   - database
@@ -5487,6 +5781,18 @@ properties_claimed:
     kind: documented
     source: 'engine/README.md "Members": "not the legacy HS256 secret", "needs role = authenticated"; "System check": "anonymous
       rider accounts get 404"'
+- id: P-PHONE-HEALTH-OWN-SHIFT
+  components:
+  - engine-live
+  kind: integrity
+  conditions: the caller is the tracking driver of the shift of that device at the event's time, still on the staff; the bus
+    comes from the shift; health events only
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "Phone health"; engine/test/db/phone-health.test.ts, engine/test/unit/vehicle-events.test.ts
 - id: P-LIVE-CHANNEL-REVOKE
   components:
   - engine-live
@@ -5810,7 +6116,23 @@ properties_claimed:
   - x-data-retained
   provenance:
     kind: documented
-    source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql header
+    source: README "Notes from the crew to the office", "Joining a shift as an assistant"; supabase/migrations/20270304150000_shift_notes.sql
+      header
+- id: P-CHECKLIST-PHOTOS
+  components:
+  - database
+  - edge-delete-checklist-photos
+  kind: confidentiality
+  conditions: a checklist photo is read only by real owners and editors of the operator and by the person who took it, not
+    by support, the rest of the crew, riders or the public; a file is accepted once, within 7 days, for a photo that an accepted
+    check announced; a photo ends after 90 days (alcohol check 1 year), its file with the next daily call that succeeds
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-data-retained
+  provenance:
+    kind: documented
+    source: README "Photos in checklists"; supabase/migrations/20270313100000_checklist_photos.sql header
 - id: P-LOGS-NO-POSITIONS
   components:
   - engine-positions
@@ -6366,6 +6688,19 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-CHECKLIST-PHOTO-CONTENT
+  components:
+  - database
+  statement: 'what a checklist photo holds, and who has a link to it: the server checks the declared type and the size, not
+    the picture, so it does not know whether a client other than the crew app left the location in it, or whether it is a
+    picture at all; whoever may read a photo chooses how long their signed link works (Office: one minute) and can pass the
+    link or the picture on'
+  conditions: 'database, Storage bucket checklist-photos; limited to staff of the operator (P-CHECKLIST-PHOTOS). Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Photos in checklists": "the clients make short-lived signed links"'
 - id: D-BUS-SCREEN-PICK-NOT-AUTHENTICATED
   components:
   - database
@@ -6521,6 +6856,21 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-MCP-ASSISTANT
+  components:
+  - engine-live
+  statement: 'what an AI assistant does with the answers: it can report them wrongly or leave out how old they are; a text
+    in a notice or a name can steer it, although each answer marks texts by others and most invisible characters are taken
+    out; what it read goes to the company that runs it and may be kept there; and the server cannot tell an assistant from
+    another program with the same key, nor which person asked it. A key with notices:draft can still make drafts through the
+    public API, outside the tools'
+  conditions: 'engine-live; an owner chooses the key and its permissions and ends it (R-API-KEY-CARE), the tools only read
+    (P-MCP-READ-ONLY), a draft is released by a person. Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'engine/README.md "AI assistants (MCP)": "An assistant can still be misled by a text"'
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
@@ -6785,6 +7135,25 @@ properties_disclaimed:
     kind: documented
     source: supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README "Starting a
       shift without signal", "Ending a shift without signal"; engine/README.md "Two shifts on one bus"
+- id: D-SHIFT-JOIN-ANY-STAFF
+  components:
+  - database
+  statement: 'consent of the driver before a colleague joins: any owner, editor or driver of the operator can join any of
+    its running shifts as an assistant, without the code and without being set for that bus; they then read that shift with
+    its positions and checks until they leave or are taken off (or after its end, if they stayed until then), and with it
+    the tracking ID of the driver''s phone, which does not change when they leave and with which positions could be sent for
+    the bus while the shift is open (R-DEVICE-ID-SECRET), and until they leave can do what an assistant may, such as telling
+    riders about a delay from the fixed texts or ending the bus''s trip early; the driver and the office see who is on the
+    shift, and the driver can take them off, but nothing asks the driver first'
+  conditions: 'database; staff of one operator trust each other this far, another operator''s staff never join (P-TENANT-RLS);
+    others'' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver''s shift cannot be ended or its driver changed by joining
+    (a takeover by someone who may drive the bus, or a change by the office, works as for anybody). An owner or editor who
+    once rode along on a shift cannot end that one with end_shift. Basis: a maintainer decision'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: README "Joining a shift as an assistant"; maintainer, 2026-12
 - id: D-PLAN-LIMITS-NOT-ACCESS-RULES
   components:
   - database
@@ -6961,12 +7330,13 @@ downstream_responsibilities:
   statement: an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys
     on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys
     when an owner leaves or an integrator changes; and names vehicles without a driver's name or a licence plate before giving
-    vehicles:read.
+    vehicles:read; and gives an AI assistant a key of its own with trips:read and notices:read, after deciding that the company
+    that runs it may see these data.
   enforces:
   - D-API-KEY-BEARER
   provenance:
     kind: documented
-    source: README "Keys of the public API"; engine/README.md "Public API"
+    source: README "Keys of the public API"; engine/README.md "Public API", "AI assistants (MCP)"
 - id: R-DEVICE-ID-SECRET
   component: engine-positions
   statement: 'treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office,

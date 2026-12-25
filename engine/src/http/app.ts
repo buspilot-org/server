@@ -3,6 +3,7 @@
  *
  * - `GET|POST /v1/positions`: positions straight from the crew app (OsmAnd
  *   protocol, positions.ts, which also lists its answers).
+ * - `POST /v1/vehicle-events`: the health of the driver's phone during a shift (vehicle-events.ts)
  * - `GET /healthz`
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
  * - GTFS-Realtime feeds (`/v1/public/gtfs-rt/…`, see gtfs-rt.ts)
@@ -33,6 +34,8 @@ import type { PublicApiDeps } from './public-api.ts';
 import { mountPublicApi } from './public-api.ts';
 import type { StaffDeps } from './staff.ts';
 import { registerStaffRoutes } from './staff.ts';
+import type { VehicleEventDeps } from './vehicle-events.ts';
+import { registerVehicleEventRoutes } from './vehicle-events.ts';
 
 export interface AppDeps {
   engine: Engine;
@@ -65,11 +68,14 @@ export interface AppDeps {
   routing?: () => RoutingState & RoadTimes['metrics'];
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
+  /** Where the health of drivers' phones is kept (absent: no /v1/vehicle-events; server#35). */
+  phoneHealth?: VehicleEventDeps['store'];
   /**
    * The public API (server#452). `host`: its public host name, where nothing
    * else is answered; null: only under /api. Without `keys` and `notices` it is off.
+   * `mcp`: with the tools for AI assistants.
    */
-  publicApi?: { host: string | null; keys?: PublicApiDeps['keys']; notices?: PublicApiDeps['notices']; limits?: PublicApiDeps['limits'] };
+  publicApi?: { host: string | null; keys?: PublicApiDeps['keys']; notices?: PublicApiDeps['notices']; mcp?: boolean; limits?: PublicApiDeps['limits'] };
   /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
   process?: { startedAt: string; revision: string | null; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
 }
@@ -93,7 +99,7 @@ export function createApp(deps: AppDeps): Hono {
   mountPublicApi(app, {
     host: deps.publicApi?.host ?? null, log,
     deps: deps.live && apiKeys && apiNotices ? {
-      keys: apiKeys, notices: apiNotices, hub: deps.live.hub, log, clientIpHeader: deps.clientIpHeader ?? null,
+      keys: apiKeys, notices: apiNotices, hub: deps.live.hub, log, clientIpHeader: deps.clientIpHeader ?? null, mcp: deps.publicApi?.mcp ?? false,
       ...(deps.publicApi?.limits ? { limits: deps.publicApi.limits } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
     } : null,
   });
@@ -175,6 +181,9 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.live ? { hub: deps.live.hub } : {}),
       ...(deps.checkDatabase ? { checkDatabase: deps.checkDatabase } : {}),
     });
+  }
+  if (deps.phoneHealth) {
+    registerVehicleEventRoutes(app, { store: deps.phoneHealth, verifier: deps.live?.verifier ?? null, log, ...(deps.nowMs ? { nowMs: deps.nowMs } : {}) });
   }
 
   app.notFound((c) => c.json({ error: 'not found' }, 404));

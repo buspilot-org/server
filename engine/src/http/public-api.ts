@@ -11,9 +11,11 @@
  * - `GET /api/v1/notices`, `GET /api/v1/notices/{id}`: notices to riders (server#454)
  * - `POST /api/v1/notices`: makes one, as a draft or published at once
  * - `PATCH /api/v1/notices/{id}`, `POST /api/v1/notices/{id}/withdraw`: the key's own
+ * - `POST /api/mcp`: the same reading as tools for AI assistants (http/mcp.ts), off unless PUBLIC_API_MCP is on
  *
  * What a key may read of routes and trips is decided in api/trips.ts, what it
- * may read and write of notices in the database (api/notices.ts).
+ * may read and write of notices in the database (api/notices.ts); reading
+ * goes through api/reads.ts.
  *
  * It has an app of its own, so nothing registered for the internal addresses
  * (/v1/live, /v1/public, /v1/staff, CORS) applies to it, and the other way
@@ -46,10 +48,11 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { ApiKey, ApiKeys, ApiPermission } from '../api/keys.ts';
-import type { ApiNotices, NoticeRefusal, NoticeRow } from '../api/notices.ts';
+import type { ApiNotice, ApiNotices, NoticeRefusal } from '../api/notices.ts';
 import { apiNotice, END_RULE, InvalidNotice, newNoticeOf, noticeChangeOf, NoticesUnavailable, warningsOf } from '../api/notices.ts';
+import { ApiReads } from '../api/reads.ts';
 import type { ApiTrip } from '../api/trips.ts';
-import { apiRoutes, apiTripById, apiTrips, covers, showsTrip, TRIP_STATUSES } from '../api/trips.ts';
+import { TRIP_STATUSES } from '../api/trips.ts';
 import type { TripStatus } from '../core/types.ts';
 import type { LiveHub } from '../live/hub.ts';
 import { isUuid } from '../live/ids.ts';
@@ -57,6 +60,7 @@ import { ipKey } from '../live/streams.ts';
 import type { ViewContext } from '../live/views.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
+import { createMcpEndpoint, MCP_BODY_MAX, MCP_PATH, refuseBeforeKey, refuseKeyFor } from './mcp.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
 
@@ -82,6 +86,8 @@ export interface PublicApiDeps {
   log: Logger;
   /** Lowercase header with the client IP from a trusted proxy; null: no limit per address. */
   clientIpHeader: string | null;
+  /** The tools for AI assistants (http/mcp.ts) too; off unless said. */
+  mcp?: boolean;
   limits?: PublicApiLimits;
   /** Wall clock in ms for the limits (tests). */
   nowMs?: () => number;
@@ -136,46 +142,6 @@ function answer(c: Context, { json, tag }: Rendered): Response {
   return c.body(json, 200, { 'Content-Type': 'application/json' });
 }
 
-/** The trips are worked out once in this time for all keys that may read the same (ms). */
-const TRIPS_SHARED_MS = 1000;
-/** Kept for at most this many groups of such keys; with more at once, some are worked out again sooner. */
-const TRIPS_SHARED_MAX = 20;
-
-/**
- * The last trips per group of keys, and the answers made from them per
- * filter: their size grows with the operator's timetable. A
- * key may ask 60 times at once, and positions and arrival alerts run in the
- * same process (threat-model.md, `API-LOAD`).
- */
-class SharedTrips {
-  readonly #kept = new Map<string, { at: number; trips: ApiTrip[]; answers: Map<string, Rendered> }>();
-
-  get(who: string, nowMs: number, build: () => ApiTrip[], filter: { routeId: string | null; status: TripStatus | null }): Rendered {
-    for (const [k, v] of this.#kept) if (nowMs - v.at >= TRIPS_SHARED_MS || nowMs < v.at) this.#kept.delete(k);
-    let kept = this.#kept.get(who);
-    if (!kept) {
-      kept = { at: nowMs, trips: build(), answers: new Map() };
-      const oldest = this.#kept.size >= TRIPS_SHARED_MAX ? this.#kept.keys().next().value : undefined;
-      if (oldest !== undefined) this.#kept.delete(oldest);
-      this.#kept.set(who, kept);
-      // Not held in memory until somebody asks again: the lists of a large operator are megabytes.
-      const mine = kept;
-      setTimeout(() => { if (this.#kept.get(who) === mine) this.#kept.delete(who); }, TRIPS_SHARED_MS).unref();
-    }
-    const { routeId, status } = filter;
-    const what = `${routeId ?? ''} ${status ?? ''}`;
-    let rendered = kept.answers.get(what);
-    if (!rendered) {
-      rendered = render({ trips: kept.trips.filter((t) => (routeId === null || t.routeId === routeId) && (status === null || t.status === status)) });
-      kept.answers.set(what, rendered);
-    }
-    return rendered;
-  }
-}
-
-/** A list of notices is filtered and written out once in this time (ms); the trips of late messages may change meanwhile. */
-const NOTICES_SHARED_MS = 1000;
-
 /** Set by `mountPublicApi` for requests on the public host name. */
 interface Env { Bindings: { publicHost?: boolean } }
 
@@ -188,8 +154,8 @@ const BODY_MAX = 256 * 1024;
 const BODY_TIME_MS = 10_000;
 
 /** The JSON in the body. */
-async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' | 'too_slow' | 'body_too_large'> {
-  if (Number(c.req.header('Content-Length') ?? 0) > BODY_MAX) return 'body_too_large';
+async function readBody(c: Context, max = BODY_MAX): Promise<{ json: unknown } | 'invalid_json' | 'too_slow' | 'body_too_large'> {
+  if (Number(c.req.header('Content-Length') ?? 0) > max) return 'body_too_large';
   const reader = c.req.raw.body?.getReader();
   if (!reader) return 'invalid_json';
   const late = new AbortController();
@@ -199,7 +165,7 @@ async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' 
     let size = 0;
     for (let r = await reader.read(); !r.done; r = await reader.read()) {
       size += (r.value as Uint8Array).byteLength;
-      if (size > BODY_MAX) {
+      if (size > max) {
         void reader.cancel().catch(() => undefined);
         return 'body_too_large';
       }
@@ -263,9 +229,11 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     return problem(c, code);
   };
 
+  const keyText = (c: Context): string | undefined => /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+
   /** The key of a request that may go on, or the answer to one that may not. `allowed`: one of these permissions; null: every key may. */
   const checked = (c: Context, allowed: readonly ApiPermission[] | null): ApiKey | Response => {
-    const text = /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+    const text = keyText(c);
     if (text === undefined) return refuseKey(c, 'key_missing');
     // Before the look-up: a key made or ended since the last read would get the wrong answer.
     if (!keys.fresh) return problem(c, 'unavailable', 30);
@@ -293,23 +261,17 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     });
   };
 
+  const reads = new ApiReads({ keys, notices, nowMs });
+
   endpoint('/api/v1/operator', null, (key, ctx) => {
-    const operator = ctx.dir.operators.get(key.operatorId);
-    return operator ? render({
-      name: operator.name,
-      timezone: operator.timezone,
-      key: {
-        permissions: key.permissions,
-        allRoutes: key.allRoutes,
-        routeIds: key.allRoutes ? null : key.routeIds,
-        expiresAt: key.expiresAt?.toISOString() ?? null,
-      },
-    }) : null;
+    const operator = reads.operator(key, ctx);
+    return operator && render(operator);
   });
 
-  endpoint('/api/v1/routes', 'trips:read', (key, ctx) => render({ routes: apiRoutes(ctx, key, keys.names) }));
+  endpoint('/api/v1/routes', 'trips:read', (key, ctx) => render({ routes: reads.routes(key, ctx) }));
 
-  const shared = new SharedTrips();
+  // The answers made from a list, per filter, for as long as the list is shared: their size grows with the operator's timetable.
+  const tripAnswers = new WeakMap<readonly ApiTrip[], Map<string, Rendered>>();
   endpoint('/api/v1/trips', 'trips:read', (key, ctx, c) => {
     const routes = c.req.queries('route') ?? [];
     const statuses = c.req.queries('status') ?? [];
@@ -317,41 +279,54 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     const routeId = routes[0]?.toLowerCase() ?? null;
     const status = (statuses[0] ?? null) as TripStatus | null;
     if (status !== null && !TRIP_STATUSES.includes(status)) return 'invalid_parameter';
-    if (routeId !== null && !covers(ctx, key, routeId)) return null;
-    // Everything about a key that decides what is in its answers: two keys share them only if they may read the same.
-    const who = JSON.stringify([
-      key.operatorId, key.allRoutes ? null : [...key.routeIds].sort(), key.permissions.includes('positions:read'), key.permissions.includes('vehicles:read'),
-    ]);
-    return shared.get(who, nowMs(), () => apiTrips(ctx, key, keys.names), { routeId, status });
+    if (routeId !== null && !reads.covers(key, ctx, routeId)) return null;
+    const trips = reads.trips(key, ctx);
+    const answers = tripAnswers.get(trips) ?? new Map<string, Rendered>();
+    tripAnswers.set(trips, answers);
+    const what = `${routeId ?? ''} ${status ?? ''}`;
+    const rendered = answers.get(what)
+      ?? render({ trips: trips.filter((t) => (routeId === null || t.routeId === routeId) && (status === null || t.status === status)) });
+    answers.set(what, rendered);
+    return rendered;
   });
 
   endpoint('/api/v1/trips/:id', 'trips:read', (key, ctx, c) => {
     const id = (c.req.param('id') ?? '').toLowerCase();
-    const trip = isUuid(id) ? apiTripById(ctx, key, keys.names, id) : null;
+    const trip = isUuid(id) ? reads.trip(key, ctx, id) : null;
     return trip && render(trip);
   });
 
-  /** A late message from the crew names its trip: only with one that the key is shown. */
-  const readable = (key: ApiKey, ctx: ViewContext) => (n: { tripId: string | null }): boolean => n.tripId === null || showsTrip(ctx, key, n.tripId);
-
-  // By the list itself: ApiNotices keeps one for a while, and only for the same key with the same rights.
-  const lists = new WeakMap<readonly NoticeRow[], { at: number; answer: Rendered }>();
+  const noticeAnswers = new WeakMap<readonly ApiNotice[], Rendered>();
   endpoint('/api/v1/notices', 'notices:read', async (key, ctx) => {
-    const rows = await notices.list(key);
-    const now = nowMs();
-    let kept = lists.get(rows);
-    if (!kept || now - kept.at >= NOTICES_SHARED_MS || now < kept.at) {
-      kept = { at: now, answer: render({ notices: rows.filter(readable(key, ctx)).map(apiNotice) }) };
-      lists.set(rows, kept);
-    }
-    return kept.answer;
+    const list = await reads.notices(key, ctx);
+    const rendered = noticeAnswers.get(list) ?? render({ notices: list });
+    noticeAnswers.set(list, rendered);
+    return rendered;
   });
 
   endpoint('/api/v1/notices/:id', 'notices:read', async (key, ctx, c) => {
     const id = (c.req.param('id') ?? '').toLowerCase();
-    const n = isUuid(id) ? await notices.byId(key, id) : null;
-    return n && readable(key, ctx)(n) ? render(apiNotice(n)) : null;
+    const notice = isUuid(id) ? await reads.notice(key, ctx, id) : null;
+    return notice && render(notice);
   });
+
+  if (deps.mcp) {
+    const assistant = createMcpEndpoint({ reads, context: () => (hub.fresh ? hub.context() : null), log });
+    api.all(MCP_PATH, async (c) => {
+      const refusal = refuseBeforeKey(c.req.raw);
+      if (refusal) return refusal;
+      const checkedKey = checked(c, null);
+      if (checkedKey instanceof Response) return checkedKey;
+      const refusedKey = refuseKeyFor(checkedKey);
+      if (refusedKey) return refusedKey;
+      const body = await readBody(c, MCP_BODY_MAX);
+      if (typeof body === 'string') return badBody(c, body);
+      // Again: a body may take 10 seconds, and the key can have been ended or changed meanwhile.
+      const key = keys.find(keyText(c) ?? '');
+      if (!key?.planAllows) return problem(c, 'key_invalid');
+      return refuseKeyFor(key) ?? assistant(c.req.raw, key, body.json);
+    });
+  }
 
   const WRITERS: readonly ApiPermission[] = ['notices:draft', 'notices:publish'];
 

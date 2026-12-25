@@ -27,7 +27,7 @@ function operator(over: Partial<ListedOperator> = {}): ListedOperator {
       { id: 's2', name: { ja: '病院' }, lon: KOBE.lon + 0.01, lat: KOBE.lat, platform: null },
     ],
     patterns: [{ id: 'p1', routeId: 'r1', direction: null, stops: [{ stopId: 's1', arrivalS: 0, departureS: 0 }, { stopId: 's2', arrivalS: 300, departureS: 330 }] }],
-    calendars: [{ id: 'c1', weekdays: 31, start: '2026-12-01', end: '2027-03-31', exceptions: [], holidays: [] }],
+    calendars: [{ id: 'c1', weekdays: 31, start: '2026-12-01', end: '2027-03-31', exceptions: [], holidays: [], runsOnHolidays: false }],
     trips: [{ id: 't1', patternId: 'p1', calendarId: 'c1', startS: 25200, headsign: null }],
     ...over,
   };
@@ -82,11 +82,25 @@ describe('buildListedAreas', () => {
         { start: '2026-12-29', end: '2027-01-03', type: 'removed' as const },
         { start: '2027-01-11', end: '2027-01-11', type: 'added' as const },
       ],
-      holidays: ['2027-01-01', '2027-01-11', '2027-02-11'],
+      holidays: ['2027-01-01', '2027-01-11', '2027-02-11'], runsOnHolidays: false,
     };
     const f = only(operator({ calendars: [c] }));
     assert.deepEqual(f.calendars[0]?.removed, [['2026-12-29', '2027-01-03'], ['2027-01-11', '2027-01-11'], ['2027-02-11', '2027-02-11']]);
     assert.deepEqual(f.calendars[0].added, [['2027-01-11', '2027-01-11']], 'added wins in the app');
+  });
+
+  it('expands holidays a calendar runs on (土日祝) into added dates, but not those the operator removed', () => {
+    const c = {
+      id: 'c1', weekdays: 96, start: '2026-12-01', end: '2027-03-31',
+      exceptions: [
+        { start: '2026-12-29', end: '2027-01-03', type: 'removed' as const },
+        { start: '2027-02-10', end: '2027-02-12', type: 'added' as const },
+      ],
+      holidays: ['2027-01-01', '2027-01-11', '2027-02-11'], runsOnHolidays: true,
+    };
+    const f = only(operator({ calendars: [c] }));
+    assert.deepEqual(f.calendars[0]?.removed, [['2026-12-29', '2027-01-03']]);
+    assert.deepEqual(f.calendars[0].added, [['2027-01-11', '2027-01-11'], ['2027-02-10', '2027-02-12']]);
   });
 
   it('gives a fare only when every route costs the same', () => {

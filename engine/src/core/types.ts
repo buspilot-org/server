@@ -156,6 +156,8 @@ export interface TripInstance {
    * The window opens no earlier; without planned times it is already in startAt.
    */
   notBefore: Date | null;
+  /** A live trip that records the line of a pattern (recording.ts, server#488). */
+  recording?: boolean;
 }
 
 /**

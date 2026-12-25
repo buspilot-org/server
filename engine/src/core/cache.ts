@@ -214,6 +214,7 @@ function liveInstance(r: InstanceRow, op: Operator, patterns: ReadonlyMap<string
     id: r.id, operatorId: r.operatorId, serviceDate: r.serviceDate, kind: 'live', tripId: null,
     routeId: pattern?.routeId ?? r.routeId, pattern, itinerary, title: r.title, visibleUntil: r.visibleUntil,
     startAt, endAt, timedStart: firstTime !== null, timedEnd: lastTime !== null, notBefore: r.notBefore,
+    recording: r.recording === true,
   };
 }
 

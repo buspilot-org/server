@@ -265,7 +265,7 @@ export interface AppConfig {
   /** GTFS-Realtime feeds of the operators that publish their timetable (server#45). Off: their addresses answer 404. */
   gtfsRt: boolean;
   /** The public API (server#452). `host`: the host name that shows only the API; null: it is only under /api of the engine's own address. */
-  publicApi: { on: boolean; host: string | null };
+  publicApi: { on: boolean; host: string | null; mcp: boolean };
   /** Imported feeds whose publishers' live data is read (server#47): their feed keys, `all`, or null: off. */
   publisherRealtime: 'all' | ReadonlySet<string> | null;
   /** The operator's own Valhalla (server#124), for legs of live trips without planned times; null: off, the straight line. */
@@ -596,7 +596,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     gtfsRt: flag(env, 'GTFS_RT', false),
-    publicApi: { on: flag(env, 'PUBLIC_API', false), host: publicApiHost(env) },
+    publicApi: { on: flag(env, 'PUBLIC_API', false), host: publicApiHost(env), mcp: flag(env, 'PUBLIC_API_MCP', false) },
     publisherRealtime: publisherRealtime(env),
     ...routingConfig(env),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },

@@ -2,7 +2,7 @@
 -- change the settings, and that only public routes are ever in the scope.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(49);
+select plan(51);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fc000000-0000-4000-8000-0000000000a1', 'owner-gtfs@example.test', false),
@@ -73,6 +73,10 @@ select is(pg_temp.day('2026-12-24'), 'regular=t runs=t', 'a normal weekday');
 select is(pg_temp.day('2026-12-26'), 'none', 'a Saturday');
 select is(pg_temp.day('2026-12-29'), 'regular=t runs=f', 'a removed day');
 select is(pg_temp.day('2026-12-30'), 'regular=t runs=t', 'added wins over removed');
+update public.service_calendar set weekdays = 96, skip_national_holidays = false, run_on_national_holidays = true where id = 'fc400000-0000-4000-8000-000000000001';
+select is(pg_temp.day('2027-01-11'), 'regular=f runs=t', '土日祝: a Monday holiday is an extra day in calendar_dates.txt (server#484)');
+select is(pg_temp.day('2027-01-01'), 'none', '… not one the operator removed');
+update public.service_calendar set weekdays = 31, run_on_national_holidays = false, skip_national_holidays = true where id = 'fc400000-0000-4000-8000-000000000001';
 select is(pg_temp.day('2027-01-11'), 'regular=t runs=f', 'a national holiday');
 select is(pg_temp.day('2027-01-23'), 'regular=f runs=t', 'an added day after the calendar''s end');
 select is(pg_temp.day('2027-01-18'), 'none', 'after the calendar''s end');

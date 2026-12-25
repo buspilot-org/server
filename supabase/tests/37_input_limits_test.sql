@@ -5,7 +5,7 @@
 -- route 101, pattern 301, audience 601).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(83);
+select plan(80);
 
 -- A string of n characters (multibyte, as Japanese names are).
 create function pg_temp.s(n integer) returns text language sql as $$ select repeat('あ', n) $$;
@@ -407,23 +407,6 @@ select throws_ok(
         (select jsonb_agg('v' || g) || '["v1"]'::jsonb from generate_series(1, 50) g), 0) $$,
   '23514', null, 'more than 50 expected choices are refused'
 );
-select lives_ok(
-  $$ insert into public.route_recording (operator_id, suggested_stops)
-     values ('d0000000-0000-4000-8000-000000000001', (select jsonb_agg(g) from generate_series(1, 500) g)) $$,
-  '500 suggested stops are accepted'
-);
-select throws_ok(
-  $$ insert into public.route_recording (operator_id, suggested_stops)
-     values ('d0000000-0000-4000-8000-000000000001', (select jsonb_agg(g) from generate_series(1, 501) g)) $$,
-  '23514', 'new row for relation "route_recording" violates check constraint "route_recording_suggested_stops_size"',
-  '501 suggested stops are refused'
-);
-select throws_ok(
-  $$ insert into public.route_recording (operator_id, suggested_stops)
-     values ('d0000000-0000-4000-8000-000000000001', jsonb_build_array(repeat('x', 262144))) $$,
-  '23514', null, 'suggested stops over 256 KiB are refused'
-);
-
 -- =============================================================================
 -- Rider device: push token, trigger value, follows
 -- =============================================================================

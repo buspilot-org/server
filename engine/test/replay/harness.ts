@@ -4,7 +4,7 @@
  * fed through Engine.handlePosition exactly as the HTTP endpoint does.
  */
 import { AlertDispatcher, defaultAlertConfig, type AlertConfig } from '../../src/alerts/dispatcher.ts';
-import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
+import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PausePush, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
@@ -59,6 +59,10 @@ export class MemoryStore implements Store, AlertStore {
   subscriptions: Subscription[] = [];
   /** follow_notice rows not pushed yet (pushedAt null) and pushed ones. */
   notices: (FollowNotice & { pushedAt: Date | null })[] = [];
+  /** Pauses the database asks to push (server#260). */
+  pausePushes: PausePush[] = [];
+  /** Seconds until 21:00, which a claim returns. */
+  pauseUntilNightS = 12 * 3600;
   deliveries: DeliveryRow[] = [];
   clearedTokens: string[] = [];
   failClaims = 0;
@@ -248,6 +252,17 @@ export class MemoryStore implements Store, AlertStore {
     return Promise.resolve(true);
   }
 
+  loadPausePushes(): Promise<PausePush[]> {
+    return Promise.resolve(structuredClone(this.pausePushes));
+  }
+
+  claimPausePush(deviceId: string, operatorId: string): Promise<number | null> {
+    const i = this.pausePushes.findIndex((p) => p.deviceId === deviceId && p.operatorId === operatorId);
+    if (i === -1) return Promise.resolve(null);
+    this.pausePushes.splice(i, 1);
+    return Promise.resolve(this.pauseUntilNightS);
+  }
+
   claimDelivery(c: DeliveryClaim): Promise<string | null> {
     if (this.failClaims > 0) {
       this.failClaims--;
@@ -424,6 +439,8 @@ export interface LiveTripDef {
   /** trip_instance.planned_start, with onPattern (server#355). */
   plannedStart?: Date;
   routeId?: string | null;
+  /** It records the line of a pattern (server#488). */
+  recording?: boolean;
 }
 
 export function hhmm(s: string): number {
@@ -613,7 +630,7 @@ export class Scenario {
       progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0,
       stopEvents: stops.map((p) => ({ sequence: p.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null })),
       title: def.title ?? { ja: 'アウェー戦', en: 'Away game' }, visibleUntil: def.visibleUntil ?? null, createdAt: def.createdAt ?? new Date(0),
-      notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null,
+      notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null, recording: def.recording ?? false,
       plannedStops: stops.map((p) => {
         const ll = this.plane.toLonLat(p.at);
         return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null, anyOrder: p.anyOrder ?? false };

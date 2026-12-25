@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -28,7 +28,7 @@ import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.t
 import { dateInterner, interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
-  EndedShiftRow, InstanceRow, LeftBusRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
+  EndedShiftRow, InstanceRow, LeftBusRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PhoneHealthEvent, PhoneHealthStore, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
   VehicleDeviceRow,
 } from './store.ts';
 
@@ -43,7 +43,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore, PhoneHealthStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -93,6 +93,34 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
          where operator_id = ${operatorId}::uuid and user_id = ${userId}::uuid and role in ('owner', 'editor')
       ) as ok`;
     return row?.ok ?? false;
+  }
+
+  async keepPhoneHealth(userId: string, deviceId: string, events: readonly PhoneHealthEvent[]): Promise<number> {
+    if (!UUID.test(userId) || events.length === 0) return 0;
+    const rows = events.map((e) => ({ id: e.id, at: e.at.toISOString(), payload: e.payload }));
+    // The shift is found from the database, not from the engine's memory: who drove it counts, too.
+    const result = await this.sql`
+      insert into public.vehicle_event (vehicle_id, id, operator_id, type, occurred_at, payload)
+      select b.vehicle_id, e.id, b.operator_id, 'device_health', e.at, e.payload
+        from jsonb_to_recordset(${this.sql.json(rows)}) as e(id uuid, at timestamptz, payload jsonb)
+        cross join lateral (
+          select s.operator_id, x.vehicle_id
+            from public.shift_crew c
+            join public.shift s on s.id = c.shift_id
+            join public.staff_role sr on sr.operator_id = c.operator_id and sr.user_id = c.user_id
+            cross join lateral private.shift_stretches(s.id) x
+           where c.user_id = ${userId}::uuid and c.role = 'driver' and c.tracking
+             and s.tracking_device_id = ${deviceId} and not s.bus_screen
+             and (s.ended_at is null or s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S}))
+             and x.vehicle_id is not null
+             -- The first reading comes with the start, by the phone's clock and in whole seconds.
+             and e.at >= s.started_at - interval '2 minutes' and x.from_at <= greatest(e.at, s.started_at)
+             and (x.left_at is null or e.at <= x.left_at)
+           order by x.from_at <= e.at desc, x.from_at desc
+           limit 1
+        ) b
+      on conflict do nothing`;
+    return result.count;
   }
 
   async ping(): Promise<void> {
@@ -335,13 +363,14 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
         progress_m: number; progress_at: Date | null; last_confirmed_stop_sequence: number | null;
         off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date; run: number;
-        title: I18nText | null; visible_until: Date | null; not_before: Date | null; planned_start: Date | null;
+        title: I18nText | null; visible_until: Date | null; not_before: Date | null; planned_start: Date | null; recording: boolean;
       }[]>`
         select ti.id, ti.operator_id, ti.service_date::text as service_date, ti.pattern_id, ti.route_id,
                ti.vehicle_id, ti.status, ti.started_by,
                ti.progress_m, ti.progress_at, ti.last_confirmed_stop_sequence, ti.off_route_since,
                ti.started_at, ti.ended_at, ti.created_at, ti.run, ti.title, ti.visible_until, ti.not_before,
-               ti.planned_start
+               ti.planned_start,
+               exists (select 1 from public.route_recording rr where rr.trip_instance_id = ti.id) as recording
           from public.trip_instance ti
           left join public.route r on r.id = ti.route_id
          where ti.kind = 'live'
@@ -404,7 +433,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         startedBy: i(r.started_by), progressM: r.progress_m, progressAt: dt(r.progress_at), lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
         offRouteSince: dt(r.off_route_since), startedAt: dt(r.started_at), endedAt: dt(r.ended_at), run: r.run,
         stopEvents: eventsByInstance.get(r.id) ?? NO_STOP_EVENTS,
-        title: r.title, visibleUntil: dt(r.visible_until), createdAt: dt(r.created_at), notBefore: dt(r.not_before), plannedStart: dt(r.planned_start),
+        title: r.title, visibleUntil: dt(r.visible_until), createdAt: dt(r.created_at), notBefore: dt(r.not_before), plannedStart: dt(r.planned_start), recording: r.recording,
         plannedStops: plannedByInstance.get(r.id)?.sort((a, b) => a.sequence - b.sequence) ?? NO_PLANNED_STOPS,
       })),
     ];
@@ -847,6 +876,33 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
   async claimNotice(id: string): Promise<boolean> {
     const rows = await this.sql`update public.follow_notice set pushed_at = now() where id = ${id} and pushed_at is null returning id`;
     return rows.length > 0;
+  }
+
+  async loadPausePushes(): Promise<PausePush[]> {
+    const rows = await this.sql<{
+      device_id: string; operator_id: string; operator_name: I18nText; stop_name: I18nText | null; push_token: string; language: string | null;
+    }[]>`
+      select s.device_id, s.operator_id, o.name as operator_name, d.push_token, d.language,
+             case when count(distinct s.stop_id) = 1 then (array_agg(st.name))[1] end as stop_name
+        from public.subscription s
+        join public.device d on d.id = s.device_id
+        join public.operator o on o.id = s.operator_id
+        left join public.stop st on st.id = s.stop_id
+       where s.pause_push_requested_at > now() - interval '30 minutes'
+         and s.live_paused_at is not null
+         and d.push_token is not null and d.push_token <> ''
+       group by s.device_id, s.operator_id, o.name, d.push_token, d.language
+       order by min(s.pause_push_requested_at)
+       limit 500`;
+    return rows.map((r) => ({
+      deviceId: r.device_id, operatorId: r.operator_id, operatorName: r.operator_name, stopName: r.stop_name,
+      pushToken: r.push_token, language: r.language,
+    }));
+  }
+
+  async claimPausePush(deviceId: string, operatorId: string): Promise<number | null> {
+    const [row] = await this.sql<{ seconds: number | null }[]>`select private.claim_pause_push(${deviceId}, ${operatorId}) as seconds`;
+    return row?.seconds ?? null;
   }
 
   async claimDelivery(c: DeliveryClaim): Promise<string | null> {

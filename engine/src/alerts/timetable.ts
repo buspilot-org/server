@@ -10,7 +10,9 @@
  *
  * - A trip runs on a service date by its calendar, as
  *   `private.calendar_runs_on` decides (added and removed dates, weekdays,
- *   validity, national holidays if the calendar skips them).
+ *   validity, national holidays if the calendar skips them). Calendars that
+ *   run on holidays (土日祝, server#484) exist only in Office; imported
+ *   ones list such days as added dates.
  * - It is at a stop at trip start + the pattern's arrival offset; a loop
  *   that serves the stop twice gives one pass per visit (the alert key holds
  *   the stop sequence).

@@ -32,6 +32,7 @@ import { alignStops, buildCache, instanceFromRow, openShift, progressFromRow } f
 import { computeEtas, expectedProgressAt } from './eta.ts';
 import { itineraryEtas, latestArrivals, undecidedStops, updateItinerary } from './itinerary.ts';
 import { matchPosition } from './matcher.ts';
+import { keepForLine } from './recording.ts';
 import type { StopChange } from './stops.ts';
 import { allStopsFinal, lastConfirmedStop, reachedEndAt, updateStops } from './stops.ts';
 import type { LateTrip } from './late.ts';
@@ -225,7 +226,7 @@ export class Engine {
   /** The last vehicle_state written per vehicle (throttling, and clearing it once its windows close). */
   readonly #stateWritten = new Map<string, StateWritten>();
   /** The last fix kept in recent_position per vehicle (server#246). */
-  readonly #positionKept = new Map<string, { at: Date; phase: string; tripInstanceId: string | null }>();
+  readonly #positionKept = new Map<string, { at: Date; xy: XY; phase: string; tripInstanceId: string | null }>();
   /** Vehicles at the first stop of a trip before departure, by vehicle. */
   readonly #atStart = new Map<string, WaitingVehicle>();
   /** How long each vehicle has stayed where it is, by vehicle (also before a trip's window opens). */
@@ -1012,13 +1013,17 @@ export class Engine {
     const onTrip = advanceLateTrip(l, r.progress, at, t.tripWindowAfterS);
     // Inside the trip's window #process has kept it already.
     const keep = onTrip && !(processed && windowOpen(trip, at, t));
-    if (keep && (l.finished || l.keptAt === null || secondsBetween(l.keptAt, at) >= t.recentPositionIntervalS)) {
+    const due = trip.instance.recording === true
+      ? keepForLine(p, l.keptXY === null ? null : distance(l.keptXY, xy), l.finished, t)
+      : l.finished || l.keptAt === null || secondsBetween(l.keptAt, at) >= t.recentPositionIntervalS;
+    if (keep && due) {
       await this.#store.keepLatePosition({
         operatorId: vehicle.operatorId, vehicleId: vehicle.id, fixTime: at, shiftId: shift.id, deviceId: p.deviceId,
         phase: 'on_trip', tripInstanceId: trip.instance.id,
         lon: p.lon, lat: p.lat, speedKmh: p.speedKmh, heading: p.course, accuracyM: p.accuracyM,
       });
       l.keptAt = at;
+      l.keptXY = xy;
     }
     if (l.finished || (l.endAt !== null && secondsBetween(l.endWritten ?? shift.endedAt, l.endAt) >= SHIFT_END_WRITE_S)) await this.#moveShiftEnd(l);
     this.#lateTrips.set(shift.id, l);
@@ -1607,12 +1612,13 @@ export class Engine {
     // recentPositionIntervalS per vehicle (server#246), at once when the
     // phase or the trip changes or the fix reached a stop. Late fixes (a
     // phone's offline queue) count by their distance in time either way.
+    // A drive that records a line keeps what the line needs (recording.ts).
     const kept = this.#positionKept.get(vehicle.id);
-    const positionDue = !kept
-      || Math.abs(secondsBetween(kept.at, at)) >= t.recentPositionIntervalS
-      || kept.phase !== ph.phase
-      || kept.tripInstanceId !== ph.tripInstanceId
-      || writes.stopEvents.length > 0;
+    const keepNow = !kept || kept.phase !== ph.phase || kept.tripInstanceId !== ph.tripInstanceId || writes.stopEvents.length > 0;
+    const recording = ph.phase === 'on_trip' && ph.tripInstanceId !== null && this.#trips.get(ph.tripInstanceId)?.instance.recording === true;
+    const positionDue = recording
+      ? keepForLine(p, kept ? distance(kept.xy, xy) : null, keepNow, t)
+      : keepNow || Math.abs(secondsBetween(kept.at, at)) >= t.recentPositionIntervalS;
     if (positionDue && (ph.phase === 'on_trip' || ph.phase === 'after_trip')) {
       writes.recentPosition = {
         operatorId: vehicle.operatorId, vehicleId: vehicle.id, fixTime: at, shiftId, deviceId: p.deviceId,
@@ -1653,7 +1659,7 @@ export class Engine {
     }
     // A refused release or a plan limit writes no position (the store drops it).
     if (writes.recentPosition && (writes.release === null || releaseApplied) && !planLimited) {
-      this.#positionKept.set(vehicle.id, { at, phase: ph.phase, tripInstanceId: ph.tripInstanceId });
+      this.#positionKept.set(vehicle.id, { at, xy, phase: ph.phase, tripInstanceId: ph.tripInstanceId });
     }
     if (released !== null) this.#pendingTakeover.delete(released.instance.id);
     const releaseRefused = released !== null && !releaseApplied;

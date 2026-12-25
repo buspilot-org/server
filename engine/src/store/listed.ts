@@ -16,8 +16,10 @@ export interface ListedPattern { id: string; routeId: string; direction: number 
 export interface ListedCalendar {
   id: string; weekdays: number; start: string; end: string;
   exceptions: { start: string; end: string; type: 'added' | 'removed' }[];
-  /** National holidays in its period, if it skips them. */
+  /** National holidays in its period, if it skips them or runs on them. */
   holidays: string[];
+  /** It runs on them whatever the weekday (土日祝); else it skips them. */
+  runsOnHolidays: boolean;
 }
 export interface ListedTrip { id: string; patternId: string; calendarId: string; startS: number; headsign: I18nText | null }
 
@@ -83,7 +85,8 @@ export async function loadListedOperators(sql: postgres.Sql, operatorIds: readon
       select c.id, c.weekdays, c.start_date::text as start, c.end_date::text as "end",
              coalesce((select jsonb_agg(jsonb_build_object('start', e.start_date, 'end', e.end_date, 'type', e.type) order by e.start_date, e.end_date)
                          from public.calendar_exception e where e.calendar_id = c.id), '[]') as exceptions,
-             case when c.skip_national_holidays then
+             c.run_on_national_holidays as "runsOnHolidays",
+             case when c.skip_national_holidays or c.run_on_national_holidays then
                coalesce((select jsonb_agg(h.date order by h.date) from public.national_holiday h where h.date between c.start_date and c.end_date), '[]')
              else '[]' end as holidays
         from public.service_calendar c where c.id = any(${[...ofCalendar.keys()]}::uuid[])`;
