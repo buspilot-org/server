@@ -357,12 +357,13 @@ async function applyChanges(
   const ends = found.changes.length > 0 || found.goneRouteRefs.length > 0;
   if (!moves && !ends) return;
   const [moved, ended] = await deps.sql.begin(async (sql) => [
-    moves ? (await sql<{ moved: number; joined: number }[]>`
+    moves ? (await sql<{ moved: number; joined: number; failed: number }[]>`
       select * from private.move_ref_follows(${key}, ${sql.json(plan.moves)}, ${sql.json(plan.joinedMoves)})`)[0] : undefined,
     ends ? (await sql<{ ended: number; narrowed: number; left_routes: number }[]>`
       select * from private.end_ref_follows(${key}, ${sql.json(found.changes)}, ${found.goneRouteRefs}::text[])`)[0] : undefined,
   ] as const);
-  if (moved && moved.moved + moved.joined > 0) deps.log.info('follows by ref moved to the next edition', { feed_key: key, ...moved });
+  if (moved && moved.moved + moved.joined > 0) deps.log.info('follows by ref moved to the next edition', { feed_key: key, moved: moved.moved, joined: moved.joined });
+  if (moved && moved.failed > 0) deps.log.warn('some follows by ref not moved to the next edition', { feed_key: key, failed: moved.failed });
   if (ended) deps.log.info('follows by ref ended at publish', { feed_key: key, ...ended });
 }
 

@@ -57,8 +57,9 @@ $$;
 --   from_trip, to_trip       refs, for a follow of one departure
 -- p_joined, a JSON array, per joined route of the feed:
 --   route_ref, add_routes, drop
+-- failed: follows that could not be moved and stay as they were.
 create function private.move_ref_follows(p_feed_key text, p_moves jsonb, p_joined jsonb default '[]')
-returns table (moved integer, joined integer)
+returns table (moved integer, joined integer, failed integer)
 language plpgsql
 security definer
 set search_path = ''
@@ -70,6 +71,7 @@ declare
   v_drop text[];
   v_moved integer := 0;
   v_joined integer := 0;
+  v_failed integer := 0;
   v_n integer;
   v_changed boolean;
 begin
@@ -112,6 +114,7 @@ begin
       end if;
     exception when others then
       raise warning 'follow % not moved to the next edition: %', v_move->>'id', sqlerrm;
+      v_failed := v_failed + 1;
     end;
   end loop;
 
@@ -129,7 +132,7 @@ begin
        where m.feed_key = p_feed_key and m.route_id is null and m.route_ref = v_move->>'route_ref';
     end if;
   end loop;
-  return query select v_moved, v_joined;
+  return query select v_moved, v_joined, v_failed;
 end;
 $$;
 
@@ -154,6 +157,8 @@ comment on column public.public_code.next_ref is
 -- goes on to `to`, and so do codes led to `from` before. A build that was
 -- never published may have led them further already: a code still pointing
 -- where that build led `from`, to a route that is gone again, follows too.
+-- Also where the code of `from` is not marked gone yet (its sync failed):
+-- next_ref counts only once it is.
 create function private.forward_route_codes(p_feed_key text, p_moves jsonb)
 returns integer
 language sql
@@ -164,17 +169,23 @@ as $$
     select x.value->>'from' as from_ref, x.value->>'to' as to_ref, p.next_ref as before
       from jsonb_array_elements(p_moves) x
       left join public.public_code p
-        on p.kind = 'route' and p.feed_key = p_feed_key and p.ref = x.value->>'from' and p.gone_at is not null and p.revoked_at is null
+        on p.kind = 'route' and p.feed_key = p_feed_key and p.ref = x.value->>'from' and p.revoked_at is null
        and not exists (select 1 from public.public_code l
                         where l.kind = 'route' and l.feed_key = p_feed_key and l.ref = p.next_ref and l.gone_at is null)
      where private.is_ref_of(x.value->>'to', p_feed_key)
-  ), found as (
-    select distinct on (c.code) c.code, m.to_ref
+  ), codes as (
+    select c.code, c.ref, c.next_ref, c.gone_at
       from public.public_code c
-      join m on m.from_ref = c.ref or m.from_ref = c.next_ref or m.before = c.next_ref
-     where c.kind = 'route' and c.feed_key = p_feed_key and c.route_id is null
-       and c.gone_at is not null and c.revoked_at is null and m.to_ref <> c.ref
-     order by c.code, m.from_ref = c.ref desc, coalesce(m.from_ref = c.next_ref, false) desc
+     where c.kind = 'route' and c.feed_key = p_feed_key and c.route_id is null and c.revoked_at is null
+  ), found as (
+    select distinct on (x.code) x.code, x.to_ref
+      from (select c.code, c.ref, m.to_ref, 1 as rank from codes c join m on m.from_ref = c.ref
+            union all
+            select c.code, c.ref, m.to_ref, 2 from codes c join m on m.from_ref = c.next_ref where c.gone_at is not null
+            union all
+            select c.code, c.ref, m.to_ref, 3 from codes c join m on m.before = c.next_ref where c.gone_at is not null) x
+     where x.to_ref <> x.ref
+     order by x.code, x.rank
   ), done as (
     update public.public_code c set next_ref = f.to_ref
       from found f

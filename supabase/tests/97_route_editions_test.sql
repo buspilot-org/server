@@ -2,7 +2,7 @@
 -- 20270317100000_route_editions.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(30);
+select plan(33);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a9700000-0000-4000-8000-00000000000a', 'editions-a', '{"ja": "甲バス"}', 'import', 'public');
@@ -83,6 +83,10 @@ select is(
      {"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-ed:T_mid"}]')),
   1, 'one too many: skipped, and the next follow moves');
 select ok(cardinality(pg_temp.routes()) = 50 and 'R_new' = any(pg_temp.routes()), 'the skipped one is as it was');
+select is(
+  (select failed from private.move_ref_follows('1234567890123-ed', '[
+     {"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-ed:M1_x"], "drop_routes": []}]')),
+  1, 'and counted');
 
 -- =============================================================================
 -- Follows of one departure
@@ -131,6 +135,12 @@ select private.sync_public_codes_of_feed('1234567890123-ed', array['123456789012
 select is(private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_newer", "to": "1234567890123-ed:R_newest"}]'), 3,
   'also past a build that was never published: the codes of R_old, R_new and R_newer');
 select is(pg_temp.opens(), 'R_newest', 'the oldest code opens the newest edition');
+-- Led on before its code is marked gone (the sync failed): counts once it is.
+select is(private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_newest", "to": "1234567890123-ed:R_last"}]'), 4,
+  'also a code that is not marked gone yet');
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_last'], '{}');
+select is((select split_part(r.ref, ':', 2) from public.public_code c, public.resolve_public_code_ref(c.code) r where c.ref = '1234567890123-ed:R_newest'),
+  'R_last', 'it opens the next edition as soon as it is');
 select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_old'], '{}');
 select is(pg_temp.opens(), 'R_old', 'a route that is back has its own code again');
 

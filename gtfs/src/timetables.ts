@@ -28,6 +28,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import type postgres from 'postgres';
 import { IMPORT_TIMEZONE, operatorName } from './apply.ts';
@@ -220,6 +221,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
           summary.feedFilesBuilt++;
           got = await deps.storage.getToFile(f.timetable_file.key, path);
           if (got?.sha256 !== f.timetable_file.sha256) throw new Error(`${f.timetable_file.key} not readable as written`);
+          await forwardCodes(deps, [f], manifest, work);
         } catch (err) {
           summary.feedFilesFailed++;
           log.error('timetable file not built', { feed: `${f.organization_id}/${f.feed_id}`, error: errorMessage(err) });
@@ -334,7 +336,7 @@ async function forwardCodes(deps: TimetableDeps, feeds: readonly { feed_key: str
     const [newPath, oldPath] = [join(work, `codes-new-${key}.sqlite`), join(work, `codes-old-${key}.sqlite`)];
     for (let attempt = 1; ; attempt++) {
       try {
-        // A file missing in the bucket: a missing new one is built again below, an old one is lost.
+        // A file missing in the bucket: a new one is built again below, and its codes led on then; an old one is lost.
         if (!(await deps.storage.getToFile(before, oldPath)) || !(await deps.storage.getToFile(file, newPath))) break;
         await deps.lock?.confirm();
         const forwarded = await forwardRouteCodes(deps.sql, key, newPath, oldPath);
@@ -343,7 +345,10 @@ async function forwardCodes(deps: TimetableDeps, feeds: readonly { feed_key: str
       } catch (err) {
         if (err instanceof ImportLockLost) throw err;
         // After this build is published nothing tells what left, so try again; but codes don't hold the timetable back.
-        if (attempt < 3) continue;
+        if (attempt < 3) {
+          await setTimeout(attempt * 2000);
+          continue;
+        }
         deps.log.error('public codes not led to the next edition', { feed_key: key, error: errorMessage(err) });
         break;
       }
