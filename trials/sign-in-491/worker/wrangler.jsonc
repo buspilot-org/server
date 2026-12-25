@@ -1,0 +1,9 @@
+{
+  // Local trial only. There is no account, no route and no real KV namespace here; never deploy it.
+  "name": "sign-in-trial-491",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-only" }]
+}

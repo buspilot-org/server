@@ -1,0 +1,16 @@
+{
+  "name": "sign-in-trial-491",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start:node": "node run.mjs node",
+    "start:worker": "node run.mjs worker",
+    "check": "for k in node worker; do for p in flow lives; do node check.mjs $k $p & done; done; TRIAL_PUBLIC=https://sign-in.test,https://office.test,https://engine.test node check.mjs node flow; wait"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "oidc-provider": "9.16.3",
+    "wrangler": "4.177.0"
+  }
+}
