@@ -1,7 +1,7 @@
 -- Route patterns with dates (20270323100000_pattern_dates.sql, server#485).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(50);
 
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 create function pg_temp.noon(p_days integer) returns timestamptz language sql stable as $$ select (pg_temp.today() + p_days + time '12:00') at time zone 'Asia/Tokyo' $$;
@@ -29,7 +29,6 @@ set constraints all deferred;
 create function pg_temp.as_rider() returns void language sql as $$
   select set_config('role', 'authenticated', true),
          set_config('request.jwt.claims', json_build_object('sub', pg_temp.id('f1'), 'role', 'authenticated', 'is_anonymous', true)::text, true) $$;
-create function pg_temp.can_follow_stop(p text) returns boolean language sql stable as $$ select private.can_follow(pg_temp.id('1'), 'stop', pg_temp.id(p), null, null, null) $$;
 create function pg_temp.dates(p text) returns text language sql stable as $$
   select concat(valid_from - pg_temp.today(), '..', valid_until - pg_temp.today()) from public.trip_pattern where id = pg_temp.id(p) $$;
 create function pg_temp.routes_of(p text) returns bigint language sql stable as $$ select cardinality(private.public_routes_of_stop(pg_temp.id(p)))::bigint $$;
@@ -109,7 +108,21 @@ select is((select count(*) from public.subscription where id = (select any_route
 rollback to extra;
 delete from public.trip_instance where id = pg_temp.id('82');
 select pg_temp.as_rider();
-select is(private_can.ok, false, 'a dropped stop can''t be followed at all') from (select pg_temp.can_follow_stop('23') as ok) private_can;
+select lives_ok($$ update public.subscription set muted_until = now() + interval '1 hour' where id = (select any_route from follow) $$, 'a follow of a dropped stop can be paused until it ends');
+savepoint own;
+delete from public.subscription where id = (select any_route from follow);
+select throws_ok($$ select public.follow_stop(pg_temp.id('23')) $$, '42501', null, 'but a new one is refused');
+rollback to own;
+reset role;
+savepoint archived;
+insert into public.trip_pattern (id, operator_id, route_id, name) values (pg_temp.id('45'), pg_temp.id('1'), pg_temp.id('31'), 'D');
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
+  (pg_temp.id('1'), pg_temp.id('45'), 1, pg_temp.id('23'), 0, 0), (pg_temp.id('1'), pg_temp.id('45'), 2, pg_temp.id('22'), 60, 60);
+update public.trip_pattern set archived_at = now() + interval '1 day' where id = pg_temp.id('45');
+select is(private.stop_dropped(pg_temp.id('23')), false, 'a pattern archived after the last day may come back');
+update public.trip_pattern set archived_at = now() - interval '9 days' where id = pg_temp.id('45');
+select is(private.stop_dropped(pg_temp.id('23')), true, 'one archived before it does not count');
+rollback to archived;
 reset role;
 select set_config('request.jwt.claims', '', true);
 select is(private.end_follows_of_ended_patterns(pg_temp.noon(0)), 2, 'its stops with follows are looked at');

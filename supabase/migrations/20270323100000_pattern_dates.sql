@@ -414,7 +414,7 @@ $$;
 
 -- The timetable dropped the stop: only patterns that are over stop there, and
 -- no extra trip is still to come. False for a stop that never had a last day,
--- for example while its pattern is being edited.
+-- and while a pattern archived after the last day may come back.
 create function private.stop_dropped(p_stop_id uuid)
 returns boolean
 language sql
@@ -428,6 +428,12 @@ as $$
      and not exists (
            select 1 from public.pattern_stop ps join public.trip_pattern p on p.id = ps.pattern_id
             where ps.stop_id = p_stop_id and private.pattern_in_use(p.operator_id, p.archived_at, p.valid_until))
+     and not exists (
+           select 1 from public.pattern_stop ps join public.trip_pattern p on p.id = ps.pattern_id
+            where ps.stop_id = p_stop_id
+              and p.archived_at::date >= (
+                select max(e.valid_until) from public.pattern_stop es join public.trip_pattern e on e.id = es.pattern_id
+                 where es.stop_id = p_stop_id and e.archived_at is null))
      and not exists (
            select 1 from public.trip_instance ti
             where ti.id in (select tis.trip_instance_id from public.trip_instance_stop tis where tis.stop_id = p_stop_id)
@@ -451,7 +457,11 @@ set search_path = ''
 as $$
   select case p_scope
     when 'stop' then exists (select 1 from public.stop st where st.id = p_stop_id and st.operator_id = p_operator_id)
-      and private.stop_access(p_stop_id) >= 1 and not private.stop_dropped(p_stop_id)
+      and private.stop_access(p_stop_id) >= 1
+      -- Only new follows: one that is there can be paused or changed until it ends.
+      and (not private.stop_dropped(p_stop_id)
+           or exists (select 1 from public.subscription s
+                       where s.device_id = (select auth.uid()) and s.scope = 'stop' and s.stop_id = p_stop_id))
     when 'routes' then exists (select 1 from public.stop st where st.id = p_stop_id and st.operator_id = p_operator_id)
       and private.stop_access(p_stop_id) >= 1
     when 'trip' then exists (
