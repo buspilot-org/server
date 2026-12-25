@@ -18,6 +18,7 @@ import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
 import { ApiKeys, PgApiKeyStore } from './api/keys.ts';
+import { ApiNotices, PgApiNoticeStore } from './api/notices.ts';
 import { PgFeedStore, PublishedFeeds } from './gtfs-rt/feeds.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { CentrifugoPublisher } from './live/centrifugo.ts';
@@ -293,6 +294,11 @@ const publishedFeeds = config.gtfsRt ? new PublishedFeeds({ store: new PgFeedSto
 if (publishedFeeds) log.info('GTFS-Realtime feeds are on');
 // The public API for operators' own systems (server#452); off unless PUBLIC_API is on.
 const apiKeys = config.publicApi.on ? new ApiKeys({ store: new PgApiKeyStore(store.sql), log, now: () => systemClock.now(), maxAgeS: config.live.maxAgeS }) : null;
+/** Its notices to riders (server#454); a push goes out at once, not with the next look every NEWS_POLL_SECONDS. */
+const apiNotices = apiKeys && new ApiNotices({
+  store: new PgApiNoticeStore(store.sql),
+  onPush: () => { news?.runAgain().catch((err: unknown) => { log.warn('news pushes failed', { error: errorMessage(err) }); }); },
+});
 if (apiKeys) {
   log.info('public API is on', { host: config.publicApi.host });
   if (config.live.clientIpHeader === null) log.warn('LIVE_CLIENT_IP_HEADER is not set: tries with wrong API keys are not limited per address');
@@ -304,7 +310,7 @@ const app = createApp({
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
-  publicApi: { host: config.publicApi.host, ...(apiKeys ? { keys: apiKeys } : {}) },
+  publicApi: { host: config.publicApi.host, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });

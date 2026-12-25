@@ -13,7 +13,7 @@ type Json = Record<string, unknown>;
 interface Media { schema: Json; examples?: Record<string, { value: unknown }> }
 interface Header { required?: boolean; schema: Json }
 interface Answer { headers?: Record<string, Header>; content?: Record<string, Media> }
-interface Operation { responses: Record<string, Answer> }
+interface Operation { responses: Record<string, Answer>; requestBody?: { content: Record<string, Media> } }
 
 const file = JSON.parse(readFileSync(new URL('../public-api.openapi.json', import.meta.url), 'utf8')) as Json;
 
@@ -88,10 +88,23 @@ export const describedOperations = Object.entries(spec.paths).flatMap(([path, op
 /** The error codes the file names. */
 export const describedCodes = ((spec.components.schemas.Problem?.properties as Record<string, Json>).code?.enum ?? []) as string[];
 
+/** Whether the file allows this body for a request. */
+export function requestDescribed(path: string, method: string, body: unknown): boolean {
+  const schema = spec.paths[path]?.[method]?.requestBody?.content['application/json']?.schema;
+  assert.ok(schema, `${method} ${path} takes no body`);
+  return validator(schema)(body);
+}
+
 /** The examples in the file fit their own schemas. */
 export function checkExamples(): number {
   let n = 0;
   for (const { path, method } of describedOperations) {
+    for (const media of Object.values(spec.paths[path]?.[method]?.requestBody?.content ?? {})) {
+      for (const [name, e] of Object.entries(media.examples ?? {})) {
+        check(media.schema, e.value, `example ${name} for ${method} ${path}`);
+        n++;
+      }
+    }
     for (const [status, a] of Object.entries(spec.paths[path]?.[method]?.responses ?? {})) {
       for (const media of Object.values(resolve(a).content ?? {})) {
         for (const [name, e] of Object.entries(media.examples ?? {})) {

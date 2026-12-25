@@ -3,8 +3,8 @@
   "info": {
     "title": "Buspilot public API",
     "version": "1.0.0-preview",
-    "summary": "For an operator's own systems: what its buses do today.",
-    "description": "A preview: it may still change until the first customer uses it.\n\nFor servers, not for web pages or phone apps: everybody can read a key inside those, so the API sends no CORS headers. A website asks its own server.\n\n**Receivers must ignore fields they don't know.** New fields and new optional parameters come without a new version; removing or renaming something needs `/v2`.\n\nTimes are in UTC (ISO 8601). Texts are objects by language, for example `{\"ja\": \"…\", \"en\": \"…\"}`; a language can be missing.\n\n**Limits:** 60 requests a minute for each key. Every answer has an `ETag`: send it back as `If-None-Match` and get a short `304` while nothing changed.\n\n**Public timetables:** for the stops, times and live data of public routes, use the operator's published GTFS and GTFS-Realtime files where they exist. This API is for what they don't have: routes that are not public, extra trips, and which bus runs a trip.",
+    "summary": "For an operator's own systems: what its buses do today, and notices to riders.",
+    "description": "A preview: it may still change until the first customer uses it.\n\nFor servers, not for web pages or phone apps: everybody can read a key inside those, so the API sends no CORS headers. A website asks its own server.\n\n**Receivers must ignore fields they don't know.** New fields and new optional parameters come without a new version; removing or renaming something needs `/v2`.\n\nTimes are in UTC (ISO 8601). Texts are objects by language, for example `{\"ja\": \"…\", \"en\": \"…\"}`; a language can be missing.\n\n**Limits:** 60 requests a minute for each key; for notices see `POST /notices`. Every answer to a `GET` has an `ETag`: send it back as `If-None-Match` and get a short `304` while nothing changed.\n\n**Public timetables:** for the stops, times and live data of public routes, use the operator's published GTFS and GTFS-Realtime files where they exist. This API is for what they don't have: routes that are not public, extra trips, and which bus runs a trip.",
     "license": { "name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only" }
   },
   "servers": [
@@ -396,6 +396,224 @@
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
+    },
+    "/notices": {
+      "get": {
+        "operationId": "listNotices",
+        "summary": "Notices to riders",
+        "description": "Needs `notices:read`. The newest first, at most 200:\n\n- the notices that riders see now on the routes this key covers, and those to all members if the key covers all routes, whoever wrote them;\n- the crew's messages that a trip is late, as long as the trip is shown (`target.trip`), on top of the 200;\n- the notices this key made (`own`), also drafts, scheduled ones, and those that ended in the last 30 days. A key that replaced another one takes over its notices.\n\nDrafts written in Office and notices for a group are never there. A change can take 10 seconds to show here, `GET /notices/{id}` has it at once.",
+        "parameters": [{ "$ref": "#/components/parameters/IfNoneMatch" }],
+        "responses": {
+          "200": {
+            "description": "The notices.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Notices" },
+                "examples": {
+                  "ownAndCrew": {
+                    "summary": "One this key made, pushed to 128 phones, and a message from the crew",
+                    "value": {
+                      "notices": [{
+                        "id": "7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+                        "own": true,
+                        "target": { "members": false, "route": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b", "trip": null },
+                        "category": "cancellation",
+                        "title": { "ja": "大雪のため終日運休", "en": "No service today because of snow" },
+                        "body": { "ja": "1月15日は全便運休です。", "en": "All trips on 15 January are cancelled." },
+                        "state": "published",
+                        "publishedAt": "2027-01-14T21:05:12.345Z",
+                        "endsAt": "2027-01-15T15:00:00.000Z",
+                        "updatedAt": "2027-01-14T21:05:12.345Z",
+                        "push": { "phones": 128, "fewerThanFive": false }
+                      }, {
+                        "id": "8d2e3f4a-5b6c-4d7e-9f80-a1b2c3d4e5f6",
+                        "own": false,
+                        "target": { "members": false, "route": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b", "trip": "1a4d3b62-8d2e-4a1f-9b4a-6c8e2f305b71" },
+                        "category": "delay",
+                        "title": { "ja": "三宮シャトル：約10分遅れ", "en": "Sannomiya shuttle: about 10 minutes late" },
+                        "body": { "ja": "道路の混雑のため、バスは約10分遅れています。ご迷惑をおかけします。", "en": "Because of heavy traffic, the bus is about 10 minutes late. We are sorry for the wait." },
+                        "state": "published",
+                        "publishedAt": "2027-01-14T20:40:00.000Z",
+                        "endsAt": "2027-01-15T08:40:00.000Z",
+                        "updatedAt": "2027-01-14T20:40:00.000Z",
+                        "push": null
+                      }]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "createNotice",
+        "summary": "Create a notice",
+        "description": "Needs `notices:draft` or `notices:publish`. Without `\"publish\": true` the notice is a draft: a person reads and releases it in Buspilot Office. With it, riders see the notice at once; that needs `notices:publish`.\n\n- **Riders see the operator as the sender.** A cancellation or delay on a public route also goes into the operator's GTFS-Realtime alerts when that feed is on, and so to route search services.\n- **A notice does not cancel a trip.** The trips still count as planned, with their expected times and alerts.\n- **Sending again is safe** with the same `Idempotency-Key`: within 24 hours the first answer comes again and no second notice or push goes out. A key that replaced another one shares this memory. A request that was refused is not remembered.\n- **Limits** for all keys of the operator together: 30 new notices an hour and 100 in 24 hours, of these 10 an hour with `push`, also drafts. Beyond that `notice_limit`.\n- When a key ends, its notices stay until their own end, or until staff withdraw them.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Chosen by you, for example a UUID: a new one for each notice, the same one when you repeat a request because no answer came.",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[!-~]+$" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "At most 256 KB.",
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewNotice" },
+              "examples": {
+                "publish": {
+                  "summary": "No service on a route because of snow, sent at once with a push",
+                  "value": {
+                    "target": { "route": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b" },
+                    "category": "cancellation",
+                    "title": { "ja": "大雪のため終日運休", "en": "No service today because of snow" },
+                    "body": { "ja": "1月15日は全便運休です。", "en": "All trips on 15 January are cancelled." },
+                    "endsAt": "2027-01-15T15:00:00Z",
+                    "push": true,
+                    "publish": true
+                  }
+                },
+                "draft": {
+                  "summary": "A draft to all members, for a person to release in Office",
+                  "value": {
+                    "target": { "members": true },
+                    "category": "general",
+                    "title": { "ja": "年末年始の運行について" },
+                    "body": { "ja": "12月31日から1月3日までは日曜ダイヤで運行します。" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The notice was made, now or by the same request before.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WrittenNotice" },
+                "examples": {
+                  "published": {
+                    "summary": "Published; the push goes out in a moment",
+                    "value": {
+                      "notice": {
+                        "id": "7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+                        "own": true,
+                        "target": { "members": false, "route": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b", "trip": null },
+                        "category": "cancellation",
+                        "title": { "ja": "大雪のため終日運休", "en": "No service today because of snow" },
+                        "body": { "ja": "1月15日は全便運休です。", "en": "All trips on 15 January are cancelled." },
+                        "state": "published",
+                        "publishedAt": "2027-01-14T21:05:12.345Z",
+                        "endsAt": "2027-01-15T15:00:00.000Z",
+                        "updatedAt": "2027-01-14T21:05:12.345Z",
+                        "push": { "phones": null, "fewerThanFive": false }
+                      },
+                      "warnings": [
+                        { "code": "trips_still_planned", "detail": "The notice does not cancel any trip: trips still count as planned, with their expected times and alerts. Cancel them in Buspilot Office." }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadNotice" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "422": { "$ref": "#/components/responses/KeyReused" },
+          "429": { "$ref": "#/components/responses/TooManyNotices" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/notices/{id}": {
+      "get": {
+        "operationId": "getNotice",
+        "summary": "One notice",
+        "description": "Needs `notices:read`. One that `GET /notices` has or, if there are more than 200, would have; `404` for every other one.",
+        "parameters": [{ "$ref": "#/components/parameters/NoticeId" }, { "$ref": "#/components/parameters/IfNoneMatch" }],
+        "responses": {
+          "200": {
+            "description": "The notice.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Notice" } } }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "patch": {
+        "operationId": "changeNotice",
+        "summary": "Change the text or the end of a notice this key made",
+        "description": "Needs `notices:draft` or `notices:publish`. Only what you send is changed; `title` and `body` are replaced as a whole, with all their languages. Never a second push. Everything else, such as the target or releasing a draft, is changed in Office, or by withdrawing the notice and creating a new one.\n\nA key with only `notices:draft` can change its drafts until a person has saved, scheduled or released them in Office; then `notice_locked`. A notice that has ended stays as it is (`notice_ended`). `404` for notices of others.\n\nAt most 30 changes an hour and 100 in 24 hours for all keys of the operator together (`notice_limit`). Sending the same again changes nothing and does not count.",
+        "parameters": [{ "$ref": "#/components/parameters/NoticeId" }],
+        "requestBody": {
+          "required": true,
+          "description": "At most 256 KB.",
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NoticeChange" },
+              "examples": {
+                "longer": { "summary": "Another end", "value": { "endsAt": "2027-01-16T15:00:00Z" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The notice as it is now.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WrittenNotice" } } }
+          },
+          "400": { "$ref": "#/components/responses/BadNotice" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/NoticeConflict" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "429": { "$ref": "#/components/responses/TooManyNotices" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/notices/{id}/withdraw": {
+      "post": {
+        "operationId": "withdrawNotice",
+        "summary": "Withdraw a notice this key made",
+        "description": "Needs `notices:draft` or `notices:publish`. Takes no body. A published notice ends now: riders no longer see it, and a push that has not gone out yet is not sent. One that no rider has seen, a draft or a scheduled one, is deleted. No limit but the requests a minute.\n\n`notice_locked` as for changing. Asked again for a notice that has ended: `204` again; for one that was deleted, `404`.",
+        "parameters": [{ "$ref": "#/components/parameters/NoticeId" }],
+        "responses": {
+          "204": { "description": "It is withdrawn." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/NoticeConflict" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
     }
   },
   "components": {
@@ -408,6 +626,7 @@
       }
     },
     "parameters": {
+      "NoticeId": { "name": "id", "in": "path", "required": true, "description": "The notice's `id`.", "schema": { "type": "string", "format": "uuid" } },
       "IfNoneMatch": {
         "name": "If-None-Match",
         "in": "header",
@@ -423,6 +642,27 @@
     "responses": {
       "BadRequest": {
         "description": "`invalid_parameter`: a parameter has a value that is not allowed, or is there more than once.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "BadNotice": {
+        "description": "`invalid_notice`: a field is missing, unknown or has a value that is not allowed; `field` names it and `detail` says what it should be. `invalid_json`: the body is not JSON. `idempotency_key_required` (only when creating): the header is missing or not allowed.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "NoticeConflict": {
+        "description": "`notice_locked`: riders already see the notice, or a person has saved it in Office, and this key has no `notices:publish`. `notice_ended` (only when changing): the notice has ended.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "TooLarge": {
+        "description": "`body_too_large`: more than 256 KB.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "KeyReused": {
+        "description": "`idempotency_key_reused`: this `Idempotency-Key` was used in the last 24 hours for a notice with other content.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "TooManyNotices": {
+        "description": "`notice_limit`: the operator reached its limit for new or changed notices through the API. `rate_limited`, `api_busy`: as everywhere.",
+        "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "NotModified": {
@@ -452,7 +692,7 @@
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Unavailable": {
-        "description": "`unavailable`: the server has no current data, for example just after a restart.",
+        "description": "`unavailable`: the server has no current data, for example just after a restart, or its database did not answer. A notice may have been written then: repeat the request with the same `Idempotency-Key`.",
         "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       }
@@ -590,6 +830,138 @@
           "name": { "type": "string", "description": "As in Buspilot Office." }
         }
       },
+      "Notices": {
+        "type": "object",
+        "required": ["notices"],
+        "properties": { "notices": { "type": "array", "items": { "$ref": "#/components/schemas/Notice" } } }
+      },
+      "NoticeCategory": {
+        "type": "string",
+        "description": "As in Office: a cancellation, a delay, something general, or an event.",
+        "enum": ["cancellation", "delay", "general", "event"]
+      },
+      "Notice": {
+        "type": "object",
+        "required": ["id", "own", "target", "category", "title", "body", "state", "publishedAt", "endsAt", "updatedAt", "push"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "own": { "type": "boolean", "description": "This key made it, or one that this key replaced (or that replaced it)." },
+          "target": {
+            "type": "object",
+            "description": "Whom it is for.",
+            "required": ["members", "route", "trip"],
+            "properties": {
+              "members": { "type": "boolean", "description": "All members of the operator." },
+              "route": { "type": ["string", "null"], "format": "uuid", "description": "Everybody who sees this route." },
+              "trip": { "type": ["string", "null"], "format": "uuid", "description": "A message from the crew about this trip of the route." }
+            }
+          },
+          "category": { "$ref": "#/components/schemas/NoticeCategory" },
+          "title": { "$ref": "#/components/schemas/Text" },
+          "body": { "$ref": "#/components/schemas/Text" },
+          "state": {
+            "type": "string",
+            "description": "`draft`: waits for a person in Office. `scheduled`: a person set a time. `published`: riders see it now. `ended`: past its end, or withdrawn. Notices of others are always `published`.",
+            "enum": ["draft", "scheduled", "published", "ended"]
+          },
+          "publishedAt": { "type": ["string", "null"], "format": "date-time", "description": "Of a scheduled one in the future; `null` for a draft." },
+          "endsAt": { "type": ["string", "null"], "format": "date-time", "description": "`null`: no end." },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "push": {
+            "type": ["object", "null"],
+            "description": "Only for the key's own notices with a push, else `null`.",
+            "required": ["phones", "fewerThanFive"],
+            "properties": {
+              "phones": { "type": ["integer", "null"], "minimum": 5, "description": "Phones the push was sent to; `null` when it has not gone out, or went to fewer than 5." },
+              "fewerThanFive": { "type": "boolean", "description": "It went to fewer than 5 phones, perhaps to none: the exact number could tell who they are." }
+            }
+          }
+        }
+      },
+      "WrittenNotice": {
+        "type": "object",
+        "required": ["notice", "warnings"],
+        "properties": {
+          "notice": { "$ref": "#/components/schemas/Notice" },
+          "warnings": {
+            "type": "array",
+            "description": "The notice was accepted, but look at this.",
+            "items": {
+              "type": "object",
+              "required": ["code", "detail"],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "description": "`language_missing`: no title or body in Japanese or English; nothing is translated. `trips_still_planned`: a cancellation notice does not cancel trips.",
+                  "enum": ["language_missing", "trips_still_planned"]
+                },
+                "detail": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "Title": {
+        "type": "object",
+        "description": "By language (`ja`, `en`, …), 1 to 10 languages. At most 200 characters each, no line breaks. Send Japanese and English if you can.",
+        "minProperties": 1,
+        "maxProperties": 10,
+        "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "Body": {
+        "type": "object",
+        "description": "By language, as the title. At most 10,000 characters each. Plain text.",
+        "minProperties": 1,
+        "maxProperties": 10,
+        "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 10000 }
+      },
+      "EndsAt": {
+        "type": ["string", "null"],
+        "format": "date-time",
+        "description": "When riders stop seeing it: a time with its time zone (`Z` or `+09:00`), in the future and at most a year away. A cancellation needs one; otherwise `null` or left out means no end."
+      },
+      "NewNotice": {
+        "type": "object",
+        "description": "Fields that are not described here are refused.",
+        "required": ["target", "category", "title", "body"],
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "One route that the key covers, or all members of the operator (only a key for all routes).",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["route"],
+                "additionalProperties": false,
+                "properties": { "route": { "type": "string", "format": "uuid" } }
+              },
+              {
+                "type": "object",
+                "required": ["members"],
+                "additionalProperties": false,
+                "properties": { "members": { "type": "boolean", "const": true } }
+              }
+            ]
+          },
+          "category": { "$ref": "#/components/schemas/NoticeCategory" },
+          "title": { "$ref": "#/components/schemas/Title" },
+          "body": { "$ref": "#/components/schemas/Body" },
+          "endsAt": { "$ref": "#/components/schemas/EndsAt" },
+          "push": { "type": "boolean", "default": false, "description": "Also as a push to the phones of riders who see it, once, when it is published. For a draft, the person who releases it sees and can change this." },
+          "publish": { "type": "boolean", "default": false, "description": "`true`: riders see it at once (needs `notices:publish`). Otherwise it is a draft." }
+        }
+      },
+      "NoticeChange": {
+        "type": "object",
+        "description": "At least one of these. Other fields are refused.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+          "title": { "$ref": "#/components/schemas/Title" },
+          "body": { "$ref": "#/components/schemas/Body" },
+          "endsAt": { "$ref": "#/components/schemas/EndsAt" }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "An error (RFC 9457). Programs should look at `code`; `title` and `detail` are for people and can change.",
@@ -601,8 +973,12 @@
           "detail": { "type": "string" },
           "code": {
             "type": "string",
-            "enum": ["invalid_parameter", "key_missing", "key_invalid", "plan_required", "permission_required", "not_found", "rate_limited", "api_busy", "internal_error", "unavailable"]
-          }
+            "enum": [
+              "invalid_parameter", "invalid_json", "invalid_notice", "idempotency_key_required", "key_missing", "key_invalid", "plan_required", "permission_required",
+              "not_found", "notice_locked", "notice_ended", "body_too_large", "idempotency_key_reused", "notice_limit", "rate_limited", "api_busy", "internal_error", "unavailable"
+            ]
+          },
+          "field": { "type": "string", "description": "Only with `invalid_notice`: the field that is wrong, for example `title.ja`." }
         }
       }
     }

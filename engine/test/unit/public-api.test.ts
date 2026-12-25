@@ -12,10 +12,13 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import type { ApiKey } from '../../src/api/keys.ts';
 import { ApiKeys } from '../../src/api/keys.ts';
+import type { ApiNoticeStore } from '../../src/api/notices.ts';
+import { ApiNotices } from '../../src/api/notices.ts';
 import type { PublicApiLimits } from '../../src/http/public-api.ts';
 import { defaultPublicApiLimits, mountPublicApi } from '../../src/http/public-api.ts';
 import type { ViewContext } from '../../src/live/views.ts';
 import type { LogFields, Logger } from '../../src/log.ts';
+import { noNotices } from '../notices.ts';
 import { assertDescribed, checkExamples, describedCodes, describedOperations } from '../openapi.ts';
 
 const HOST = 'api.example.org';
@@ -30,7 +33,7 @@ const row = (n: number, over: Partial<ApiKey> = {}): ApiKey => ({
 interface Setup {
   app: Hono;
   /** A request to the API's host name; `key` null: no Authorization header. */
-  get: (path: string, key?: string | null, headers?: Record<string, string>, method?: string) => Promise<Response>;
+  get: (path: string, key?: string | null, headers?: Record<string, string>, method?: string, body?: string) => Promise<Response>;
   tick: (ms: number) => void;
   counts: () => Promise<Record<string, number>>;
   hub: { fresh: boolean; ctx: ViewContext | null };
@@ -38,7 +41,7 @@ interface Setup {
   reload: () => Promise<void>;
 }
 
-async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipHeader?: string | null; on?: boolean } = {}): Promise<Setup> {
+async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipHeader?: string | null; on?: boolean; notices?: Partial<ApiNoticeStore> } = {}): Promise<Setup> {
   let now = START;
   const written = new Map<string, number>();
   const logged: string[] = [];
@@ -63,7 +66,7 @@ async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipH
   mountPublicApi(app, {
     host: HOST, log,
     deps: o.on === false ? null : {
-      keys, hub, log, clientIpHeader: o.ipHeader === undefined ? 'cf-connecting-ip' : o.ipHeader,
+      keys, hub, notices: new ApiNotices({ store: { ...noNotices, ...o.notices }, nowMs: () => now }), log, clientIpHeader: o.ipHeader === undefined ? 'cf-connecting-ip' : o.ipHeader,
       limits: { ...defaultPublicApiLimits, ...o.limits }, nowMs: () => now,
     },
   });
@@ -72,8 +75,8 @@ async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipH
   app.all('/v1/*', (c) => c.text('internal'));
   return {
     app, hub, logged,
-    get: async (path, key = text(1), headers = {}, method = 'GET') => await app.request(`https://${HOST}${path}`, {
-      method, headers: { 'CF-Connecting-IP': '192.0.2.1', ...(key === null ? {} : { Authorization: `Bearer ${key}` }), ...headers },
+    get: async (path, key = text(1), headers = {}, method = 'GET', body) => await app.request(`https://${HOST}${path}`, {
+      method, ...(body === undefined ? {} : { body }), headers: { 'CF-Connecting-IP': '192.0.2.1', ...(key === null ? {} : { Authorization: `Bearer ${key}` }), ...headers },
     }),
     tick: (ms) => { now += ms; },
     counts: async () => { await keys.flush(); return Object.fromEntries(written); },
@@ -84,9 +87,9 @@ async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipH
 const seenCodes = new Set<string>();
 
 /** The answer is the error `code`, as the OpenAPI file describes it. */
-async function assertProblem(r: Response, status: number, code: string, path = '/operator'): Promise<void> {
+async function assertProblem(r: Response, status: number, code: string, path = '/operator', method = 'get'): Promise<void> {
   const copy = r.clone();
-  const body = await assertDescribed(path, r) as { status: number; code: string };
+  const body = await assertDescribed(path, r, method) as { status: number; code: string };
   assert.deepEqual([r.status, body.status, body.code], [status, status, code]);
   assert.equal(r.headers.get('Cache-Control'), 'no-store');
   seenCodes.add(code);
@@ -319,6 +322,68 @@ describe('public API: the frame (server#452)', () => {
       if ('closeAllConnections' in server) server.closeAllConnections();
       await closed;
     }
+  });
+
+  it('writing a notice: every way it is refused, with nothing asked of the database when the request alone says so (server#454)', async () => {
+    let asked = 0;
+    let next: Awaited<ReturnType<ApiNoticeStore['create']>> | Error = { status: 'not_found' };
+    const say = (): Promise<never> => { asked++; return next instanceof Error ? Promise.reject(next) : Promise.resolve(next as never); };
+    const s = await setup([row(1, { permissions: ['notices:draft'] }), row(2, { permissions: ['trips:read', 'notices:read'] }), row(3, { permissions: ['notices:publish'], planAllows: false })], {
+      notices: { create: say, change: say, withdraw: say }, limits: { perKey: { perSecond: 1000, burst: 1000 }, total: { perSecond: 1000, burst: 1000 } },
+    });
+    const good = { target: { route: ROUTE }, category: 'delay', title: { ja: '遅れ' }, body: { ja: '約10分' } };
+    const post = (body: unknown = good, headers: Record<string, string> = { 'Idempotency-Key': 'a1' }, key?: string): Promise<Response> =>
+      s.get('/v1/notices', key, headers, 'POST', typeof body === 'string' ? body : JSON.stringify(body));
+    for (const [method, path, at] of [['POST', '/v1/notices', '/notices'], ['PATCH', `/v1/notices/${ROUTE}`, '/notices/{id}'], ['POST', `/v1/notices/${ROUTE}/withdraw`, '/notices/{id}/withdraw']] as const) {
+      await assertProblem(await s.get(path, text(2), {}, method, '{}'), 403, 'permission_required', at, method.toLowerCase());
+      await assertProblem(await s.get(path, text(3), {}, method, '{}'), 403, 'plan_required', at, method.toLowerCase());
+      await assertProblem(await s.get(path, text(9), {}, method, '{}'), 401, 'key_invalid', at, method.toLowerCase());
+    }
+    for (const headers of [{}, { 'Idempotency-Key': '' }, { 'Idempotency-Key': 'a b' }, { 'Idempotency-Key': 'x'.repeat(256) }]) {
+      await assertProblem(await post(good, headers as Record<string, string>), 400, 'idempotency_key_required', '/notices', 'post');
+    }
+    for (const body of ['', '{', '\u0000']) await assertProblem(await post(body), 400, 'invalid_json', '/notices', 'post');
+    await assertProblem(await post(' '.repeat(256 * 1024 + 1)), 413, 'body_too_large', '/notices', 'post');
+    await assertProblem(await post({}), 400, 'invalid_notice', '/notices', 'post');
+    await assertProblem(await s.get('/v1/notices/x', text(1), {}, 'PATCH', '{}'), 404, 'not_found', '/notices/{id}', 'patch');
+    await assertProblem(await s.get('/v1/notices/x/withdraw', text(1), {}, 'POST'), 404, 'not_found', '/notices/{id}/withdraw', 'post');
+    assert.equal(asked, 0);
+
+    await assertProblem(await post(), 404, 'not_found', '/notices', 'post');
+    next = { status: 'idempotency_key_reused' };
+    await assertProblem(await post(), 422, 'idempotency_key_reused', '/notices', 'post');
+    next = { status: 'invalid_end' };
+    assert.equal((await (await post()).json() as { field: string }).field, 'endsAt');
+    next = { status: 'notice_limit', retryAfter: 77 };
+    const limited = await post();
+    assert.equal(limited.headers.get('Retry-After'), '77');
+    await assertProblem(limited, 429, 'notice_limit', '/notices', 'post');
+    for (const status of ['notice_locked', 'notice_ended'] as const) {
+      next = { status };
+      await assertProblem(await s.get(`/v1/notices/${ROUTE}`, text(1), {}, 'PATCH', '{"endsAt":null}'), 409, status, '/notices/{id}', 'patch');
+      await assertProblem(await s.get(`/v1/notices/${ROUTE}/withdraw`, text(1), {}, 'POST'), 409, status, '/notices/{id}/withdraw', 'post');
+    }
+    // The key was ended since the engine read it.
+    next = { status: 'key_invalid' };
+    await assertProblem(await post(), 401, 'key_invalid', '/notices', 'post');
+    // Another try can help, or not; the text of a notice is in no log.
+    next = Object.assign(new Error('canceling statement'), { code: '57014' });
+    await assertProblem(await post(), 503, 'unavailable', '/notices', 'post');
+    next = Object.assign(new Error('no such function'), { code: '42883' });
+    await assertProblem(await post(), 500, 'internal_error', '/notices', 'post');
+    assert.equal(s.logged.length, 2);
+    assert.ok(!s.logged.join().includes('約10分'));
+  });
+
+  it('writing works while the live data is old, not while the keys are', async () => {
+    const s = await setup([row(1, { permissions: ['notices:draft', 'notices:read'] })], { notices: { withdraw: () => Promise.resolve({ status: 'ok' }) } });
+    s.hub.fresh = false;
+    const r = await s.get(`/v1/notices/${ROUTE}/withdraw`, text(1), {}, 'POST');
+    assert.equal(r.status, 204);
+    await assertDescribed('/notices/{id}/withdraw', r, 'post');
+    await assertProblem(await s.get('/v1/notices'), 503, 'unavailable', '/notices');
+    s.tick(301_000);
+    await assertProblem(await s.get(`/v1/notices/${ROUTE}/withdraw`, text(1), {}, 'POST'), 503, 'unavailable', '/notices/{id}/withdraw', 'post');
   });
 
   it('the OpenAPI file: its examples fit, everything in it is served, every error code was seen', async () => {

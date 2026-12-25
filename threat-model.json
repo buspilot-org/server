@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 711,
+    "documented": 724,
     "inferred": 0
   },
   "components": [
@@ -76,6 +76,7 @@
         "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
         "save_pattern_stops(…), trip_pattern.archived_at",
         "publish_post_now(post)",
+        "publish_post_now(post, updated_at)",
         "revoke_public_code(code)",
         "list_staff, set_staff_display_name, mark_operator_seen",
         "add_staff_by_email(…)",
@@ -218,6 +219,9 @@
         "GET /api/v1/…",
         "GET /api/v1/trips",
         "GET /api/v1/trips/{id}",
+        "GET /api/v1/notices, GET /api/v1/notices/{id}",
+        "POST /api/v1/notices",
+        "PATCH /api/v1/notices/{id}, POST /api/v1/notices/{id}/withdraw",
         "GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json",
         "GET /v1/member/areas, /areas/:id/:version.json",
         "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
@@ -682,7 +686,7 @@
       "parameter": "request rate, body size",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER), 50 a second for all keys together (429); no body is read",
+      "caller_must_enforce": "none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER), 50 a second for all keys together (429); a body is read only for a key with notices:draft or notices:publish, up to 256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once and 30 wait, else 503",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\", \"Limits\""
     },
@@ -701,6 +705,33 @@
       "attacker_controllable": "yes",
       "component": "engine-live",
       "caller_must_enforce": "none — P-API-READ-COVERED: everything that GET /v1/trips does not list is 404",
+      "provenance": "documented",
+      "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
+    },
+    {
+      "entry_point": "GET /api/v1/notices, GET /api/v1/notices/{id}",
+      "parameter": "notice id",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 in the list, besides late messages of the crew",
+      "provenance": "documented",
+      "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
+    },
+    {
+      "entry_point": "POST /api/v1/notices",
+      "parameter": "Idempotency-Key, target, category, title, body, end, push, publish",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-API-WRITE-CHECKED, P-API-NOTICE-LIMITS, P-API-NOTICE-ONCE: Idempotency-Key 1 to 255 visible ASCII characters; unknown fields are refused; title and body at most 200 and 10,000 characters in up to 10 languages, no control characters; an end ahead and within a year, a must for a cancellation; what the texts say is not checked (D-API-NOTICE-UNCHECKED)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
+    },
+    {
+      "entry_point": "PATCH /api/v1/notices/{id}, POST /api/v1/notices/{id}/withdraw",
+      "parameter": "notice id; title, body, end",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-API-NOTICE-OWN: another's notice is 404; checked like a new one; target, category and push cannot be changed, an ended notice does not come back",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
     },
@@ -1452,6 +1483,15 @@
       "source": "README \"Posts\", \"Publish now\"; supabase/migrations/20270124100000_publish_post_now.sql header"
     },
     {
+      "entry_point": "publish_post_now(post, updated_at)",
+      "parameter": "post ID, the time last read",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-TENANT-RLS: as publish_post_now(post), with the same P0002 for unknown and forbidden posts, checked first; another version than the one read, or none given, is BP409 and nothing is published (server#454, for office#209)",
+      "provenance": "documented",
+      "source": "README \"Posts\", \"Publish now\"; supabase/tests/95_api_notices_test.sql"
+    },
+    {
       "entry_point": "revoke_public_code(code)",
       "parameter": "code",
       "attacker_controllable": "yes",
@@ -1719,7 +1759,7 @@
       "**Environment**: read only in `engine/src/config.ts`.",
       "**Logs, gtfs service**: feed ids, counts, states and errors, with the database password and the bucket keys replaced; on GitHub Actions they are public (`D-JOB-LOG-MASKING`).",
       "**Database writes by the gtfs service**: `gtfs_source` and `gtfs_source_version`, the imported operators, the public codes of their routes and stops, the end of follows whose stop, route or trip left a feed, and `gtfs_feed` \")*.",
-      "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), crew push targets (deleted when invalid) and what was pushed, late messages of the crew as posts to riders (`late_message`, `post`), automatic shift ends, `print_sheet_scan`, the state of emails to owners (`private.support_mail`, `private.api_key_mail`).",
+      "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), crew push targets (deleted when invalid) and what was pushed, late messages of the crew as posts to riders (`late_message`, `post`), notices of operators' own systems with their log (`post`, `api_notice`, `private.api_key_event`, `private.api_notice_request`; server#454), automatic shift ends, `print_sheet_scan`, the state of emails to owners (`private.support_mail`, `private.api_key_mail`).",
       "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
     ],
     "does_not": [
@@ -1741,7 +1781,7 @@
       "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
       "**Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never coordinates, request paths, tokens, push targets or client IPs; device IDs of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices \", \"Logs\"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a failed request.",
       "**Bucket writes by the gtfs service**: feed copies (written once, never deleted), timetable and area files, the manifest, and the operators' own feeds \")*.",
-      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-purge-api-keys` (daily, server#451: emails, log, usage and ended keys of the public API past their time), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-purge-api-keys` (daily, server#451: emails, log, usage and ended keys of the public API past their time, and remembered requests for notices, server#454), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
     ],
     "provenance": "inferred"
   },
@@ -2245,6 +2285,46 @@
       "conditions": "a vehicle only with vehicles:read and inside a trip, with the ID from private.api_vehicles; the secret in private.api_secret stays in the database",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\"; engine/test/unit/public-api-trips.test.ts, supabase/tests/94_api_trips_test.sql"
+    },
+    {
+      "property": "P-API-WRITE-CHECKED",
+      "violation_symptom": "x-authentication-bypass, integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "PUBLIC_API on; a write through the database functions of the Engine's role, which check key, end, plan, permission and route in the transaction that writes",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\", \"Notices\"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts"
+    },
+    {
+      "property": "P-API-NOTICE-OWN",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "the notice was made by a key of the same line of replacements, on a route the key covers now; for a key with only notices:draft, not published and not saved by a person",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\", \"Notices\"; supabase/tests/95_api_notices_test.sql"
+    },
+    {
+      "property": "P-API-NOTICE-LIMITS",
+      "violation_symptom": "x-resource-exhaustion",
+      "severity_tier": "security",
+      "conditions": "counted from private.api_key_event for all keys of the operator, one write per operator at a time",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\", \"Notices\"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts"
+    },
+    {
+      "property": "P-API-NOTICE-ONCE",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "correctness",
+      "conditions": "the same Idempotency-Key and content from the same key, or one that replaced it, within 24 hours",
+      "provenance": "documented",
+      "source": "engine/README.md \"Public API\"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts"
+    },
+    {
+      "property": "P-API-READ-NOTICES",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "PUBLIC_API on; the key has notices:read; the route is in use and covered by the key; a late message only while its trip is shown to the key",
+      "provenance": "documented",
+      "source": "engine/README.md \"Public API\"; supabase/tests/95_api_notices_test.sql, engine/test/unit/public-api-notices.test.ts"
     },
     {
       "property": "P-POSITION-ONLY-ACTIVE-TRIP",
@@ -2832,6 +2912,20 @@
       "source": "README \"Keys of the public API\": \"The old one ends at once or after 7 days\"; engine/README.md \"Public API\""
     },
     {
+      "property": "D-API-NOTICE-UNCHECKED",
+      "reason": "engine-live, database; an owner chooses who gets notices:publish, and all owners are told; notices:draft leaves the release to a person; the limits (P-API-NOTICE-LIMITS); clients escape the text (R-ESCAPE-STAFF-TEXT). Basis: a maintainer ruling",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-API-NOTICE-OUTLIVES-KEY",
+      "reason": "database; editors can see which posts a key made (api_notice). Basis: a maintainer ruling",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
       "property": "D-STAFF-CARD-MAKER-KNOWS",
       "reason": "database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered phone. Basis: stated",
       "false_friend": true,
@@ -3172,7 +3266,7 @@
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
       "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
-      "cites": "properties_provided[17]",
+      "cites": "properties_provided[22]",
       "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {
@@ -3190,13 +3284,13 @@
     {
       "reported_as": "the Engine answers Access-Control-Allow-Origin: *",
       "why_safe": "Covers engine-live; symptom 'x-csrf'. Exact-match conditions (§1.15): the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential.",
-      "cites": "properties_provided[15]",
+      "cites": "properties_provided[20]",
       "suppression": "the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential"
     },
     {
       "reported_as": "the live API answers 404 instead of 403 for a route the viewer may not see",
       "why_safe": "Covers engine-live; symptom 'x-wrong-status'. Exact-match conditions (§1.15): the route exists and the viewer lacks access.",
-      "cites": "properties_provided[14]",
+      "cites": "properties_provided[19]",
       "suppression": "the route exists and the viewer lacks access"
     }
   ],

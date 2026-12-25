@@ -8,8 +8,12 @@
  * - `GET /api/v1/routes`: the routes the key covers (server#453)
  * - `GET /api/v1/trips?route=…&status=…`: today's trips on them
  * - `GET /api/v1/trips/{id}`: one of them
+ * - `GET /api/v1/notices`, `GET /api/v1/notices/{id}`: notices to riders (server#454)
+ * - `POST /api/v1/notices`: makes one, as a draft or published at once
+ * - `PATCH /api/v1/notices/{id}`, `POST /api/v1/notices/{id}/withdraw`: the key's own
  *
- * What a key may read of routes and trips is decided in api/trips.ts.
+ * What a key may read of routes and trips is decided in api/trips.ts, what it
+ * may read and write of notices in the database (api/notices.ts).
  *
  * It has an app of its own, so nothing registered for the internal addresses
  * (/v1/live, /v1/public, /v1/staff, CORS) applies to it, and the other way
@@ -17,7 +21,7 @@
  * host name (PUBLIC_API_HOST) that part is left out, and everything else
  * there answers 404, also while the API is off.
  *
- * Every endpoint goes through `endpoint()`, which checks the key first and
+ * Every endpoint goes through `checked()`, which checks the key first and
  * hands it over. The order of the checks:
  *
  * 1. no key, or one that doesn't work: 401, limited per client address. The
@@ -29,7 +33,11 @@
  * 5. the key lacks the permission: 403.
  * 6. too many requests with all keys together: 429, so that a busy customer
  *    never delays positions and arrival alerts.
- * 7. the engine's data not loaded or too old: 503.
+ * 7. only for reading: the engine's data not loaded or too old: 503. A
+ *    notice needs none of it, and is needed most when something is broken.
+ *
+ * Only then a body is read, up to a fixed size: otherwise anybody without a
+ * key could hold memory.
  *
  * Keys are never logged. No CORS headers: a web page must not hold a key.
  */
@@ -38,8 +46,10 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { ApiKey, ApiKeys, ApiPermission } from '../api/keys.ts';
+import type { ApiNotices, NoticeRefusal } from '../api/notices.ts';
+import { apiNotice, END_RULE, InvalidNotice, newNoticeOf, noticeChangeOf, NoticesUnavailable, warningsOf } from '../api/notices.ts';
 import type { ApiTrip } from '../api/trips.ts';
-import { apiRoutes, apiTripById, apiTrips, covers, TRIP_STATUSES } from '../api/trips.ts';
+import { apiRoutes, apiTripById, apiTrips, covers, showsTrip, TRIP_STATUSES } from '../api/trips.ts';
 import type { TripStatus } from '../core/types.ts';
 import type { LiveHub } from '../live/hub.ts';
 import { isUuid } from '../live/ids.ts';
@@ -68,6 +78,7 @@ export const defaultPublicApiLimits: PublicApiLimits = {
 export interface PublicApiDeps {
   keys: Pick<ApiKeys, 'find' | 'names' | 'count' | 'fresh' | 'loaded' | 'listening'>;
   hub: Pick<LiveHub, 'context' | 'fresh'>;
+  notices: Pick<ApiNotices, 'list' | 'byId' | 'create' | 'change' | 'withdraw'>;
   log: Logger;
   /** Lowercase header with the client IP from a trusted proxy; null: no limit per address. */
   clientIpHeader: string | null;
@@ -79,24 +90,33 @@ export interface PublicApiDeps {
 /** The errors of the API: programs compare `code`, so one that is in use never changes. */
 const PROBLEMS = {
   invalid_parameter: [400, 'Bad Request', 'A parameter in the address has a value that is not allowed, or is there more than once.'],
+  invalid_json: [400, 'Bad Request', 'The body must be JSON in UTF-8.'],
+  invalid_notice: [400, 'Bad Request', 'The notice has a field that is missing or not allowed.'],
+  idempotency_key_required: [400, 'Bad Request', 'Send a header "Idempotency-Key" with 1 to 255 visible ASCII characters: a new one for each notice, the same one when you repeat a request.'],
   key_missing: [401, 'Unauthorized', 'Send the API key in the header "Authorization: Bearer <key>".'],
   key_invalid: [401, 'Unauthorized', 'This API key does not work: it is unknown, was ended or has expired.'],
   plan_required: [403, 'Forbidden', "The operator's plan does not include the public API. The key works again when the plan does."],
   permission_required: [403, 'Forbidden', 'This key does not have the permission for this address. GET /v1/operator shows what it may do.'],
   not_found: [404, 'Not Found', 'There is nothing at this address, or this key does not cover it.'],
+  notice_locked: [409, 'Conflict', 'Riders already see this notice, or a person has saved it in Buspilot Office. A key without notices:publish can no longer change or withdraw it.'],
+  notice_ended: [409, 'Conflict', 'This notice has ended. Create a new one instead.'],
+  body_too_large: [413, 'Content Too Large', 'The body is too large.'],
+  idempotency_key_reused: [422, 'Unprocessable Content', 'This Idempotency-Key was used in the last 24 hours for a notice with other content.'],
+  notice_limit: [429, 'Too Many Requests', 'The operator has reached its limit for new or changed notices through the API. Wait as long as the Retry-After header says. Buspilot Office still works.'],
   rate_limited: [429, 'Too Many Requests', 'Too many requests. Wait as long as the Retry-After header says.'],
   api_busy: [429, 'Too Many Requests', 'The API is busy with the requests of all customers. Wait as long as the Retry-After header says.'],
   internal_error: [500, 'Internal Server Error', 'Something went wrong on our side.'],
   unavailable: [503, 'Service Unavailable', 'The server has no current data right now. Try again after the time in the Retry-After header.'],
 } as const satisfies Record<string, readonly [number, string, string]>;
 
-/** RFC 9457. */
-function problem(c: Context, code: keyof typeof PROBLEMS, retryAfterS?: number): Response {
-  const [status, title, detail] = PROBLEMS[code];
+/** RFC 9457. `wrong`: the field of a notice that is not right, and what it should be. */
+function problem(c: Context, code: keyof typeof PROBLEMS, retryAfterS?: number, wrong?: { field: string | null; detail: string }): Response {
+  const [status, title, text] = PROBLEMS[code];
+  const detail = wrong?.detail ?? text;
   c.header('Cache-Control', 'no-store');
   if (retryAfterS !== undefined) c.header('Retry-After', String(retryAfterS));
   if (status === 401) c.header('WWW-Authenticate', code === 'key_missing' ? 'Bearer' : 'Bearer error="invalid_token"');
-  return c.body(JSON.stringify({ type: 'about:blank', title, status, detail, code }), status, { 'Content-Type': 'application/problem+json' });
+  return c.body(JSON.stringify({ type: 'about:blank', title, status, detail, code, ...(wrong?.field ? { field: wrong.field } : {}) }), status, { 'Content-Type': 'application/problem+json' });
 }
 
 /** The text of an answer with its ETag. */
@@ -157,7 +177,50 @@ class SharedTrips {
 interface Env { Bindings: { publicHost?: boolean } }
 
 /** What an endpoint gets: the key that was checked and the engine's data. null: nothing the key may know about. */
-type Build = (key: ApiKey, ctx: ViewContext, c: Context) => Rendered | null | 'invalid_parameter';
+type Build = (key: ApiKey, ctx: ViewContext, c: Context) => Rendered | null | 'invalid_parameter' | Promise<Rendered | null>;
+
+/** Enough for title and body in Japanese and English at their full length, also with every character written as \uXXXX. */
+const BODY_MAX = 256 * 1024;
+/** A body that takes longer is given up (ms). */
+const BODY_TIME_MS = 10_000;
+
+/** The JSON in the body; undefined: none, or not JSON. */
+async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' | 'body_too_large'> {
+  if (Number(c.req.header('Content-Length') ?? 0) > BODY_MAX) return 'body_too_large';
+  const reader = c.req.raw.body?.getReader();
+  if (!reader) return 'invalid_json';
+  const late = new AbortController();
+  const timer = setTimeout(() => { late.abort(); void reader.cancel().catch(() => undefined); }, BODY_TIME_MS);
+  try {
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (let r = await reader.read(); !r.done; r = await reader.read()) {
+      size += (r.value as Uint8Array).byteLength;
+      if (size > BODY_MAX) {
+        void reader.cancel().catch(() => undefined);
+        return 'body_too_large';
+      }
+      parts.push(r.value as Uint8Array);
+    }
+    return late.signal.aborted ? 'invalid_json' : { json: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))) as unknown };
+  } catch {
+    return 'invalid_json';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** An answer to a write: about this moment, for nobody to keep. */
+function written(c: Context, status: 200 | 201, body: object): Response {
+  c.header('Cache-Control', 'no-store');
+  return c.body(JSON.stringify(body), status, { 'Content-Type': 'application/json' });
+}
+
+function refused(c: Context, r: NoticeRefusal): Response {
+  if (r.status === 'notice_limit') return problem(c, 'notice_limit', r.retryAfter);
+  if (r.status === 'invalid_end') return problem(c, 'invalid_notice', undefined, { field: 'endsAt', detail: END_RULE });
+  return problem(c, r.status);
+}
 
 /** The API's own app; `deps` null: switched off, everything is 404. */
 function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
@@ -166,20 +229,22 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
   });
   api.notFound((c) => problem(c, 'not_found'));
   api.onError((err, c) => {
+    if (err instanceof InvalidNotice) return problem(c, 'invalid_notice', undefined, { field: err.field, detail: err.message });
+    if (err instanceof NoticesUnavailable) {
+      log.warn('a notice of the public API was not read or written', { error: errorMessage(err), cause: err.cause === undefined ? null : errorMessage(err.cause) });
+      return problem(c, 'unavailable', 5);
+    }
     log.error('unhandled error in the public API', { error: errorMessage(err) });
     return problem(c, 'internal_error');
   });
   if (deps === null) return api;
 
-  const { keys, hub } = deps;
+  const { keys, hub, notices } = deps;
   const limits = deps.limits ?? defaultPublicApiLimits;
   const perKey = new RateLimiter(limits.perKey);
   const wrongKeys = new RateLimiter(limits.wrongKeyPerIp);
   const total = new RateLimiter(limits.total);
   const nowMs = deps.nowMs ?? Date.now;
-
-  // Nothing here takes a body, so none is read: that would let anybody without a key hold memory.
-  // An endpoint that takes one needs a limit of its own, after the key check.
 
   const refuseKey = (c: Context, code: 'key_missing' | 'key_invalid'): Response => {
     if (deps.clientIpHeader !== null) {
@@ -191,25 +256,31 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     return problem(c, code);
   };
 
-  /** `permission` null: every key may. */
+  /** The key of a request that may go on, or the answer to one that may not. `allowed`: one of these permissions; null: every key may. */
+  const checked = (c: Context, allowed: readonly ApiPermission[] | null): ApiKey | Response => {
+    const text = /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+    if (text === undefined) return refuseKey(c, 'key_missing');
+    // Before the look-up: a key made or ended since the last read would get the wrong answer.
+    if (!keys.fresh) return problem(c, 'unavailable', 30);
+    const key = keys.find(text);
+    if (!key) return refuseKey(c, 'key_invalid');
+    keys.count(key);
+    const wait = perKey.take(key.id, nowMs());
+    if (wait > 0) return problem(c, 'rate_limited', wait);
+    if (!key.planAllows) return problem(c, 'plan_required');
+    if (allowed !== null && !allowed.some((p) => key.permissions.includes(p))) return problem(c, 'permission_required');
+    const busy = total.take('all', nowMs());
+    return busy > 0 ? problem(c, 'api_busy', busy) : key;
+  };
+
+  /** For reading. */
   const endpoint = (path: `/api/v1/${string}`, permission: ApiPermission | null, build: Build): void => {
-    api.get(path, (c) => {
-      const text = /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
-      if (text === undefined) return refuseKey(c, 'key_missing');
-      // Before the look-up: a key made or ended since the last read would get the wrong answer.
-      if (!keys.fresh) return problem(c, 'unavailable', 30);
-      const key = keys.find(text);
-      if (!key) return refuseKey(c, 'key_invalid');
-      keys.count(key);
-      const wait = perKey.take(key.id, nowMs());
-      if (wait > 0) return problem(c, 'rate_limited', wait);
-      if (!key.planAllows) return problem(c, 'plan_required');
-      if (permission !== null && !key.permissions.includes(permission)) return problem(c, 'permission_required');
-      const busy = total.take('all', nowMs());
-      if (busy > 0) return problem(c, 'api_busy', busy);
+    api.get(path, async (c) => {
+      const key = checked(c, permission && [permission]);
+      if (key instanceof Response) return key;
       const ctx = hub.fresh ? hub.context() : null;
       if (!ctx) return problem(c, 'unavailable', 30);
-      const body = build(key, ctx, c);
+      const body = await build(key, ctx, c);
       if (body === 'invalid_parameter') return problem(c, body);
       return body === null ? problem(c, 'not_found') : answer(c, body);
     });
@@ -251,6 +322,55 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     const id = (c.req.param('id') ?? '').toLowerCase();
     const trip = isUuid(id) ? apiTripById(ctx, key, keys.names, id) : null;
     return trip && render(trip);
+  });
+
+  /** A late message from the crew names its trip: only with one that the key is shown. */
+  const readable = (key: ApiKey, ctx: ViewContext) => (n: { tripId: string | null }): boolean => n.tripId === null || showsTrip(ctx, key, n.tripId);
+
+  endpoint('/api/v1/notices', 'notices:read', async (key, ctx) => render({ notices: (await notices.list(key)).filter(readable(key, ctx)).map(apiNotice) }));
+
+  endpoint('/api/v1/notices/:id', 'notices:read', async (key, ctx, c) => {
+    const id = (c.req.param('id') ?? '').toLowerCase();
+    const n = isUuid(id) ? await notices.byId(key, id) : null;
+    return n && readable(key, ctx)(n) ? render(apiNotice(n)) : null;
+  });
+
+  const WRITERS: readonly ApiPermission[] = ['notices:draft', 'notices:publish'];
+
+  api.post('/api/v1/notices', async (c) => {
+    const key = checked(c, WRITERS);
+    if (key instanceof Response) return key;
+    const idempotencyKey = c.req.header('Idempotency-Key') ?? '';
+    if (!/^[\x21-\x7e]{1,255}$/.test(idempotencyKey)) return problem(c, 'idempotency_key_required');
+    const body = await readBody(c);
+    if (typeof body === 'string') return problem(c, body);
+    const r = await notices.create(key, idempotencyKey, newNoticeOf(body.json));
+    if (r.status !== 'ok') return refused(c, r);
+    const notice = apiNotice(r.notice);
+    return written(c, 201, { notice, warnings: warningsOf(notice) });
+  });
+
+  api.patch('/api/v1/notices/:id', async (c) => {
+    const key = checked(c, WRITERS);
+    if (key instanceof Response) return key;
+    const id = c.req.param('id').toLowerCase();
+    if (!isUuid(id)) return problem(c, 'not_found');
+    const body = await readBody(c);
+    if (typeof body === 'string') return problem(c, body);
+    const r = await notices.change(key, id, noticeChangeOf(body.json));
+    if (r.status !== 'ok') return refused(c, r);
+    const notice = apiNotice(r.notice);
+    return written(c, 200, { notice, warnings: warningsOf(notice) });
+  });
+
+  api.post('/api/v1/notices/:id/withdraw', async (c) => {
+    const key = checked(c, WRITERS);
+    if (key instanceof Response) return key;
+    const id = c.req.param('id').toLowerCase();
+    const r = isUuid(id) ? await notices.withdraw(key, id) : { status: 'not_found' as const };
+    if (r.status !== 'ok') return refused(c, r);
+    c.header('Cache-Control', 'no-store');
+    return c.body(null, 204);
   });
 
   return api;

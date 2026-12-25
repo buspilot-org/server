@@ -10,6 +10,7 @@ import { describe, it } from 'node:test';
 import { Hono } from 'hono';
 import type { ApiKey, ApiPermission } from '../../src/api/keys.ts';
 import { ApiKeys } from '../../src/api/keys.ts';
+import { ApiNotices } from '../../src/api/notices.ts';
 import type { ApiRoute, ApiTrip } from '../../src/api/trips.ts';
 import type { TripRuntime } from '../../src/core/types.ts';
 import { mountPublicApi } from '../../src/http/public-api.ts';
@@ -18,6 +19,7 @@ import type { LiveInstanceRow, LiveRouteRow, LiveSnapshot, VehicleFix, Visibilit
 import type { ViewContext } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { assertDescribed } from '../openapi.ts';
+import { noNotices } from '../notices.ts';
 
 const NOW = new Date('2026-12-25T00:00:00Z'); // 09:00 JST
 const uuid = (kind: number, n: number): string => `e4530000-0000-4000-8000-${String(kind).padStart(2, '0')}${String(n).padStart(10, '0')}`;
@@ -156,7 +158,7 @@ async function setup(over: Partial<LiveSnapshot> = {}, keyRows: Partial<ApiKey>[
   mountPublicApi(app, {
     host: null, log: silentLogger,
     deps: {
-      keys, log: silentLogger, clientIpHeader: null, nowMs: () => ms,
+      keys, notices: new ApiNotices({ store: noNotices }), log: silentLogger, clientIpHeader: null, nowMs: () => ms,
       hub: {
         fresh: true,
         context: () => {

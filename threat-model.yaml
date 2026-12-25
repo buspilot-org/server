@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:10697b65a9d1a49ba1d5d2f46da62694fa045704a0fb05fe6140b8d7d198f1ec
+prose_version: threat-model.md@sha256:c87abd24b4d97eca10579ddad1199c6ee279298002ed4ae8df1fb7fab602ed1b
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 627
-  maintainer: 84
+  documented: 638
+  maintainer: 86
   inferred: 0
   assumption: 0
 generation:
@@ -711,7 +711,9 @@ entry_points:
     - rate
     - size
     caller_must_enforce: none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER),
-      50 a second for all keys together (429); no body is read
+      50 a second for all keys together (429); a body is read only for a key with notices:draft or notices:publish, up to
+      256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once and 30 wait,
+      else 503
     provenance:
       kind: documented
       source: engine/README.md "Public API", "Limits"
@@ -735,6 +737,46 @@ entry_points:
     control_kinds:
     - resource-name
     caller_must_enforce: 'none — P-API-READ-COVERED: everything that GET /v1/trips does not list is 404'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
+  id: GET /api/v1/notices, GET /api/v1/notices/{id}
+  parameters:
+  - name: notice id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 in
+      the list, besides late messages of the crew'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
+  id: POST /api/v1/notices
+  parameters:
+  - name: Idempotency-Key, target, category, title, body, end, push, publish
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-API-WRITE-CHECKED, P-API-NOTICE-LIMITS, P-API-NOTICE-ONCE: Idempotency-Key 1 to 255 visible
+      ASCII characters; unknown fields are refused; title and body at most 200 and 10,000 characters in up to 10 languages,
+      no control characters; an end ahead and within a year, a must for a cancellation; what the texts say is not checked
+      (D-API-NOTICE-UNCHECKED)'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
+  id: PATCH /api/v1/notices/{id}, POST /api/v1/notices/{id}/withdraw
+  parameters:
+  - name: notice id; title, body, end
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-API-NOTICE-OWN: another''s notice is 404; checked like a new one; target, category and
+      push cannot be changed, an ended notice does not come back'
     provenance:
       kind: documented
       source: engine/README.md "Public API"; engine/public-api.openapi.json
@@ -1823,6 +1865,20 @@ entry_points:
     provenance:
       kind: documented
       source: README "Posts", "Publish now"; supabase/migrations/20270124100000_publish_post_now.sql header
+- component: database
+  id: publish_post_now(post, updated_at)
+  parameters:
+  - name: post ID, the time last read
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-TENANT-RLS: as publish_post_now(post), with the same P0002 for unknown and forbidden posts,
+      checked first; another version than the one read, or none given, is BP409 and nothing is published (server#454, for
+      office#209)'
+    provenance:
+      kind: documented
+      source: README "Posts", "Publish now"; supabase/tests/95_api_notices_test.sql
 - component: database
   id: revoke_public_code(code)
   parameters:
@@ -3515,7 +3571,7 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "API" table
-- channel: answers of the public API (GET /api/v1/operator, /routes, /trips)
+- channel: answers of the public API (GET /api/v1/operator, /routes, /trips, /notices)
   component: engine-live
   taint: constrained
   taint_provenance:
@@ -3616,6 +3672,20 @@ outputs:
     provenance:
       kind: documented
       source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+- channel: api_notice rows
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Keys of the public API", "Notices"; supabase/tests/95_api_notices_test.sql
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-api-notice-rows
+    statement: that the name is still that of a key, or says who used it (D-API-KEY-NO-PERSON); that it is safe for HTML (it
+      is owner text)
+    provenance:
+      kind: documented
+      source: README "Keys of the public API", "Notices"; supabase/tests/95_api_notices_test.sql
 - channel: follow-notice pushes
   component: engine-alerts
   taint: constrained
@@ -5267,6 +5337,70 @@ properties_claimed:
   provenance:
     kind: documented
     source: engine/README.md "Public API"; engine/test/unit/public-api-trips.test.ts, supabase/tests/94_api_trips_test.sql
+- id: P-API-WRITE-CHECKED
+  components:
+  - engine-live
+  - database
+  kind: authentication
+  conditions: PUBLIC_API on; a write through the database functions of the Engine's role, which check key, end, plan, permission
+    and route in the transaction that writes
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: README "Keys of the public API", "Notices"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts
+- id: P-API-NOTICE-OWN
+  components:
+  - engine-live
+  - database
+  kind: integrity
+  conditions: the notice was made by a key of the same line of replacements, on a route the key covers now; for a key with
+    only notices:draft, not published and not saved by a person
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: README "Keys of the public API", "Notices"; supabase/tests/95_api_notices_test.sql
+- id: P-API-NOTICE-LIMITS
+  components:
+  - engine-live
+  - database
+  kind: resource-bound
+  conditions: counted from private.api_key_event for all keys of the operator, one write per operator at a time
+  tier: security-critical
+  violation_symptoms:
+  - x-resource-exhaustion
+  provenance:
+    kind: documented
+    source: README "Keys of the public API", "Notices"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts
+- id: P-API-NOTICE-ONCE
+  components:
+  - engine-live
+  - database
+  kind: integrity
+  conditions: the same Idempotency-Key and content from the same key, or one that replaced it, within 24 hours
+  tier: correctness-only
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; supabase/tests/95_api_notices_test.sql, engine/test/db/public-api-notices.test.ts
+- id: P-API-READ-NOTICES
+  components:
+  - engine-live
+  - database
+  kind: confidentiality
+  conditions: PUBLIC_API on; the key has notices:read; the route is in use and covered by the key; a late message only while
+    its trip is shown to the key
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; supabase/tests/95_api_notices_test.sql, engine/test/unit/public-api-notices.test.ts
 - id: P-POSITION-ONLY-ACTIVE-TRIP
   components:
   - database
@@ -6175,8 +6309,8 @@ properties_disclaimed:
   - gtfs-service
   - gtfs-export
   statement: 'capacity reserved per operator: one operator''s riders or staff can use up what all share (2000 Engine streams,
-    the public API''s 50 requests a second, Supabase''s hourly email limit, 15 staff invitations per project and hour, the
-    free plan''s quotas)'
+    the public API''s 50 requests a second and its 2 requests about notices at once, Supabase''s hourly email limit, 15 staff
+    invitations per project and hour, the free plan''s quotas)'
   conditions: 'every family. Basis: a maintainer ruling'
   tier: correctness-only
   false_friend: false
@@ -6324,6 +6458,34 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Keys of the public API": "The old one ends at once or after 7 days"; engine/README.md "Public API"'
+- id: D-API-NOTICE-UNCHECKED
+  components:
+  - engine-live
+  - database
+  statement: 'what a key writes in a notice being true, polite or safe: a text can be false or an insult, or carry a link
+    or a phone number of a swindler, and riders see the operator as its sender, with no sign that a program wrote it; within
+    the limits a key with notices:publish reaches every rider of its routes, and all members if it covers all routes, also
+    with a push at night; false cancellations and delays of a public route can go into the operator''s GTFS-Realtime alerts,
+    and so to route search services; one faulty key can use up the limits of the operator''s other keys, not of Office'
+  conditions: 'engine-live, database; an owner chooses who gets notices:publish, and all owners are told; notices:draft leaves
+    the release to a person; the limits (P-API-NOTICE-LIMITS); clients escape the text (R-ESCAPE-STAFF-TEXT). Basis: a maintainer
+    ruling'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-API-NOTICE-OUTLIVES-KEY
+  components:
+  - database
+  statement: 'taking back what a key wrote when the key ends: its notices stay until their end or until staff withdraw them,
+    also those of a key that was in other hands'
+  conditions: 'database; editors can see which posts a key made (api_notice). Basis: a maintainer ruling'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
