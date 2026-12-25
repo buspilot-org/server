@@ -21,9 +21,15 @@
  * the new one. Postgres applies it (private.end_ref_follows). A feed missing
  * from the new build is not checked: it may be back in the next. A feed
  * where most followed stops left at once is held (a broken file, not a
- * timetable change): logged, and checked again with the next build.
+ * timetable change): logged, and checked again with the next run.
+ *
+ * What left is known only from the earlier file. So for a feed that was not
+ * checked to the end (an error, held, missing from the build), the manifest
+ * keeps the files its follows are still to be checked against (`unchecked`),
+ * and each run checks it again until it is done (server#506).
  */
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import type postgres from 'postgres';
@@ -40,6 +46,9 @@ import type { Storage } from './storage.ts';
 /** Within this distance a stop is offered instead of one that left (as nearby_followable_stop). */
 export const NEARBY_METRES = 400;
 
+/** A pause before the feeds that failed are tried once more, for a short trouble with the database. */
+const RETRY_MS = 2000;
+
 /** More than this share of a feed's followed stops leaving at once holds the feed's endings… */
 export const HOLD_SHARE = 0.5;
 /** …when at least this many followed stops left. */
@@ -55,6 +64,11 @@ export interface RefFollow {
   routeRefs: string[];
   /** A follow for one day only. */
   onDate?: string | null;
+  /** A follow for some weekdays only (bit 0 Monday). */
+  weekdays?: number | null;
+  mutedUntil?: Date | null;
+  /** To tell which follows are of one phone (moves.ts). */
+  deviceId?: string;
 }
 
 /** One follow to end or narrow, as private.end_ref_follows takes it. */
@@ -154,27 +168,36 @@ export function metres(lat1: number, lon1: number, lat2: number, lon2: number): 
 /**
  * What to end or narrow among a feed's follows by ref (`follows`), and the
  * joined routes by ref (`joined`) that left, checked against `now` (the new
- * build); names from `old` (the previous one) where it has them.
+ * build); names from `old` (the earlier files, the newest first) where they
+ * have them.
  */
-export function followChanges(follows: readonly RefFollow[], joined: readonly string[], now: FeedView, old: FeedView | null): {
+export function followChanges(follows: readonly RefFollow[], joined: readonly string[], now: FeedView, old: readonly FeedView[]): {
   changes: FollowChange[];
   goneRouteRefs: string[];
 } {
   const changes: FollowChange[] = [];
-  const stopName = (ref: string): I18n | null => parse((old?.stop(ref) ?? now.stop(ref))?.name);
+  /** The first answer among the earlier files. */
+  const before = <T>(ask: (v: FeedView) => T | null): T | null => {
+    for (const v of old) {
+      const found = ask(v);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const stopName = (ref: string): I18n | null => parse((before((v) => v.stop(ref)) ?? now.stop(ref))?.name);
   const routeNames = (refs: readonly string[]): Record<string, I18n | null> =>
-    Object.fromEntries(refs.map((r) => [r, (old?.route(r) ?? now.route(r))?.name ?? null]));
+    Object.fromEntries(refs.map((r) => [r, (before((v) => v.route(r)) ?? now.route(r))?.name ?? null]));
   const nearbyOf = (ref: string): { nearby_stop_ref: string | null; nearby_stop_name: I18n | null } => {
-    const at = now.stop(ref) ?? old?.stop(ref) ?? null;
+    const at = now.stop(ref) ?? before((v) => v.stop(ref));
     const n = at ? now.nearby(at.lat, at.lon, at.gtfs_id) : null;
     return { nearby_stop_ref: n?.ref ?? null, nearby_stop_name: n?.name ?? null };
   };
   /** The trip's start and its time at the stop, from the build that has both. */
   const tripTimes = (tripRef: string, stopRef: string): { trip_start_time: number | null; trip_stop_time: number | null } => {
-    for (const v of [old, now]) {
-      const t = v?.trip(tripRef);
-      const s = v?.stop(stopRef);
-      if (v && t) {
+    for (const v of [...old, now]) {
+      const t = v.trip(tripRef);
+      const s = v.stop(stopRef);
+      if (t) {
         const at = s ? v.arrivalAt(t.pattern, s.id) : null;
         return { trip_start_time: t.startTime, trip_stop_time: at === null ? null : t.startTime + at };
       }
@@ -240,45 +263,74 @@ export interface EndFollowsDeps {
 
 /**
  * Ends or narrows the follows by ref of each feed of the new build
- * (`newPath`, opened read-only), with names from the feeds' previous files
- * (`oldFiles`, bucket keys by feed key). A feed that fails is logged and
- * skipped: its follows are checked again at the next build.
+ * (`newPath`, opened read-only), with names from the feeds' earlier files
+ * (`oldFiles`, bucket keys by feed key, the newest first). A feed that fails
+ * is logged and tried once more after the others. Returns the feeds not
+ * checked to the end: failed again, or held.
  */
-export async function endRefFollows(deps: EndFollowsDeps, newPath: string, feedKeys: readonly string[], oldFiles: ReadonlyMap<string, string>, work: string): Promise<void> {
+export async function endRefFollows(deps: EndFollowsDeps, newPath: string, feedKeys: readonly string[], oldFiles: ReadonlyMap<string, readonly string[]>, work: string): Promise<Set<string>> {
+  const unchecked = new Set<string>();
   const db = new DatabaseSync(newPath, { readOnly: true });
   try {
-    for (const key of feedKeys) {
-      try {
-        await endFollowsOfFeed(deps, db, key, oldFiles.get(key) ?? null, work);
-      } catch (err) {
-        deps.log.warn('follows by ref not checked', { feed_key: key, error: errorMessage(err) });
+    let todo = feedKeys;
+    for (const last of [false, true]) {
+      const failed: string[] = [];
+      for (const key of todo) {
+        try {
+          const result = await endFollowsOfFeed(deps, db, key, oldFiles.get(key) ?? [], work);
+          if (result === 'held') unchecked.add(key);
+          if (result === 'failed') failed.push(key);
+        } catch (err) {
+          if (err instanceof ImportLockLost) throw err;
+          deps.log.warn('follows by ref not checked', { feed_key: key, error: errorMessage(err) });
+          failed.push(key);
+        }
       }
+      if (last) for (const key of failed) unchecked.add(key);
+      if (failed.length === 0) break;
+      todo = failed;
+      if (!last) await setTimeout(RETRY_MS);
     }
   } finally {
     db.close();
   }
+  return unchecked;
 }
 
 /**
  * Moves the follows by ref of each feed (`feeds`: key and the bucket key of
  * its file) to the next editions, on a day without a new build: an edition
  * can end, and a follow can be made, long after the build that has the next
- * one. Ends nothing. A feed that fails is logged and tried again next time.
+ * one. Ends nothing, except in a feed still to be checked against earlier
+ * files (`unchecked`, by feed key, the newest first): that is done now. A feed
+ * that fails is logged and tried again next time. Returns the feeds of
+ * `unchecked` that are checked now.
  */
-export async function continueRefFollows(deps: EndFollowsDeps, feeds: readonly { key: string; file: string }[], work: string): Promise<void> {
+export async function continueRefFollows(
+  deps: EndFollowsDeps, feeds: readonly { key: string; file: string }[], unchecked: ReadonlyMap<string, readonly string[]>, work: string,
+): Promise<Set<string>> {
+  const checked = new Set<string>();
   for (const { key, file } of feeds) {
+    const earlier = unchecked.get(key);
     let db: DatabaseSync | null = null;
     try {
       const { follows, joined } = await followsOfFeed(deps.sql, key);
-      if (joined.length === 0 && !follows.some((f) => f.scope !== 'stop')) continue;
+      if (!earlier && joined.length === 0 && !follows.some((f) => f.scope !== 'stop')) continue;
+      if (earlier && joined.length === 0 && follows.length === 0) {
+        checked.add(key);
+        continue;
+      }
       const path = join(work, `current-${key}.sqlite`);
       if (!(await deps.storage.getToFile(file, path))) throw new Error(`${file} is missing`);
       db = new DatabaseSync(path, { readOnly: true });
+      if (earlier) {
+        if (await endFollowsOfFeed(deps, db, key, earlier, work) === 'done') checked.add(key);
+        continue;
+      }
       const now = stateOf(db, key);
       if (now === null || holdReason(follows, now.view)) continue;
-      const plan = planMoves(follows, joined, key, now, null, (deps.now ?? (() => new Date()))());
+      const plan = planMoves(follows, joined, key, now, [], (deps.now ?? (() => new Date()))());
       if (plan.moves.length === 0 && plan.joinedMoves.length === 0) continue;
-      await deps.lock?.confirm();
       await applyChanges(deps, key, plan, { changes: [], goneRouteRefs: [] });
     } catch (err) {
       if (err instanceof ImportLockLost) throw err;
@@ -287,17 +339,20 @@ export async function continueRefFollows(deps: EndFollowsDeps, feeds: readonly {
       db?.close();
     }
   }
+  return checked;
 }
 
 async function followsOfFeed(sql: postgres.Sql, key: string): Promise<{ follows: RefFollow[]; joined: string[] }> {
-  const follows = (await sql<{ id: string; scope: RefFollow['scope']; stop_ref: string; trip_ref: string | null; on_date: string | null; route_refs: string[] }[]>`
-    select s.id, s.scope, s.stop_ref, s.trip_ref, s.on_date::text as on_date,
+  const follows = (await sql<{ id: string; scope: RefFollow['scope']; stop_ref: string; trip_ref: string | null; on_date: string | null; weekdays: number | null; muted_until: Date | null; device_id: string; route_refs: string[] }[]>`
+    select s.id, s.scope, s.stop_ref, s.trip_ref, s.on_date::text as on_date, s.weekdays, s.muted_until, s.device_id,
            coalesce(array_agg(sr.route_ref order by sr.route_ref) filter (where sr.route_ref is not null), '{}') as route_refs
       from public.subscription s
       left join public.subscription_route sr on sr.subscription_id = s.id
      where s.feed_key = ${key} and s.stop_id is null and s.trip_instance_id is null
      group by s.id
-     order by s.id`).map((r) => ({ id: r.id, scope: r.scope, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs, onDate: r.on_date }));
+     order by s.id`).map((r) => ({
+    id: r.id, scope: r.scope, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs, onDate: r.on_date, weekdays: r.weekdays, mutedUntil: r.muted_until, deviceId: r.device_id,
+  }));
   const joined = (await sql<{ route_ref: string }[]>`
     select distinct route_ref from public.public_route_member
      where feed_key = ${key} and route_id is null and route_ref is not null order by route_ref`).map((r) => r.route_ref);
@@ -309,53 +364,51 @@ function stateOf(db: DatabaseSync, key: string): FeedState | null {
   return view.feed === null ? null : { view, editions: new FeedEditions(db, view.feed) };
 }
 
-async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: string, oldFile: string | null, work: string): Promise<void> {
+/** `failed`: some follows could not be moved; `held`: nothing done. */
+async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: string, oldFiles: readonly string[], work: string): Promise<'done' | 'failed' | 'held'> {
   const { follows, joined } = await followsOfFeed(deps.sql, key);
-  if (follows.length === 0 && joined.length === 0) return;
+  if (follows.length === 0 && joined.length === 0) return 'done';
 
   const now = stateOf(db, key);
-  if (now === null) return;
+  if (now === null) return 'done';
   const at = (deps.now ?? (() => new Date()))();
-  const check = (old: FeedState | null) => {
+  const check = (old: readonly FeedState[]) => {
     const plan = planMoves(follows, joined, key, now, old, at);
-    return { plan, found: followChanges(plan.follows, plan.joined, now.view, old?.view ?? null) };
+    return { plan, found: followChanges(plan.follows, plan.joined, now.view, old.map((o) => o.view)) };
   };
-  let { plan, found } = check(null);
+  let { plan, found } = check([]);
   const nothingLeft = found.changes.length === 0 && found.goneRouteRefs.length === 0;
-  if (nothingLeft && plan.moves.length === 0 && plan.joinedMoves.length === 0) return;
+  if (nothingLeft && plan.moves.length === 0 && plan.joinedMoves.length === 0) return 'done';
   const held = holdReason(follows, now.view);
   if (held) {
     deps.log.warn('follows by ref held: most followed stops left the feed at once', { feed_key: key, ...held });
-    return;
+    return 'held';
   }
-  if (nothingLeft) {
-    await applyChanges(deps, key, plan, found);
-    return;
-  }
-  // The previous file for what left: its names, and where it goes on.
-  const path = join(work, `previous-${key}.sqlite`);
-  const got = oldFile === null ? null : await deps.storage.getToFile(oldFile, path);
-  let old: DatabaseSync | null = null;
+  if (nothingLeft) return await applyChanges(deps, key, plan, found) ? 'done' : 'failed';
+  // The earlier files for what left: its names, and where it goes on.
+  const opened: DatabaseSync[] = [];
   try {
-    if (got) {
-      old = new DatabaseSync(path, { readOnly: true });
-      ({ plan, found } = check(stateOf(old, key)));
+    for (const [i, file] of oldFiles.entries()) {
+      const path = join(work, `previous-${key}-${String(i)}.sqlite`);
+      if (await deps.storage.getToFile(file, path)) opened.push(new DatabaseSync(path, { readOnly: true }));
     }
-    await applyChanges(deps, key, plan, found);
+    if (opened.length > 0) ({ plan, found } = check(opened.flatMap((d) => stateOf(d, key) ?? [])));
+    return await applyChanges(deps, key, plan, found) ? 'done' : 'failed';
   } finally {
-    old?.close();
+    for (const d of opened) d.close();
   }
 }
 
-/** Moves first, then ends: a follow that moved is judged by what it follows now. */
+/** Moves first, then ends: a follow that moved is judged by what it follows now. False if some could not be moved. */
 async function applyChanges(
   deps: EndFollowsDeps, key: string,
   plan: { moves: FollowMove[]; joinedMoves: JoinedMove[] },
   found: { changes: FollowChange[]; goneRouteRefs: string[] },
-): Promise<void> {
+): Promise<boolean> {
   const moves = plan.moves.length > 0 || plan.joinedMoves.length > 0;
   const ends = found.changes.length > 0 || found.goneRouteRefs.length > 0;
-  if (!moves && !ends) return;
+  if (!moves && !ends) return true;
+  await deps.lock?.confirm();
   const [moved, ended] = await deps.sql.begin(async (sql) => [
     moves ? (await sql<{ moved: number; joined: number; failed: number }[]>`
       select * from private.move_ref_follows(${key}, ${sql.json(plan.moves)}, ${sql.json(plan.joinedMoves)})`)[0] : undefined,
@@ -365,6 +418,7 @@ async function applyChanges(
   if (moved && moved.moved + moved.joined > 0) deps.log.info('follows by ref moved to the next edition', { feed_key: key, moved: moved.moved, joined: moved.joined });
   if (moved && moved.failed > 0) deps.log.warn('some follows by ref not moved to the next edition', { feed_key: key, failed: moved.failed });
   if (ended) deps.log.info('follows by ref ended at publish', { feed_key: key, ...ended });
+  return (moved?.failed ?? 0) === 0;
 }
 
 /**

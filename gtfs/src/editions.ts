@@ -5,12 +5,13 @@
  * `10020_3422_2_20261229` from the 29th. Both can be in the feed at once.
  *
  * A route's next edition, within one feed:
+ * - has an id equal apart from the date in it. A stable id is no edition: its
+ *   route can pause for one of another id and come back (server#504);
  * - has the same name, short name and type, and at least one identical list
  *   of stops in the same direction;
  * - starts after the route's last service day, at most MAX_GAP_DAYS later;
  *   or, when the route left the feed, came into it with the new file;
- * - is the only such route, and the route its only previous edition. Where
- *   several fit, only ids that are equal apart from the date count.
+ * - is the only such route, and the route its only previous edition.
  * Anything else is no next edition: never a guess.
  */
 import type { DatabaseSync } from 'node:sqlite';
@@ -44,34 +45,37 @@ interface TripFacts extends Dated {
 
 export const dayOf = (date: string): number => Date.parse(`${date}T00:00:00Z`) / DAY_MS;
 
-/** The id without the dates in it (YYYYMMDD), to tell parallel routes of one name apart. */
+/** The id without the dates in it (YYYYMMDD): the same for each edition of a route, and another one for a parallel route of its name. */
 export function undated(id: string): string {
   return id.replace(/(?<!\d)20\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)/g, '*');
 }
 
+/** Whether the id has a date in it, so it names an edition. */
+export const isDated = (id: string): boolean => undated(id) !== id;
+
 /** Those whose ids equal `id` apart from the date, if there are any; else all. */
-function closest<T extends Dated>(id: string, among: readonly T[]): readonly T[] {
+export function closest<T extends Dated>(id: string, among: readonly T[]): readonly T[] {
   const stem = undated(id);
   const same = among.filter((x) => undated(x.gtfsId) === stem);
   return same.length > 0 ? same : among;
 }
 
 /** The first to start; null if another one runs at the same time as it. */
-export function firstAlone<T extends Dated>(id: string, among: readonly T[]): T | null {
-  const [a, b] = [...closest(id, among)].sort((x, y) => x.first - y.first || x.last - y.last);
+export function firstAlone<T extends Dated>(among: readonly T[]): T | null {
+  const [a, b] = [...among].sort((x, y) => x.first - y.first || x.last - y.last);
   return a && !(b && b.first <= a.last) ? a : null;
 }
 
 /** The last to end; null if another one runs at the same time as it. */
-function lastAlone<T extends Dated>(id: string, among: readonly T[]): T | null {
-  const [a, b] = [...closest(id, among)].sort((x, y) => y.last - x.last || y.first - x.first);
+function lastAlone<T extends Dated>(among: readonly T[]): T | null {
+  const [a, b] = [...among].sort((x, y) => y.last - x.last || y.first - x.first);
   return a && !(b && b.last >= a.first) ? a : null;
 }
 
 const follows = (a: Dated, b: Dated): boolean => b.first > a.last && b.first - a.last <= MAX_GAP_DAYS;
 
 const sameLine = (a: Edition, b: Edition): boolean =>
-  a.gtfsId !== b.gtfsId && a.line === b.line && [...a.ways].some((w) => b.ways.has(w));
+  a.gtfsId !== b.gtfsId && undated(a.gtfsId) === undated(b.gtfsId) && a.line === b.line && [...a.ways].some((w) => b.ways.has(w));
 
 /** The routes and trips of one feed in a timetable file, with their service days. */
 export class FeedEditions {
@@ -128,7 +132,7 @@ export class FeedEditions {
     return [...this.#routes.keys()];
   }
 
-  /** The other routes of the same line: name, short name, type and a list of stops. */
+  /** The other routes of the same line: id apart from the date, name, short name, type and a list of stops. */
   sameLine(e: Edition): Edition[] {
     return (this.#lines.get(e.line) ?? []).filter((x) => sameLine(e, x));
   }
@@ -140,8 +144,8 @@ export class FeedEditions {
 
   /** The route's next edition in this file, or null. */
   next(e: Edition): Edition | null {
-    const n = firstAlone(e.gtfsId, this.sameLine(e).filter((x) => follows(e, x)));
-    return n !== null && lastAlone(n.gtfsId, this.sameLine(n).filter((x) => follows(x, n)))?.gtfsId === e.gtfsId ? n : null;
+    const n = firstAlone(this.sameLine(e).filter((x) => follows(e, x)));
+    return n !== null && lastAlone(this.sameLine(n).filter((x) => follows(x, n)))?.gtfsId === e.gtfsId ? n : null;
   }
 
   /** The editions after the route, one after the other. */
@@ -204,14 +208,14 @@ export function editionAfterLeaving(gtfsId: string, old: FeedEditions, now: Feed
   }
   const last = e;
   // New with this file. Its days may overlap those the previous file had planned.
-  const n = firstAlone(last.gtfsId, now.sameLine(last).filter((x) => !old.has(x.gtfsId) && x.first >= last.first && x.first - last.last <= MAX_GAP_DAYS));
+  const n = firstAlone(now.sameLine(last).filter((x) => !old.has(x.gtfsId) && x.first >= last.first && x.first - last.last <= MAX_GAP_DAYS));
   if (n === null) return null;
   // Another route could go on in it as well: one that left at the same time, or one still in the feed.
   const rivals = [
     ...old.sameLine(n).filter((x) => !now.has(x.gtfsId) && x.last >= last.first),
     ...now.sameLine(n).filter((x) => follows(x, n)),
   ];
-  return lastAlone(n.gtfsId, rivals)?.gtfsId === last.gtfsId ? n : null;
+  return lastAlone(rivals)?.gtfsId === last.gtfsId ? n : null;
 }
 
 interface CalendarRow { id: number; weekdays: number; first: number; last: number; added: [number, number][]; removed: [number, number][] }
@@ -219,7 +223,7 @@ interface CalendarRow { id: number; weekdays: number; first: number; last: numbe
 const within = (ranges: readonly [number, number][], day: number): boolean => ranges.some(([a, b]) => a <= day && day <= b);
 
 /** Bit 0 Monday … bit 6 Sunday. 1970-01-01 was a Thursday. */
-const weekdayBit = (day: number): number => 1 << ((day + 3) % 7);
+export const weekdayBit = (day: number): number => 1 << ((day + 3) % 7);
 
 function runsOn(c: CalendarRow, day: number): boolean {
   if (within(c.added, day)) return true;

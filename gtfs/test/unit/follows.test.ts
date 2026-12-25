@@ -82,7 +82,7 @@ describe('follows by ref at publish (server#174)', () => {
       follow('trip-skips', 'trip', 'S2', { tripRef: ref('T1') }),
       follow('trip-kept', 'trip', 'S2', { tripRef: ref('T3') }),
       follow('bogus', 'stop', 'S1', { stopRef: `${KEY}:S1:x` }),
-    ], [ref('R1'), ref('R2')], now, old);
+    ], [ref('R1'), ref('R2')], now, [old]);
 
     assert.deepEqual(goneRouteRefs, [ref('R2')]);
     const by = new Map(changes.map((c) => [c.id, c]));
@@ -113,7 +113,7 @@ describe('follows by ref at publish (server#174)', () => {
     const { changes } = followChanges([
       follow('stop-gone', 'stop', 'S3'),
       follow('routes-narrowed', 'routes', 'S1', { routeRefs: [ref('R1'), ref('R2')] }),
-    ], [], now, null);
+    ], [], now, []);
     assert.deepEqual(changes.map((c) => [c.id, c.stop_name, c.nearby_stop_ref]), [
       ['stop-gone', null, null],
       ['routes-narrowed', { ja: '駅前' }, ref('S5')],
