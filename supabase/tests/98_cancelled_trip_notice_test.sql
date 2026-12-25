@@ -6,7 +6,7 @@
 -- or later (tomorrow afternoon), so they are ahead at any time of day.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(51);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9800000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.s(p text) returns uuid language sql immutable as $$ select ('b9810000-0000-4000-8000-0000000000' || p)::uuid $$;
@@ -87,6 +87,9 @@ select is(private.cancelled_trip_text('ja', '2026-12-26 07:40', null, true, true
 select is(private.cancelled_trip_text('en', '2026-12-26 07:40', null, true, true),
   'The 7:40 trip on Saturday, 26 December is cancelled. This trip won''t run. Your planned shift stays as it is. There are no other trips planned for this shift right now. If your shift changes, we will let you know.', '… in English');
 
+select is(private.cancelled_trip_text('ja', '2026-12-26 07:40', '{"ja": "", "en": ""}', false, false),
+  '12月26日（土）7:40発の便は運休になりました。この便の運行はありません。', 'an empty route name is none');
+
 -- ---------------------------------------------------------------- tomorrow
 select pg_temp.trip('01', 1, 30), pg_temp.trip('02', 1, 32), pg_temp.plan('01', '0a', 1, '01', '02');
 delete from private.planned_shift_change;
@@ -113,6 +116,14 @@ update public.trip_instance set status = 'planned' where id = pg_temp.i('01');
 select pg_temp.as_user('01');
 select pg_temp.cancel('01');
 select is(pg_temp.told('01'), '0a', 'one notice per trip and person');
+
+-- Taken back by the office, the trip planned again, and cancelled for real.
+update public.crew_notice set withdrawn_at = now() where trip_instance_id = pg_temp.i('01');
+select pg_temp.as_server();
+update public.trip_instance set status = 'planned' where id = pg_temp.i('01');
+select pg_temp.as_user('01');
+select pg_temp.cancel('01');
+select is((select count(*) from public.crew_notice where trip_instance_id = pg_temp.i('01') and withdrawn_at is null)::int, 1, 'after a notice was taken back: a new one');
 
 -- Trips the shift only gets with the day's runs count as others.
 select pg_temp.as_server();
@@ -174,7 +185,14 @@ select is(pg_temp.told('23'), '0c', 'handed over: who has the bus now');
 select pg_temp.as_user('0c');
 select is(public.end_trip_early(pg_temp.i('24')) ->> 'status', 'cancelled', 'the crew cancels from the bus');
 select is(pg_temp.told('24'), '-', '… and no notice');
+-- … and the later trip of a colleague who has yet to come.
 select pg_temp.as_server();
+select pg_temp.trip('25', 0, 44), pg_temp.plan('25', '0b', 0, '25');
+select pg_temp.as_user('0c');
+select is(public.end_trip_early(pg_temp.i('25')) ->> 'status', 'cancelled', 'a driver cancels a colleague''s later trip on the bus');
+select is(pg_temp.told('25'), '0b', '… and the colleague is told');
+select pg_temp.as_server();
+select is((select created_by from public.crew_notice where trip_instance_id = pg_temp.i('25')), null, '… without the driver''s name');
 select pg_temp.end_shift('b3');
 
 -- The owner drives with A on board; tomorrow is A's trip.
@@ -198,6 +216,15 @@ select pg_temp.as_server();
 select is((select created_by from public.crew_notice where trip_instance_id = pg_temp.i('41')), null, '… without support''s name');
 select pg_temp.cancel('42');
 select is(pg_temp.told('42'), '-', 'not by a person (no sign-in): no notice');
+
+-- A trip past midnight has the date it really leaves on.
+select pg_temp.trip('44', 1, 25), pg_temp.plan('44', '0b', 1, '44');
+select pg_temp.as_user('01');
+select pg_temp.cancel('44');
+select is(split_part(pg_temp.body('44', '0b'), '（', 1), to_char(pg_temp.today() + 2, 'FMMM"月"FMDD"日"'), '25:00 is the day after');
+select pg_temp.as_server();
+select lives_ok($$ delete from public.trip_instance where id = pg_temp.i('44') $$, 'a run with a notice can be deleted');
+select is((select count(*) from public.crew_notice where user_id = pg_temp.u('0b') and body like '%1:00発%' and trip_instance_id is null)::int, 1, '… and the notice stays');
 
 -- ---------------------------------------------------------------- the daily limit
 update private.operator_row_limit set max_rows = 1 where table_name = 'crew_notice';

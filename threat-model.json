@@ -1172,7 +1172,7 @@
       "parameter": "notice text, recipient, withdrawal; notice id",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for oneself and a notice one can read. Cancelling a planned timetable trip (owner, editor, support) writes a notice with a fixed text to its crew, one per trip and person, outside the 200 a day",
+      "caller_must_enforce": "none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for oneself and a notice one can read. Cancelling a planned timetable trip (owner, editor, support, crew) writes a notice with a set text and the route's name (up to 200 characters) to its crew, one per trip and person, outside the 200 a day",
       "provenance": "documented",
       "source": "README \"Notices from the office to the crew\"; supabase/migrations/20270304130000_crew_notices.sql policies; supabase/migrations/20270320100000_cancelled_trip_notice.sql"
     },

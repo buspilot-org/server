@@ -6,16 +6,16 @@
 -- it, the push only says that there is one, and Office sees who has read it.
 -- The planned shift stays as it is; only a person changes or deletes it.
 --
--- - When: a scheduled trip goes from planned to cancelled, by an owner or
---   editor (also through support access), however they do it (an update or
---   end_trip_early), and its planned end is still ahead. Not when somebody on
---   the bus cancels their own trip.
+-- - When: a signed-in person cancels a scheduled trip that has not started,
+--   however they do it (an update or end_trip_early), and its planned end is
+--   still ahead. Not when the crew that has the trip cancels it on the bus; a
+--   colleague's later trip on the same bus is not theirs.
 -- - Who: the crew on the shift that has the trip now, else the person planned
 --   for it, else the crew of the open shift on its bus (today only), else
 --   nobody. See private.cancelled_trip_crew. Never who cancelled it.
 -- - Language: the operator's first one. The text is kept as written.
 -- - One notice per trip and person, also when a trip is planned again and
---   cancelled once more. They do not count for the daily limit of notices,
+--   cancelled once more; a new one if the office took the first one back. They do not count for the daily limit of notices,
 --   which would refuse the cancellation.
 
 alter table public.crew_notice
@@ -23,7 +23,7 @@ alter table public.crew_notice
   add constraint crew_notice_trip_instance_fkey foreign key (operator_id, trip_instance_id)
     references public.trip_instance (operator_id, id) on delete set null (trip_instance_id);
 create unique index crew_notice_trip_user_uniq on public.crew_notice (operator_id, trip_instance_id, user_id)
-  where trip_instance_id is not null;
+  where trip_instance_id is not null and withdrawn_at is null;
 comment on column public.crew_notice.trip_instance_id is
   'The cancelled trip this notice is about (server#513), written by the server; null for a notice somebody wrote.';
 
@@ -97,8 +97,8 @@ as $$
              || case when p_planned and p_last
                      then ' There are no other trips planned for this shift right now. If your shift changes, we will let you know.' else '' end
          end
-    from (select left(coalesce(p_route ->> p_lang, p_route ->> 'ja', p_route ->> 'en',
-                               (select e.value from jsonb_each_text(p_route) e order by e.key limit 1)), 200) as name) r
+    from (select left(coalesce(nullif(p_route ->> p_lang, ''), nullif(p_route ->> 'ja', ''), nullif(p_route ->> 'en', ''),
+                               (select e.value from jsonb_each_text(p_route) e where e.value <> '' order by e.key limit 1)), 200) as name) r
 $$;
 
 create function private.tell_crew_trip_cancelled()
@@ -117,7 +117,7 @@ declare
   v_route jsonb;
   v_last boolean;
 begin
-  if v_uid is null or not private.can_edit(new.operator_id) then
+  if v_uid is null then
     return null;
   end if;
   select case when o.languages[1] = 'ja' then 'ja' else 'en' end,
@@ -159,7 +159,7 @@ begin
   perform set_config('buspilot.cancelled_trip_notice', 'on', true);
   insert into public.crew_notice (operator_id, user_id, body, created_by, trip_instance_id)
   select new.operator_id, x.user_id, private.cancelled_trip_text(v_lang, v_starts_at, v_route, x.planned, v_last),
-         -- Support does not write in the office's name.
+         -- Support and drivers do not write in the office's name.
          case when private.staff_has_role(new.operator_id, '{owner,editor}') then v_uid end,
          new.id
     from (select c.user_id, c.planned
@@ -170,7 +170,7 @@ begin
            -- The lock the foreign key takes, but never waiting: someone being
            -- removed from the staff right now needs no notice.
              for key share of sr skip locked) x
-  on conflict (operator_id, trip_instance_id, user_id) where trip_instance_id is not null do nothing;
+  on conflict (operator_id, trip_instance_id, user_id) where trip_instance_id is not null and withdrawn_at is null do nothing;
   perform set_config('buspilot.cancelled_trip_notice', '', true);
   return null;
 end;
