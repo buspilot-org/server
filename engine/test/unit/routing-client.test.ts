@@ -34,7 +34,7 @@ async function start(onRoute: Handler, limits: Partial<RoutingLimits> = {}, log:
     });
   });
   await new Promise<void>((r) => server?.listen(0, '127.0.0.1', r));
-  client = new RoutingClient({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, log, limits: { timeoutMs: 200, probeUpMs: 60_000, probeDownMs: 60_000, ...limits } });
+  client = new RoutingClient({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, log, limits: { timeoutMs: 2000, probeUpMs: 60_000, probeDownMs: 60_000, ...limits } });
   client.start();
   await until(() => client?.state.answering !== null);
   return client;
@@ -110,7 +110,7 @@ describe('routing client', () => {
       (_b, res) => { res.end(JSON.stringify('x'.repeat(5000))); },
     ];
     for (const h of handlers) {
-      const c = await start(h, { maxBytes: 4000 });
+      const c = await start(h, { maxBytes: 4000, timeoutMs: 200 });
       const before = Date.now();
       assert.equal((await c.route(A, B, { avoidTolls: false })).kind, 'failed');
       assert.ok(Date.now() - before < 1500);

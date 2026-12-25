@@ -39,7 +39,14 @@ export interface RoadFactors {
   maxStandS: number;
 }
 
-export const roadFactors: RoadFactors = { ordinary: 1.3, expressway: 1.1, paceWindowS: 600, paceWeightS: 600, paceAheadS: 1200, maxStandS: 120 };
+/**
+ * Measured on 165 drives of town and country buses (server#124): with their
+ * boarding time they took 1.9 times Valhalla's time, without it about 1.5
+ * times. 1.4 is the most that makes alerts late no more often than the
+ * straight line did; the pace adds the rest for a slow bus. Expressways: no
+ * recorded drive yet, so close to Valhalla's own time.
+ */
+export const roadFactors: RoadFactors = { ordinary: 1.4, expressway: 1.1, paceWindowS: 600, paceWeightS: 200, paceAheadS: 1200, maxStandS: 120 };
 
 /** The bus is on a line within this distance of it (m)… */
 const ON_LINE_M = 75;
@@ -53,8 +60,15 @@ const AHEAD_MPS = 35;
 const REROUTE_EVERY_S = 60;
 /** Slower than this part of the expected speed is standing. */
 const STANDING = 0.1;
-/** While a new route is awaited, the bus is no faster than this in a straight line (m/s). */
+/** Off the line, the last time by road counts down by at most this (s), and never below this speed in a straight line (m/s)… */
+const HOLD_DOWN_S = 120;
 const HOLD_MPS = 60 / 3.6;
+/** …and if no new route can be had, the straight line takes over after this long (s). */
+const HOLD_S = 300;
+/** After a gap this long (s) the bus may have driven far: the first pass of the line counts, not the nearest. */
+const LONG_GAP_S = 60;
+/** The first answer for a leg is waited for this long (ms): no arrival time rather than one from a straight line that is about to change. */
+const FIRST_ANSWER_MS = 5000;
 /** Stop-to-stop routes kept, and for how long (ms). */
 const MAX_LEGS = 1000;
 const LEG_KEPT_MS = 24 * 3600 * 1000;
@@ -102,12 +116,23 @@ class Road {
   }
 }
 
+const legKey = (from: LonLat, to: LonLat): string => [from.lon, from.lat, to.lon, to.lat].map(round).join(' ');
+
 interface KnownLeg {
   routes: readonly RoadRoute[];
   /** Asked for now. */
   asking: boolean;
+  askedAt: number;
   /** Ask again from then on (ms). */
   until: number;
+  /** The service has answered; without routes, there is none. */
+  answered: boolean;
+}
+
+/** `part`: without the way avoiding tolls, for want of an answer. */
+interface Asked {
+  routes: readonly RoadRoute[];
+  answer: 'all' | 'part' | 'failed' | 'notAsked';
 }
 
 /** The routes between places, for all trips, and the counters of /healthz. */
@@ -140,35 +165,47 @@ export class RoadTimes {
   /** Drops the trips that are over, and legs not used since they grew old. */
   keepOnly(running: (id: string) => boolean): void {
     const now = this.#now();
-    for (const [k, l] of this.#legs) if (!l.asking && l.until > 0 && now > l.until + LEG_KEPT_MS) this.#legs.delete(k);
+    for (const [k, l] of this.#legs) if (!l.asking && now > l.until + (l.routes.length > 0 ? LEG_KEPT_MS : 0)) this.#legs.delete(k);
     for (const id of this.#trips.keys()) if (!running(id)) this.#trips.delete(id);
   }
 
-  /** The routes from one stop to the next, or null while they are not known (they are asked for). */
+  /** The routes from one stop to the next, [] if there is none, or null while they are not known (they are asked for). */
   leg(from: LonLat, to: LonLat): readonly RoadRoute[] | null {
-    const key = [from.lon, from.lat, to.lon, to.lat].map(round).join(' ');
+    const key = legKey(from, to);
     const now = this.#now();
     const known = this.#legs.get(key);
     if (known && (known.asking || now < known.until)) {
       // The leg used longest ago is dropped first.
       this.#legs.delete(key);
       this.#legs.set(key, known);
-      return known.routes.length > 0 ? known.routes : null;
+      return known.answered ? known.routes : null;
     }
-    const leg: KnownLeg = { routes: known?.routes ?? [], asking: true, until: 0 };
+    const leg: KnownLeg = { routes: known?.routes ?? [], asking: true, askedAt: now, until: 0, answered: known?.answered ?? false };
     this.#legs.delete(key);
     this.#legs.set(key, leg);
     for (const k of this.#legs.keys()) {
       if (this.#legs.size <= MAX_LEGS) break;
       this.#legs.delete(k);
     }
-    void this.ask(from, to).then((routes) => {
+    void this.ask(from, to).then(({ routes, answer }) => {
       leg.asking = false;
       // Not asked: that cost nothing, so the next position may ask.
-      leg.until = routes === 'notAsked' ? 0 : this.#now() + (routes === 'failed' ? RETRY_MS : LEG_KEPT_MS);
-      if (typeof routes !== 'string') leg.routes = routes;
+      leg.until = answer === 'notAsked' ? 0 : this.#now() + (answer === 'all' ? LEG_KEPT_MS : RETRY_MS);
+      if (answer !== 'all' && answer !== 'part') return;
+      leg.routes = routes;
+      leg.answered = true;
     });
-    return leg.routes.length > 0 ? leg.routes : null;
+    return leg.answered ? leg.routes : null;
+  }
+
+  /** The first answer for this leg may come any moment. */
+  comesSoon(from: LonLat, to: LonLat): boolean {
+    const leg = this.#legs.get(legKey(from, to));
+    return leg !== undefined && leg.asking && !leg.answered && this.#source.up && this.#now() - leg.askedAt < FIRST_ANSWER_MS;
+  }
+
+  get up(): boolean {
+    return this.#source.up;
   }
 
   /** Asks ahead for the legs of a trip without planned times, so that they are known when it sets off. */
@@ -181,14 +218,15 @@ export class RoadTimes {
     });
   }
 
-  /** The route, and the one avoiding tolls if it has any; [] if there is none. */
-  async ask(from: LonLat, to: LonLat): Promise<readonly RoadRoute[] | 'failed' | 'notAsked'> {
+  /** The route, and the one avoiding tolls if it has any. */
+  async ask(from: LonLat, to: LonLat): Promise<Asked> {
     const usual: RouteAnswer = await this.#source.route(from, to, { avoidTolls: false });
-    if (usual.kind === 'none') return [];
-    if (usual.kind !== 'route') return usual.kind;
-    if (!usual.route.hasToll) return [usual.route];
+    if (usual.kind === 'none') return { routes: [], answer: 'all' };
+    if (usual.kind !== 'route') return { routes: [], answer: usual.kind };
+    if (!usual.route.hasToll) return { routes: [usual.route], answer: 'all' };
     const free = await this.#source.route(from, to, { avoidTolls: true });
-    return free.kind === 'route' ? [usual.route, free.route] : [usual.route];
+    if (free.kind === 'route') return { routes: [usual.route, free.route], answer: 'all' };
+    return { routes: [usual.route], answer: free.kind === 'none' ? 'all' : 'part' };
   }
 }
 
@@ -218,6 +256,7 @@ export class TripRoads implements LegTimes {
   /** The last time by road (s) and when it was worked out. */
   #known: { left: number; at: number } | null = null;
   #askedAt = -Infinity;
+  #asking = false;
   /** The last route from the bus did not come: the straight line, until one does. */
   #noAnswer = false;
   #lastAt = -Infinity;
@@ -231,13 +270,13 @@ export class TripRoads implements LegTimes {
     this.plane = plane;
   }
 
-  between(from: ItineraryStop, to: ItineraryStop): number | null {
+  between(from: ItineraryStop, to: ItineraryStop): number | 'soon' | null {
     const route = this.#all.leg(from, to)?.[0];
-    if (!route) return this.#count(null);
-    return this.#count(this.#road(route).left(0).expected);
+    if (route) return this.#count(this.#road(route).left(0).expected);
+    return this.#all.comesSoon(from, to) ? 'soon' : this.#count(null);
   }
 
-  toNext(from: ItineraryStop | undefined, to: ItineraryStop, xy: XY, now: Date): number | null {
+  toNext(from: ItineraryStop | undefined, to: ItineraryStop, xy: XY, now: Date): number | 'soon' | null {
     const at = now.getTime() / 1000;
     const key = [from?.sequence, from?.lon, from?.lat, to.sequence, to.lon, to.lat].join(' ');
     if (key !== this.#legKey) {
@@ -246,19 +285,26 @@ export class TripRoads implements LegTimes {
       this.#current = null;
       this.#known = null;
       this.#askedAt = -Infinity;
+      this.#asking = false;
       this.#noAnswer = false;
     }
     // Each fix counts once; while it is on no line, any call may find one.
     if (at > this.#lastAt || (at === this.#lastAt && this.#current === null)) this.#follow(from, to, xy, at);
     const on = this.#current;
     if (on) {
+      this.#noAnswer = false;
       const left = on.road.left(on.m);
       const near = Math.min(left.expected, this.#all.factors.paceAheadS);
       this.#known = { left: Math.max(left.empty, near * this.#pace() + (left.expected - near)), at };
       return this.#count(this.#known.left);
     }
-    if (this.#known === null || this.#noAnswer) return this.#count(null);
-    return this.#count(Math.max(this.#known.left - (at - this.#known.at), distance(xy, to.point) / HOLD_MPS));
+    if (this.#known === null) {
+      const soon = this.#asking ? this.#all.up && at - this.#askedAt < FIRST_ANSWER_MS / 1000 : from !== undefined && this.#all.comesSoon(from, to);
+      return soon ? 'soon' : this.#count(null);
+    }
+    const sinceS = at - this.#known.at;
+    if (this.#noAnswer && sinceS > HOLD_S) return this.#count(null);
+    return this.#count(Math.max(this.#known.left - Math.min(sinceS, HOLD_DOWN_S), distance(xy, to.point) / HOLD_MPS));
   }
 
   #count(s: number | null): number | null {
@@ -288,8 +334,11 @@ export class TripRoads implements LegTimes {
     const was = this.#current;
     const before = was && { at: was.at, expected: was.road.expectedAt(was.m) };
     if (!again) for (const t of this.#tracks) this.#place(t, xy, at);
+    let waits = false;
     if (from !== undefined && !this.#tracks.some((t) => !t.fromBus)) {
-      for (const r of this.#all.leg(from, to) ?? []) {
+      const routes = this.#all.leg(from, to);
+      waits = routes === null;
+      for (const r of routes ?? []) {
         const t = this.#track(r, from.point, at, false);
         // The first pass: after a restart the bus is somewhere along the line, else at its start.
         const m = this.#atStart(t, xy) ? 0 : t.road.line.candidates(xy, 0, t.road.line.length, ON_LINE_M)[0]?.m;
@@ -303,7 +352,6 @@ export class TripRoads implements LegTimes {
     this.#current = (maybe?.away === 0 ? maybe : this.#tracks.find((t) => t.away === 0)) ?? maybe;
     // Compared on one line only, and only from one place on it to the next.
     if (was && before && was === this.#current && was.away === 0 && at > before.at) this.#drove(at, at - before.at, was.road.expectedAt(was.m) - before.expected);
-    const waits = from !== undefined && this.#tracks.length === 0;
     if (this.#current === null && !waits) this.#reroute(to, xy, at);
   }
 
@@ -312,8 +360,9 @@ export class TripRoads implements LegTimes {
   }
 
   #place(t: Track, xy: XY, at: number): void {
-    const p = t.road.line.nearest(xy, t.m - BEHIND_M, t.m + AHEAD_M + (at - t.at) * AHEAD_MPS);
-    if (p !== null && p.distance <= ON_LINE_M) t.m = Math.max(t.m, p.m);
+    const [from, to] = [t.m - BEHIND_M, t.m + AHEAD_M + (at - t.at) * AHEAD_MPS];
+    const p = at - t.at > LONG_GAP_S ? t.road.line.candidates(xy, from, to, ON_LINE_M)[0] : t.road.line.nearest(xy, from, to);
+    if (p && p.distance <= ON_LINE_M) t.m = Math.max(t.m, p.m);
     else if (!this.#atStart(t, xy)) {
       t.away++;
       return;
@@ -345,12 +394,15 @@ export class TripRoads implements LegTimes {
   #reroute(to: ItineraryStop, xy: XY, at: number): void {
     if (at - this.#askedAt < REROUTE_EVERY_S) return;
     this.#askedAt = at;
+    this.#asking = true;
     const key = this.#legKey;
-    void this.#all.ask(this.plane.toLonLat(xy), to).then((routes) => {
+    void this.#all.ask(this.plane.toLonLat(xy), to).then(({ routes, answer }) => {
       // The bus has reached the stop meanwhile.
       if (key !== this.#legKey) return;
-      this.#noAnswer = typeof routes === 'string' || routes.length === 0;
-      if (typeof routes === 'string' || routes.length === 0) return;
+      this.#asking = false;
+      if (answer === 'notAsked') this.#askedAt = -Infinity;
+      this.#noAnswer = routes.length === 0;
+      if (this.#noAnswer) return;
       this.#tracks = [...this.#tracks.filter((t) => !t.fromBus), ...routes.map((r) => this.#track(r, xy, at, true))];
       if (this.#current?.fromBus !== false) this.#current = this.#tracks.find((t) => t.fromBus) ?? null;
     });

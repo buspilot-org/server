@@ -38,6 +38,8 @@ export const defaultRoutingLimits: RoutingLimits = {
 export type RouteAnswer = { kind: 'route'; route: RoadRoute } | { kind: 'none' } | { kind: 'failed' } | { kind: 'notAsked' };
 
 export interface RouteSource {
+  /** False: down, so nothing is worth waiting for. */
+  readonly up: boolean;
   /** Never throws and never rejects. */
   route(from: LonLat, to: LonLat, opts: { avoidTolls: boolean }): Promise<RouteAnswer>;
 }
@@ -75,6 +77,10 @@ export class RoutingClient implements RouteSource {
     this.#fetch = opts.fetch ?? fetch;
     this.#log = opts.log;
     this.#looked = new Promise((r) => { this.#endFirstLook = r; });
+  }
+
+  get up(): boolean {
+    return this.state.answering !== false;
   }
 
   /** Looks at the service now and from time to time; nothing waits for it. */

@@ -21,6 +21,7 @@ const { drives, routes } = JSON.parse(readFileSync(new URL('fixtures/town-drives
 
 /** Valhalla's recorded answers; no answer for a way that was not recorded (from a bus that has left the line). */
 const recorded: RouteSource = {
+  up: true,
   route(from: LonLat, to: LonLat, opts: { avoidTolls: boolean }): Promise<RouteAnswer> {
     const place = (p: LonLat): string => `${p.lon.toFixed(5)},${p.lat.toFixed(5)}`;
     const r = routes[`${place(from)} ${place(to)}${opts.avoidTolls ? ' no tolls' : ''}`];
@@ -29,8 +30,8 @@ const recorded: RouteSource = {
     return Promise.resolve(route ? { kind: 'route', route } : { kind: 'failed' });
   },
 };
-const dead: RouteSource = { route: () => Promise.resolve({ kind: 'failed' }) };
-const silent: RouteSource = { route: () => new Promise(() => { /* never answers */ }) };
+const dead: RouteSource = { up: false, route: () => Promise.resolve({ kind: 'notAsked' }) };
+const silent: RouteSource = { up: true, route: () => new Promise(() => { /* never answers */ }) };
 
 const LEADS = [5, 10];
 
@@ -38,7 +39,7 @@ const LEADS = [5, 10];
 async function run(d: Drive, source: RouteSource | null): Promise<{ off: number[]; sent: string[]; roads: RoadTimes | null }> {
   const last = d.stops.length;
   const s = await Scenario.create(exampleRoute([]), {}, { subscriptions: LEADS.map((n) => liveFollow(`before-${n}`, 'L', last, { triggerValue: n })) });
-  s.roads = source && new RoadTimes(source);
+  s.roads = source && new RoadTimes(source, { nowMs: () => s.clock.now().getTime() });
   await s.restart();
   s.addLiveTrip({ id: 'L', serviceDate: d.day, stops: d.stops.map(([lon, lat], i) => ({ sequence: i + 1, at: s.plane.toXY({ lon, lat }) })) });
   const t0 = Date.parse(d.start);
@@ -71,6 +72,14 @@ describe('alerts on recorded drives in towns', () => {
     const text = `road: ${abs(road).toFixed(2)} min off, ${late(road)} late; straight line: ${abs(straight).toFixed(2)} min off, ${late(straight)} late; of ${road.length}`;
     assert.ok(abs(road) < abs(straight) - 0.5, text);
     assert.ok(late(road) <= late(straight), text);
+  });
+
+  it('the roads are asked for before the trip sets off', async () => {
+    const d = drives[0];
+    assert.ok(d);
+    let asked = 0;
+    await run({ ...d, fixes: [] }, { up: true, route: (...a) => { asked++; return recorded.route(...a); } });
+    assert.equal(asked, d.stops.length - 1);
   });
 
   for (const [name, source] of [['down', dead], ['never answering', silent]] as const) {
