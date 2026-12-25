@@ -192,8 +192,8 @@ export class RoadTimes {
     }
     void this.ask(from, to).then(({ routes, answer }) => {
       leg.asking = false;
-      // Not asked: that cost nothing, so the next position may ask.
-      leg.until = answer === 'notAsked' ? 0 : this.#now() + (answer === 'all' ? LEG_KEPT_MS : RETRY_MS);
+      // Not asked: that cost nothing, so the next position may ask. The leg itself is kept as after any other answer (keepOnly).
+      leg.until = this.#now() + (answer === 'notAsked' ? 0 : answer === 'all' ? LEG_KEPT_MS : RETRY_MS);
       if (answer !== 'all' && answer !== 'part') return;
       leg.routes = routes;
       leg.answered = true;
@@ -207,18 +207,25 @@ export class RoadTimes {
     return leg !== undefined && leg.asking && !leg.answered && !leg.again && this.#source.up && this.#now() - leg.askedAt < FIRST_ANSWER_MS;
   }
 
+  /** The service knows no way from one stop to the next. */
+  noWay(from: LonLat, to: LonLat): boolean {
+    const leg = this.#legs.get(legKey(from, to));
+    return leg !== undefined && leg.answered && leg.routes.length === 0;
+  }
+
   get up(): boolean {
     return this.#source.up;
   }
 
   /** Asks ahead for the legs of a trip without planned times, so that they are known when it sets off. */
   prepare(stops: readonly ItineraryStop[]): void {
-    // Never at the cost of legs in use.
-    if (this.#legs.size + stops.length > MAX_LEGS) return;
-    stops.forEach((to, i) => {
+    const legs = stops.flatMap((to, i) => {
       const from = stops[i - 1];
-      if (from && ((from.plannedDeparture ?? from.plannedArrival) === null || to.plannedArrival === null)) this.leg(from, to);
+      return from && ((from.plannedDeparture ?? from.plannedArrival) === null || to.plannedArrival === null) ? [{ from, to }] : [];
     });
+    // Never at the cost of legs in use; those in the list already take no more room.
+    if (this.#legs.size + legs.filter((l) => !this.#legs.has(legKey(l.from, l.to))).length > MAX_LEGS) return;
+    for (const l of legs) this.leg(l.from, l.to);
   }
 
   /** The route, and the one avoiding tolls if it has any. */
@@ -302,7 +309,10 @@ export class TripRoads implements LegTimes {
       return this.#count(this.#known.left);
     }
     if (this.#known === null) {
-      const soon = this.#asking ? this.#all.up && !this.#noAnswer && at - this.#askedAt < FIRST_ANSWER_MS / 1000 : from !== undefined && this.#all.comesSoon(from, to);
+      // No way from the stop before: nor from the bus, most likely, so its first answer is not waited for.
+      const soon = this.#asking
+        ? this.#all.up && !this.#noAnswer && at - this.#askedAt < FIRST_ANSWER_MS / 1000 && !(from !== undefined && this.#all.noWay(from, to))
+        : from !== undefined && this.#all.comesSoon(from, to);
       return soon ? 'soon' : this.#count(null);
     }
     const sinceS = at - this.#known.at;
