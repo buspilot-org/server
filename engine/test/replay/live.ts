@@ -77,13 +77,15 @@ export interface LiveExtras {
   followedStops: LiveSnapshot['followedStops'];
   routeSlugHistory: LiveSnapshot['routeSlugHistory'];
   stopSlugHistory: LiveSnapshot['stopSlugHistory'];
-  operatorSlugHistory: LiveSnapshot['operatorSlugHistory'];
+  readableNames: LiveSnapshot['readableNames'];
   printSheets: LiveSnapshot['printSheets'];
   publicCodes: LiveSnapshot['publicCodes'];
   catalogVersions: LiveSnapshot['catalogVersions'];
   /** Live trips (and other instances) not in the scenario. */
   instances: LiveSnapshot['instances'];
   stops: LiveSnapshot['stops'];
+  /** Routes besides the scenario's, without patterns. */
+  routes: LiveSnapshot['routes'];
 }
 
 export class MemoryLiveStore implements LiveStore {
@@ -105,10 +107,10 @@ export class MemoryLiveStore implements LiveStore {
   constructor(s: Scenario, extras: Partial<LiveExtras> = {}) {
     this.s = s;
     this.extras = {
-      visibility: null, defaultVisibility: 'invited_eta', active: true,
+      visibility: null, defaultVisibility: 'invited_eta', active: true, routes: [],
       memberships: [], audienceRoutes: [{ audienceId: AUDIENCE, routeId: ROUTE, canSeeMap: false }],
       staffRoles: [], driverVehicles: [], tripAudiences: [], subscriptions: [], followedStops: [], instances: [], stops: [],
-      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
+      routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], publicCodes: [], catalogVersions: [],
       ...extras,
     };
   }
@@ -143,7 +145,7 @@ export class MemoryLiveStore implements LiveStore {
       routes: [{
         id: ROUTE, operatorId: OPERATOR, slug: ROUTE_SLUG, name: { en: 'Line A' }, shortName: 'A', color: '1E6FD9', textColor: 'FFFFFF',
         visibility: e.visibility, active: e.active,
-      }],
+      }, ...e.routes],
       stops: [
         ...s.def.stops.filter((st) => idOf(st.sequence) === stopId(st.sequence)).map((st) => {
           const ll = s.plane.toLonLat(st.at);
@@ -175,7 +177,7 @@ export class MemoryLiveStore implements LiveStore {
       followedStops: e.followedStops,
       routeSlugHistory: e.routeSlugHistory,
       stopSlugHistory: e.stopSlugHistory,
-      operatorSlugHistory: e.operatorSlugHistory,
+      readableNames: e.readableNames,
       printSheets: e.printSheets, importedOperatorIds: [],
       publicCodes: e.publicCodes,
       catalogVersions: e.catalogVersions,

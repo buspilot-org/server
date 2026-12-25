@@ -72,7 +72,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
       { deviceId: 'member', stopId: 's1', scope: 'stop' as const, routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false },
     ],
     followedStops: [{ deviceId: 'member', operatorId: OP, stopId: 's1' }],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [],
     printSheets: [], importedOperatorIds: [], publicCodes: [],
     ...over,
   };

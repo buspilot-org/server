@@ -1,5 +1,4 @@
--- Stable public links (server#65): generated slugs, slug history, resolving
--- public links, joining a public route without a code, printed sheets.
+-- Public links (server#65): generated slugs, slug history, joining a public route without a code, printed sheets.
 --
 -- Fixture
 --   Operator H (default invited_eta): public route RP "Airport Line" with
@@ -7,7 +6,7 @@
 --   editor: editor of H. riderM: member of A. riderV: no membership.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(57);
+select plan(42);
 
 insert into auth.users (id, email, is_anonymous) values
   ('f2300000-0000-4000-8000-00000000000a', null, true),
@@ -110,98 +109,16 @@ insert into public.stop (id, operator_id, name, location) values
 select matches((select slug from public.stop where id = 'a2320000-0000-4000-8000-000000000005'), '^stop-a23200-[a-z2-9]{4}$',
   'a Japanese name with a stray number or letter gives an ID-based slug, not "1-a"');
 
--- =============================================================================
--- Resolving public links
--- =============================================================================
-
-select results_eq(
-  $$ select kind, id, operator_slug, slug, moved, route_ids from public.resolve_public_link('route', 'links-test-hotel', 'airport-line') $$,
-  $$ values ('route'::text, 'a2310000-0000-4000-8000-000000000001'::uuid, 'links-test-hotel'::text, 'airport-line'::text, false, array['a2310000-0000-4000-8000-000000000001'::uuid]) $$,
-  'a public route resolves by slug'
-);
-select results_eq(
-  $$ select id, slug, moved, route_ids from public.resolve_public_link('stop', 'links-test-hotel', 'hoteru-mae') $$,
-  $$ values ('a2320000-0000-4000-8000-000000000001'::uuid, 'hotel-entrance'::text, true, array['a2310000-0000-4000-8000-000000000001'::uuid]) $$,
-  'a renamed stop keeps its link: the old slug resolves to the current one (moved)'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'staff-shuttle') $$,
-  'a private route does not resolve'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('stop', 'links-test-hotel', 'stop-a23200') $$,
-  'a stop served only by a private route does not resolve'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('stop', 'links-test-hotel', 'cafe-ortel') $$,
-  'a stop no public route serves does not resolve'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'nope') $$,
-  'an unknown slug does not resolve'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'no-such-operator', 'airport-line') $$,
-  'an unknown operator does not resolve'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('trip', 'links-test-hotel', 'airport-line') $$,
-  'an unknown kind does not resolve'
-);
-
--- A member of the private route's audience cannot resolve its link either.
-set local role authenticated;
-select set_config('request.jwt.claims', '{"sub": "f2300000-0000-4000-8000-00000000000a", "role": "authenticated", "is_anonymous": true}', true);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'staff-shuttle') $$,
-  'a member of the private route does not resolve its public link'
-);
-set local role anon;
-select set_config('request.jwt.claims', '{"role": "anon"}', true);
-select is(
-  (select id from public.resolve_public_link('route', 'links-test-hotel', 'airport-line')),
-  'a2310000-0000-4000-8000-000000000001'::uuid,
-  'anon (a browser) resolves public links'
-);
-reset role;
-
--- Made private: not shown; public again: back.
-update public.route set visibility = 'invited_map' where id = 'a2310000-0000-4000-8000-000000000001';
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'airport-line') $$,
-  'a route made private no longer resolves'
-);
-select is_empty(
-  $$ select 1 from public.resolve_public_link('stop', 'links-test-hotel', 'hotel-entrance') $$,
-  'nor do its stops'
-);
-update public.route set visibility = 'public' where id = 'a2310000-0000-4000-8000-000000000001';
-update public.route set active = false where id = 'a2310000-0000-4000-8000-000000000001';
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'airport-line') $$,
-  'an inactive public route does not resolve'
-);
-update public.route set active = true where id = 'a2310000-0000-4000-8000-000000000001';
-
--- Deleted: not shown, and its history goes with it.
+-- Deleted: its history goes with it.
 update public.route set slug = 'airport-2-new' where id = 'a2310000-0000-4000-8000-000000000003';
 delete from public.route where id = 'a2310000-0000-4000-8000-000000000003';
-select is_empty(
-  $$ select 1 from public.resolve_public_link('route', 'links-test-hotel', 'airport-2-new') $$,
-  'a deleted route does not resolve'
-);
 select is_empty(
   $$ select 1 from public.route_slug_history where route_id = 'a2310000-0000-4000-8000-000000000003' $$,
   'its slug history is deleted with it'
 );
 
--- Operator slug changed (service role): old links keep working.
+-- Operator slug changed (service role): the earlier one stays reserved.
 update public.operator set slug = 'links-test-resort' where id = 'a2300000-0000-4000-8000-000000000001';
-select results_eq(
-  $$ select operator_slug, slug, moved from public.resolve_public_link('route', 'links-test-hotel', 'airport-line') $$,
-  $$ values ('links-test-resort'::text, 'airport-line'::text, true) $$,
-  'an earlier operator slug resolves to the current link'
-);
 select throws_ok(
   $$ update public.operator set slug = 'links-test-hotel' where id = 'd0000000-0000-4000-8000-000000000001' $$,
   '23505', null, 'another operator cannot take an earlier operator slug'

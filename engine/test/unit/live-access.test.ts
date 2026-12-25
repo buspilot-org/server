@@ -92,7 +92,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     ],
     routeSlugHistory: [],
     stopSlugHistory: [],
-    operatorSlugHistory: [],
+    readableNames: [],
     printSheets: [], importedOperatorIds: [], publicCodes: [],
     ...over,
   };

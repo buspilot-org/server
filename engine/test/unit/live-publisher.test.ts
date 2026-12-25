@@ -39,7 +39,7 @@ describe('publishers\' live data in the live API', () => {
     const snapshot: LiveSnapshot = {
       loadedAt: now, operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
       staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-      routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [], importedOperatorIds: [OPERATOR],
+      routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], publicCodes: [], catalogVersions: [], importedOperatorIds: [OPERATOR],
     };
     const trips = [...new Matcher(new PublisherTimetable(() => file)).match(FEED_KEY, 'Asia/Tokyo', {
       tripUpdates: readFeed(rtFile(now, tu.map((tripUpdate) => ({ tripUpdate })))), vehiclePositions: readFeed(rtFile(now, vp.map((vehicle) => ({ vehicle })))),

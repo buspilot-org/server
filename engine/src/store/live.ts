@@ -27,7 +27,7 @@ type Tx = postgres.TransactionSql;
  * read from Postgres: the live directory takes them from the timetable file
  * (server#173, timetables/directory.ts); only their ids are read, so an
  * operator deleted or claimed since the file was built drops out at the next
- * reload. Slug history of every operator and
+ * reload. Names of readable links and
  * printed sheets: all of them (small, made in Office); short codes of
  * deleted operators (tombstones) too.
  * Short codes are two reads joined by `union all`, not one `or`: with the
@@ -36,7 +36,7 @@ type Tx = postgres.TransactionSql;
  */
 async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPart>> {
   const where = (column: string): postgres.Fragment => office(tx, column);
-  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, operatorHistory, sheets, imported] = await Promise.all([
+  const [operators, routes, stops, patterns, patternStops, trips, routeHistory, stopHistory, codes, readableNames, sheets, imported] = await Promise.all([
     tx<{ id: string; slug: string; name: I18nText; timezone: string; default_visibility: Visibility }[]>`
       select o.id, o.slug, o.name, o.timezone, o.default_visibility from public.operator o
        where o.source = 'office'`,
@@ -81,8 +81,11 @@ async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPa
       select c.code, c.kind, c.operator_id, coalesce(c.route_id, c.stop_id) as target_id, c.revoked_at is not null as revoked
         from public.public_code c
        where c.operator_id is null`,
-    tx<{ slug: string; operator_id: string | null }[]>`
-      select slug, operator_id from public.operator_slug_history`,
+    tx<{ name: string; operator_id: string }[]>`
+      select n.name, n.operator_id
+        from public.readable_link_name n
+        join public.readable_link l on l.operator_id = n.operator_id
+       where l.enabled and n.state = 'approved'`,
     tx<{ id: string; operator_id: string }[]>`
       select id, operator_id from public.print_sheet`,
     tx<{ id: string }[]>`
@@ -106,7 +109,7 @@ async function loadSchedule(tx: Tx, i: Interner): Promise<Partial<LiveSnapshotPa
     routeSlugHistory: routeHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, routeId: h.route_id })),
     stopSlugHistory: stopHistory.map((h) => ({ operatorId: h.operator_id, slug: h.slug, stopId: h.stop_id })),
     publicCodes: codes.map((c) => ({ code: c.code, kind: c.kind, operatorId: c.operator_id, targetId: c.target_id, revoked: c.revoked })),
-    operatorSlugHistory: operatorHistory.map((h) => ({ slug: h.slug, operatorId: h.operator_id })),
+    readableNames: readableNames.map((n) => ({ name: n.name, operatorId: n.operator_id })),
     printSheets: sheets.map((p) => ({ id: p.id, operatorId: p.operator_id })),
     importedOperatorIds: imported.map((o) => o.id),
   };

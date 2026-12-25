@@ -45,7 +45,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     followedStops: [{ deviceId: MEMBER, operatorId: OP, stopId: 's3' }],
     routeSlugHistory: [],
     stopSlugHistory: [],
-    operatorSlugHistory: [],
+    readableNames: [],
     printSheets: [], importedOperatorIds: [], publicCodes: [],
     ...over,
   };

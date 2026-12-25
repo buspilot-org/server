@@ -30,7 +30,7 @@ function ctx(): ViewContext {
     stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [{ operatorId: PRIVATE, userId: 'editor', role: 'editor' }],
     driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], importedOperatorIds: [], publicCodes: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], importedOperatorIds: [], publicCodes: [],
   };
   return { dir: new Directory(s), runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now: NOW, staleAfterS: 120 };
 }

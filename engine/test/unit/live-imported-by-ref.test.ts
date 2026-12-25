@@ -71,7 +71,7 @@ function snapshot(): LiveSnapshot {
     loadedAt: NOW,
     operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], publicCodes: [], catalogVersions: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], publicCodes: [], catalogVersions: [],
     importedOperatorIds: [OP],
   };
 }
@@ -83,8 +83,7 @@ describe('an imported feed without Postgres rows in the live directory (server#1
       id: `${KEY}:R1`, operatorId: OP, slug: `${KEY}:R1`, name: { ja: '本線' }, shortName: '1', color: null, textColor: null,
       visibility: null, active: true, ref: `${KEY}:R1`,
     });
-    assert.equal(dir.publicOperator('refbus')?.id, OP);
-    assert.equal(dir.routeBySlug('refbus', `${KEY}:R1`)?.row.id, `${KEY}:R1`, 'its slug is its ref');
+    assert.equal(dir.codeOperator('goneref')?.id, OP);
   });
 
   it('finds stops, trips, patterns and routes of stops by ref and file key', () => {
@@ -116,7 +115,7 @@ describe('an imported feed without Postgres rows in the live directory (server#1
     assert.deepEqual(dir.routeShapes(`${KEY}:R1`), [{ ref: `${KEY}:SH1`, directions: [1], coordinates: [[135.2, 34.7], [135.21, 34.71]] }]);
     const invited = new Directory(snapshot(), open(extras('invited_eta')));
     assert.equal(invited.access.stopAccess(null, S2, NOW), 0);
-    assert.equal(invited.publicOperator('refbus'), undefined);
+    assert.equal(invited.codeOperator('goneref'), undefined);
   });
 
   it('one operator with a feed without rows and a feed with rows: each by its own ids, codes too', () => {

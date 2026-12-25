@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:1cd5a9837c2a9df0d443705c0154c4aa90ed7cff6bc50751da6eed62d5dde896
+prose_version: threat-model.md@sha256:977bc83fe8cced942e7fbeafe9df09b93850ecf61ba5391b93c8d2ec365d5306
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 603
+  documented: 606
   maintainer: 83
   inferred: 0
   assumption: 0
@@ -595,16 +595,19 @@ entry_points:
       kind: documented
       source: engine/README.md "Short codes (public addresses)"
 - component: engine-live
-  id: GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)
+  id: GET /v1/public/links/routes/:name/:slug, /links/stops/…
   parameters:
-  - name: slugs
+  - name: name, slug, request rate
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; an earlier slug redirects only while the route is public
+    - rate
+    caller_must_enforce: 'none — P-READABLE-LINKS-BY-CHOICE, P-PUBLIC-ONLY-BY-VISIBILITY; answers only the short code; 200
+      links that lead nowhere at once per client IP (IPv6: per /64), then one every 10 s (429), only with LIVE_CLIENT_IP_HEADER
+      (D-READABLE-NAMES)'
     provenance:
       kind: documented
-      source: engine/README.md "Stable links (slug history, deprecated)"
+      source: engine/README.md "Readable links"
 - component: engine-live
   id: GET /v1/public/shapes/routes/:route
   parameters:
@@ -826,16 +829,31 @@ entry_points:
       kind: documented
       source: README "Joining without a code"
 - component: database
-  id: resolve_public_code(code), resolve_public_link(…)
+  id: resolve_public_code(code)
   parameters:
-  - name: code, slugs
+  - name: code
     attacker_controllable: true
     control_kinds:
     - resource-name
     caller_must_enforce: none — P-PUBLIC-ONLY-BY-VISIBILITY; no row unless public, the same answer for every caller
     provenance:
       kind: documented
-      source: README "Short codes", "Resolving"; "Public links by slug", "Resolving"
+      source: README "Short codes", "Resolving"
+- component: database
+  id: set_readable_links(operator_id, enabled, name)
+  parameters:
+  - name: operator, switch, name
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    - rate
+    caller_must_enforce: none — P-READABLE-LINKS-BY-CHOICE; owners of that operator only (42501); a new name only with an
+      active public route; one answer for a name that is taken, was taken or is kept back; 20 new names asked for in 24 hours,
+      3 taken in 30 days, 10 in all
+    provenance:
+      kind: documented
+      source: README "Readable links"
 - component: database
   id: follow_stop(…), direct writes to subscription, subscription_route
   parameters:
@@ -5639,6 +5657,20 @@ properties_claimed:
   provenance:
     kind: documented
     source: engine/README.md "Listed Office operators"; docs/area-files.md "Listed files"
+- id: P-READABLE-LINKS-BY-CHOICE
+  components:
+  - database
+  - engine-live
+  kind: confidentiality
+  conditions: names chosen with set_readable_links() (server#71); a change reaches the Engine within seconds, a cached answer
+    lives at most 30 seconds
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: README "Readable links"; engine/README.md "Readable links"
 - id: P-FEED-PUBLIC-ROUTES-ONLY
   components:
   - gtfs-export
@@ -5797,9 +5829,9 @@ properties_disclaimed:
   components:
   - engine-positions
   - engine-live
-  statement: limits on route, trip and stop polling and public GETs in the Engine, limits that survive a restart or span several
-    processes, per-IP limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the
-    bucket map keeps at most 100,000 keys and drops the oldest)
+  statement: limits on route, trip and stop polling and public GETs in the Engine (except readable links that lead nowhere,
+    D-READABLE-NAMES), limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for
+    positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
     in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
   tier: correctness-only
@@ -5857,6 +5889,23 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'engine/README.md "Printed sheets": "counts are only trustworthy with LIVE_CLIENT_IP_HEADER set"'
+- id: D-READABLE-NAMES
+  components:
+  - engine-live
+  - database
+  statement: 'keeping the names of readable links secret, or proof that an operator owns the name it chose: an operator needs
+    an active public route to take a name, but keeps it when its routes become private later; the limit on guessing (200 links
+    that lead nowhere at once per client IP or IPv6 /64, then one every 10 s) only slows a list down, needs LIVE_CLIENT_IP_HEADER,
+    is in memory, and is shared by everyone behind one address, so one of them can block readable links there for a while
+    (not short codes); an owner can learn that a name is not to be had and, as the list of kept-back names is public, that
+    another operator took it (20 tries in 24 hours); the list of kept-back names knows only well-known companies and places,
+    and the team can take a wrong name away'
+  conditions: 'engine-live, database. Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: README "Readable links"; engine/README.md "Readable links"
 - id: D-SHIFT-OPEN-ORACLE
   components:
   - database
@@ -6243,9 +6292,9 @@ properties_disclaimed:
   components:
   - engine-live
   - gtfs-service
-  statement: 'an immediate effect of changes in the database on imported operators: a revoked short code, a new slug or a
-    changed visibility or access (open or only for signed-in clients) reaches the live API and the area files only with the
-    next timetable build, usually daily, later while a feed file fails to build'
+  statement: 'an immediate effect of changes in the database on imported operators: a revoked short code or a changed visibility
+    or access (open or only for signed-in clients) reaches the live API and the area files only with the next timetable build,
+    usually daily, later while a feed file fails to build'
   conditions: 'engine-live, gtfs-service; imported operators only, whose timetables are published data; a feed that becomes
     restricted stays in the public files until then, and in caches for up to a year (R-RESTRICTED-FEEDS). Basis: stated'
   tier: correctness-only

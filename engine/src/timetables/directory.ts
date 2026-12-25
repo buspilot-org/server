@@ -4,7 +4,7 @@
  *
  * - `head()`: their operators and routes, read once per file and held in
  *   memory (small: one row per operator and route);
- * - stops, patterns, trips, public codes and earlier slugs: looked up per
+ * - stops, patterns, trips and public codes: looked up per
  *   request, each one indexed query, so the big tables (Japan-wide hundreds
  *   of thousands of stops and millions of pattern stops) stay on disk.
  *
@@ -74,13 +74,11 @@ const EMPTY_HEAD: ImportedHead = { operators: [], routes: [] };
 
 interface Statements {
   stop: StatementSync;
-  stopBySlug: StatementSync;
   trip: StatementSync;
   patternRoute: StatementSync;
   patternStops: StatementSync;
   stopRoutes: StatementSync;
   code: StatementSync;
-  oldSlug: StatementSync;
   routeByRef: StatementSync;
   stopByRef: StatementSync;
   shapes: StatementSync;
@@ -150,7 +148,6 @@ export class ImportedLookup {
     if (!s) {
       s = {
         stop: db.prepare(`${STOP} where s.pg_id = ? and f.operator_pg_id is not null`),
-        stopBySlug: db.prepare(`${STOP} where s.slug = ? and f.operator_pg_id = ?`),
         trip: db.prepare(`
           select t.pg_id, p.pg_id as pattern_pg_id, t.start_time, t.headsign, f.operator_pg_id
             from trip t join pattern p on p.id = t.pattern join feed f on f.id = t.feed
@@ -175,13 +172,6 @@ export class ImportedLookup {
                  left join stop s on c.kind = 'stop' and s.id = c.target
                  left join feed tf on tf.id = coalesce(r.feed, s.feed)
            where c.code = ?`),
-        oldSlug: db.prepare(`
-          select coalesce(r.pg_id, s.pg_id) as pg_id
-            from slug_history h
-                 left join route r on h.kind = 'route' and r.id = h.target
-                 left join stop s on h.kind = 'stop' and s.id = h.target
-                 join feed f on f.id = coalesce(r.feed, s.feed)
-           where h.slug = ? and h.kind = ? and f.operator_pg_id = ?`),
         routeByRef: db.prepare(`
           select r.pg_id, f.operator_pg_id from route r join feed f on f.id = r.feed
            where f.key = ? and r.gtfs_id = ?`),
@@ -268,11 +258,6 @@ export class ImportedLookup {
         const row = (ref ? s.stopRef.get(ref.feedKey, ref.gtfsId) : s.stop.get(id)) as StopRow | undefined;
         return row && ok(row) ? stopRow(row) : undefined;
       },
-      stopBySlug(operatorId, slug) {
-        if (!imported(operatorId)) return undefined;
-        const row = st()?.stopBySlug.get(slug, operatorId) as StopRow | undefined;
-        return row ? stopRow(row) : undefined;
-      },
       trip(id) {
         const s = st();
         if (!s) return undefined;
@@ -336,10 +321,6 @@ export class ImportedLookup {
           : row.target_pg_id;
         return { code, kind: row.kind, operatorId: row.operator_pg_id, targetId, revoked: row.revoked === 1 };
       },
-      oldSlug(kind, operatorId, slug) {
-        if (!imported(operatorId)) return undefined;
-        return (st()?.oldSlug.get(slug, kind, operatorId) as { pg_id: string | null } | undefined)?.pg_id ?? undefined;
-      },
       byRef(kind, ref) {
         const parsed = parseRef(ref);
         const s = st();
@@ -376,8 +357,6 @@ export class ImportedLookup {
 /** Imported operators' rows by Postgres id, or by ref in a feed without rows (only operators imported now). */
 export interface ImportedScope {
   stop(id: string): LiveStopRow | undefined;
-  /** By the stop's current slug. */
-  stopBySlug(operatorId: string, slug: string): LiveStopRow | undefined;
   /** Imported trips have no vehicle. */
   trip(id: string): LiveTripRow | undefined;
   /** The pattern's route. */
@@ -388,8 +367,6 @@ export interface ImportedScope {
   stopRoutes(stopId: string): string[];
   /** A public code of an imported operator, also a revoked one or a tombstone (targetId null). */
   code(code: string): PublicCodeRow | undefined;
-  /** The route or stop an earlier slug of the operator named. */
-  oldSlug(kind: 'route' | 'stop', operatorId: string, slug: string): string | undefined;
   /** The route or stop a ref names (server#174): its Postgres id, or the ref in a feed without rows. */
   byRef(kind: 'route' | 'stop', ref: string): string | undefined;
   /** The shapes of the route's patterns (server#174), by shape id; empty for an unknown route or one without shapes. */

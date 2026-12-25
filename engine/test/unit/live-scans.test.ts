@@ -15,7 +15,7 @@ function dir(): Directory {
     operators: [{ id: OP, slug: 'op', name: { en: 'Op' }, timezone: 'Asia/Tokyo', defaultVisibility: 'public' }],
     routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
     staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [],
     importedOperatorIds: [], printSheets: [{ id: 'sheet00001', operatorId: OP }, { id: 'sheet00002', operatorId: OP }, { id: 'orphan0001', operatorId: 'gone' }],
     publicCodes: [], catalogVersions: [],
   };

@@ -31,6 +31,15 @@ export class RateLimiter {
     return this.#buckets.size;
   }
 
+  /** Seconds until `key` has a token again, 0 if it has one now; takes none. */
+  wait(key: string, nowMs: number): number {
+    const b = this.#buckets.get(key);
+    if (!b) return 0;
+    const { perSecond, burst } = this.#limit;
+    const tokens = Math.min(burst, b.tokens + (Math.max(0, nowMs - b.at) / 1000) * perSecond);
+    return tokens >= 1 ? 0 : Math.max(1, Math.ceil((1 - tokens) / perSecond));
+  }
+
   /**
    * Takes a token for `key` at `nowMs`. Returns 0 if allowed, else the
    * seconds until the next token (for Retry-After).

@@ -60,7 +60,7 @@ function snapshot(over: Partial<LiveSnapshot> = {}): LiveSnapshot {
     memberships: [{ deviceId: 'dev-a', audienceId: 'aud-1', operatorId: 'op-1' }],
     audienceRoutes: [{ audienceId: 'aud-1', routeId: ROUTE, canSeeMap: false }],
     tripAudiences: [], subscriptions: [], followedStops: [],
-    routeSlugHistory: [], stopSlugHistory: [], operatorSlugHistory: [], printSheets: [], importedOperatorIds: [], publicCodes: [],
+    routeSlugHistory: [], stopSlugHistory: [], readableNames: [], printSheets: [], importedOperatorIds: [], publicCodes: [],
     ...over,
   };
 }

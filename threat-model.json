@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 686,
+    "documented": 689,
     "inferred": 0
   },
   "components": [
@@ -19,7 +19,8 @@
         "redeem_invite_code(code)",
         "create_invite_code, revoke_invite_code, reissue_invite_code",
         "join_public_route(route_id)",
-        "resolve_public_code(code), resolve_public_link(…)",
+        "resolve_public_code(code)",
+        "set_readable_links(operator_id, enabled, name)",
         "follow_stop(…), direct writes to subscription, subscription_route",
         "follow_stop_ref(…), join_public_route_ref(…), resolve_public_code_ref(code)",
         "catalog_changes(operator, part, since)",
@@ -206,7 +207,7 @@
         "GET /v1/live/… (polling)",
         "GET /v1/live/shapes/routes/:route",
         "GET /v1/public/routes/c/:code, /stops/c/:code",
-        "GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)",
+        "GET /v1/public/links/routes/:name/:slug, /links/stops/…",
         "GET /v1/public/shapes/routes/:route",
         "GET /v1/public/areas, /v1/public/areas/:id/:version.json",
         "GET /v1/public/gtfs-rt/:feedCode/:kind.pb, ….json",
@@ -591,13 +592,13 @@
       "source": "engine/README.md \"Short codes (public addresses)\""
     },
     {
-      "entry_point": "GET /v1/public/routes/:operatorSlug/:routeSlug, /stops/… (deprecated)",
-      "parameter": "slugs",
+      "entry_point": "GET /v1/public/links/routes/:name/:slug, /links/stops/…",
+      "parameter": "name, slug, request rate",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; an earlier slug redirects only while the route is public",
+      "caller_must_enforce": "none — P-READABLE-LINKS-BY-CHOICE, P-PUBLIC-ONLY-BY-VISIBILITY; answers only the short code; 200 links that lead nowhere at once per client IP (IPv6: per /64), then one every 10 s (429), only with LIVE_CLIENT_IP_HEADER (D-READABLE-NAMES)",
       "provenance": "documented",
-      "source": "engine/README.md \"Stable links (slug history, deprecated)\""
+      "source": "engine/README.md \"Readable links\""
     },
     {
       "entry_point": "GET /v1/public/shapes/routes/:route",
@@ -762,13 +763,22 @@
       "source": "README \"Joining without a code\""
     },
     {
-      "entry_point": "resolve_public_code(code), resolve_public_link(…)",
-      "parameter": "code, slugs",
+      "entry_point": "resolve_public_code(code)",
+      "parameter": "code",
       "attacker_controllable": "yes",
       "component": "database",
       "caller_must_enforce": "none — P-PUBLIC-ONLY-BY-VISIBILITY; no row unless public, the same answer for every caller",
       "provenance": "documented",
-      "source": "README \"Short codes\", \"Resolving\"; \"Public links by slug\", \"Resolving\""
+      "source": "README \"Short codes\", \"Resolving\""
+    },
+    {
+      "entry_point": "set_readable_links(operator_id, enabled, name)",
+      "parameter": "operator, switch, name",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-READABLE-LINKS-BY-CHOICE; owners of that operator only (42501); a new name only with an active public route; one answer for a name that is taken, was taken or is kept back; 20 new names asked for in 24 hours, 3 taken in 30 days, 10 in all",
+      "provenance": "documented",
+      "source": "README \"Readable links\""
     },
     {
       "entry_point": "follow_stop(…), direct writes to subscription, subscription_route",
@@ -2441,6 +2451,14 @@
       "source": "engine/README.md \"Listed Office operators\"; docs/area-files.md \"Listed files\""
     },
     {
+      "property": "P-READABLE-LINKS-BY-CHOICE",
+      "violation_symptom": "info-leak, integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "names chosen with set_readable_links() (server#71); a change reaches the Engine within seconds, a cached answer lives at most 30 seconds",
+      "provenance": "documented",
+      "source": "README \"Readable links\"; engine/README.md \"Readable links\""
+    },
+    {
       "property": "P-FEED-PUBLIC-ROUTES-ONLY",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
@@ -2562,6 +2580,13 @@
       "false_friend": false,
       "provenance": "documented",
       "source": "engine/README.md \"Printed sheets\": \"counts are only trustworthy with LIVE_CLIENT_IP_HEADER set\""
+    },
+    {
+      "property": "D-READABLE-NAMES",
+      "reason": "engine-live, database. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Readable links\"; engine/README.md \"Readable links\""
     },
     {
       "property": "D-SHIFT-OPEN-ORACLE",

@@ -171,11 +171,11 @@ export interface LiveSnapshot {
   }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
   followedStops: { deviceId: string; operatorId: string; stopId: string }[];
-  /** Earlier slugs (route_slug_history, stop_slug_history, operator_slug_history): old links keep resolving. */
+  /** Earlier slugs (route_slug_history, stop_slug_history): old readable links keep resolving. */
   routeSlugHistory: { operatorId: string; slug: string; routeId: string }[];
   stopSlugHistory: { operatorId: string; slug: string; stopId: string }[];
-  /** operatorId null: the operator was deleted; its slug stays reserved and resolves to nothing. */
-  operatorSlugHistory: { slug: string; operatorId: string | null }[];
+  /** Names of readable links that work now (server#71): approved, current or earlier, of operators that have them on. */
+  readableNames: { name: string; operatorId: string }[];
   /** Printed sheets (print_sheet), whose scans POST /v1/public/scans counts. */
   printSheets: { id: string; operatorId: string }[];
   /**
@@ -274,13 +274,15 @@ export const SLOW_PARTS: readonly LivePart[] = ['schedule', 'trips', 'versions']
  */
 export const PART_OF_TABLE: Readonly<Record<string, LivePart | null>> = {
   operator: 'schedule', route: 'schedule', stop: 'schedule', trip_pattern: 'schedule', pattern_stop: 'schedule', trip: 'schedule',
-  route_slug_history: 'schedule', stop_slug_history: 'schedule', operator_slug_history: 'schedule', print_sheet: 'schedule',
+  route_slug_history: 'schedule', stop_slug_history: 'schedule', readable_link: 'schedule', readable_link_name: 'schedule', print_sheet: 'schedule',
   public_code: 'schedule',
   staff_role: 'access', driver_vehicle: 'access', membership: 'access', audience_route: 'access', trip_instance_audience: 'access',
   trip_instance: 'trips', trip_instance_stop: 'trips',
   catalog_version: 'versions',
   // The live directory holds no shapes; the engine's cache does (server#264).
   shape: null,
+  // Its trigger stays, but no public address has the operator's slug (server#71).
+  operator_slug_history: null,
   // Not notified by the current migration; mapped in case an older trigger exists.
   subscription: 'follows', subscription_route: 'follows', followed_stop_log: 'follows',
 };
