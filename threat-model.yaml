@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:f0eb16d5bd2292314a5760f2433df605c09ce432075fbdc33ff007a09a3b8f12
+prose_version: threat-model.md@sha256:1cd5a9837c2a9df0d443705c0154c4aa90ed7cff6bc50751da6eed62d5dde896
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 601
+  documented: 603
   maintainer: 83
   inferred: 0
   assumption: 0
@@ -1183,6 +1183,20 @@ entry_points:
     provenance:
       kind: documented
       source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
+- component: database
+  id: my_planned_shifts(operator), mark_plan_seen(operator, change ids), set_crew_push_kinds(operator, reminder, plan changes),
+    crew_push_setting (Data API, read only)
+  parameters:
+  - name: operator id, ids of changes, two switches
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-OWN-PLAN-ONLY: always the caller''s own shifts, changes and switches; staff of the operator
+      only (42501), and other people''s change ids do nothing'
+    provenance:
+      kind: documented
+      source: README "Shift reminder and plan changes"; supabase/migrations/20270307100000_shift_pushes.sql functions my_planned_shifts,
+        mark_plan_seen, set_crew_push_kinds
 - component: database
   id: send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)
   parameters:
@@ -3501,7 +3515,7 @@ outputs:
   invariants: []
   downstream_must_not_assume:
   - id: nma-crew-pushes
-    statement: that the person has read the notice; that every push arrives
+    statement: that the person has read the notice or seen the change; that every push arrives, or arrives in time
     provenance:
       kind: documented
       source: engine/README.md "Crew pushes"
@@ -5371,15 +5385,28 @@ properties_claimed:
   - database
   - engine-alerts
   kind: confidentiality
-  conditions: a push about a notice says only that one came, never its text; only to push targets of sign-ins that still exist,
-    of staff of the operator who may read the notice, never to someone on an open shift; a push target belongs to one Auth
-    session, and the next registration of the same target takes it over
+  conditions: a crew push says only what kind of news there is, never a notice's text, a time, a name, a bus or a route; only
+    to push targets of sign-ins that still exist, of staff of the operator whom the news is for, never to someone on an open
+    shift; a push target belongs to one Auth session, and the next registration of the same target takes it over
   tier: security-critical
   violation_symptoms:
   - info-leak
   provenance:
     kind: documented
     source: 'engine/README.md "Crew pushes": "never what it says"; README "Notices from the office to the crew"'
+- id: P-OWN-PLAN-ONLY
+  components:
+  - database
+  kind: confidentiality
+  conditions: my_planned_shifts returns only the caller's own planned shifts and their changes; a shift given to somebody
+    else is shown as gone, without who has it; mark_plan_seen and set_crew_push_kinds reach only the caller's own rows, and
+    only the caller reads crew_push_setting
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: README "Shift reminder and plan changes"; supabase/tests/93_shift_pushes_test.sql
 - id: P-LATE-MESSAGE-TEMPLATE
   components:
   - database
