@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
-import type { ApiKey, ApiKeyRequests, ApiKeyStore } from '../../src/api/keys.ts';
+import type { ApiKey, ApiKeyRequests, ApiKeyStore, ApiNames } from '../../src/api/keys.ts';
 import { ApiKeys } from '../../src/api/keys.ts';
 import type { LogFields, Logger } from '../../src/log.ts';
 import { FakeClock } from '../replay/harness.ts';
@@ -16,6 +16,8 @@ const row = (n: number, over: Partial<ApiKey> = {}): ApiKey => ({
 class MemoryStore implements ApiKeyStore {
   keys: ApiKey[] = [];
   fail = 0;
+  names: ApiNames = { vehicles: new Map(), gtfsRoutes: new Map() };
+  failNames = false;
   loads = 0;
   written: (readonly ApiKeyRequests[])[] = [];
   failWrites = false;
@@ -30,6 +32,9 @@ class MemoryStore implements ApiKeyStore {
     if (this.fail > 0) { this.fail--; throw new Error('down'); }
     await this.hold;
     return keys;
+  }
+  apiNames(): Promise<ApiNames> {
+    return this.failNames ? Promise.reject(new Error('names down')) : Promise.resolve(this.names);
   }
   addApiKeyRequests(counts: readonly ApiKeyRequests[]): Promise<void> {
     if (this.failWrites) return Promise.reject(new Error('down'));
@@ -163,6 +168,26 @@ describe('keys of the public API in memory (server#452)', () => {
     store.keys = [];
     store.notify();
     await until(() => keys.find(text(1)) === undefined);
+    await keys.close();
+  });
+
+  it('reads the names with the keys (server#453); when that fails, a key that was ended is gone all the same and the last names stay', async () => {
+    const { store, keys } = setup(60_000);
+    store.keys = [row(1), row(2)];
+    const names = store.names = { vehicles: new Map([['bus', { id: 'api-bus', name: 'Bus 1' }]]), gtfsRoutes: new Map([['r', 'R1']]) };
+    assert.equal(keys.names.vehicles.size, 0);
+    await keys.refresh();
+    assert.equal(keys.names, names);
+    store.keys = [row(2)];
+    store.names = { vehicles: new Map(), gtfsRoutes: new Map() };
+    store.failNames = true;
+    await assert.rejects(keys.refresh(), /names down/);
+    assert.equal(keys.find(text(1)), undefined);
+    assert.equal(keys.find(text(2))?.id, 'key-2');
+    assert.equal(keys.names, names);
+    store.failNames = false;
+    store.notify();
+    await until(() => keys.names === store.names);
     await keys.close();
   });
 

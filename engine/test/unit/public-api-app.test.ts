@@ -32,6 +32,7 @@ async function setup(on: boolean): Promise<ReturnType<typeof createApp>> {
         id: 'key-1', operatorId: 'op', hash: createHash('sha256').update(KEY).digest('hex'),
         permissions: ['trips:read'], allRoutes: true, routeIds: [], expiresAt: null, planAllows: true,
       }]),
+      apiNames: () => Promise.resolve({ vehicles: new Map(), gtfsRoutes: new Map() }),
       addApiKeyRequests: () => Promise.resolve(),
       listenApiKeys: () => Promise.resolve(() => Promise.resolve()),
     },

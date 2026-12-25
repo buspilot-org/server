@@ -353,6 +353,25 @@ export class AccessIndex {
     return map && r.visibility === 'invited_map' ? 2 : 1;
   }
 
+  /**
+   * What a route shows its riders, whoever they are (the public API,
+   * server#453): undefined for one that is unknown or not in use. `map`: it
+   * is public, or invited_map with at least one audience that may see the
+   * map. Never from anybody's membership or staff role.
+   */
+  routeForRiders(routeId: string): { operatorId: string; visibility: Visibility; map: boolean } | undefined {
+    const r = this.#routes.get(routeId);
+    if (!r?.active) return undefined;
+    const map = r.visibility === 'public'
+      || (r.visibility === 'invited_map' && (this.#audienceRoutes.get(routeId) ?? []).some((ar) => ar.canSeeMap));
+    return { operatorId: r.operatorId, visibility: r.visibility, map };
+  }
+
+  /** The pattern is in use on this route: its riders see the stops (archived: staff only). */
+  patternOnRoute(patternId: string, routeId: string): boolean {
+    return this.#patternRouteOf(patternId) === routeId && !this.#archived.has(patternId);
+  }
+
   /** private.pattern_access (archived: staff only) */
   patternAccess(uid: string | null, patternId: string): Level {
     const routeId = this.#patternRouteOf(patternId);

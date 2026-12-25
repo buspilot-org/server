@@ -1,12 +1,12 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:992a9c4934f76ae9edbbb3727dbe0543c7202a60c8e2df9e87c431bb07c28552
+prose_version: threat-model.md@sha256:0b66e9e493e6692ef0325a6c432fa188954a353f9c3cb972849bd2db698dda25
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 621
-  maintainer: 83
+  documented: 627
+  maintainer: 84
   inferred: 0
   assumption: 0
 generation:
@@ -716,6 +716,29 @@ entry_points:
       kind: documented
       source: engine/README.md "Public API", "Limits"
 - component: engine-live
+  id: GET /api/v1/trips
+  parameters:
+  - name: route, status
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-API-READ-COVERED: a route that the key does not cover, or that is no route at all, is 404;
+      another status or a parameter given twice 400; unknown parameters are ignored'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
+  id: GET /api/v1/trips/{id}
+  parameters:
+  - name: trip id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-API-READ-COVERED: everything that GET /v1/trips does not list is 404'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
   id: GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json
   parameters:
   - name: :id, :version
@@ -1402,17 +1425,29 @@ entry_points:
       source: supabase/migrations/20270308110000_api_keys.sql grants
     obligation_id: ob-ac946a-trusted
 - component: database
-  id: channel buspilot_api
+  id: private.api_vehicles(), private.api_gtfs_routes()
   parameters:
-  - name: key:<operator id> or plan
+  - name: none
     attacker_controllable: false
     control_kinds:
     - data
-    caller_must_enforce: trusted; nothing listens yet
+    caller_must_enforce: trusted
     provenance:
       kind: documented
-      source: supabase/migrations/20270308110000_api_keys.sql header
-    obligation_id: ob-6ccb9c-trusted-nothing-listens-yet
+      source: supabase/migrations/20270310100000_api_trips.sql header and grants
+    obligation_id: ob-ac946a-trusted
+- component: database
+  id: channel buspilot_api
+  parameters:
+  - name: key:<operator id>, plan or vehicle:<operator id>
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted; only makes the Engine read again
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270308110000_api_keys.sql and 20270310100000_api_trips.sql headers
+    obligation_id: ob-f35cd6-trusted-only-makes-the-engine
 - component: database
   id: operator_entitlements(operator), operator_plan_usage(operator)
   parameters:
@@ -2969,7 +3004,8 @@ contract_dimensions:
 - component: engine-live
   dimension: x-tenant-isolation
   status: claimed
-  conditions: access decided as RLS decides it, checked by a parity test; an API key reads only its own operator
+  conditions: access decided as RLS decides it, checked by a parity test; an API key reads only its own operator, and of it
+    only the routes it covers
   property_id: P-LIVE-MIRRORS-RLS
   provenance:
     kind: documented
@@ -2977,7 +3013,7 @@ contract_dimensions:
 - component: engine-live
   dimension: x-location-privacy
   status: claimed
-  conditions: position only at map level, active, on route, fresh; never history
+  conditions: position only at map level, active, on route, fresh; never history; for an API key only with positions:read
   property_id: P-POSITION-ONLY-ACTIVE-TRIP
   provenance:
     kind: documented
@@ -3479,7 +3515,7 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "API" table
-- channel: answers of the public API (GET /api/v1/operator)
+- channel: answers of the public API (GET /api/v1/operator, /routes, /trips)
   component: engine-live
   taint: constrained
   taint_provenance:
@@ -3487,7 +3523,7 @@ outputs:
     source: engine/README.md "Public API"; engine/public-api.openapi.json
   invariants: []
   downstream_must_not_assume:
-  - id: nma-answers-of-the-public-api-get-api-v1-operator
+  - id: nma-answers-of-the-public-api-get-api-v1-operator-rout
     statement: that a name is safe for HTML (R-ESCAPE-STAFF-TEXT); that fields the OpenAPI file does not name never appear
       later
     provenance:
@@ -5194,6 +5230,43 @@ properties_claimed:
   provenance:
     kind: documented
     source: 'README "Resolving": "No row when the route is not public, inactive or deleted"; "Route visibility"'
+- id: P-API-READ-COVERED
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: PUBLIC_API on; the key has trips:read; the route is in use, of the key's own operator and covered by the key;
+    a live trip only while riders of the route see it
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; engine/test/unit/public-api-trips.test.ts, engine/test/db/public-api.test.ts
+- id: P-API-POSITION-MAP-ONLY
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: the key has positions:read; the route is public, or invited_map with at least one audience that may see the
+    map; a position only during a running trip, on the route and fresh
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; engine/test/unit/public-api-trips.test.ts
+- id: P-API-NO-PEOPLE
+  components:
+  - engine-live
+  - database
+  kind: confidentiality
+  conditions: a vehicle only with vehicles:read and inside a trip, with the ID from private.api_vehicles; the secret in private.api_secret
+    stays in the database
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; engine/test/unit/public-api-trips.test.ts, supabase/tests/94_api_trips_test.sql
 - id: P-POSITION-ONLY-ACTIVE-TRIP
   components:
   - database
@@ -6210,6 +6283,33 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Keys of the public API": "A key belongs to the operator, not to a person"'
+- id: D-API-BUS-FOLLOWED
+  components:
+  - engine-live
+  statement: 'hiding from a key with vehicles:read which bus is which: its ID in the public API stays the same, so one bus
+    can be followed for weeks; a public trip that is in the API and in the public GTFS-Realtime feed shows which ID the bus
+    has in the feed that day, and so its other public trips of the day; whoever has a duty roster knows the driver of a trip,
+    also without that permission; the name is free text, and where it is also painted on the bus it links to anything'
+  conditions: 'engine-live; an owner chooses who gets vehicles:read and how vehicles are named (R-API-KEY-CARE). Basis: a
+    maintainer ruling'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: D-API-ARRIVALS-TELL
+  components:
+  - engine-live
+  statement: 'hiding where a bus is from a key without positions:read, or on a route that shows only arrival times: names
+    of stops and times are shown on every covered route, a stop named after a family says where it lives, and whoever knows
+    the stops knows from the arrivals about where the bus is; on a route with several audiences a key with positions:read
+    gets the position although one of them may not see the map; whoever asks all day can keep a history of their own'
+  conditions: 'engine-live; an owner chooses the routes and permissions of a key. Basis: a maintainer ruling'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: maintainer
+    date: 2026-12
 - id: D-API-KEY-BEARER
   components:
   - engine-live
@@ -6651,7 +6751,8 @@ downstream_responsibilities:
   component: database
   statement: an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys
     on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys
-    when an owner leaves or an integrator changes.
+    when an owner leaves or an integrator changes; and names vehicles without a driver's name or a licence plate before giving
+    vehicles:read.
   enforces:
   - D-API-KEY-BEARER
   provenance:

@@ -5,6 +5,11 @@
  * real answers with it.
  *
  * - `GET /api/v1/operator`: the operator, and what the key may do
+ * - `GET /api/v1/routes`: the routes the key covers (server#453)
+ * - `GET /api/v1/trips?route=…&status=…`: today's trips on them
+ * - `GET /api/v1/trips/{id}`: one of them
+ *
+ * What a key may read of routes and trips is decided in api/trips.ts.
  *
  * It has an app of its own, so nothing registered for the internal addresses
  * (/v1/live, /v1/public, /v1/staff, CORS) applies to it, and the other way
@@ -21,9 +26,10 @@
  * 2. keys not read for too long: 503.
  * 3. too many requests with this key: 429.
  * 4. the plan has no API: 403.
- * 5. too many requests with all keys together: 429, so that a busy customer
+ * 5. the key lacks the permission: 403.
+ * 6. too many requests with all keys together: 429, so that a busy customer
  *    never delays positions and arrival alerts.
- * 6. the engine's data not loaded or too old: 503.
+ * 7. the engine's data not loaded or too old: 503.
  *
  * Keys are never logged. No CORS headers: a web page must not hold a key.
  */
@@ -31,8 +37,11 @@ import { createHash } from 'node:crypto';
 import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { getPath } from 'hono/utils/url';
-import type { ApiKey, ApiKeys } from '../api/keys.ts';
+import type { ApiKey, ApiKeys, ApiPermission } from '../api/keys.ts';
+import { apiRoutes, apiTripById, apiTrips, TRIP_STATUSES } from '../api/trips.ts';
+import type { TripStatus } from '../core/types.ts';
 import type { LiveHub } from '../live/hub.ts';
+import { isUuid } from '../live/ids.ts';
 import { ipKey } from '../live/streams.ts';
 import type { ViewContext } from '../live/views.ts';
 import type { Logger } from '../log.ts';
@@ -56,7 +65,7 @@ export const defaultPublicApiLimits: PublicApiLimits = {
 };
 
 export interface PublicApiDeps {
-  keys: Pick<ApiKeys, 'find' | 'count' | 'fresh' | 'loaded' | 'listening'>;
+  keys: Pick<ApiKeys, 'find' | 'names' | 'count' | 'fresh' | 'loaded' | 'listening'>;
   hub: Pick<LiveHub, 'context' | 'fresh'>;
   log: Logger;
   /** Lowercase header with the client IP from a trusted proxy; null: no limit per address. */
@@ -68,9 +77,11 @@ export interface PublicApiDeps {
 
 /** The errors of the API: programs compare `code`, so one that is in use never changes. */
 const PROBLEMS = {
+  invalid_parameter: [400, 'Bad Request', 'A parameter in the address has a value that is not allowed, or is there more than once.'],
   key_missing: [401, 'Unauthorized', 'Send the API key in the header "Authorization: Bearer <key>".'],
   key_invalid: [401, 'Unauthorized', 'This API key does not work: it is unknown, was ended or has expired.'],
   plan_required: [403, 'Forbidden', "The operator's plan does not include the public API. The key works again when the plan does."],
+  permission_required: [403, 'Forbidden', 'This key does not have the permission for this address. GET /v1/operator shows what it may do.'],
   not_found: [404, 'Not Found', 'There is nothing at this address, or this key does not cover it.'],
   rate_limited: [429, 'Too Many Requests', 'Too many requests. Wait as long as the Retry-After header says.'],
   api_busy: [429, 'Too Many Requests', 'The API is busy with the requests of all customers. Wait as long as the Retry-After header says.'],
@@ -87,10 +98,16 @@ function problem(c: Context, code: keyof typeof PROBLEMS, retryAfterS?: number):
   return c.body(JSON.stringify({ type: 'about:blank', title, status, detail, code }), status, { 'Content-Type': 'application/problem+json' });
 }
 
-/** JSON with an ETag: a system that asks again and again gets a short 304 while nothing changed. */
-function answer(c: Context, body: object): Response {
+/** The text of an answer with its ETag. */
+interface Rendered { json: string; tag: string }
+
+function render(body: object): Rendered {
   const json = JSON.stringify(body);
-  const tag = `"${createHash('sha1').update(json).digest('base64url')}"`;
+  return { json, tag: `"${createHash('sha1').update(json).digest('base64url')}"` };
+}
+
+/** JSON with an ETag: a system that asks again and again gets a short 304 while nothing changed. */
+function answer(c: Context, { json, tag }: Rendered): Response {
   c.header('Cache-Control', 'private, no-cache');
   c.header('Vary', 'Authorization');
   c.header('ETag', tag);
@@ -98,11 +115,37 @@ function answer(c: Context, body: object): Response {
   return c.body(json, 200, { 'Content-Type': 'application/json' });
 }
 
+/** A list of trips is worked out once in this time for all who may read the same (ms). */
+const TRIPS_SHARED_MS = 1000;
+/** At most this many lists are kept. */
+const TRIPS_SHARED_MAX = 20;
+
+/**
+ * The last lists of trips: the only answer whose size grows with the
+ * operator's timetable. A key may ask 60 times at once, and positions and
+ * arrival alerts run in the same process (threat-model.md, `API-LOAD`).
+ */
+class SharedLists {
+  readonly #kept = new Map<string, { at: number; list: Rendered }>();
+
+  get(what: string, nowMs: number, build: () => Rendered | null): Rendered | null {
+    for (const [k, v] of this.#kept) if (nowMs - v.at >= TRIPS_SHARED_MS || nowMs < v.at) this.#kept.delete(k);
+    const kept = this.#kept.get(what);
+    if (kept) return kept.list;
+    const list = build();
+    if (list === null) return null;
+    const oldest = this.#kept.size >= TRIPS_SHARED_MAX ? this.#kept.keys().next().value : undefined;
+    if (oldest !== undefined) this.#kept.delete(oldest);
+    this.#kept.set(what, { at: nowMs, list });
+    return list;
+  }
+}
+
 /** Set by `mountPublicApi` for requests on the public host name. */
 interface Env { Bindings: { publicHost?: boolean } }
 
 /** What an endpoint gets: the key that was checked and the engine's data. null: nothing the key may know about. */
-type Build = (key: ApiKey, ctx: ViewContext) => object | null;
+type Build = (key: ApiKey, ctx: ViewContext, c: Context) => Rendered | null | 'invalid_parameter';
 
 /** The API's own app; `deps` null: switched off, everything is 404. */
 function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
@@ -136,7 +179,8 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     return problem(c, code);
   };
 
-  const endpoint = (path: `/api/v1/${string}`, build: Build): void => {
+  /** `permission` null: every key may. */
+  const endpoint = (path: `/api/v1/${string}`, permission: ApiPermission | null, build: Build): void => {
     api.get(path, (c) => {
       const text = /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
       if (text === undefined) return refuseKey(c, 'key_missing');
@@ -148,18 +192,20 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
       const wait = perKey.take(key.id, nowMs());
       if (wait > 0) return problem(c, 'rate_limited', wait);
       if (!key.planAllows) return problem(c, 'plan_required');
+      if (permission !== null && !key.permissions.includes(permission)) return problem(c, 'permission_required');
       const busy = total.take('all', nowMs());
       if (busy > 0) return problem(c, 'api_busy', busy);
       const ctx = hub.fresh ? hub.context() : null;
       if (!ctx) return problem(c, 'unavailable', 30);
-      const body = build(key, ctx);
+      const body = build(key, ctx, c);
+      if (body === 'invalid_parameter') return problem(c, body);
       return body === null ? problem(c, 'not_found') : answer(c, body);
     });
   };
 
-  endpoint('/api/v1/operator', (key, ctx) => {
+  endpoint('/api/v1/operator', null, (key, ctx) => {
     const operator = ctx.dir.operators.get(key.operatorId);
-    return operator ? {
+    return operator ? render({
       name: operator.name,
       timezone: operator.timezone,
       key: {
@@ -168,7 +214,33 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
         routeIds: key.allRoutes ? null : key.routeIds,
         expiresAt: key.expiresAt?.toISOString() ?? null,
       },
-    } : null;
+    }) : null;
+  });
+
+  endpoint('/api/v1/routes', 'trips:read', (key, ctx) => render({ routes: apiRoutes(ctx, key, keys.names) }));
+
+  const lists = new SharedLists();
+  endpoint('/api/v1/trips', 'trips:read', (key, ctx, c) => {
+    const routes = c.req.queries('route') ?? [];
+    const statuses = c.req.queries('status') ?? [];
+    if (routes.length > 1 || statuses.length > 1) return 'invalid_parameter';
+    const routeId = routes[0]?.toLowerCase() ?? null;
+    const status = (statuses[0] ?? null) as TripStatus | null;
+    if (status !== null && !TRIP_STATUSES.includes(status)) return 'invalid_parameter';
+    // Everything that decides what is in the list: two keys share one only if they may read the same.
+    const what = JSON.stringify([
+      key.operatorId, key.allRoutes ? null : [...key.routeIds].sort(), key.permissions.includes('positions:read'), key.permissions.includes('vehicles:read'), routeId, status,
+    ]);
+    return lists.get(what, nowMs(), () => {
+      const trips = apiTrips(ctx, key, keys.names, { routeId, status });
+      return trips && render({ trips });
+    });
+  });
+
+  endpoint('/api/v1/trips/:id', 'trips:read', (key, ctx, c) => {
+    const id = (c.req.param('id') ?? '').toLowerCase();
+    const trip = isUuid(id) ? apiTripById(ctx, key, keys.names, id) : null;
+    return trip && render(trip);
   });
 
   return api;

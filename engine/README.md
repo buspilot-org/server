@@ -907,14 +907,25 @@ The answer is always `204` with `Cache-Control: no-store` (unknown sheets, malfo
 
 ## Public API
 
-For an operator's own systems, with a key that an owner made (server#452; the keys: [README.md](../README.md#keys-of-the-public-api)). Off unless `PUBLIC_API=1`. So far there is only the frame and one address:
+For an operator's own systems, with a key that an owner made (server#452; the keys: [README.md](../README.md#keys-of-the-public-api)). Off unless `PUBLIC_API=1`. So far it only reads:
 
 | Endpoint | Permission | Returns |
 |---|---|---|
 | `GET /api/v1/operator` | any | The operator's name and time zone, and what this key may do: permissions, routes, end |
+| `GET /api/v1/routes` | `trips:read` | The routes the key covers: name, visibility, and `gtfsRouteId`, the `route_id` where the route is in the operator's published GTFS file |
+| `GET /api/v1/trips` | `trips:read` | Today's trips on these routes, and yesterday's that run past midnight. `?route=<id>` and `?status=planned\|active\|completed\|cancelled` narrow it down |
+| `GET /api/v1/trips/{id}` | `trips:read` | One of these trips |
 
 - **Promised is only what [public-api.openapi.json](public-api.openapi.json) describes.** The tests compare real answers with it; a field that it does not name fails them. The live API stays internal and can change.
 - **Address.** On the engine's own host below `/api`. With `PUBLIC_API_HOST`, the engine shows on that host name only the public API, without `/api` in the address (`https://api.example.org/v1/operator`), and answers `404` to everything else, whatever the request line or the `Host` header says. The code is an app of its own (`src/http/public-api.ts`), so nothing meant for the live API, such as CORS, applies to it.
+- **Which trips** (server#453, `src/api/trips.ts`): decided from the key's operator, permissions and routes and from what a route shows its riders, never with the rights of staff.
+  - Only routes in use of the key's own operator that the key covers, never imported ones. Trips without a route (for a group only) are left out. A live trip on a route (`kind: "extra"`) is there as long as riders of the route see it.
+  - A trip of today stays until the service day ends. One of yesterday goes when it is completed; a planned or cancelled one 30 minutes after its planned end. Nothing of tomorrow.
+- **What a trip says:** status, planned and actual times, the stops with names and times, and:
+  - `live`: the trip is running and the bus was heard of. Only then are there expected times and a delay. `lastSeenAt` says when; `stale` is true when the bus of a running trip was silent for more than 2 minutes, or was never heard. The last expected times stay then: look at `stale` before showing them.
+  - `position` and the `coordinates` of stops: only with `positions:read`, and only on a route that is `public`, or `invited_map` with at least one group that may see the map (the operator's default visibility where the route has none of its own). Else `null`. A position also only while the trip runs, on its route and fresh, as for riders (`tripViewAt` in `src/live/views.ts` decides both).
+  - `vehicle`: only with `vehicles:read`. Its ID is made for the API and stays the same; it is not the ID in the database or in GTFS-Realtime. Before the start it is the bus the timetable plans. Nothing about the crew, ever.
+- **From memory:** no request reads the database. Vehicle names and GTFS `route_id`s are read together with the keys (`private.api_vehicles()`, `private.api_gtfs_routes()`): a renamed bus shows at once, a new GTFS file within a minute. A list of trips is worked out at most once a second for all keys that may read the same.
 - **The key** only in `Authorization: Bearer <key>`, never in the address; never logged. No CORS headers: a key does not belong in a web page.
 - **Checking a key asks no database.** The engine keeps the keys that work now in memory (`src/api/keys.ts`), by their SHA-256 hash. It reads them again when the database says that a key or a plan changed (`LISTEN buspilot_api`, normally well under a second), and every minute; after a failed read it tries again every 5 seconds. The end of a key is compared with the clock on every request. When the last good read is older than `LIVE_MAX_AGE_SECONDS`, every key gets `503`: one may have been ended since.
 - **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. No endpoint takes a body yet, so none is read.
@@ -922,8 +933,10 @@ For an operator's own systems, with a key that an owner made (server#452; the ke
 
 | Status | `code` | |
 |---|---|---|
+| `400` | `invalid_parameter` | A `status` that does not exist, or a parameter given twice |
 | `401` | `key_missing`, `key_invalid` | No key; unknown, ended or expired (the same answer for all three) |
 | `403` | `plan_required` | The plan has no public API; the key is kept |
+| `403` | `permission_required` | The key works, but lacks the permission for this address |
 | `404` | `not_found` | Nothing there, or the key doesn't cover it: the answer doesn't say which |
 | `429` | `rate_limited`, `api_busy` | With `Retry-After`: this key or address, or all keys together |
 | `500` | `internal_error` | |
@@ -932,7 +945,7 @@ For an operator's own systems, with a key that an owner made (server#452; the ke
 - Every good answer has an `ETag`; `If-None-Match` gives `304`. `Cache-Control: private, no-cache`.
 - **Counted:** each request with a key that works, also a refused one (`403`, `429`, `503`), saved once a minute per key and day (`api_key_usage`). Nothing about the caller.
 - `/healthz` shows `publicApi`: whether the keys are loaded, fresh and followed by `LISTEN`; `null` when it is off.
-- **A new endpoint** goes through `endpoint()` in `public-api.ts`, which checks the key and hands it over, and into the OpenAPI file.
+- **A new endpoint** goes through `endpoint()` in `public-api.ts`, which checks the key and the permission and hands the key over, and into the OpenAPI file. It applies the key's routes itself, as `covered()` in `src/api/trips.ts` does.
 
 ## Demo drive (simulated buses)
 
@@ -1084,6 +1097,7 @@ test/validator/run.sh   # GTFS-Realtime feeds of replayed drives through Mobilit
 - `test/unit/support-mail.test.ts`, `test/unit/smtp.test.ts` (needs `openssl`), `test/db/support-mail.test.ts`, pgTAP `76_support_access_mails_test.sql`: emails about support access (server#198): the texts, what is queued for whom, sent once with two engines, retries, unknown outcomes, no addresses in logs; the SMTP sender against a stand-in server on this machine. No test sends a real email.
 - `test/unit/api-key-mail.test.ts`, `test/db/api-key-mail.test.ts`, pgTAP `93_api_keys_test.sql`: keys of the public API (server#451): who may do what, limits, log, the notifications on `buspilot_api`; the emails' texts, one per owner, never with the key.
 - `test/unit/api-keys.test.ts`, `test/unit/public-api.test.ts`, `test/unit/public-api-app.test.ts`, `test/db/public-api.test.ts` (server#452): the public API: keys in memory (end, age, a change during a read, retries, counts), every error, the limits, the host name (also with a whole address in the request line, over a real connection), no CORS, no key in the log; against the database: a key made, ended, replaced, without its plan, requests counted. `test/openapi.ts` compares every answer with `public-api.openapi.json`.
+- `test/unit/public-api-trips.test.ts`, also `test/db/public-api.test.ts`, pgTAP `94_api_trips_test.sql` (server#453): routes and trips for keys of an operator with routes of every visibility, group trips, live trips and imported neighbours: what each permission shows and hides, positions, trips past midnight, stale and silent buses, filters, 304; the vehicle IDs, who gets them, a renamed bus.
 - `test/unit/timetable-file.test.ts`: the timetable file sync (switch, a build failing size, sha256, schema or key checks, restart from the last good file) and the alert timetables of followed stops.
 - `test/unit/live-imported.test.ts`: imported operators in the live directory and access rules from the timetable file (operators and routes, stops, trips and patterns, short codes with revoked ones and tombstones, visibility, a claimed operator, no file); `test/db/live-office-only.test.ts`: the live snapshot has Office operators only, a claimed operator's rows, tombstones of a deleted operator.
 - `test/unit/timetable.test.ts`, `test/replay/timetable-alerts.test.ts`, `test/db/timetable-alerts.test.ts`, pgTAP `32_timetable_alerts_test.sql`: timetable alerts (server#94): service days (weekdays, added and removed dates, holidays), triggers (minutes, stops, the first stop, stops sharing a minute), schedule, scope, routes and mute, loops, a trip after midnight, sent once across evaluations, reloads, a restart and two engines, a timetable change before the send, a trip with a trip instance left to live alerts, the followed stop's trips and calendars from a timetable file written by the gtfs service's writer, and the delivery keys in the database (live alerts not repeating a timetable alert and the other way round, a deleted trip).

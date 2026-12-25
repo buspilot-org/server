@@ -314,7 +314,7 @@ function stopRef(ctx: ViewContext, viewer: Viewer, stop: LiveStopRow, cache?: Ma
 }
 
 /** The trip's status: the engine's, unless the database already ended it (cancelled by staff). */
-function statusOf(ctx: ViewContext, i: LiveInstanceRow): TripStatus {
+export function statusOf(ctx: ViewContext, i: LiveInstanceRow): TripStatus {
   const rt = ctx.runtime(i.id)?.progress.status;
   if (rt === undefined || i.status === 'cancelled' || i.status === 'completed') return i.status;
   return rt;
@@ -334,7 +334,7 @@ const YESTERDAY_LATE_MS = 30 * 60_000;
  * yesterday's service day still to come or cancelled until they would be
  * over: a trip at 25:00 stays after midnight (server#373).
  */
-function isCurrent(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
+export function isCurrent(ctx: ViewContext, i: LiveInstanceRow, status: TripStatus): boolean {
   if (status === 'active') return true;
   const tz = ctx.dir.operators.get(i.operatorId)?.timezone ?? 'Asia/Tokyo';
   const today = localDate(ctx.now, tz);
@@ -467,6 +467,33 @@ export function tripView(
 ): TripView | null {
   const level = ctx.dir.access.tripAccess(viewer.uid, i.id, ctx.now);
   if (level === 0) return null;
+  return tripViewAt(ctx, i, {
+    level, withStops,
+    // A viewer who reaches a live trip only through its own audiences, on a
+    // pattern of a route they cannot see, gets no pattern stops at all (RLS:
+    // pattern_stop is hidden), only the times and states.
+    patternHidden: i.patternId !== null && ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0,
+    stopRef: (stop) => stopRef(ctx, viewer, stop, stopRefs),
+  });
+}
+
+/** What a caller may see of a trip, already decided. */
+export interface TripSight {
+  level: Exclude<Level, 0>;
+  /** The trip's stops stay unnamed (`stop` null), and its `tripId` too. */
+  patternHidden: boolean;
+  /** Not called with `patternHidden`. */
+  stopRef: (stop: LiveStopRow) => StopRef | null;
+  withStops: boolean;
+}
+
+/**
+ * The trip for a caller whose access is decided elsewhere: tripView, and the
+ * public API (api/trips.ts), whose keys have no user. The rules about the
+ * position (running, on route, fresh, linked to this trip) are here, so they
+ * hold for both.
+ */
+export function tripViewAt(ctx: ViewContext, i: LiveInstanceRow, { level, patternHidden, stopRef: refOf, withStops }: TripSight): TripView {
   const st = tripState(ctx, i);
   const visits = visitsOf(ctx, i, st);
   const last = visits[visits.length - 1];
@@ -475,10 +502,6 @@ export function tripView(
   // vehicle the database says runs it (a reassignment by staff wins at once).
   const showVehicle = level >= 2 && st.status === 'active' && st.tracked && !st.offRoute && !st.stale
     && fix !== null && fix.tripInstanceId === i.id && i.vehicleId === fix.vehicleId;
-  // A viewer who reaches a live trip only through its own audiences, on a
-  // pattern of a route they cannot see, gets no pattern stops at all (RLS:
-  // pattern_stop is hidden), only the times and states.
-  const patternHidden = i.patternId !== null && ctx.dir.access.patternAccess(viewer.uid, i.patternId) === 0;
   const atStart = atStartOf(ctx, i, st);
   const stops: StopVisitView[] = [];
   for (const x of withStops ? visits : []) {
@@ -486,7 +509,7 @@ export function tripView(
     if (!stop) continue;
     stops.push({
       sequence: x.v.sequence,
-      stop: patternHidden ? null : stopRef(ctx, viewer, stop, stopRefs),
+      stop: patternHidden ? null : refOf(stop),
       state: x.state,
       scheduledArrival: iso(x.scheduledArrival),
       scheduledDeparture: iso(x.scheduledDeparture),

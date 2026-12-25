@@ -1,10 +1,12 @@
 /**
  * The keys of the public API (server#452), in memory: a request is checked
- * without asking the database (threat-model.md, `API-LOAD`).
+ * without asking the database (threat-model.md, `API-LOAD`). With them the
+ * names that only the API needs (server#453): vehicles with the ID the API
+ * shows, and the route_id of routes in the published GTFS file.
  *
- * Read again when the database says that a key or a plan changed (channel
- * buspilot_api) and every minute (main.ts), because a plan exception that
- * runs out by date notifies nobody. The end of a key is compared with the
+ * Read again when the database says that a key, a plan or a vehicle's name
+ * changed (channel buspilot_api) and every minute (main.ts), because a plan
+ * exception that runs out by date and a new GTFS file notify nobody here. The end of a key is compared with the
  * clock on every request. When the last good read is older than `maxAgeS`,
  * the list is no longer trusted (`fresh`): a key may have been ended since.
  *
@@ -37,11 +39,19 @@ export interface ApiKey {
 /** Requests of one key to add to the day they are written on. */
 export interface ApiKeyRequests { key: string; requests: number }
 
+export interface ApiNames {
+  /** By the ID in the database, which never leaves: the ID made for the API, and the name in Office. Only of operators with a key that has vehicles:read. */
+  vehicles: ReadonlyMap<string, { id: string; name: string }>;
+  /** route_id in the operator's published GTFS file, by route. */
+  gtfsRoutes: ReadonlyMap<string, string>;
+}
+
 export interface ApiKeyStore {
   /** The keys that work now, also those the plan refuses. */
   apiKeysInUse(): Promise<ApiKey[]>;
+  apiNames(): Promise<ApiNames>;
   addApiKeyRequests(counts: readonly ApiKeyRequests[]): Promise<void>;
-  /** Calls `onChange` when a key or a plan changed, and on each (re)connect. */
+  /** Calls `onChange` when a key, a plan or a vehicle's name changed, and on each (re)connect. */
   listenApiKeys(onChange: () => void): Promise<() => Promise<void>>;
 }
 
@@ -54,6 +64,17 @@ export class PgApiKeyStore implements ApiKeyStore {
       select k.id, k.operator_id as "operatorId", k.key_hash as hash, k.permissions, k.all_routes as "allRoutes",
              k.route_ids as "routeIds", k.expires_at as "expiresAt", k.plan_allows as "planAllows"
         from private.api_keys_in_use() k`];
+  }
+
+  async apiNames(): Promise<ApiNames> {
+    const [vehicles, routes] = await Promise.all([
+      this.#sql<{ vehicle_id: string; api_id: string; name: string }[]>`select vehicle_id, api_id, name from private.api_vehicles()`,
+      this.#sql<{ route_id: string; gtfs_route_id: string }[]>`select route_id, gtfs_route_id from private.api_gtfs_routes()`,
+    ]);
+    return {
+      vehicles: new Map(vehicles.map((v) => [v.vehicle_id, { id: v.api_id, name: v.name }])),
+      gtfsRoutes: new Map(routes.map((r) => [r.route_id, r.gtfs_route_id])),
+    };
   }
 
   async addApiKeyRequests(counts: readonly ApiKeyRequests[]): Promise<void> {
@@ -84,6 +105,7 @@ export interface ApiKeysOptions {
 export class ApiKeys {
   readonly #o: ApiKeysOptions;
   #byHash: ReadonlyMap<string, ApiKey> = new Map();
+  #names: ApiNames = { vehicles: new Map(), gtfsRoutes: new Map() };
   #loadedAt: Date | null = null;
   #loading: Promise<void> | null = null;
   #again = false;
@@ -117,12 +139,15 @@ export class ApiKeys {
     return key && (key.expiresAt === null || key.expiresAt.getTime() > this.#o.now().getTime()) ? key : undefined;
   }
 
+  /** As of the last good read; empty before it. Something missing here is answered as null. */
+  get names(): ApiNames { return this.#names; }
+
   /** Counts a request made with a key. */
   count(key: ApiKey): void {
     this.#counts.set(key.id, (this.#counts.get(key.id) ?? 0) + 1);
   }
 
-  /** Reads all keys. A call during a read makes it read once more after it. */
+  /** Reads all keys, then the names: a key that was ended is gone also when reading those fails. A call during a read makes it read once more after it. */
   reload(): Promise<void> {
     if (this.#loading) { this.#again = true; return this.#loading; }
     this.#loading = (async () => {
@@ -132,6 +157,7 @@ export class ApiKeys {
         const keys = await this.#o.store.apiKeysInUse();
         this.#byHash = new Map(keys.map((k) => [k.hash, k]));
         this.#loadedAt = startedAt;
+        this.#names = await this.#o.store.apiNames();
       } while (this.#again as boolean);
     })().finally(() => { this.#loading = null; });
     return this.#loading;
