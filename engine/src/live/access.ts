@@ -74,6 +74,8 @@ interface InstancesGroup {
 interface FollowsGroup {
   subs: Map<string, LiveSnapshot['subscriptions']>;
   followed: Map<string, Set<string>>;
+  /** deviceId → ids of its paused follows (server#260) */
+  paused: Map<string, string[]>;
 }
 
 function timetableGroup(s: LiveSnapshot): TimetableGroup {
@@ -198,7 +200,9 @@ function followsGroup(s: LiveSnapshot): FollowsGroup {
     if (!set) followed.set(f.deviceId, set = new Set<string>());
     set.add(`${f.operatorId}:${f.stopId}`);
   }
-  return { subs, followed };
+  const paused = new Map<string, string[]>();
+  for (const f of s.pausedFollows ?? []) push(paused, f.deviceId, f.id);
+  return { subs, followed, paused };
 }
 
 export class AccessIndex {
@@ -236,6 +240,7 @@ export class AccessIndex {
   readonly #subs: FollowsGroup['subs'];
   /** deviceId → "operatorId:stopId" of the first two logged followed stops */
   readonly #followed: Map<string, Set<string>>;
+  readonly #paused: Map<string, string[]>;
   readonly #imported: ImportedScope | null;
 
   /**
@@ -264,7 +269,7 @@ export class AccessIndex {
       audienceRouteIds: this.#audienceRouteIds, audienceTrips: this.#audienceTrips,
     } = this.#p);
     ({ instances: this.#instances, stopPlanned: this.#stopPlanned } = this.#i);
-    ({ subs: this.#subs, followed: this.#followed } = this.#f);
+    ({ subs: this.#subs, followed: this.#followed, paused: this.#paused } = this.#f);
   }
 
   #stopOperatorOf(stopId: string): string | undefined {
@@ -530,7 +535,8 @@ export class AccessIndex {
    * - trips: the trip_instance_audience rows of the viewer's audiences (a
    *   tour for their group, with or without map);
    * - follows: the viewer's subscriptions and followed stops as loaded (the
-   *   follows that decide stop access and locations, see LiveSnapshot).
+   *   follows that decide stop access and locations, see LiveSnapshot), and
+   *   which of the viewer's follows are paused (server#260).
    * Work in the size of the viewer's own rows, never in all viewers.
    * Operator-wide changes everybody sees alike (a route made public, a new
    * stop) are catalog changes (catalog versions), not counted here.
@@ -553,6 +559,8 @@ export class AccessIndex {
         sub.scope, sub.stopId, [...sub.routeIds].sort(), sub.tripId, sub.tripPatternId, sub.tripInstanceId, sub.audienceId, sub.audienceUsesStop,
       ]))),
       sorted(this.#followed.get(uid) ?? []),
+      // Last and only when there are any: without a pause the hash stays as it was.
+      ...(this.#paused.has(uid) ? [sorted(this.#paused.get(uid) ?? [])] : []),
     ]);
     return { access, trips, follows };
   }

@@ -139,7 +139,7 @@ export const TIMETABLE_TABLES: ReadonlySet<string> = new Set(['route', 'stop', '
 /** Which part a snapshot key the change log sets belongs to (live/replica.ts). */
 const CHANGE_LOG_KEY_PART: Partial<Record<string, LivePart>> = {
   staffRoles: 'access', driverVehicles: 'access', memberships: 'access', audienceRoutes: 'access', tripAudiences: 'access',
-  instances: 'trips', subscriptions: 'follows', followedStops: 'follows',
+  instances: 'trips', subscriptions: 'follows', followedStops: 'follows', pausedFollows: 'follows',
 };
 
 /** A failed load of the catalog versions is tried again after this time (server#113). */
