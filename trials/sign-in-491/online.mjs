@@ -8,6 +8,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { Resolver } from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -112,10 +113,16 @@ try {
     .on('registration_create.success', (_ctx, client) => say('EVENT older registration:', clean(client.clientName), client.redirectUris.map(clean).join(' ')))
     .on('grant.success', (ctx) => say('EVENT tokens given:', clean(ctx.oidc.params.grant_type), who(ctx), ctx.oidc.client.clientIdMetadataDocument ? '(newest registration)' : '(older registration)'));
   for (const name of ['registration_create.error', 'authorization.error', 'grant.error']) trial.provider.on(name, (ctx, e) => say('EVENT', name, who(ctx), clean(e.message), clean(e.error_description)));
-  await sleep(5000); // a name that is looked up too early stays unknown for a while
+  // A name that this computer looks up too early stays unknown to it for minutes. So first ask elsewhere if it exists.
+  const dns = new Resolver({ timeout: 3000, tries: 1 });
+  dns.setServers(['1.1.1.1']);
+  for (const a of process.env.TRIAL_DNS === 'off' ? [] : addresses) {
+    for (let i = 0; i < 30 && !(await dns.resolve4(new URL(a).hostname).catch(() => [])).length; i += 1) await sleep(2000);
+  }
+  await sleep(10_000);
   for (const n of PARTS.keys()) {
     let here = null;
-    for (let i = 0; i < 20 && !here; i += 1) { here = await leadsHere(n); if (!here) await sleep(3000); }
+    for (let i = 0; i < 40 && !here; i += 1) { here = await leadsHere(n); if (!here) await sleep(3000); }
     if (!here) throw new Error(`${addresses[n]} (${PARTS[n]}) does not lead here`);
   }
   say(`READY until ${new Date(END).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo' })} JST. MCP address: ${trial.resources[0]}  Office (stand-in): ${trial.officeUrl}  pid ${process.pid}`);
