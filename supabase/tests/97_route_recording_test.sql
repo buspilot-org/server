@@ -9,7 +9,7 @@
 -- Pattern LOOP: A, B, C, A. Pattern BACK: D, A, driven depot, past D, B, D, A.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(76);
+select plan(77);
 
 insert into auth.users (id, email, is_anonymous) values
   ('ea000000-0000-4000-8000-0000000000e1', 'editor-rec@example.test', false),
@@ -230,10 +230,15 @@ select set_config('test.wait', public.route_recording_line(pg_temp.r('test.w')):
 select is(round((current_setting('test.wait')::jsonb ->> 'length_m')::numeric, -1), 460::numeric, 'also after a long wait where the bus turned');
 -- The other way round: the bus served the stop on the way out, and waited after it.
 reset role;
-select pg_temp.saw(pg_temp.t('test.w'), 1, 140, 160, 8);
+-- Its departure is noted late, after the turn; the way back is nearer to the stop.
+select pg_temp.saw(pg_temp.t('test.w'), 1, 140, 210, 8);
+update public.stop set location = 'SRID=4326;POINT(135.705 35.0003)' where id = 'e2000000-0000-4000-8000-00000000000d';
 select private.archive_trip_track(pg_temp.t('test.w'));
 select pg_temp.act_as('e1');
 select is(round((public.route_recording_line(pg_temp.r('test.w')) ->> 'length_m')::numeric, -1), 1400::numeric, 'and the first pass, if the bus stood there then');
+reset role;
+update public.stop set location = 'SRID=4326;POINT(135.705 35.000)' where id = 'e2000000-0000-4000-8000-00000000000d';
+select pg_temp.act_as('e1');
 
 -- Late positions ----------------------------------------------------------------
 reset role;
@@ -270,6 +275,8 @@ select pg_temp.act_as('e1');
 select is(public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002') ->> 'trip_instance_id',
   pg_temp.t('test.p')::text, 'a drive that runs past midnight is found again');
 select is((select count(*)::integer from public.trip_instance_stop where trip_instance_id = pg_temp.t('test.p')), 3, 'and keeps its stops');
+select is(public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002', current_date + 2) ->> 'status',
+  'started', 'another drive can be planned for a later day meanwhile');
 select throws_ok($$ select private.add_route_recording('e3000000-0000-4000-8000-000000000007', pg_temp.t('test.p')) $$, 'P0002', null, 'a running trip is not tied to a pattern');
 select pg_temp.act_as('e2');
 select throws_ok($$ select private.add_route_recording('e3000000-0000-4000-8000-000000000007', pg_temp.t('test.p')) $$, '42501', null, 'nor another operator''s');

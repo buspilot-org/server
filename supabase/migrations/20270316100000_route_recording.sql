@@ -95,7 +95,8 @@ $$;
 
 -- Caller's rights: save_live_trip and the policies decide (editors; drivers
 -- for their vehicles). Asked again for the same pattern and vehicle while the
--- drive runs, or is planned for that day, it answers with that one; a planned
+-- drive runs, or is planned for that day, it answers with that one (a later
+-- day is a new drive, also while one runs); a planned
 -- one gets the pattern's stops as they are now.
 --
 -- Errors: P0002 pattern not found; 22023 no vehicle, fewer than two stops;
@@ -155,7 +156,7 @@ begin
     join public.staff_trip_instance ti on ti.id = rr.trip_instance_id
    where rr.pattern_id = p_pattern_id and rr.status = 'recording'
      and ti.vehicle_id = p_vehicle_id
-     and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date = v_date))
+     and case ti.status when 'active' then v_date <= v_pattern.today when 'planned' then ti.service_date = v_date end
    order by ti.status = 'active' desc, rr.created_at
    limit 1;
   if found then
@@ -319,8 +320,8 @@ begin
     with stop as (
       select u.k::integer as k,
              extensions.st_transform(s.location::extensions.geometry, v_srid) as geom,
-             extract(epoch from least(e.arrived_at, e.departed_at, e.passed_at)) as seen_from,
-             extract(epoch from greatest(e.arrived_at, e.departed_at, e.passed_at)) as seen_to
+             -- When it arrived: the engine notes a departure only well after it.
+             extract(epoch from coalesce(e.arrived_at, e.passed_at, e.departed_at)) as seen_at
         from unnest(s_seq, s_stop) with ordinality as u (seq, stop_id, k)
         join public.stop s on s.id = u.stop_id
         left join jsonb_to_recordset(v_events)
@@ -340,7 +341,7 @@ begin
              -- Seconds between the time the bus was on this stretch and at the
              -- stop. Not the time at the place itself: the track has no point
              -- for a bus that waited on the way, only the stretch is sure.
-             greatest(stop.seen_from - x.next_at, x.at - stop.seen_to, 0) as apart
+             greatest(stop.seen_at - x.next_at, x.at - stop.seen_at, 0) as apart
         from stop
         join stretch x on extensions.st_dwithin(stop.geom, x.seg, c_stop_radius)
        cross join lateral (select extensions.st_linelocatepoint(x.seg, stop.geom) as share) f
