@@ -447,7 +447,7 @@ export function itineraryEtas(itin: Itinerary, stops: readonly StopProgress[], x
 /**
  * Drive times by road (s) for legs without planned times; null: not known,
  * so the straight line counts. `soon`: the first answer may come any moment;
- * until then the stops from there on have no arrival time, as an alert goes
+ * until then the stops from there on get no new arrival time, as an alert goes
  * out only once. Neither call waits.
  */
 export interface LegTimes {

@@ -219,12 +219,13 @@ export class RoadTimes {
 
   /** Asks ahead for the legs of a trip without planned times, so that they are known when it sets off. */
   prepare(stops: readonly ItineraryStop[]): void {
-    // Never at the cost of legs in use.
-    if (this.#legs.size + stops.length > MAX_LEGS) return;
-    stops.forEach((to, i) => {
+    const legs = stops.flatMap((to, i) => {
       const from = stops[i - 1];
-      if (from && ((from.plannedDeparture ?? from.plannedArrival) === null || to.plannedArrival === null)) this.leg(from, to);
+      return from && ((from.plannedDeparture ?? from.plannedArrival) === null || to.plannedArrival === null) ? [{ from, to }] : [];
     });
+    // Never at the cost of legs in use; those in the list already take no more room.
+    if (this.#legs.size + legs.filter((l) => !this.#legs.has(legKey(l.from, l.to))).length > MAX_LEGS) return;
+    for (const l of legs) this.leg(l.from, l.to);
   }
 
   /** The route, and the one avoiding tolls if it has any. */

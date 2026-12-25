@@ -282,6 +282,19 @@ describe('drive times by road', () => {
     }
   });
 
+  it('legs that could not be asked for are asked for again ahead, also when the list is nearly full', async () => {
+    let now = T0;
+    const source = new Roads(() => 'notAsked');
+    const all = new RoadTimes(source, { nowMs: () => now });
+    const trips = Array.from({ length: 90 }, (_, n) => Array.from({ length: 12 }, (_, i) => stop(i + 1, { x: i * 1000, y: n * 1000 })));
+    const tick = async (): Promise<void> => { all.keepOnly(() => true); for (const stops of trips) all.prepare(stops); await settle(); now += 30_000; };
+    await tick();
+    source.way = direct;
+    await tick();
+    const known = trips.filter(([a, b]) => a && b && all.leg(a, b)?.length === 1).length;
+    assert.equal(known, 90);
+  });
+
   it('forgets legs that were never answered, so that others can be prepared', async () => {
     let now = 0;
     const source = new Roads(() => 'notAsked');
