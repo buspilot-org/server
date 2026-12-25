@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:d3266460fb16151fd383caa736ab1e2a95d4594c363e1438f7f28b35fc395817
+prose_version: threat-model.md@sha256:7feac491563e5f0a3a3b08a25413bf7eadb455d60ffbfbed446c19e162c2bf10
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1398,10 +1398,13 @@ entry_points:
     - size
     caller_must_enforce: none — a notice only by real owners and editors, not support, at most 1,000 characters and 200 a
       day per operator, to staff of that operator; only withdrawn_at can be changed, and not undone; a read mark only for
-      oneself and a notice one can read
+      oneself and a notice one can read. Cancelling a planned timetable trip (owner, editor, support, crew) writes a notice
+      with a set text and the route's name (up to 200 characters) to its crew, one per trip and person, outside the 200 a
+      day
     provenance:
       kind: documented
-      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
+      source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies;
+        supabase/migrations/20270320100000_cancelled_trip_notice.sql
 - component: database
   id: my_planned_shifts(operator), mark_plan_seen(operator, change ids), set_crew_push_kinds(operator, reminder, plan changes),
     crew_push_setting (Data API, read only)
