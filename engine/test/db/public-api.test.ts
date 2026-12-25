@@ -1,14 +1,17 @@
 /**
  * The public API (server#452) against the local Supabase database: a key an
  * owner makes works within moments, one that is ended stops, the plan
- * switches it off and on, and the requests are counted. Removes everything
- * it created.
+ * switches it off and on, and the requests are counted; and a trip with its
+ * vehicle and GTFS route_id as the database has them (server#453). Removes
+ * everything it created.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Hono } from 'hono';
 import { ApiKeys, PgApiKeyStore } from '../../src/api/keys.ts';
 import { mountPublicApi } from '../../src/http/public-api.ts';
+import { Directory } from '../../src/live/directory.ts';
+import type { LiveSnapshot } from '../../src/live/types.ts';
 import type { ViewContext } from '../../src/live/views.ts';
 import { silentLogger } from '../../src/log.ts';
 import { PgStore } from '../../src/store/pg.ts';
@@ -23,10 +26,12 @@ const store = new PgStore(DATABASE_URL, { max: 2 });
 const { sql } = store;
 const keys = new ApiKeys({ store: new PgApiKeyStore(sql), log: silentLogger, now: () => new Date(), maxAgeS: 300, debounceMs: 10 });
 const operators = new Map([[OPERATOR, { name: { en: 'API test' }, timezone: 'Asia/Tokyo' }]]);
+/** What the hub would have; a test can put a whole directory here. */
+let dir = { operators } as unknown as Directory;
 const app = new Hono();
 mountPublicApi(app, {
   host: null, log: silentLogger,
-  deps: { keys, hub: { fresh: true, context: () => ({ dir: { operators } }) as unknown as ViewContext }, log: silentLogger, clientIpHeader: null },
+  deps: { keys, hub: { fresh: true, context: (): ViewContext => ({ dir, runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined, now: new Date(), staleAfterS: 120 }) }, log: silentLogger, clientIpHeader: null },
 });
 
 interface Key { id: string; key: string }
@@ -40,7 +45,7 @@ async function asOwner<T>(statement: string): Promise<T> {
   });
 }
 
-const get = async (key: string): Promise<Response> => await app.request('/api/v1/operator', { headers: { Authorization: `Bearer ${key}` } });
+const get = async (key: string, path = '/operator'): Promise<Response> => await app.request(`/api/v1${path}`, { headers: { Authorization: `Bearer ${key}` } });
 
 /** Asks until the answer has this status (the change arrives by notification). */
 async function answers(key: string, status: number): Promise<unknown> {
@@ -128,5 +133,55 @@ describe('public API against the database', () => {
     await keys.flush();
     assert.deepEqual(await usage(counted.id), { n: 4, used: true });
     assert.deepEqual(await usage(key.id), ended);
+  });
+
+  it('a trip: the vehicle with its own ID, a new name within moments, the route_id of the published file (server#453)', async () => {
+    const [route, vehicle, pattern, instance, code] = ['a4530000-0000-4000-8000-0000000000b1', 'a4530000-0000-4000-8000-0000000000c1', 'a4530000-0000-4000-8000-0000000000d1', 'a4530000-0000-4000-8000-0000000000e1', 'a453rt'];
+    await sql`delete from public.gtfs_feed where feed_code = ${code}`;
+    try {
+      const board = await asOwner<Key>(`public.create_api_key('${OPERATOR}', 'Trips', true, null, '{trips:read,positions:read,vehicles:read}')`);
+      await sql`insert into public.route (id, operator_id, slug, name, visibility) values (${route}, ${OPERATOR}, 'line', '{"en": "Line"}', 'public')`;
+      await sql`insert into public.vehicle (id, operator_id, name) values (${vehicle}, ${OPERATOR}, 'Bus 1')`;
+      const stops = await sql<{ id: string }[]>`
+        insert into public.stop (operator_id, name, location)
+        select ${OPERATOR}::uuid, jsonb_build_object('en', 'Stop ' || n), extensions.st_setsrid(extensions.st_makepoint(135 + n / 100.0, 34.7), 4326)::extensions.geography from generate_series(1, 2) n
+        returning id`;
+      await sql`insert into public.trip_pattern (id, operator_id, route_id, name) values (${pattern}, ${OPERATOR}, ${route}, '{"en": "There"}')`;
+      for (const [n, st] of stops.entries()) {
+        await sql`insert into public.pattern_stop (operator_id, pattern_id, stop_id, stop_sequence, arrival_offset, departure_offset) values (${OPERATOR}, ${pattern}, ${st.id}, ${n + 1}, ${n * 600}, ${n * 600})`;
+      }
+      await sql`
+        insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title, vehicle_id, pattern_id, planned_start)
+        values (${instance}, ${OPERATOR}, (now() at time zone 'Asia/Tokyo')::date, 'live', 'driver', '{"en": "Extra"}', ${vehicle}, ${pattern}, now() + interval '1 hour')`;
+      await sql`insert into public.gtfs_feed (feed_code, operator_id, version, realtime) values (${code}, ${OPERATOR}, 'v1', ${sql.json({ v: 1, routes: { [route]: 'line-1' }, patterns: {}, calendars: {}, trips: {} })})`;
+      await sql`insert into public.gtfs_publication (operator_id, enabled) values (${OPERATOR}, true) on conflict (operator_id) do update set enabled = true`;
+      dir = new Directory(await store.loadLiveSnapshot() as LiveSnapshot);
+
+      // A new file tells the keys nothing: the read every minute finds it. The names come just after the keys.
+      await keys.refresh();
+      for (let i = 0; i < 40 && !keys.names.gtfsRoutes.has(route); i++) await new Promise((r) => setTimeout(r, 50));
+      const routes = await assertDescribed('/routes', await get(board.key, '/routes')) as { routes: { id: string; gtfsRouteId: string | null }[] };
+      assert.deepEqual(routes.routes.map((r) => [r.id, r.gtfsRouteId]), [[route, 'line-1']]);
+      interface Trip { kind: string; status: string; vehicle: { id: string; name: string } | null; stops: { coordinates: object | null }[] }
+      const ask = async (): Promise<Trip> => await assertDescribed('/trips/{id}', await get(board.key, `/trips/${instance}`)) as Trip;
+      const first = await ask();
+      assert.deepEqual([first.kind, first.status, first.vehicle?.name], ['extra', 'planned', 'Bus 1']);
+      assert.deepEqual(first.stops.map((x) => x.coordinates), [{ lat: 34.7, lon: 135.01 }, { lat: 34.7, lon: 135.02 }]);
+      const apiId = first.vehicle?.id ?? '';
+      assert.match(apiId, /^[0-9a-f]{32}$/);
+      assert.notEqual(apiId, vehicle.replaceAll('-', ''));
+      assert.ok(!JSON.stringify(first).includes(vehicle));
+
+      await sql`update public.vehicle set name = 'Bus 1a' where id = ${vehicle}`;
+      let t = await ask();
+      for (let i = 0; i < 40 && t.vehicle?.name !== 'Bus 1a'; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        t = await ask();
+      }
+      assert.deepEqual(t.vehicle, { id: apiId, name: 'Bus 1a' });
+    } finally {
+      dir = { operators } as unknown as Directory;
+      await sql`delete from public.gtfs_feed where feed_code = ${code}`;
+    }
   });
 });

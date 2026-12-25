@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
-import type { ApiKey, ApiKeyRequests, ApiKeyStore } from '../../src/api/keys.ts';
+import type { ApiKey, ApiKeyRequests, ApiKeyStore, ApiNames } from '../../src/api/keys.ts';
 import { ApiKeys } from '../../src/api/keys.ts';
 import type { LogFields, Logger } from '../../src/log.ts';
 import { FakeClock } from '../replay/harness.ts';
@@ -16,6 +16,10 @@ const row = (n: number, over: Partial<ApiKey> = {}): ApiKey => ({
 class MemoryStore implements ApiKeyStore {
   keys: ApiKey[] = [];
   fail = 0;
+  names: ApiNames = { vehicles: new Map(), gtfsRoutes: new Map() };
+  failNames = false;
+  /** Holds a read of the names back until it resolves. */
+  holdNames: Promise<void> | null = null;
   loads = 0;
   written: (readonly ApiKeyRequests[])[] = [];
   failWrites = false;
@@ -30,6 +34,12 @@ class MemoryStore implements ApiKeyStore {
     if (this.fail > 0) { this.fail--; throw new Error('down'); }
     await this.hold;
     return keys;
+  }
+  async apiNames(): Promise<ApiNames> {
+    if (this.failNames) throw new Error('names down');
+    const names = this.names;
+    await this.holdNames;
+    return names;
   }
   addApiKeyRequests(counts: readonly ApiKeyRequests[]): Promise<void> {
     if (this.failWrites) return Promise.reject(new Error('down'));
@@ -163,6 +173,47 @@ describe('keys of the public API in memory (server#452)', () => {
     store.keys = [];
     store.notify();
     await until(() => keys.find(text(1)) === undefined);
+    await keys.close();
+  });
+
+  it('reads the names after the keys (server#453); when that fails, a key that was ended is gone all the same and the last names stay', async () => {
+    const { store, keys, logged } = setup(60_000);
+    store.keys = [row(1), row(2)];
+    const names = store.names = { vehicles: new Map([['bus', { id: 'api-bus', name: 'Bus 1' }]]), gtfsRoutes: new Map([['r', 'R1']]) };
+    assert.equal(keys.names.vehicles.size, 0);
+    await keys.refresh();
+    await until(() => keys.names === names);
+    store.keys = [row(2)];
+    store.names = { vehicles: new Map(), gtfsRoutes: new Map() };
+    store.failNames = true;
+    await keys.refresh();
+    await until(() => logged.some((l) => l.includes('names down')));
+    assert.equal(keys.find(text(1)), undefined);
+    assert.equal(keys.find(text(2))?.id, 'key-2');
+    assert.equal(keys.names, names);
+    store.failNames = false;
+    store.notify();
+    await until(() => keys.names === store.names);
+    await keys.close();
+  });
+
+  it('a read of the names that hangs: keys are still read, an ended one is refused, and the newest names come once it is over', async () => {
+    const { store, clock, keys } = setup();
+    store.keys = [row(1), row(2)];
+    let release: () => void = () => undefined;
+    store.holdNames = new Promise((r) => { release = r; });
+    await keys.refresh();
+    store.keys = [row(2)];
+    store.notify();
+    await until(() => keys.find(text(1)) === undefined);
+    clock.set(at(299));
+    await keys.refresh();
+    clock.set(at(598));
+    assert.ok(keys.fresh);
+    assert.equal(keys.names.vehicles.size, 0);
+    store.names = { vehicles: new Map([['bus', { id: 'api-bus', name: 'Bus 1' }]]), gtfsRoutes: new Map() };
+    release();
+    await until(() => keys.names === store.names);
     await keys.close();
   });
 

@@ -4,7 +4,7 @@
     "title": "Buspilot public API",
     "version": "1.0.0-preview",
     "summary": "For an operator's own systems: what its buses do today.",
-    "description": "A preview: it may still change until the first customer uses it.\n\nFor servers, not for web pages or phone apps: everybody can read a key inside those, so the API sends no CORS headers. A website asks its own server.\n\n**Receivers must ignore fields they don't know.** New fields and new optional parameters come without a new version; removing or renaming something needs `/v2`.\n\nTimes are in UTC (ISO 8601). Texts are objects by language, for example `{\"ja\": \"…\", \"en\": \"…\"}`; a language can be missing.\n\n**Limits:** 60 requests a minute for each key. Every answer has an `ETag`: send it back as `If-None-Match` and get a short `304` while nothing changed.",
+    "description": "A preview: it may still change until the first customer uses it.\n\nFor servers, not for web pages or phone apps: everybody can read a key inside those, so the API sends no CORS headers. A website asks its own server.\n\n**Receivers must ignore fields they don't know.** New fields and new optional parameters come without a new version; removing or renaming something needs `/v2`.\n\nTimes are in UTC (ISO 8601). Texts are objects by language, for example `{\"ja\": \"…\", \"en\": \"…\"}`; a language can be missing.\n\n**Limits:** 60 requests a minute for each key. Every answer has an `ETag`: send it back as `If-None-Match` and get a short `304` while nothing changed.\n\n**Public timetables:** for the stops, times and live data of public routes, use the operator's published GTFS and GTFS-Realtime files where they exist. This API is for what they don't have: routes that are not public, extra trips, and which bus runs a trip.",
     "license": { "name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only" }
   },
   "servers": [
@@ -69,6 +69,333 @@
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
+    },
+    "/routes": {
+      "get": {
+        "operationId": "listRoutes",
+        "summary": "The routes this key covers",
+        "description": "Needs `trips:read`. Only routes in use, in the order of their IDs.",
+        "parameters": [{ "$ref": "#/components/parameters/IfNoneMatch" }],
+        "responses": {
+          "200": {
+            "description": "The routes; an empty list when the key covers none.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Routes" },
+                "examples": {
+                  "routes": {
+                    "summary": "A shuttle for guests and a public route",
+                    "value": {
+                      "routes": [
+                        {
+                          "id": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b",
+                          "name": {
+                            "ja": "三宮シャトル",
+                            "en": "Sannomiya Shuttle"
+                          },
+                          "shortName": null,
+                          "visibility": "invited_map",
+                          "gtfsRouteId": null
+                        },
+                        {
+                          "id": "7c201d2f-6e1b-4d6f-8b54-1a7a6b2e3d4c",
+                          "name": {
+                            "ja": "市内循環",
+                            "en": "City Loop"
+                          },
+                          "shortName": "1",
+                          "visibility": "public",
+                          "gtfsRouteId": "city-loop"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/trips": {
+      "get": {
+        "operationId": "listTrips",
+        "summary": "Today's trips",
+        "description": "Needs `trips:read`. Trips of today's service day in the operator's time zone, and those of yesterday's that are running or still to come after midnight; one of yesterday's leaves the list when it is over. By planned start. Trips that only one group may see are left out, and so is an extra trip that riders of its route no longer see. There is no history.\n\nThe list can be a second old.",
+        "parameters": [
+          {
+            "name": "route",
+            "in": "query",
+            "description": "Only trips on this route. `404` when the key does not cover it.",
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only trips with this status.",
+            "schema": { "$ref": "#/components/schemas/TripStatus" }
+          },
+          { "$ref": "#/components/parameters/IfNoneMatch" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The trips; an empty list when there are none.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Trips" },
+                "examples": {
+                  "today": {
+                    "summary": "One running, 6 minutes late, and one planned",
+                    "value": {
+                      "trips": [
+                        {
+                          "id": "0f3c2a51-7c1d-4f0e-8a39-5b7d1e2f4a60",
+                          "routeId": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b",
+                          "kind": "scheduled",
+                          "status": "active",
+                          "serviceDate": "2026-12-25",
+                          "headsign": {
+                            "ja": "三宮駅",
+                            "en": "Sannomiya Station"
+                          },
+                          "plannedStart": "2026-12-25T01:20:00.000Z",
+                          "plannedEnd": "2026-12-25T01:36:00.000Z",
+                          "startedAt": "2026-12-25T01:24:10.000Z",
+                          "endedAt": null,
+                          "live": true,
+                          "stale": false,
+                          "lastSeenAt": "2026-12-25T01:31:05.000Z",
+                          "offRoute": false,
+                          "delaySeconds": 360,
+                          "position": {
+                            "lat": 34.697214,
+                            "lon": 135.191402,
+                            "heading": 170,
+                            "recordedAt": "2026-12-25T01:31:05.000Z"
+                          },
+                          "vehicle": {
+                            "id": "9f2c4e7a1b3d5f60718293a4b5c6d7e8",
+                            "name": "1号車"
+                          },
+                          "stops": [
+                            {
+                              "sequence": 1,
+                              "id": "1d2e3f40-5162-4738-895a-6b7c8d9e0f10",
+                              "name": {
+                                "ja": "ホテル正面玄関",
+                                "en": "Hotel entrance"
+                              },
+                              "coordinates": {
+                                "lat": 34.7012,
+                                "lon": 135.1897
+                              },
+                              "status": "departed",
+                              "plannedArrival": "2026-12-25T01:20:00.000Z",
+                              "plannedDeparture": "2026-12-25T01:20:00.000Z",
+                              "expectedArrival": null,
+                              "arrivedAt": "2026-12-25T01:18:40.000Z",
+                              "departedAt": "2026-12-25T01:24:10.000Z",
+                              "passedAt": null,
+                              "anyOrder": false
+                            },
+                            {
+                              "sequence": 2,
+                              "id": "2e3f4051-6273-4849-9a6b-7c8d9e0f1021",
+                              "name": {
+                                "ja": "三宮駅",
+                                "en": "Sannomiya Station"
+                              },
+                              "coordinates": {
+                                "lat": 34.6946,
+                                "lon": 135.1955
+                              },
+                              "status": "upcoming",
+                              "plannedArrival": "2026-12-25T01:36:00.000Z",
+                              "plannedDeparture": "2026-12-25T01:36:00.000Z",
+                              "expectedArrival": "2026-12-25T01:42:00.000Z",
+                              "arrivedAt": null,
+                              "departedAt": null,
+                              "passedAt": null,
+                              "anyOrder": false
+                            }
+                          ]
+                        },
+                        {
+                          "id": "1a4d3b62-8d2e-4a1f-9b4a-6c8e2f305b71",
+                          "routeId": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b",
+                          "kind": "scheduled",
+                          "status": "planned",
+                          "serviceDate": "2026-12-25",
+                          "headsign": {
+                            "ja": "三宮駅",
+                            "en": "Sannomiya Station"
+                          },
+                          "plannedStart": "2026-12-25T02:20:00.000Z",
+                          "plannedEnd": "2026-12-25T02:36:00.000Z",
+                          "startedAt": null,
+                          "endedAt": null,
+                          "live": false,
+                          "stale": false,
+                          "lastSeenAt": null,
+                          "offRoute": false,
+                          "delaySeconds": null,
+                          "position": null,
+                          "vehicle": null,
+                          "stops": [
+                            {
+                              "sequence": 1,
+                              "id": "1d2e3f40-5162-4738-895a-6b7c8d9e0f10",
+                              "name": {
+                                "ja": "ホテル正面玄関",
+                                "en": "Hotel entrance"
+                              },
+                              "coordinates": null,
+                              "status": "upcoming",
+                              "plannedArrival": "2026-12-25T02:20:00.000Z",
+                              "plannedDeparture": "2026-12-25T02:20:00.000Z",
+                              "expectedArrival": null,
+                              "arrivedAt": null,
+                              "departedAt": null,
+                              "passedAt": null,
+                              "anyOrder": false
+                            },
+                            {
+                              "sequence": 2,
+                              "id": "2e3f4051-6273-4849-9a6b-7c8d9e0f1021",
+                              "name": {
+                                "ja": "三宮駅",
+                                "en": "Sannomiya Station"
+                              },
+                              "coordinates": null,
+                              "status": "upcoming",
+                              "plannedArrival": "2026-12-25T02:36:00.000Z",
+                              "plannedDeparture": "2026-12-25T02:36:00.000Z",
+                              "expectedArrival": null,
+                              "arrivedAt": null,
+                              "departedAt": null,
+                              "passedAt": null,
+                              "anyOrder": false
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/trips/{id}": {
+      "get": {
+        "operationId": "getTrip",
+        "summary": "One of today's trips",
+        "description": "Needs `trips:read`. Only trips that `GET /trips` has; `404` for every other one.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The trip's `id`.", "schema": { "type": "string", "format": "uuid" } },
+          { "$ref": "#/components/parameters/IfNoneMatch" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The trip.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Trip" },
+                "examples": {
+                  "cancelled": {
+                    "summary": "Cancelled by the operator; a key without positions:read and vehicles:read",
+                    "value": {
+                      "id": "1a4d3b62-8d2e-4a1f-9b4a-6c8e2f305b71",
+                      "routeId": "6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b",
+                      "kind": "scheduled",
+                      "status": "cancelled",
+                      "serviceDate": "2026-12-25",
+                      "headsign": {
+                        "ja": "三宮駅",
+                        "en": "Sannomiya Station"
+                      },
+                      "plannedStart": "2026-12-25T02:20:00.000Z",
+                      "plannedEnd": "2026-12-25T02:36:00.000Z",
+                      "startedAt": null,
+                      "endedAt": "2026-12-25T00:05:00.000Z",
+                      "live": false,
+                      "stale": false,
+                      "lastSeenAt": null,
+                      "offRoute": false,
+                      "delaySeconds": null,
+                      "position": null,
+                      "vehicle": null,
+                      "stops": [
+                        {
+                          "sequence": 1,
+                          "id": "1d2e3f40-5162-4738-895a-6b7c8d9e0f10",
+                          "name": {
+                            "ja": "ホテル正面玄関",
+                            "en": "Hotel entrance"
+                          },
+                          "coordinates": null,
+                          "status": "upcoming",
+                          "plannedArrival": "2026-12-25T02:20:00.000Z",
+                          "plannedDeparture": "2026-12-25T02:20:00.000Z",
+                          "expectedArrival": null,
+                          "arrivedAt": null,
+                          "departedAt": null,
+                          "passedAt": null,
+                          "anyOrder": false
+                        },
+                        {
+                          "sequence": 2,
+                          "id": "2e3f4051-6273-4849-9a6b-7c8d9e0f1021",
+                          "name": {
+                            "ja": "三宮駅",
+                            "en": "Sannomiya Station"
+                          },
+                          "coordinates": null,
+                          "status": "upcoming",
+                          "plannedArrival": "2026-12-25T02:36:00.000Z",
+                          "plannedDeparture": "2026-12-25T02:36:00.000Z",
+                          "expectedArrival": null,
+                          "arrivedAt": null,
+                          "departedAt": null,
+                          "passedAt": null,
+                          "anyOrder": false
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
     }
   },
   "components": {
@@ -94,6 +421,10 @@
       "WWWAuthenticate": { "required": true, "schema": { "type": "string" } }
     },
     "responses": {
+      "BadRequest": {
+        "description": "`invalid_parameter`: a parameter has a value that is not allowed, or is there more than once.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
       "NotModified": {
         "description": "Nothing changed since the answer with this `ETag`.",
         "headers": { "ETag": { "$ref": "#/components/headers/ETag" } }
@@ -104,7 +435,7 @@
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "Forbidden": {
-        "description": "`plan_required`: the operator's plan does not include the API.",
+        "description": "`plan_required`: the operator's plan does not include the API. `permission_required`: the key does not have the permission for this address.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "NotFound": {
@@ -162,6 +493,103 @@
           "expiresAt": { "type": ["string", "null"], "format": "date-time", "description": "When the key stops working; `null`: no end." }
         }
       },
+      "Routes": {
+        "type": "object",
+        "required": ["routes"],
+        "properties": { "routes": { "type": "array", "items": { "$ref": "#/components/schemas/Route" } } }
+      },
+      "Route": {
+        "type": "object",
+        "required": ["id", "name", "shortName", "visibility", "gtfsRouteId"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "$ref": "#/components/schemas/Text" },
+          "shortName": { "type": ["string", "null"], "description": "A number or short name, as on the bus." },
+          "visibility": {
+            "type": "string",
+            "description": "Who can see the route. `public`: everybody. `invited_map`: invited riders; some of their groups may see the bus on a map. `invited_eta`: invited riders, who see only arrival times; this API then shows no positions and no coordinates either.",
+            "enum": ["public", "invited_map", "invited_eta"]
+          },
+          "gtfsRouteId": { "type": ["string", "null"], "description": "The `route_id` in the operator's published GTFS file; `null` when the route is not in it, and for a moment after the server started." }
+        }
+      },
+      "Trips": {
+        "type": "object",
+        "required": ["trips"],
+        "properties": { "trips": { "type": "array", "items": { "$ref": "#/components/schemas/Trip" } } }
+      },
+      "TripStatus": {
+        "type": "string",
+        "description": "`planned`: not started. `active`: running. `completed`: over. `cancelled`: does not run, or was stopped on the way.",
+        "enum": ["planned", "active", "completed", "cancelled"]
+      },
+      "Trip": {
+        "type": "object",
+        "required": ["id", "routeId", "kind", "status", "serviceDate", "headsign", "plannedStart", "plannedEnd", "startedAt", "endedAt", "live", "stale", "lastSeenAt", "offRoute", "delaySeconds", "position", "vehicle", "stops"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "description": "This trip on this day." },
+          "routeId": { "type": "string", "format": "uuid" },
+          "kind": { "type": "string", "description": "`scheduled`: from the timetable. `extra`: an extra trip on the route, which is in no timetable.", "enum": ["scheduled", "extra"] },
+          "status": { "$ref": "#/components/schemas/TripStatus" },
+          "serviceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The day of the timetable. A trip at 0:30 at night can belong to the day before." },
+          "headsign": { "anyOf": [{ "$ref": "#/components/schemas/Text" }, { "type": "null" }], "description": "Where the bus goes, or the title of an extra trip." },
+          "plannedStart": { "type": ["string", "null"], "format": "date-time", "description": "From the timetable." },
+          "plannedEnd": { "type": ["string", "null"], "format": "date-time", "description": "From the timetable." },
+          "startedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it really started." },
+          "endedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it ended or was cancelled." },
+          "live": { "type": "boolean", "description": "`true`: the trip is running and the bus was heard of during it (`lastSeenAt` says when, `stale` whether that is too long ago); `delaySeconds` and `expectedArrival` come from its position. `false`: only the planned times and what happened so far are known." },
+          "stale": { "type": "boolean", "description": "`true`: the trip is running, but nothing was heard from the bus for more than 2 minutes, or nothing usable at all (then `live` is `false` and `lastSeenAt` is `null`), for example because two phones report from the same bus. Expected times, if there are any, are then the last known ones and uncertain." },
+          "lastSeenAt": { "type": ["string", "null"], "format": "date-time", "description": "When the bus was last heard of; only while the trip is running." },
+          "offRoute": { "type": "boolean", "description": "`true`: the running bus has left its route, for example for a detour. There is no position then, and expected times are uncertain." },
+          "delaySeconds": { "type": ["integer", "null"], "description": "Expected minus planned arrival at the next stop; negative: early. `null` when it is not known." },
+          "position": { "anyOf": [{ "$ref": "#/components/schemas/Position" }, { "type": "null" }], "description": "Where the bus is. Only with `positions:read`, only on a route that is `public`, or `invited_map` with at least one group that may see the map, and only while the trip is running, on its route and not `stale`. Otherwise `null`." },
+          "vehicle": { "anyOf": [{ "$ref": "#/components/schemas/Vehicle" }, { "type": "null" }], "description": "The bus that runs the trip or is planned for it. Only with `vehicles:read`; `null` also when none is known." },
+          "stops": { "type": "array", "description": "In the order of the trip. Empty when the trip has none yet, or when its stop pattern was taken out of use today.", "items": { "$ref": "#/components/schemas/Stop" } }
+        }
+      },
+      "Stop": {
+        "type": "object",
+        "required": ["sequence", "id", "name", "coordinates", "status", "plannedArrival", "plannedDeparture", "expectedArrival", "arrivedAt", "departedAt", "passedAt", "anyOrder"],
+        "properties": {
+          "sequence": { "type": "integer", "description": "Goes up along the trip; numbers can be missing." },
+          "id": { "type": "string", "format": "uuid", "description": "The same stop has the same ID in every trip. A trip can stop twice at one stop." },
+          "name": { "$ref": "#/components/schemas/Text" },
+          "coordinates": { "anyOf": [{ "$ref": "#/components/schemas/Coordinates" }, { "type": "null" }], "description": "Only with `positions:read`, and only on routes where `position` can be shown. Otherwise `null`." },
+          "status": { "type": "string", "description": "`upcoming`: ahead. `approaching`: the bus is almost there. `arrived`: it is there. `departed`: it has left. `passed`: it went past without stopping.", "enum": ["upcoming", "approaching", "arrived", "departed", "passed"] },
+          "plannedArrival": { "type": ["string", "null"], "format": "date-time", "description": "From the timetable." },
+          "plannedDeparture": { "type": ["string", "null"], "format": "date-time", "description": "From the timetable." },
+          "expectedArrival": { "type": ["string", "null"], "format": "date-time", "description": "While the bus is on its way to the stop; see `live` and `stale`." },
+          "arrivedAt": { "type": ["string", "null"], "format": "date-time", "description": "When the bus arrived." },
+          "departedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it left." },
+          "passedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it went past without stopping." },
+          "anyOrder": { "type": "boolean", "description": "`true`: one of the last stops of an extra trip, which the bus serves in any order. The planned time is then only a guide." }
+        }
+      },
+      "Coordinates": {
+        "type": "object",
+        "description": "WGS 84.",
+        "required": ["lat", "lon"],
+        "properties": { "lat": { "type": "number" }, "lon": { "type": "number" } }
+      },
+      "Position": {
+        "type": "object",
+        "description": "WGS 84.",
+        "required": ["lat", "lon", "heading", "recordedAt"],
+        "properties": {
+          "lat": { "type": "number" },
+          "lon": { "type": "number" },
+          "heading": { "type": ["integer", "null"], "description": "Degrees clockwise from north." },
+          "recordedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Vehicle": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "description": "An ID made for this API; it stays the same for a bus. It is not the vehicle ID in the GTFS-Realtime feed." },
+          "name": { "type": "string", "description": "As in Buspilot Office." }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "An error (RFC 9457). Programs should look at `code`; `title` and `detail` are for people and can change.",
@@ -173,7 +601,7 @@
           "detail": { "type": "string" },
           "code": {
             "type": "string",
-            "enum": ["key_missing", "key_invalid", "plan_required", "not_found", "rate_limited", "api_busy", "internal_error", "unavailable"]
+            "enum": ["invalid_parameter", "key_missing", "key_invalid", "plan_required", "permission_required", "not_found", "rate_limited", "api_busy", "internal_error", "unavailable"]
           }
         }
       }

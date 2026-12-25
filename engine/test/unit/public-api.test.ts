@@ -47,6 +47,7 @@ async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipH
   const keys = new ApiKeys({
     store: {
       apiKeysInUse: () => Promise.resolve(rows),
+      apiNames: () => Promise.resolve({ vehicles: new Map(), gtfsRoutes: new Map() }),
       addApiKeyRequests: (counts) => { for (const c of counts) written.set(c.key, (written.get(c.key) ?? 0) + c.requests); return Promise.resolve(); },
       listenApiKeys: () => Promise.resolve(() => Promise.resolve()),
     },
@@ -83,9 +84,9 @@ async function setup(rows: ApiKey[], o: { limits?: Partial<PublicApiLimits>; ipH
 const seenCodes = new Set<string>();
 
 /** The answer is the error `code`, as the OpenAPI file describes it. */
-async function assertProblem(r: Response, status: number, code: string): Promise<void> {
+async function assertProblem(r: Response, status: number, code: string, path = '/operator'): Promise<void> {
   const copy = r.clone();
-  const body = await assertDescribed('/operator', r) as { status: number; code: string };
+  const body = await assertDescribed(path, r) as { status: number; code: string };
   assert.deepEqual([r.status, body.status, body.code], [status, status, code]);
   assert.equal(r.headers.get('Cache-Control'), 'no-store');
   seenCodes.add(code);
@@ -152,6 +153,22 @@ describe('public API: the frame (server#452)', () => {
     await assertProblem(await s.get('/v1/operator'), 403, 'plan_required');
     await assertProblem(await s.get('/v1/operator'), 429, 'rate_limited');
     assert.deepEqual(await s.counts(), { 'key-1': 2 });
+  });
+
+  it('403 without the permission for the address, not counted in the ceiling; a key for notices only still learns what it may do', async () => {
+    const s = await setup([row(1, { permissions: ['notices:read'] }), row(2)], { limits: { total: { perSecond: 1, burst: 1 } } });
+    for (const [asked, path] of [['/v1/routes', '/routes'], ['/v1/trips', '/trips'], [`/v1/trips/${ROUTE}`, '/trips/{id}']] as const) {
+      await assertProblem(await s.get(asked), 403, 'permission_required', path);
+    }
+    assert.equal((await s.get('/v1/operator')).status, 200);
+  });
+
+  it('400 for a parameter with a wrong value or there twice; unknown parameters are ignored', async () => {
+    const s = await setup([row(1)]);
+    for (const query of ['status=', 'status=running', 'status=ACTIVE', 'status=active&status=planned', `route=${ROUTE}&route=${ROUTE}`]) {
+      await assertProblem(await s.get(`/v1/trips?${query}`), 400, 'invalid_parameter', '/trips');
+    }
+    assert.equal((await s.get('/v1/operator?status=x')).status, 200);
   });
 
   it('503 when the keys could not be read for too long, also for unknown keys, and when the data is old', async () => {
