@@ -4,9 +4,9 @@
   "commit": "068e207535676b72ab9040a0c594160dc454ddb3",
   "date": "2026-12-24",
   "scope_subpath": null,
-  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
+  "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, delete-checklist-photos, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 731,
+    "documented": 748,
     "inferred": 0
   },
   "components": [
@@ -16,6 +16,7 @@
         "Data API (/rest/v1/<table>)",
         "Data API",
         "Storage bucket operator-branding",
+        "Storage bucket checklist-photos",
         "redeem_invite_code(code)",
         "create_invite_code, revoke_invite_code, reissue_invite_code",
         "join_public_route(route_id)",
@@ -71,6 +72,8 @@
         "shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)",
         "resolve_shift_overlap(id)",
         "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
+        "save_checklist(…)",
+        "checklist_photos(record)",
         "issue_vehicle_phone_id(vehicle, replace)",
         "vehicle_trackers(operator)",
         "vehicle_booking (Data API), log_vehicle_booking(…)",
@@ -151,6 +154,16 @@
       "in_scope": true,
       "provenance": "documented",
       "source": "supabase/functions/add-driver/handler.ts header; supabase/migrations/20270302100000_card_only_drivers.sql header"
+    },
+    {
+      "name": "edge-delete-checklist-photos",
+      "entry_points": [
+        "POST /functions/v1/delete-checklist-photos"
+      ],
+      "touches": [],
+      "in_scope": true,
+      "provenance": "documented",
+      "source": "supabase/functions/delete-checklist-photos/handler.ts header; supabase/migrations/20270313100000_checklist_photos.sql header"
     },
     {
       "name": "edge-sign-up-account",
@@ -384,6 +397,12 @@
       "boundary": "Any signed-in account to the add-driver Edge Function: it makes an account without an address and gives it the role driver with the service role only when the caller is an owner of the operator.",
       "provenance": "documented",
       "reachability_precondition": "reachable with any access token; acts only for an owner of the named operator"
+    },
+    {
+      "component": "edge-delete-checklist-photos",
+      "boundary": "Anyone on the internet to the delete-checklist-photos Edge Function: it reads no input and, with the service role, deletes only files of checklist photos that have no photo in the database any more, at most 1,000 in a call.",
+      "provenance": "documented",
+      "reachability_precondition": "reachable by anyone, without a session; reads no input and deletes only files of checklist photos that have no photo in the database any more"
     },
     {
       "component": "edge-sign-up-account",
@@ -829,6 +848,15 @@
       "source": "README \"Branding\""
     },
     {
+      "entry_point": "Storage bucket checklist-photos",
+      "parameter": "uploads as <photo id>.jpg",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-CHECKLIST-PHOTOS: only a photo that the caller's own check announced (or a check on the caller's bus screen), once, within 7 days; JPEG by its declared type, at most 1 MiB; private, nobody replaces or deletes a file; what the picture shows or still carries is not checked (D-CHECKLIST-PHOTO-CONTENT)",
+      "provenance": "documented",
+      "source": "README \"Photos in checklists\"; supabase/migrations/20270313100000_checklist_photos.sql header"
+    },
+    {
       "entry_point": "redeem_invite_code(code)",
       "parameter": "code",
       "attacker_controllable": "yes",
@@ -1079,6 +1107,15 @@
       "caller_must_enforce": "none — P-CARD-ONLY-DRIVER: the operator id a UUID, the name 1–60 characters without control characters, anything else 400 invalid_request; without a valid token of a non-anonymous account 401; the caller an owner of the operator, checked before and again after the account is made, else 403; at most 50 a day per operator, then 429",
       "provenance": "documented",
       "source": "README \"Drivers without an email address\"; supabase/functions/add-driver/handler.ts header"
+    },
+    {
+      "entry_point": "POST /functions/v1/delete-checklist-photos",
+      "parameter": "none",
+      "attacker_controllable": "yes",
+      "component": "edge-delete-checklist-photos",
+      "caller_must_enforce": "none — no input is read; a call deletes at most 1,000 files, only those without a photo in the database, and answers only whether there is more",
+      "provenance": "documented",
+      "source": "supabase/functions/delete-checklist-photos/handler.ts header"
     },
     {
       "entry_point": "may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user, card, pin_version), return_card_only_address(user, address)",
@@ -1436,9 +1473,27 @@
       "parameter": "answers, readings, record id, a run ID made on the phone, shift",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — staff of the operator; answers checked per item; nobody confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken \"no\" of the last 24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the shift",
+      "caller_must_enforce": "none — staff of the operator; answers checked per item, a photo's answer being at most 3 UUIDs; nobody confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken \"no\" of the last 24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the shift",
       "provenance": "documented",
       "source": "supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql header"
+    },
+    {
+      "entry_point": "save_checklist(…)",
+      "parameter": "a checklist with its questions and vehicles, the time last read",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-TENANT-RLS: runs as the caller, owners and editors of the operator only; a question of another checklist is refused (22023), another version than the one read is BP409; all or nothing",
+      "provenance": "documented",
+      "source": "README \"Checklists\"; supabase/tests/96_checklist_photos_test.sql"
+    },
+    {
+      "entry_point": "checklist_photos(record)",
+      "parameter": "a record id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-CHECKLIST-PHOTOS: 42501 for everybody but the operator's owners, editors and the person who did the check, the same for an unknown record",
+      "provenance": "documented",
+      "source": "README \"Photos in checklists\""
     },
     {
       "entry_point": "issue_vehicle_phone_id(vehicle, replace)",
@@ -1780,7 +1835,7 @@
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency, gtfs service**: one import runs at a time, by a lock in the database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an operator's feed are kept apart by a claim on its row \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173), and, only with `PUBLISHER_REALTIME` set, the live data addresses that feed publishers entered at the repository, over https on the standard port and only at public addresses (`engine/src/publisher-rt/fetch.ts`, server#47; `P-PUBLISHER-LIVE-GUARDED`). Search: `grep -rn \"fetch(\\|node:net\\|node:https\\?\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`) and `request` of `node:https` in `publisher-rt/fetch.ts`; the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), the Edge Function `delete-checklist-photos` at `SUPABASE_URL`, once a day and without a key (`engine/src/checklist-photos.ts`, server#32), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173), and, only with `PUBLISHER_REALTIME` set, the live data addresses that feed publishers entered at the repository, over https on the standard port and only at public addresses (`engine/src/publisher-rt/fetch.ts`, server#47; `P-PUBLISHER-LIVE-GUARDED`). Search: `grep -rn \"fetch(\\|node:net\\|node:https\\?\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`) and `request` of `node:https` in `publisher-rt/fetch.ts`; the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
@@ -1807,11 +1862,12 @@
       "**Outbound network and logs, `staff-card`**: the database and Supabase Auth (the check of the caller's token), with the service-role key, and the SMTP server the `SMTP_*` secrets name (`supabase/functions/_shared/smtp.ts`), for one plain-text notice to the driver after the answer. It logs failures only: the database's error message and code, and for the notice the SMTP error's `code`, `responseCode` and `command`; never the secret, the start code, a name or an address.",
       "**Outbound network and logs, `card-sign-in`**: only the database and Supabase Auth (a sign-in link that is used at once and never sent, one refresh, the check of a caller's token when a PIN is changed), with the service-role key. It logs failures only: the step and the error's message, code and status; never a secret, a PIN, a code, a token or an address.",
       "**Outbound network and logs, `add-driver`**: only the database and Supabase Auth (the check of the caller's token; the admin API to make an account, and to delete it again on failure), with the service-role key; nothing is sent to anybody. It logs failures only: the error's message and code, and the id of an account it could not delete; never a name or an address.",
+      "**Outbound network and logs, `delete-checklist-photos`**: only the database and Supabase Storage, with the service-role key. It logs how many files it deleted, and an error's message; never a file name.",
       "**Logs, sign-up functions**: failures only, with the dependency's error message and code; the functions themselves log neither the email address nor the operator name.",
       "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
       "**Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never coordinates, request paths, tokens, push targets or client IPs; device IDs of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices \", \"Logs\"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a failed request.",
       "**Bucket writes by the gtfs service**: feed copies (written once, never deleted), timetable and area files, the manifest, and the operators' own feeds \")*.",
-      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-purge-api-keys` (daily, server#451: emails, log, usage and ended keys of the public API past their time, and remembered requests for notices, server#454), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-purge-api-keys` (daily, server#451: emails, log, usage and ended keys of the public API past their time, and remembered requests for notices, server#454), `buspilot-purge-checklist-photos` (daily, server#32: the rows of checklist photos past their time), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
     ],
     "provenance": "inferred"
   },
@@ -2565,6 +2621,14 @@
       "source": "README \"Notes from the crew to the office\", \"Joining a shift as an assistant\"; supabase/migrations/20270304150000_shift_notes.sql header"
     },
     {
+      "property": "P-CHECKLIST-PHOTOS",
+      "violation_symptom": "info-leak, x-data-retained",
+      "severity_tier": "security",
+      "conditions": "a checklist photo is read only by real owners and editors of the operator and by the person who took it, not by support, the rest of the crew, riders or the public; a file is accepted once, within 7 days, for a photo that an accepted check announced; a photo ends after 90 days (alcohol check 1 year), its file with the next daily call that succeeds",
+      "provenance": "documented",
+      "source": "README \"Photos in checklists\"; supabase/migrations/20270313100000_checklist_photos.sql header"
+    },
+    {
       "property": "P-LOGS-NO-POSITIONS",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
@@ -2885,6 +2949,13 @@
       "false_friend": false,
       "provenance": "documented",
       "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "D-CHECKLIST-PHOTO-CONTENT",
+      "reason": "database, Storage bucket checklist-photos; limited to staff of the operator (P-CHECKLIST-PHOTOS). Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Photos in checklists\": \"the clients make short-lived signed links\""
     },
     {
       "property": "D-BUS-SCREEN-PICK-NOT-AUTHENTICATED",
