@@ -24,9 +24,9 @@ insert into public.support_access (operator_id, granted_by, valid_until) values 
 insert into public.vehicle (id, operator_id, name, sign_in_required) values (pg_temp.i('11'), pg_temp.i('01'), 'B1', true);
 insert into public.shift (id, operator_id, vehicle_id, vehicle_name, started_by, started_at) values
   (pg_temp.i('91'), pg_temp.i('01'), pg_temp.i('11'), 'B1', pg_temp.u('0a'), now() - interval '2 hours');
-insert into public.shift_crew (operator_id, shift_id, user_id, role, joined_at, left_at) values
-  (pg_temp.i('01'), pg_temp.i('91'), pg_temp.u('0a'), 'driver', now() - interval '2 hours', null),
-  (pg_temp.i('01'), pg_temp.i('91'), pg_temp.u('0b'), 'assistant', now() - interval '2 hours', now() - interval '1 hour');
+insert into public.shift_crew (operator_id, shift_id, user_id, role, joined_at, left_at, joined_by_code) values
+  (pg_temp.i('01'), pg_temp.i('91'), pg_temp.u('0a'), 'driver', now() - interval '2 hours', null, false),
+  (pg_temp.i('01'), pg_temp.i('91'), pg_temp.u('0b'), 'assistant', now() - interval '2 hours', now() - interval '1 hour', true);
 
 select pg_temp.as_user('0a');
 select is(public.add_shift_note(pg_temp.i('a1'), pg_temp.i('91'), ' A child was picked up at school ', now() - interval '30 minutes') ->> 'status', 'saved', 'the driver writes a note');
