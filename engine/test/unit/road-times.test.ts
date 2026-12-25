@@ -235,13 +235,29 @@ describe('drive times by road', () => {
     near(roads.toNext(undefined, AWAY, { x: 100, y: 0 }, at(6)) as number / 60, 19.9);
   });
 
+  it('only the very first answer is waited for, not every new try', async () => {
+    for (const kind of ['none', 'failed'] as const) {
+      let now = 0;
+      const all = new RoadTimes(new Roads(() => kind), { factors: PLAIN, nowMs: () => now });
+      const roads = all.trip('T', plane);
+      let soon = 0;
+      for (let s = 0; s <= 900; s += 10) {
+        now = s * 1000;
+        if (s % 30 === 0) all.keepOnly(() => true);
+        if (roads.toNext(HOME, AWAY, { x: 0, y: 500 }, at(s)) === 'soon') soon++;
+        await settle();
+      }
+      assert.ok(soon <= 2, `${soon} positions without a time (${kind})`);
+    }
+  });
+
   it('forgets legs that were never answered, so that others can be prepared', async () => {
     let now = 0;
     const source = new Roads(() => 'notAsked');
     const all = new RoadTimes(source, { nowMs: () => now });
     all.prepare(Array.from({ length: 1000 }, (_, i) => stop(i + 1, { x: i * 100, y: 0 })));
     await settle();
-    now = 30_000;
+    now = 700_000;
     all.keepOnly(() => false);
     source.way = direct;
     source.asked = [];

@@ -128,6 +128,8 @@ interface KnownLeg {
   until: number;
   /** The service has answered; without routes, there is none. */
   answered: boolean;
+  /** Asked for before, without an answer. */
+  again: boolean;
 }
 
 /** `part`: without the way avoiding tolls, for want of an answer. */
@@ -166,7 +168,7 @@ export class RoadTimes {
   /** Drops the trips that are over, and legs not used since they grew old. */
   keepOnly(running: (id: string) => boolean): void {
     const now = this.#now();
-    for (const [k, l] of this.#legs) if (!l.asking && now > l.until + (l.routes.length > 0 ? LEG_KEPT_MS : 0)) this.#legs.delete(k);
+    for (const [k, l] of this.#legs) if (!l.asking && now > l.until + (l.routes.length > 0 ? LEG_KEPT_MS : 10 * RETRY_MS)) this.#legs.delete(k);
     for (const id of this.#trips.keys()) if (!running(id)) this.#trips.delete(id);
   }
 
@@ -181,7 +183,7 @@ export class RoadTimes {
       this.#legs.set(key, known);
       return known.answered ? known.routes : null;
     }
-    const leg: KnownLeg = { routes: known?.routes ?? [], asking: true, askedAt: now, until: 0, answered: known?.answered ?? false };
+    const leg: KnownLeg = { routes: known?.routes ?? [], asking: true, askedAt: now, until: 0, answered: known?.answered ?? false, again: known !== undefined };
     this.#legs.delete(key);
     this.#legs.set(key, leg);
     for (const k of this.#legs.keys()) {
@@ -202,7 +204,7 @@ export class RoadTimes {
   /** The first answer for this leg may come any moment. */
   comesSoon(from: LonLat, to: LonLat): boolean {
     const leg = this.#legs.get(legKey(from, to));
-    return leg !== undefined && leg.asking && !leg.answered && this.#source.up && this.#now() - leg.askedAt < FIRST_ANSWER_MS;
+    return leg !== undefined && leg.asking && !leg.answered && !leg.again && this.#source.up && this.#now() - leg.askedAt < FIRST_ANSWER_MS;
   }
 
   get up(): boolean {
@@ -300,7 +302,7 @@ export class TripRoads implements LegTimes {
       return this.#count(this.#known.left);
     }
     if (this.#known === null) {
-      const soon = this.#asking ? this.#all.up && at - this.#askedAt < FIRST_ANSWER_MS / 1000 : from !== undefined && this.#all.comesSoon(from, to);
+      const soon = this.#asking ? this.#all.up && !this.#noAnswer && at - this.#askedAt < FIRST_ANSWER_MS / 1000 : from !== undefined && this.#all.comesSoon(from, to);
       return soon ? 'soon' : this.#count(null);
     }
     const sinceS = at - this.#known.at;
