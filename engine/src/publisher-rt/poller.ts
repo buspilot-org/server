@@ -352,7 +352,8 @@ export class PublisherLive {
         s.notices = { ...newNotices(), told: n.told };
         return;
       }
-      // Asked at once, unless its host is to be left alone. Until then those found stay, as below.
+      // Asked at once, unless its host is to be left alone (only the last host is remembered). Until then those found
+      // stay, as below.
       if (f.failures === 0 || hostOf(s.alertsUrl) !== hostOf(feed.alerts)) {
         f.failures = 0;
         f.nextAt = now;
@@ -375,6 +376,8 @@ export class PublisherLive {
 
   #due(lane: Lane, feed: PublisherFeed, s: FeedState, now: number): FileKind[] {
     if (s.polling[lane] || now >= s.watchedUntil) return [];
+    // Another address since the last tick: `#newTimetable` first, or the old one's validators would go to it.
+    if (lane === 'notices' && s.alertsUrl !== null && s.alertsUrl !== feed.alerts) return [];
     return LANES[lane].filter((k) => feed[k] !== null && s.files[k].nextAt <= now && (k !== 'alerts' || now < s.viewedUntil));
   }
 

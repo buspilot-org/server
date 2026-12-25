@@ -117,6 +117,7 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(plainText('運休<br', 100), '運休');
     assert.equal(plainText('続く <a href="https://x', 100), '続く');
     assert.equal(plainText('x<!-- c -->y<!-- d', 100), 'xy');
+    assert.equal(plainText('注意<!-->本文<!--->です', 100), '注意本文です');
     assert.equal(plainText('A<B の区間', 100), 'A＜B の区間');
     assert.equal(plainText('<img/src=x onerror=alert(1)//', 100), '＜img/src=x onerror=alert(1)//');
     assert.equal(plainText('<<!x', 100), '<＜!x');

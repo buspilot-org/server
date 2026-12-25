@@ -85,7 +85,7 @@ export interface NoticeView {
 // eslint-disable-next-line no-control-regex
 const INVISIBLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
 const TAG = /<\/?[a-z][^<>]*>/gi;
-const COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+const COMMENT = /<!--(?:-?>|[\s\S]*?(?:-->|$))/g;
 /** A usual tag cut off at the end of the text. */
 const CUT_TAG = /<\/?(?:(?:br|img|div|span|font|strong)\s*\/?|[a-z]+\s+[a-z-]+\s*=[^<>]*)$/i;
 

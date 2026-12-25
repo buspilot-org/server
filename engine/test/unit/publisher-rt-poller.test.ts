@@ -423,6 +423,28 @@ describe('asking publishers for live data', () => {
       }
     });
 
+    it('a new address never gets the old validators, also when a live round ends before the next tick', async () => {
+      const other = 'https://other.example/alerts.pb';
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      let release = (): void => undefined;
+      answer = (url) => (url === TU ? new Promise((r) => { release = () => { r({ kind: 'unchanged' }); }; }) : url === other ? alerts() : good(url));
+      p.ofRoute(ROUTE);
+      now = new Date(now.getTime() + 60_000);
+      p.tick(); // The live round is open, the notices are not due yet.
+      await new Promise(setImmediate);
+      const swapped = db = rebuilt('between-ticks', other);
+      now = new Date(now.getTime() + NOTICE_INTERVAL_S * 1000);
+      p.ofRoute(ROUTE);
+      answer = (url) => (url === other ? alerts() : good(url));
+      release();
+      await p.idle();
+      await run(p, 10, view.look);
+      assert.deepEqual(asked.filter((a) => a.url === other).map((a) => a.validators), [{}]);
+      swapped.close();
+    });
+
     it('Retry-After holds for its host only, also when the address was away for a while', async () => {
       const p = live();
       const view = stream(p);
