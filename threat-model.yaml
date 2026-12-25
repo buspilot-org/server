@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:d1dc1a954c1140717444fa24fb394b178b227d911c53afda7660af52cd8a5066
+prose_version: threat-model.md@sha256:19ad595d99cc5f0a95f1d6fb9a928c6b849e0d960c084ca1e99529b2e7df8681
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 655
+  documented: 658
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -1395,8 +1395,9 @@ entry_points:
     - data
     - resource-name
     - size
-    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7
-      days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew, was not taken off by the
+      driver, and is still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved
+      into the shift''s start to now'
     provenance:
       kind: documented
       source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
@@ -1780,7 +1781,7 @@ entry_points:
         header: "Values are HTML-escaped in the HTML part"'
     obligation_id: ob-7a2011-trusted-once-signed-only-magic
 - component: database
-  id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
+  id: start_shift, end_shift, change_shift_vehicle, vehicle_trips_today
   parameters:
   - name: vehicle, phone ID, shift, takeover; for a start sent later a shift ID made on the phone and the start time
     attacker_controllable: true
@@ -1789,13 +1790,40 @@ entry_points:
     - data
     caller_must_enforce: none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its
       first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift
-      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an end
-      time sent by the driver, an owner or an editor replaces an end the Engine set, earlier or later, but not if it is more
+      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an assistant,
+      also one who is an owner or editor, only leaves with end_shift and moves no end; an end time sent by the driver, or
+      by an owner or editor who did not ride along, replaces an end the Engine set, earlier or later, but not if it is more
       than 16 hours after the start, and not past the next shift of the same phone or person
     provenance:
       kind: documented
       source: 'engine/README.md "Shifts"; supabase/migrations/20261130100000_shifts.sql header: "positions of one operator''s
         phone must never reach another''s vehicle"'
+- component: database
+  id: shifts_to_join(operator), join_shift(shift, code)
+  parameters:
+  - name: operator id, shift id, code from the driver's phone
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — staff of the operator, not support or a bus screen, else 42501; the list has the running shifts'
+      ids, bus names and drivers' display names only; joining makes an assistant, never a driver, and never tracks (D-SHIFT-JOIN-ANY-STAFF);
+      a code must be the shift's current one, else 22023; who the driver took off the shift needs one
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/tests/96_join_shift_by_bus_test.sql
+- component: database
+  id: shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)
+  parameters:
+  - name: shift id, user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — only the driver on that open shift (bus_shift_join_code: only the screen of its bus), else
+      42501, the same for an unknown id; the code has 122 random bits and is replaced when someone is taken off; only assistants
+      can be taken off'
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/migrations/20270312100000_join_shift_by_bus.sql
 - component: database
   id: resolve_shift_overlap(id)
   parameters:
@@ -5926,7 +5954,8 @@ properties_claimed:
   - x-data-retained
   provenance:
     kind: documented
-    source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql header
+    source: README "Notes from the crew to the office", "Joining a shift as an assistant"; supabase/migrations/20270304150000_shift_notes.sql
+      header
 - id: P-CHECKLIST-PHOTOS
   components:
   - database
@@ -6929,6 +6958,25 @@ properties_disclaimed:
     kind: documented
     source: supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README "Starting a
       shift without signal", "Ending a shift without signal"; engine/README.md "Two shifts on one bus"
+- id: D-SHIFT-JOIN-ANY-STAFF
+  components:
+  - database
+  statement: 'consent of the driver before a colleague joins: any owner, editor or driver of the operator can join any of
+    its running shifts as an assistant, without the code and without being set for that bus; they then read that shift with
+    its positions and checks until they leave or are taken off (or after its end, if they stayed until then), and with it
+    the tracking ID of the driver''s phone, which does not change when they leave and with which positions could be sent for
+    the bus while the shift is open (R-DEVICE-ID-SECRET), and until they leave can do what an assistant may, such as telling
+    riders about a delay from the fixed texts or ending the bus''s trip early; the driver and the office see who is on the
+    shift, and the driver can take them off, but nothing asks the driver first'
+  conditions: 'database; staff of one operator trust each other this far, another operator''s staff never join (P-TENANT-RLS);
+    others'' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver''s shift cannot be ended or its driver changed by joining
+    (a takeover by someone who may drive the bus, or a change by the office, works as for anybody). An owner or editor who
+    once rode along on a shift cannot end that one with end_shift. Basis: a maintainer decision'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: README "Joining a shift as an assistant"; maintainer, 2026-12
 - id: D-PLAN-LIMITS-NOT-ACCESS-RULES
   components:
   - database
