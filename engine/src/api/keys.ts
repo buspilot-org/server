@@ -109,6 +109,8 @@ export class ApiKeys {
   #loadedAt: Date | null = null;
   #loading: Promise<void> | null = null;
   #again = false;
+  #loadingNames = false;
+  #namesAgain = false;
   #timer: { handle: NodeJS.Timeout; due: number } | null = null;
   #unlisten: (() => Promise<void>) | null = null;
   #closed = false;
@@ -147,7 +149,7 @@ export class ApiKeys {
     this.#counts.set(key.id, (this.#counts.get(key.id) ?? 0) + 1);
   }
 
-  /** Reads all keys, then the names: a key that was ended is gone also when reading those fails. A call during a read makes it read once more after it. */
+  /** Reads all keys; the names follow by themselves. A call during a read makes it read once more after it. */
   reload(): Promise<void> {
     if (this.#loading) { this.#again = true; return this.#loading; }
     this.#loading = (async () => {
@@ -157,10 +159,27 @@ export class ApiKeys {
         const keys = await this.#o.store.apiKeysInUse();
         this.#byHash = new Map(keys.map((k) => [k.hash, k]));
         this.#loadedAt = startedAt;
-        this.#names = await this.#o.store.apiNames();
+        void this.#readNames();
       } while (this.#again as boolean);
     })().finally(() => { this.#loading = null; });
     return this.#loading;
+  }
+
+  /** Never in the way of the keys: a read of names that fails or hangs must not keep an ended key working. Until it is done the last names stay. */
+  async #readNames(): Promise<void> {
+    if (this.#loadingNames) { this.#namesAgain = true; return; }
+    this.#loadingNames = true;
+    try {
+      do {
+        this.#namesAgain = false;
+        this.#names = await this.#o.store.apiNames();
+      } while (this.#namesAgain as boolean);
+    } catch (err) {
+      this.#o.log.warn('loading the names for the public API failed, trying again soon', { error: errorMessage(err) });
+      this.#soon(this.#o.retryMs ?? 5000);
+    } finally {
+      this.#loadingNames = false;
+    }
   }
 
   /** Every minute, and once at the start; also sets up LISTEN when it is missing. After a failed read it tries again soon by itself. */

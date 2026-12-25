@@ -163,15 +163,16 @@ function apiTrip(ctx: ViewContext, key: ApiKey, names: ApiNames, i: LiveInstance
   };
 }
 
-/** `GET /v1/trips`, by start. null: the route asked for does not exist or the key does not cover it. */
-export function apiTrips(ctx: ViewContext, key: ApiKey, names: ApiNames, filter: { routeId: string | null; status: TripStatus | null }): ApiTrip[] | null {
-  if (filter.routeId !== null && !covered(ctx, key, filter.routeId)) return null;
+/** The route exists and the key covers it. */
+export const covers = (ctx: ViewContext, key: ApiKey, routeId: string): boolean => covered(ctx, key, routeId) !== null;
+
+/** `GET /v1/trips` without a filter, by start. */
+export function apiTrips(ctx: ViewContext, key: ApiKey, names: ApiNames): ApiTrip[] {
   const trips: ApiTrip[] = [];
-  for (const routeId of filter.routeId === null ? routeIdsOf(ctx, key) : [filter.routeId]) {
+  for (const routeId of routeIdsOf(ctx, key)) {
     const route = covered(ctx, key, routeId);
     if (!route) continue;
     for (const i of ctx.dir.instancesOfRoute(routeId)) {
-      if (filter.status !== null && statusOf(ctx, i) !== filter.status) continue;
       if (shown(ctx, key, i)) trips.push(apiTrip(ctx, key, names, i, routeId, route.map));
     }
   }

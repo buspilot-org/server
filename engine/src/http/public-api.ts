@@ -38,7 +38,8 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { ApiKey, ApiKeys, ApiPermission } from '../api/keys.ts';
-import { apiRoutes, apiTripById, apiTrips, TRIP_STATUSES } from '../api/trips.ts';
+import type { ApiTrip } from '../api/trips.ts';
+import { apiRoutes, apiTripById, apiTrips, covers, TRIP_STATUSES } from '../api/trips.ts';
 import type { TripStatus } from '../core/types.ts';
 import type { LiveHub } from '../live/hub.ts';
 import { isUuid } from '../live/ids.ts';
@@ -115,29 +116,37 @@ function answer(c: Context, { json, tag }: Rendered): Response {
   return c.body(json, 200, { 'Content-Type': 'application/json' });
 }
 
-/** A list of trips is worked out once in this time for all who may read the same (ms). */
+/** The trips are worked out once in this time for all keys that may read the same (ms). */
 const TRIPS_SHARED_MS = 1000;
-/** At most this many lists are kept. */
+/** Kept for at most this many groups of such keys; with more at once, some are worked out again sooner. */
 const TRIPS_SHARED_MAX = 20;
 
 /**
- * The last lists of trips: the only answer whose size grows with the
- * operator's timetable. A key may ask 60 times at once, and positions and
- * arrival alerts run in the same process (threat-model.md, `API-LOAD`).
+ * The last trips per group of keys, and the answers made from them per
+ * filter: the only answers whose size grows with the operator's timetable. A
+ * key may ask 60 times at once, and positions and arrival alerts run in the
+ * same process (threat-model.md, `API-LOAD`).
  */
-class SharedLists {
-  readonly #kept = new Map<string, { at: number; list: Rendered }>();
+class SharedTrips {
+  readonly #kept = new Map<string, { at: number; trips: ApiTrip[]; answers: Map<string, Rendered> }>();
 
-  get(what: string, nowMs: number, build: () => Rendered | null): Rendered | null {
+  get(who: string, nowMs: number, build: () => ApiTrip[], filter: { routeId: string | null; status: TripStatus | null }): Rendered {
     for (const [k, v] of this.#kept) if (nowMs - v.at >= TRIPS_SHARED_MS || nowMs < v.at) this.#kept.delete(k);
-    const kept = this.#kept.get(what);
-    if (kept) return kept.list;
-    const list = build();
-    if (list === null) return null;
-    const oldest = this.#kept.size >= TRIPS_SHARED_MAX ? this.#kept.keys().next().value : undefined;
-    if (oldest !== undefined) this.#kept.delete(oldest);
-    this.#kept.set(what, { at: nowMs, list });
-    return list;
+    let kept = this.#kept.get(who);
+    if (!kept) {
+      kept = { at: nowMs, trips: build(), answers: new Map() };
+      const oldest = this.#kept.size >= TRIPS_SHARED_MAX ? this.#kept.keys().next().value : undefined;
+      if (oldest !== undefined) this.#kept.delete(oldest);
+      this.#kept.set(who, kept);
+    }
+    const { routeId, status } = filter;
+    const what = `${routeId ?? ''} ${status ?? ''}`;
+    let rendered = kept.answers.get(what);
+    if (!rendered) {
+      rendered = render({ trips: kept.trips.filter((t) => (routeId === null || t.routeId === routeId) && (status === null || t.status === status)) });
+      kept.answers.set(what, rendered);
+    }
+    return rendered;
   }
 }
 
@@ -219,7 +228,7 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
 
   endpoint('/api/v1/routes', 'trips:read', (key, ctx) => render({ routes: apiRoutes(ctx, key, keys.names) }));
 
-  const lists = new SharedLists();
+  const shared = new SharedTrips();
   endpoint('/api/v1/trips', 'trips:read', (key, ctx, c) => {
     const routes = c.req.queries('route') ?? [];
     const statuses = c.req.queries('status') ?? [];
@@ -227,14 +236,12 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     const routeId = routes[0]?.toLowerCase() ?? null;
     const status = (statuses[0] ?? null) as TripStatus | null;
     if (status !== null && !TRIP_STATUSES.includes(status)) return 'invalid_parameter';
-    // Everything that decides what is in the list: two keys share one only if they may read the same.
-    const what = JSON.stringify([
-      key.operatorId, key.allRoutes ? null : [...key.routeIds].sort(), key.permissions.includes('positions:read'), key.permissions.includes('vehicles:read'), routeId, status,
+    if (routeId !== null && !covers(ctx, key, routeId)) return null;
+    // Everything about a key that decides what is in its answers: two keys share them only if they may read the same.
+    const who = JSON.stringify([
+      key.operatorId, key.allRoutes ? null : [...key.routeIds].sort(), key.permissions.includes('positions:read'), key.permissions.includes('vehicles:read'),
     ]);
-    return lists.get(what, nowMs(), () => {
-      const trips = apiTrips(ctx, key, keys.names, { routeId, status });
-      return trips && render({ trips });
-    });
+    return shared.get(who, nowMs(), () => apiTrips(ctx, key, keys.names), { routeId, status });
   });
 
   endpoint('/api/v1/trips/:id', 'trips:read', (key, ctx, c) => {

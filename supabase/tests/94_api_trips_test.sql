@@ -3,7 +3,7 @@
 -- route_id in the published GTFS file, and the notification.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(22);
 
 -- Operator 1: a key with vehicles:read and a published file. Operator 2: only
 -- trips:read. Operator 3: no key.
@@ -61,6 +61,10 @@ insert into public.gtfs_publication (operator_id, enabled) values
 select is(pg_temp.gtfs_routes(), 'gtfs-r1', 'the route_id in the file, only for an operator with a key');
 update public.gtfs_feed set realtime = jsonb_set(realtime, '{v}', '2') where feed_code = 'e453one';
 select is(pg_temp.gtfs_routes(), '', 'a form that the engine does not know: none');
+update public.gtfs_feed set realtime = '{"v": 1, "routes": ["x"]}' where feed_code = 'e453one';
+select is(pg_temp.gtfs_routes(), '', 'routes in another form: none, and no error');
+update public.gtfs_feed set realtime = '{"v": 1, "routes": {"x": "gtfs-x", "e4530000-0000-4000-8000-0000000000b1": "gtfs-r1"}}' where feed_code = 'e453one';
+select is(pg_temp.gtfs_routes(), 'gtfs-r1', 'a key that is no ID is left out, without an error');
 update public.gtfs_feed set realtime = null where feed_code = 'e453one';
 select is(pg_temp.gtfs_routes(), '', 'no file: none');
 

@@ -129,7 +129,7 @@
       "get": {
         "operationId": "listTrips",
         "summary": "Today's trips",
-        "description": "Needs `trips:read`. Trips of today's service day in the operator's time zone, and those of yesterday's that are running or still to come after midnight; one of yesterday's leaves the list when it is over. By planned start. Trips that only one group may see are left out, and so is an extra trip that riders of its route no longer see. There is no history.\n\nThe list is worked out at most once a second.",
+        "description": "Needs `trips:read`. Trips of today's service day in the operator's time zone, and those of yesterday's that are running or still to come after midnight; one of yesterday's leaves the list when it is over. By planned start. Trips that only one group may see are left out, and so is an extra trip that riders of its route no longer see. There is no history.\n\nThe list can be a second old.",
         "parameters": [
           {
             "name": "route",
@@ -537,8 +537,8 @@
           "plannedEnd": { "type": ["string", "null"], "format": "date-time", "description": "From the timetable." },
           "startedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it really started." },
           "endedAt": { "type": ["string", "null"], "format": "date-time", "description": "When it ended or was cancelled." },
-          "live": { "type": "boolean", "description": "`true`: the trip is running and the bus sends its position; `delaySeconds` and `expectedArrival` come from it. `false`: only the planned times and what happened so far are known." },
-          "stale": { "type": "boolean", "description": "`true`: the trip is running, but nothing was heard from the bus for more than 2 minutes. Expected times are then the last known ones and uncertain." },
+          "live": { "type": "boolean", "description": "`true`: the trip is running and the bus was heard of during it (`lastSeenAt` says when, `stale` whether that is too long ago); `delaySeconds` and `expectedArrival` come from its position. `false`: only the planned times and what happened so far are known." },
+          "stale": { "type": "boolean", "description": "`true`: the trip is running, but nothing was heard from the bus for more than 2 minutes, or nothing usable at all (then `live` is `false` and `lastSeenAt` is `null`), for example because two phones report from the same bus. Expected times, if there are any, are then the last known ones and uncertain." },
           "lastSeenAt": { "type": ["string", "null"], "format": "date-time", "description": "When the bus was last heard of; only while the trip is running." },
           "offRoute": { "type": "boolean", "description": "`true`: the running bus has left its route, for example for a detour. There is no position then, and expected times are uncertain." },
           "delaySeconds": { "type": ["integer", "null"], "description": "Expected minus planned arrival at the next stop; negative: early. `null` when it is not known." },

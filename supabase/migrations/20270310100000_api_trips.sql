@@ -57,11 +57,14 @@ stable
 security definer
 set search_path = ''
 as $$
-  select r.key::uuid, r.value
+  select case when pg_input_is_valid(r.key, 'uuid') then r.key::uuid end, r.value
     from public.gtfs_feed f
     -- The form that the engine knows (engine/src/gtfs-rt/feeds.ts).
-    cross join lateral jsonb_each_text(case when f.realtime ->> 'v' = '1' then f.realtime -> 'routes' else '{}' end) r
+    -- One operator's malformed file must not take the names from all others.
+    cross join lateral jsonb_each_text(
+      case when f.realtime ->> 'v' = '1' and jsonb_typeof(f.realtime -> 'routes') = 'object' then f.realtime -> 'routes' else '{}' end) r
    where f.version is not null
+     and pg_input_is_valid(r.key, 'uuid')
      and f.operator_id in (
        select k.operator_id from private.api_key k
         where private.api_key_open(k) and 'trips:read' = any (k.permissions))

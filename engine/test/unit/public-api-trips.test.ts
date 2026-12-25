@@ -148,6 +148,7 @@ async function setup(over: Partial<LiveSnapshot> = {}, keyRows: Partial<ApiKey>[
     log: silentLogger, now: () => NOW, maxAgeS: 300,
   });
   await keys.reload();
+  while (keys.names.vehicles.size === 0) await new Promise((r) => setImmediate(r));
   // `routes`, `trips` and `trip` let a second pass first; `get` does not, for the test of the shared list.
   let ms = NOW.getTime();
   let builds = 0;
@@ -321,8 +322,37 @@ describe('public API: routes and trips (server#453)', () => {
     });
     const trips = await s.trips();
     assert.deepEqual(trips.map((t) => t.id), [uuid(3, 51), uuid(3, 52)]);
-    assert.deepEqual([trips[0]?.kind, trips[0]?.headsign, trips[0]?.plannedStart, trips[0]?.stops.map((x) => x.anyOrder)], ['extra', { en: 'Extra' }, min(30).toISOString(), [false, true, true]]);
+    assert.deepEqual([trips[0]?.kind, trips[0]?.headsign, trips[0]?.plannedStart, trips[0]?.plannedEnd, trips[0]?.stops.map((x) => x.anyOrder)],
+      ['extra', { en: 'Extra' }, min(30).toISOString(), min(50).toISOString(), [false, true, true]]);
     for (const id of [GROUP_TRIP, uuid(3, 53), uuid(3, 54)]) await notFound(await s.get(`/trips/${id}`));
+  });
+
+  it('an extra trip with only departures: they are its planned start and end', async () => {
+    const s = await setup({
+      instances: [instance(R.public, {
+        kind: 'live', tripId: null, patternId: null, stopEvents: [], status: 'planned', startedAt: null,
+        plannedStops: [{ sequence: 1, stopId: stop(1), plannedArrival: null, plannedDeparture: min(30) }, { sequence: 2, stopId: stop(2), plannedArrival: null, plannedDeparture: min(40) }],
+      })],
+    });
+    const t = await s.trip(trip(R.public));
+    assert.deepEqual([t.plannedStart, t.plannedEnd], [min(30).toISOString(), min(40).toISOString()]);
+  });
+
+  it('a loop: the stop it visits twice is there twice, each with its own times', async () => {
+    const s = await setup({
+      patternStops: [1, 2, 3].map((n) => ({ patternId: pattern(R.public), sequence: n, stopId: stop(n === 2 ? 2 : 1), arrivalOffsetS: (n - 1) * 600, departureOffsetS: (n - 1) * 600 })),
+      instances: [instance(R.public)],
+    });
+    const t = await s.trip(trip(R.public));
+    assert.deepEqual(t.stops.map((x) => [x.sequence, x.id, x.status, x.plannedArrival]), [
+      [1, stop(1), 'departed', NOW.toISOString()], [2, stop(2), 'upcoming', min(10).toISOString()], [3, stop(1), 'upcoming', min(20).toISOString()],
+    ]);
+    assert.equal(t.plannedEnd, min(20).toISOString());
+  });
+
+  it("a pattern of another route: the trip without that route's stops", async () => {
+    const s = await setup({ instances: [instance(R.public, { patternId: pattern(R.eta) })] });
+    assert.deepEqual((await s.trip(trip(R.public))).stops, []);
   });
 
   it("today's trips and yesterday's after midnight; no history, nothing of tomorrow", async () => {
@@ -394,6 +424,14 @@ describe('public API: routes and trips (server#453)', () => {
     assert.deepEqual(routeNames(await ask(3)), ['eta']);
     assert.deepEqual(await ask(0, '?status=planned'), []);
     assert.deepEqual(await ask(0), first);
+    // Filters are taken from the same list, however many there are.
+    const before = s.builds();
+    for (const r of [R.public, R.map, R.mapWithoutGroup, R.eta, R.byDefault]) {
+      for (const status of ['planned', 'active', 'completed', 'cancelled']) {
+        assert.deepEqual(await ask(0, `?route=${r}&status=${status}`), status === 'active' ? first.filter((t) => t.routeId === r) : []);
+      }
+    }
+    assert.equal(s.builds(), before);
     // A second later (each s.trips() waits one) it is worked out again.
     s.world.offRouteSince = NOW;
     assert.ok((await s.trips()).every((t) => t.offRoute && t.position === null));
