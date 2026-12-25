@@ -91,6 +91,11 @@ describe('AccessIndex.viewerKeys', () => {
     const tour = new AccessIndex(snapshot({ tripAudiences: [{ tripInstanceId: TRIP, audienceId: 'aud-1', canSeeMap: false }] })).viewerKeys('dev-a');
     assert.deepEqual([tour.access === base.access, tour.trips === base.trips, tour.follows === base.follows], [true, false, true]);
     assert.deepEqual(new AccessIndex(snapshot({ tripAudiences: [{ tripInstanceId: TRIP, audienceId: 'aud-9', canSeeMap: false }] })).viewerKeys('dev-a'), base);
+    // A pause starts (server#260): follows only, for this device only; the same keys as before once it is over.
+    const paused = new AccessIndex(snapshot({ pausedFollows: [{ deviceId: 'dev-a', id: 'f1' }] }));
+    assert.deepEqual([paused.viewerKeys('dev-a').access === base.access, paused.viewerKeys('dev-a').follows === base.follows], [true, false]);
+    assert.deepEqual(new AccessIndex(snapshot({ pausedFollows: [{ deviceId: 'dev-b', id: 'f1' }] })).viewerKeys('dev-a'), base);
+    assert.deepEqual(new AccessIndex(snapshot({ pausedFollows: [] })).viewerKeys('dev-a'), base);
     // A follow: follows only.
     const followed = new AccessIndex(snapshot({
       subscriptions: [{ deviceId: 'dev-a', stopId: 's1', scope: 'stop', routeIds: [], tripId: null, tripPatternId: null, tripInstanceId: null, audienceId: null, audienceUsesStop: false }],

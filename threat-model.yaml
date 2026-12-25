@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:a8af96766888670c33b0c48403c3468865a720f1d2617a311a6938fdc80d4665
+prose_version: threat-model.md@sha256:3d38ac6b045a63297eca12acf14699da4c0f7e12dcd8dd33124761aff0a693cd
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -3857,14 +3857,14 @@ outputs:
   taint: constrained
   taint_provenance:
     kind: documented
-    source: engine/README.md "Follow notices"
+    source: engine/README.md "Follow notices", "Paused routes"
   invariants: []
   downstream_must_not_assume:
   - id: nma-follow-notice-pushes
     statement: as above
     provenance:
       kind: documented
-      source: engine/README.md "Follow notices"
+      source: engine/README.md "Follow notices", "Paused routes"
 - channel: crew pushes
   component: engine-alerts
   taint: constrained
