@@ -84,8 +84,6 @@ interface NoticeState {
   answeredAt: number;
   /** What viewers were told: the list and which of it counted. */
   told: string;
-  /** The address they were read from. */
-  url: string | null;
 }
 
 interface FileState {
@@ -105,6 +103,8 @@ interface FeedState {
   /** As `watchedUntil`, but only for views: an alert that may be due needs no notices. */
   viewedUntil: number;
   notices: NoticeState;
+  /** The address `files.alerts` belongs to: its file, its validators and how long not to ask. */
+  alertsUrl: string | null;
   askedAgain: boolean;
   /** Routes whose views were built with this feed. */
   routes: Set<string>;
@@ -133,9 +133,14 @@ export interface PollerOptions {
 
 export interface PollerMetrics { requests: number; unchanged: number; failures: number; bytes: number }
 
+const hostOf = (url: string): string | null => {
+  const u = checkUrl(url);
+  return typeof u === 'string' ? null : u.hostname;
+};
+
 const newFile = (): FileState => ({ feed: null, validators: {}, failures: 0, told: null, nextAt: 0, answered: false });
 
-const newNotices = (): NoticeState => ({ list: [], timetable: null, hash: '', answeredAt: 0, told: '', url: null });
+const newNotices = (): NoticeState => ({ list: [], timetable: null, hash: '', answeredAt: 0, told: '' });
 
 /** What a run has to show: `d` delays or a cancellation, `p` a position. */
 const partsOf = (t: PublisherTrip | undefined): string => (t ? `${t.predictedAt ? 'd' : ''}${t.position ? 'p' : ''}` : '');
@@ -166,7 +171,7 @@ export class PublisherLive {
     let s = this.#states.get(key);
     if (!s) {
       s = {
-        watchedUntil: 0, viewedUntil: 0, notices: newNotices(), askedAgain: false, routes: new Set(),
+        watchedUntil: 0, viewedUntil: 0, notices: newNotices(), alertsUrl: null, askedAgain: false, routes: new Set(),
         files: { tripUpdates: newFile(), vehiclePositions: newFile(), alerts: newFile() },
         polling: { live: false, notices: false }, trips: new Map(), shown: new Map(), counts: null,
       };
@@ -264,7 +269,6 @@ export class PublisherLive {
     const { timetable } = this.#o;
     n.list = file ? readNotices(feed.key, file, timetable) : [];
     n.timetable = timetable.file;
-    n.url = feed.alerts;
     n.hash = n.list.length === 0 ? '' : createHash('sha256').update(JSON.stringify(n.list, (_, v: unknown) => (v instanceof Set || v instanceof Map ? [...v] : v))).digest('base64url');
   }
 
@@ -335,24 +339,36 @@ export class PublisherLive {
     }
   }
 
-  /** A new timetable file: the routes and trips of the notices are looked up again. */
+  /** A new timetable file: the routes and trips of the notices are looked up again, and its address for them counts. */
   #newTimetable(feed: PublisherFeed, s: FeedState, now: number): void {
+    if (s.polling.notices) return;
     const n = s.notices;
-    if (n.timetable === null || n.timetable === this.#o.timetable.file || s.polling.notices) return;
     const f = s.files.alerts;
-    if (feed.alerts === null) {
-      s.notices = { ...newNotices(), told: n.told };
-      s.files.alerts = newFile();
+    if (s.alertsUrl !== null && s.alertsUrl !== feed.alerts) {
+      f.feed = null;
+      f.validators = {};
+      if (feed.alerts === null) {
+        // How long not to ask stays, should the address come back.
+        s.notices = { ...newNotices(), told: n.told };
+        return;
+      }
+      // Asked at once, unless its host is to be left alone. Until then those found stay, as below.
+      if (f.failures === 0 || hostOf(s.alertsUrl) !== hostOf(feed.alerts)) {
+        f.failures = 0;
+        f.nextAt = now;
+      }
+      s.alertsUrl = feed.alerts;
+      n.timetable = this.#o.timetable.file;
       return;
     }
-    if (f.feed !== null && n.url === feed.alerts) {
+    if (n.timetable === null || n.timetable === this.#o.timetable.file) return;
+    if (f.feed !== null) {
       this.#readNotices(feed, s);
       return;
     }
-    // Not kept (`#rest`), or from another address: asked for again, whole, unless the publisher is to be left alone.
-    // Until then those found stay: they name routes and trips by their GTFS ids, and what is gone matches nothing.
+    // Not kept (`#rest`): asked for again, whole, unless the publisher is to be left alone. Until then those found
+    // stay: they name routes and trips by their GTFS ids, and what is gone matches nothing.
     n.timetable = this.#o.timetable.file;
-    f.feed = null;
     f.validators = {};
     if (f.failures === 0) f.nextAt = now;
   }
@@ -422,8 +438,11 @@ export class PublisherLive {
   }
 
   async #noticeRound(feed: PublisherFeed, s: FeedState): Promise<void> {
+    s.alertsUrl = feed.alerts;
     const { read, good } = await this.#ask(feed, s, ['alerts'], NOTICE_INTERVAL_S);
     if (this.#closed) return;
+    // Another address meanwhile, or none: this answer no longer counts, and the next tick sees to it.
+    if (this.#feed(feed.key)?.alerts !== feed.alerts) return;
     Object.assign(s.files.alerts, { answered: true }, read.get('alerts'));
     if (good) s.notices.answeredAt = this.#o.clock.now().getTime();
     // A new timetable meanwhile, and an unchanged file: the next tick sees to it.

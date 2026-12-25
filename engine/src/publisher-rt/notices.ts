@@ -85,19 +85,22 @@ export interface NoticeView {
 // eslint-disable-next-line no-control-regex
 const INVISIBLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
 const TAG = /<\/?[a-z][^<>]*>/gi;
+const COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+/** A usual tag cut off at the end of the text. */
+const CUT_TAG = /<\/?(?:(?:br|img|div|span|font|strong)\s*\/?|[a-z]+\s+[a-z-]+\s*=[^<>]*)$/i;
 
 /** `s` as plain text of at most `max` characters; '' if nothing is left. */
 export function plainText(s: string, max: number, oneLine = false): string {
   // Cut first, generously: what follows must not work on megabytes.
-  let t = s.slice(0, max * 8).replace(INVISIBLE, '').replace(/<br\s*\/?>/gi, '\n');
+  let t = s.slice(0, max * 8).replace(INVISIBLE, '').replace(COMMENT, '').replace(/<br\s*\/?>/gi, '\n');
   // Again until nothing changes: taking out one tag can join two halves to another.
   for (let n = 0; n < 5; n++) {
     const less = t.replace(TAG, '');
     if (less === t) break;
     t = less;
   }
-  // Nested deeper than any text is, or never closed: at least no bracket that could begin a tag.
-  t = t.replace(/<+(?=[a-z/!?])/gi, '');
+  // What could still begin a tag gets the wide bracket: it reads the same (A＜B) and begins none.
+  t = t.replace(CUT_TAG, '').replace(/<(?=[a-z/!?])/gi, '＜');
   t = t.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\S\n\u3000]+/g, ' ');
   t = (oneLine ? t.split('\n').map((l) => l.trim()).filter((l) => l !== '').join(' ') : t.replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
   const chars = Array.from(t); // whole characters, not halves of an emoji

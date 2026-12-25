@@ -112,9 +112,14 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(plainText('<b>運休</b><br/>1月<script>alert(1)</script>', 100), '運休\n1月alert(1)');
     assert.equal(plainText('<<b>script>x', 100), 'x', 'also when taking out one makes another');
     assert.equal(plainText('A\u202Eevil\u202C\u200B\u0000\u0007B', 100), 'AevilB');
-    assert.equal(plainText('<<<<<<b>b>b>b>b>img src=x onerror=alert(1)>hi', 100), 'img src=x onerror=alert(1)>hi', 'nested deeper than it looks');
-    assert.equal(plainText('運休<img src=x onerror=alert(1) ', 100), '運休img src=x onerror=alert(1)', 'never closed');
-    assert.equal(plainText('<<!-- a', 100), '!-- a');
+    assert.equal(plainText('<<<<<<b>b>b>b>b>img src=x onerror=alert(1)>hi', 100), '＜img src=x onerror=alert(1)>hi', 'nested deeper than it looks');
+    assert.equal(plainText('運休<img src=x onerror=alert(1) ', 100), '運休', 'never closed');
+    assert.equal(plainText('運休<br', 100), '運休');
+    assert.equal(plainText('続く <a href="https://x', 100), '続く');
+    assert.equal(plainText('x<!-- c -->y<!-- d', 100), 'xy');
+    assert.equal(plainText('A<B の区間', 100), 'A＜B の区間');
+    assert.equal(plainText('<img/src=x onerror=alert(1)//', 100), '＜img/src=x onerror=alert(1)//');
+    assert.equal(plainText('<<!x', 100), '<＜!x');
     assert.equal(plainText(' a \r\n\r\n\r\n\r\n  b\t c ', 100), 'a\n\nb c');
     assert.equal(plainText('a\r\nb', 100, true), 'a b');
     assert.equal(plainText('5 < 6 と ＜重要＞', 100), '5 < 6 と ＜重要＞');
@@ -126,7 +131,7 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(v?.title.ja, `${'😀'.repeat(MAX_TITLE - 1)}…`);
     assert.equal(Array.from(v.body.ja ?? '').length, MAX_BODY);
     const from = performance.now();
-    plainText('<a'.repeat(2_000_000), MAX_BODY);
+    for (const s of ['<a', '<!--', '<a b=', '<br ', '<a ']) plainText(s.repeat(2_000_000), MAX_BODY);
     const wide = ja('\u3000'.repeat(957));
     read(...Array.from({ length: 1750 }, () => ({ headerText: wide })), { headerText: { translation: Array.from({ length: 1750 }, () => wide.translation[0]) } });
     assert.ok(performance.now() - from < 1000);

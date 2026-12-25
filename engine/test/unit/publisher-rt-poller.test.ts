@@ -396,6 +396,67 @@ describe('asking publishers for live data', () => {
       db.close();
     });
 
+    it('a new address, or none, that comes while the old one is being asked counts all the same', async () => {
+      const other = 'https://other.example/alerts.pb';
+      for (const to of [other, undefined]) {
+        asked = [];
+        db = withAlerts;
+        text = '古い';
+        let release = (): void => undefined;
+        answer = (url) => (url === AL ? new Promise((r) => { const a = alerts(); release = () => { r(a); }; }) : url === other ? alerts() : good(url));
+        const p = live();
+        const view = stream(p);
+        p.tick();
+        await new Promise(setImmediate);
+        assert.equal(askedAlerts().length, 1);
+        const swapped = db = rebuilt(to === undefined ? 'gone-meanwhile' : 'moved-meanwhile', to);
+        text = '新しい';
+        release();
+        await p.idle();
+        view.look();
+        assert.deepEqual(view.seen, [], 'the old answer');
+        await run(p, 10, view.look);
+        assert.deepEqual(view.seen, to === undefined ? [] : ['新しい']);
+        assert.deepEqual(asked.filter((a) => a.url === other).map((a) => a.validators), to === undefined ? [] : [{}]);
+        p.close();
+        swapped.close();
+      }
+    });
+
+    it('Retry-After holds for its host only, also when the address was away for a while', async () => {
+      const p = live();
+      const view = stream(p);
+      const other = 'https://other.example/alerts.pb';
+      answer = (url) => (url === AL ? { kind: 'failed', reason: 'HTTP 429', retryAfterS: 7200 } : url === other ? alerts() : good(url));
+      await run(p, 10, view.look);
+      const dbs = [db = rebuilt('away')];
+      await run(p, 10, view.look);
+      dbs.push(db = rebuilt('back', AL));
+      await run(p, 600, view.look);
+      assert.equal(askedAlerts().length, 1);
+      dbs.push(db = rebuilt('same-host', 'https://rt.example/new.pb'));
+      await run(p, 60, view.look);
+      assert.equal(asked.filter((a) => a.url === 'https://rt.example/new.pb').length, 0);
+      dbs.push(db = rebuilt('other-host', other));
+      await run(p, 10, view.look);
+      assert.deepEqual(view.seen, ['止まりません']);
+      for (const d of dbs) d.close();
+    });
+
+    it('a server that says "unchanged" to a request for the whole file is not asked again and again', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 10, view.look);
+      await run(p, WATCH_S + 10); // Nobody looks: the file is not kept.
+      answer = (url) => (url === AL ? { kind: 'unchanged' } : good(url));
+      const again = stream(p);
+      db = rebuilt('unchanged', AL);
+      await run(p, NOTICE_INTERVAL_S - 20, again.look);
+      assert.equal(askedAlerts().length, 2);
+      assert.equal(again.seen.length, 1);
+      db.close();
+    });
+
     it('are asked for again after a new timetable file when nobody looked meanwhile', async () => {
       const p = live();
       p.noticesOfRoute(ROUTE);
