@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:d655ac1f6ccd854d96ce9204067095593d52af8bdc8832aa22fdfc6f72317e97
+prose_version: threat-model.md@sha256:2a7496d3c12832c2e3e6bb375733c39f3e9ace9fbd0557019787d0f3d6dda640
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 681
+  documented: 682
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -1988,6 +1988,23 @@ entry_points:
     provenance:
       kind: documented
       source: README "Recording a pattern's line"
+- component: database
+  id: timetable_draft (insert, update), preview_timetable_draft(id), apply_timetable_draft(id, fingerprint), take_back_timetable_draft(id),
+    discard_timetable_draft(id)
+  parameters:
+  - name: a timetable as a JSON document, dates, answers, draft id, fingerprint of the preview
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    - size
+    caller_must_enforce: 'none — drafts: owners, editors and support with an open grant (RLS); apply and take back: owners
+      and editors only; the functions run with the database owner''s rights and check the draft''s operator first (P0002 for
+      an unknown or somebody else''s draft); routes and stops named in the document count only if they are the operator''s;
+      form checked on write, at most 1 MB, 2000 trips and 20 open drafts'
+    provenance:
+      kind: documented
+      source: README "Timetable drafts"
 - component: database
   id: save_weekly_shift(…), delete_weekly_shift(id, updated_at)
   parameters:

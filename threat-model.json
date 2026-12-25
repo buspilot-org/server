@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, delete-checklist-photos, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 767,
+    "documented": 768,
     "inferred": 0
   },
   "components": [
@@ -79,6 +79,7 @@
         "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
         "start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)",
+        "timetable_draft (insert, update), preview_timetable_draft(id), apply_timetable_draft(id, fingerprint), take_back_timetable_draft(id), discard_timetable_draft(id)",
         "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
         "save_pattern_stops(…), trip_pattern.archived_at",
         "publish_post_now(post)",
@@ -1571,6 +1572,15 @@
       "caller_must_enforce": "none — starting: caller's rights, as save_live_trip; line and decision: owners and editors of the operator; a line is used only in the version that was looked at; the drive has no route and no audience, so riders do not see it; the table is not writable through the Data API",
       "provenance": "documented",
       "source": "README \"Recording a pattern's line\""
+    },
+    {
+      "entry_point": "timetable_draft (insert, update), preview_timetable_draft(id), apply_timetable_draft(id, fingerprint), take_back_timetable_draft(id), discard_timetable_draft(id)",
+      "parameter": "a timetable as a JSON document, dates, answers, draft id, fingerprint of the preview",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — drafts: owners, editors and support with an open grant (RLS); apply and take back: owners and editors only; the functions run with the database owner's rights and check the draft's operator first (P0002 for an unknown or somebody else's draft); routes and stops named in the document count only if they are the operator's; form checked on write, at most 1 MB, 2000 trips and 20 open drafts",
+      "provenance": "documented",
+      "source": "README \"Timetable drafts\""
     },
     {
       "entry_point": "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
