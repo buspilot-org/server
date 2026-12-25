@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:977bc83fe8cced942e7fbeafe9df09b93850ecf61ba5391b93c8d2ec365d5306
+prose_version: threat-model.md@sha256:992a9c4934f76ae9edbbb3727dbe0543c7202a60c8e2df9e87c431bb07c28552
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 606
+  documented: 621
   maintainer: 83
   inferred: 0
   assumption: 0
@@ -674,6 +674,47 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Printed sheets (scan counts)"
+- component: engine-live
+  id: 'GET /api/v1/… (on PUBLIC_API_HOST: /v1/…)'
+  parameters:
+  - name: 'Authorization: Bearer <key>'
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: 'none — P-API-KEY-CHECKED: only the exact form of a key is looked up, by its SHA-256 hash; unknown,
+      ended and expired answer the same 401'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"
+- component: engine-live
+  id: GET /api/v1/…
+  parameters:
+  - name: path, Host, the host in the request line
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-API-APART: on the API''s host name everything but the API is 404'
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API", "Address"
+  - name: If-None-Match
+    attacker_controllable: true
+    control_kinds:
+    - data
+    caller_must_enforce: none — compared with the ETag only, after the key is checked
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"
+  - name: request rate, body size
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    - size
+    caller_must_enforce: none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER),
+      50 a second for all keys together (429); no body is read
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API", "Limits"
 - component: engine-live
   id: GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json
   parameters:
@@ -2871,7 +2912,8 @@ contract_dimensions:
 - component: engine-live
   dimension: failure-atomicity
   status: claimed
-  conditions: member endpoints answer 503 when access data is older than LIVE_MAX_AGE_SECONDS; streams end with unavailable
+  conditions: member endpoints and the public API answer 503 when access data or the list of keys is older than LIVE_MAX_AGE_SECONDS;
+    streams end with unavailable
   property_id: P-LIVE-MIRRORS-RLS
   provenance:
     kind: documented
@@ -2918,8 +2960,8 @@ contract_dimensions:
 - component: engine-live
   dimension: resource-complexity
   status: disclaimed
-  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files
-    and shapes do)
+  conditions: stream limits hold; route, trip and stop polling and public GETs have no Engine limit (signed-in area files,
+    shapes and the public API do)
   property_id: D-RATE-LIMITS
   provenance:
     kind: documented
@@ -2927,7 +2969,7 @@ contract_dimensions:
 - component: engine-live
   dimension: x-tenant-isolation
   status: claimed
-  conditions: access decided as RLS decides it, checked by a parity test
+  conditions: access decided as RLS decides it, checked by a parity test; an API key reads only its own operator
   property_id: P-LIVE-MIRRORS-RLS
   provenance:
     kind: documented
@@ -3437,6 +3479,33 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "API" table
+- channel: answers of the public API (GET /api/v1/operator)
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Public API"; engine/public-api.openapi.json
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-answers-of-the-public-api-get-api-v1-operator
+    statement: that a name is safe for HTML (R-ESCAPE-STAFF-TEXT); that fields the OpenAPI file does not name never appear
+      later
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API"; engine/public-api.openapi.json
+- channel: errors of the public API
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Public API", "Errors"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-errors-of-the-public-api
+    statement: that a 404 means the thing does not exist
+    provenance:
+      kind: documented
+      source: engine/README.md "Public API", "Errors"
 - channel: staff check and status
   component: engine-live
   taint: constrained
@@ -4650,6 +4719,26 @@ build_flags:
   provenance:
     kind: documented
     source: 'engine/README.md "Running": "fail closed"'
+- name: PUBLIC_API
+  default: 'off'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-API-KEY-CHECKED
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "Public API"
+- name: PUBLIC_API_HOST
+  default: unset
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-API-APART
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", PUBLIC_API_HOST
 - name: POSITIONS_*, LIVE_STREAMS_* limits
   default: see engine/README.md
   security_relevant: false
@@ -5067,6 +5156,32 @@ properties_claimed:
     kind: documented
     source: 'README "Keys of the public API": "The database keeps only a SHA-256 hash of the whole key"; supabase/tests/93_api_keys_test.sql,
       engine/test/db/api-key-mail.test.ts'
+- id: P-API-KEY-CHECKED
+  components:
+  - engine-live
+  - database
+  kind: authentication
+  conditions: PUBLIC_API on; the Engine reads private.api_keys_in_use and hears buspilot_api; the key's end is compared with
+    the clock on every request, and without fresh keys every answer is 503
+  tier: security-critical
+  violation_symptoms:
+  - x-authentication-bypass
+  - info-leak
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API"; engine/test/unit/public-api.test.ts, engine/test/db/public-api.test.ts
+- id: P-API-APART
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: PUBLIC_API_HOST is the name the proxy sends (R-API-HOST-FIRST); without PUBLIC_API the paths are not there
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "Public API", "Address"; engine/test/unit/public-api.test.ts, engine/test/unit/public-api-app.test.ts
 - id: P-PUBLIC-ONLY-BY-VISIBILITY
   components:
   - database
@@ -5830,8 +5945,9 @@ properties_disclaimed:
   - engine-positions
   - engine-live
   statement: limits on route, trip and stop polling and public GETs in the Engine (except readable links that lead nowhere,
-    D-READABLE-NAMES), limits that survive a restart or span several processes, per-IP limits that group IPv6 addresses for
-    positions and scans, or buckets that a flood cannot reset (the bucket map keeps at most 100,000 keys and drops the oldest)
+    D-READABLE-NAMES, and the public API, P-API-KEY-CHECKED), limits that survive a restart or span several processes, per-IP
+    limits that group IPv6 addresses for positions and scans, or buckets that a flood cannot reset (the bucket map keeps at
+    most 100,000 keys and drops the oldest)
   conditions: 'engine-positions, engine-live; public responses are cacheable at the edge for 5 s. Basis: stated (token buckets
     in memory), kept by maintainer ruling; the edge cache is an operator obligation (R-EDGE-CACHE)'
   tier: correctness-only
@@ -5986,7 +6102,8 @@ properties_disclaimed:
   - gtfs-service
   - gtfs-export
   statement: 'capacity reserved per operator: one operator''s riders or staff can use up what all share (2000 Engine streams,
-    Supabase''s hourly email limit, 15 staff invitations per project and hour, the free plan''s quotas)'
+    the public API''s 50 requests a second, Supabase''s hourly email limit, 15 staff invitations per project and hour, the
+    free plan''s quotas)'
   conditions: 'every family. Basis: a maintainer ruling'
   tier: correctness-only
   false_friend: false
@@ -6093,6 +6210,20 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Keys of the public API": "A key belongs to the operator, not to a person"'
+- id: D-API-KEY-BEARER
+  components:
+  - engine-live
+  - database
+  statement: 'protection of a key of the public API that got into other hands: until it is ended, whoever has its text does
+    what the key may do, from any address; one that is replaced and not ended at once goes on working for up to 7 days; what
+    was read stays known, and the server cannot see where data goes from the customer''s system'
+  conditions: 'engine-live, database; an owner ends it, and it is refused as P-API-KEY-CHECKED says; owners see the last day
+    it was used and the requests per day. Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Keys of the public API": "The old one ends at once or after 7 days"; engine/README.md "Public API"'
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
@@ -6507,6 +6638,25 @@ downstream_responsibilities:
   provenance:
     kind: documented
     source: engine/README.md "Running"
+- id: R-API-HOST-FIRST
+  component: deploy-host
+  statement: set PUBLIC_API_HOST and restart the Engine before a tunnel or proxy sends the public API's host name to it, and
+    keep the two names the same; otherwise the Engine's internal addresses answer there.
+  enforces:
+  - P-API-APART
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", PUBLIC_API_HOST
+- id: R-API-KEY-CARE
+  component: database
+  statement: an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys
+    on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys
+    when an owner leaves or an integrator changes.
+  enforces:
+  - D-API-KEY-BEARER
+  provenance:
+    kind: documented
+    source: README "Keys of the public API"; engine/README.md "Public API"
 - id: R-DEVICE-ID-SECRET
   component: engine-positions
   statement: 'treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office,

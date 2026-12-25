@@ -17,6 +17,7 @@ import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
 import { createApp } from './http/app.ts';
+import { ApiKeys, PgApiKeyStore } from './api/keys.ts';
 import { PgFeedStore, PublishedFeeds } from './gtfs-rt/feeds.ts';
 import { TokenVerifier } from './live/auth.ts';
 import { CentrifugoPublisher } from './live/centrifugo.ts';
@@ -64,6 +65,8 @@ const LATE_MESSAGE_HOLD_MS = 20_500;
 const CREW_POLL_SECONDS = 60;
 /** How often emails to owners (support access, API keys) are looked for and sent (s). */
 const OWNER_MAIL_POLL_SECONDS = 30;
+/** How often the keys of the public API are read again, besides the notifications, and their requests saved (s). */
+const API_KEYS_SECONDS = 60;
 /** How often the published GTFS files are looked up again, besides the notifications (s). */
 const PUBLISHED_FEEDS_SECONDS = 60;
 const log = createLogger(config.logLevel);
@@ -288,11 +291,20 @@ memory.start();
 // GTFS-Realtime feeds of the operators that publish their timetable (server#45); off unless GTFS_RT is on.
 const publishedFeeds = config.gtfsRt ? new PublishedFeeds({ store: new PgFeedStore(store.sql), log, now: () => systemClock.now(), maxAgeS: config.live.maxAgeS }) : null;
 if (publishedFeeds) log.info('GTFS-Realtime feeds are on');
+// The public API for operators' own systems (server#452); off unless PUBLIC_API is on.
+const apiKeys = config.publicApi.on ? new ApiKeys({ store: new PgApiKeyStore(store.sql), log, now: () => systemClock.now(), maxAgeS: config.live.maxAgeS }) : null;
+if (apiKeys) {
+  log.info('public API is on', { host: config.publicApi.host });
+  if (config.live.clientIpHeader === null) log.warn('LIVE_CLIENT_IP_HEADER is not set: tries with wrong API keys are not limited per address');
+} else if (config.publicApi.host !== null) {
+  log.warn('PUBLIC_API_HOST is set but PUBLIC_API is off: that host name answers 404 to everything');
+}
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
+  publicApi: { host: config.publicApi.host, ...(apiKeys ? { keys: apiKeys } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
@@ -411,6 +423,11 @@ void verifier?.refresh().catch((err: unknown) => { log.warn('signing keys (JWKS)
 if (publishedFeeds) {
   void publishedFeeds.refresh().catch((err: unknown) => { log.warn('loading the published feeds failed', { error: errorMessage(err) }); });
   timers.push(every('published feeds refresh', PUBLISHED_FEEDS_SECONDS, () => publishedFeeds.refresh()));
+}
+if (apiKeys) {
+  void apiKeys.refresh().catch((err: unknown) => { log.warn('loading the API keys failed', { error: errorMessage(err) }); });
+  timers.push(every('API key refresh', API_KEYS_SECONDS, () => apiKeys.refresh()));
+  timers.push(every('API key requests', API_KEYS_SECONDS, () => apiKeys.flush()));
 }
 if (publisherLive) {
   // Not `every`: a slow publisher must not hold up the others; tick() itself never asks one twice at a time.
@@ -648,6 +665,7 @@ function shutdown(signal: string): void {
   subscriptionChanges?.close();
   centrifugo?.close();
   void publishedFeeds?.close();
+  void apiKeys?.close();
   publisherLive?.close();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
@@ -659,6 +677,7 @@ function shutdown(signal: string): void {
         .then(() => crewStopped)
         .then(() => mailsStopped)
         .then(() => scans.flush())
+        .then(() => apiKeys?.flush())
         .then(() => activity.flush())
         .then(() => store.close())
         .then(() => { timetableFile?.close(); })

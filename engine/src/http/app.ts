@@ -7,6 +7,7 @@
  * - the live API (`/v1/live/…`, `/v1/public/…`, see live.ts)
  * - GTFS-Realtime feeds (`/v1/public/gtfs-rt/…`, see gtfs-rt.ts)
  * - the system check for staff (`/v1/staff/…`, see staff.ts)
+ * - the public API for operators' own systems (`/api/v1/…`, or a host name of its own, see public-api.ts)
  * - area files for the rider app's search (`/v1/public/areas…`, and signed in `/v1/member/areas…`, see areas.ts)
  */
 import { Hono } from 'hono';
@@ -26,6 +27,8 @@ import type { PublisherLive } from '../publisher-rt/poller.ts';
 import { registerLiveRoutes } from './live.ts';
 import type { PositionLimits } from './positions.ts';
 import { defaultPositionLimits, registerPositionRoutes } from './positions.ts';
+import type { PublicApiDeps } from './public-api.ts';
+import { mountPublicApi } from './public-api.ts';
 import type { StaffDeps } from './staff.ts';
 import { registerStaffRoutes } from './staff.ts';
 
@@ -58,6 +61,11 @@ export interface AppDeps {
   publisherLive?: Pick<PublisherLive, 'totals'>;
   /** The system check for staff (absent: no /v1/staff routes). */
   staff?: Omit<StaffDeps, 'engine' | 'log' | 'checkDatabase' | 'hub' | 'verifier'>;
+  /**
+   * The public API (server#452). `host`: its public host name, where nothing
+   * else is answered; null: only under /api. Without `keys` it is off.
+   */
+  publicApi?: { host: string | null; keys?: PublicApiDeps['keys']; limits?: PublicApiDeps['limits'] };
   /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
   process?: { startedAt: string; revision: string | null; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
 }
@@ -74,6 +82,16 @@ function alertCounters(m: AlertMetrics, dryRun: boolean): Record<string, number 
 export function createApp(deps: AppDeps): Hono {
   const { engine, log } = deps;
   const app = new Hono();
+
+  // First: on the API's host name nothing below may answer.
+  const apiKeys = deps.live ? deps.publicApi?.keys : undefined;
+  mountPublicApi(app, {
+    host: deps.publicApi?.host ?? null, log,
+    deps: deps.live && apiKeys ? {
+      keys: apiKeys, hub: deps.live.hub, log, clientIpHeader: deps.clientIpHeader ?? null,
+      ...(deps.publicApi?.limits ? { limits: deps.publicApi.limits } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
+    } : null,
+  });
 
   registerPositionRoutes(app, {
     engine, log, limits: deps.positionLimits ?? defaultPositionLimits, clientIpHeader: deps.clientIpHeader ?? null,
@@ -127,6 +145,8 @@ export function createApp(deps: AppDeps): Hono {
       listedAreas: deps.listedAreas ? { loaded: deps.listedAreas.loaded, ...deps.listedAreas.metrics } : null,
       // Live data read from publishers (server#47); null: off.
       publisherRealtime: deps.publisherLive ? deps.publisherLive.totals : null,
+      // The public API's list of keys (server#452); null: off.
+      publicApi: apiKeys ? { loaded: apiKeys.loaded, fresh: apiKeys.fresh, listening: apiKeys.listening } : null,
       // When this process started, whether the one before it stopped cleanly
       // (lifecycle.ts), and whether its memory stayed above 80 % of its limit
       // (memory.ts). No figures: public.
