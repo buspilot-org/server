@@ -3080,7 +3080,7 @@
     },
     {
       "property": "D-SHIFT-JOIN-ANY-STAFF",
-      "reason": "database; staff of one operator trust each other this far, another operator's staff never join (P-TENANT-RLS); others' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver's shift cannot be ended or its driver changed by joining. Basis: a maintainer decision",
+      "reason": "database; staff of one operator trust each other this far, another operator's staff never join (P-TENANT-RLS); others' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver's shift cannot be ended or its driver changed by joining (a takeover by someone who may drive the bus, or a change by the office, works as for anybody). An owner or editor who once rode along on a shift cannot end that one with end_shift. Basis: a maintainer decision",
       "false_friend": false,
       "provenance": "documented",
       "source": "README \"Joining a shift as an assistant\"; maintainer, 2026-12"

@@ -9,7 +9,8 @@
 -- * The driver sees who has joined (shift_assistants) and may take someone
 --   off the shift (remove_shift_assistant). Who was taken off no longer finds
 --   the bus in the list and no longer reads the shift; only the code on the
---   driver's phone lets them join again.
+--   driver's phone lets them join again. Who joined by the bus and left again
+--   reads it no longer either: the driver does not see them any more.
 -- * Notes to the office may name children: who joined by the bus reads only
 --   their own, who joined with the driver's code reads the shift's, as before.
 -- * So the code is a secret of its own now (private.shift_join_code). It was
@@ -44,8 +45,10 @@ create table private.shift_join_code (
 );
 revoke all on private.shift_join_code from public, anon, authenticated;
 
--- As in 20261130100000_shifts.sql, but not for who was taken off: they read
--- neither the shift nor its positions, checks and notes any more.
+-- As in 20261130100000_shifts.sql, but not for who was taken off, and for who
+-- joined by the bus only while they ride along, or if they stayed until the
+-- shift ended: else they read neither the shift nor its positions, checks and
+-- notes any more. (Crew sends notes and checks that waited before the leave.)
 create or replace function private.is_shift_crew(p_shift_id uuid)
 returns boolean
 language sql
@@ -58,6 +61,8 @@ as $$
      where c.shift_id = p_shift_id
        and c.user_id = (select auth.uid())
        and c.removed_at is null
+       and (c.role = 'driver' or c.joined_by_code or c.left_at is null
+            or exists (select 1 from public.shift s where s.id = c.shift_id and s.ended_at <= c.left_at))
   )
 $$;
 
@@ -279,8 +284,8 @@ $$;
 comment on function public.shift_assistants(uuid) is
   'Crew: who rides along on the caller''s open shift (server#35), for its driver only: user ID and display name.';
 
--- Takes an assistant off the caller's shift. Sent again, or when they have
--- left meanwhile, it answers already_left.
+-- Takes an assistant off the caller's shift, also one who has just left by
+-- themselves. Sent again, or for somebody else, it answers not_on_shift.
 create function public.remove_shift_assistant(p_shift_id uuid, p_user_id uuid)
 returns jsonb
 language plpgsql
@@ -293,10 +298,10 @@ begin
     raise exception 'not the driver of this shift' using errcode = 'insufficient_privilege';
   end if;
   update public.shift_crew c
-     set left_at = greatest(c.joined_at, now()), removed_at = now()
-   where c.shift_id = p_shift_id and c.user_id = p_user_id and c.role = 'assistant' and c.left_at is null;
+     set left_at = coalesce(c.left_at, greatest(c.joined_at, now())), removed_at = now()
+   where c.shift_id = p_shift_id and c.user_id = p_user_id and c.role = 'assistant' and c.removed_at is null;
   if not found then
-    return jsonb_build_object('status', 'already_left');
+    return jsonb_build_object('status', 'not_on_shift');
   end if;
   -- They may have seen the code.
   delete from private.shift_join_code where shift_id = p_shift_id;
@@ -305,14 +310,18 @@ end;
 $$;
 
 comment on function public.remove_shift_assistant(uuid, uuid) is
-  'Crew: the driver takes an assistant off their open shift (server#35). Returns status removed | already_left.';
+  'Crew: the driver takes an assistant off their open shift (server#35). Returns status removed | not_on_shift.';
 
 -- -----------------------------------------------------------------------------
 -- An assistant leaves, whatever their role
 -- -----------------------------------------------------------------------------
 
--- As in 20270301100000_overlap_pairs_by_stretch.sql, with two changes: for an
--- assistant who is an owner or editor, too, it ends nothing and moves no end.
+-- As in 20270301100000_overlap_pairs_by_stretch.sql, with two changes:
+-- * For an assistant who is an owner or editor, too, it ends nothing and moves
+--   no end, also after they left: a leave sent again looks the same. A shift
+--   they once rode along on is ended by its driver, another owner or editor, a
+--   takeover or the engine.
+-- * The answer has the shift only for who may still read it, else null.
 create or replace function public.end_shift(p_shift_id uuid, p_ended_at timestamptz default null)
 returns jsonb
 language plpgsql
@@ -369,7 +378,8 @@ begin
       perform private.record_shift_overlaps(p_shift_id);
       return jsonb_build_object('status', 'ended', 'shift', private.shift_json(p_shift_id));
     end if;
-    return jsonb_build_object('status', 'already_ended', 'shift', private.shift_json(p_shift_id));
+    return jsonb_build_object('status', 'already_ended', 'shift',
+      case when private.can_edit(v_shift.operator_id) or private.is_shift_crew(p_shift_id) then private.shift_json(p_shift_id) end);
   end if;
 
   -- Also an owner or editor who rides along: "Leave" in Crew, or a leave
@@ -377,7 +387,8 @@ begin
   if v_role = 'assistant' then
     update public.shift_crew set left_at = greatest(joined_at, v_end)
      where shift_id = p_shift_id and user_id = v_uid and left_at is null;
-    return jsonb_build_object('status', 'left', 'shift', private.shift_json(p_shift_id));
+    return jsonb_build_object('status', 'left', 'shift',
+      case when private.can_edit(v_shift.operator_id) or private.is_shift_crew(p_shift_id) then private.shift_json(p_shift_id) end);
   end if;
 
   update public.shift

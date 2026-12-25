@@ -7,7 +7,7 @@
 --   shifts of J: V1 (D1, tracks), V2 (ED), V3 ended
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(69);
+select plan(81);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9600000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.s(n integer) returns uuid language sql immutable as $$ select ('a9620000-0000-4000-8000-00000000000' || n)::uuid $$;
@@ -133,11 +133,11 @@ select results_eq(
   'the driver sees who rides along, not who left');
 select throws_ok($$ select * from public.shift_assistants(pg_temp.s(2)) $$, '42501', null, 'not on another driver''s shift');
 select throws_ok($$ select * from public.shift_assistants(pg_temp.s(3)) $$, '42501', null, 'nor on an ended one');
-select is(public.remove_shift_assistant(pg_temp.s(1), pg_temp.u('d1')) ->> 'status', 'already_left', 'the driver cannot be taken off');
+select is(public.remove_shift_assistant(pg_temp.s(1), pg_temp.u('d1')) ->> 'status', 'not_on_shift', 'the driver cannot be taken off');
 select is(pg_temp.crew(1, 'd1'), 'driver on', '… and stays');
 insert into k values ('first', public.shift_join_code(pg_temp.s(1)));
 select is(public.remove_shift_assistant(pg_temp.s(1), pg_temp.u('c1')) ->> 'status', 'removed', 'the driver takes an assistant off');
-select is(public.remove_shift_assistant(pg_temp.s(1), pg_temp.u('c1')) ->> 'status', 'already_left', '… sent again');
+select is(public.remove_shift_assistant(pg_temp.s(1), pg_temp.u('c1')) ->> 'status', 'not_on_shift', '… sent again');
 
 select pg_temp.as_user('c1');
 select is(pg_temp.crew(1, 'c1'), 'assistant left removed', 'they are off the shift');
@@ -145,7 +145,8 @@ select is((select count(*)::integer from public.shift where id = pg_temp.s(1)), 
 select is((select count(*)::integer from public.shift_note where shift_id = pg_temp.s(1)), 0, '… nor its notes');
 select is((select array_agg(vehicle_name) from public.shifts_to_join(pg_temp.op(1))), array['Bus 2'], '… and do not find it in the list');
 select throws_ok($$ select public.join_shift(pg_temp.s(1)) $$, '42501', null, '… nor join it from the list');
-select is(public.end_shift(pg_temp.s(1)) ->> 'status', 'left', 'a leave that waited on the phone is fine');
+select is(public.end_shift(pg_temp.s(1)), '{"status": "left", "shift": null}'::jsonb, 'a leave that waited on the phone is fine, and tells nothing of the shift');
+select throws_ok($$ select public.add_shift_note(gen_random_uuid(), pg_temp.s(1), 'late') $$, '42501', null, 'they add no note to it either');
 select throws_ok($$ select public.join_shift(pg_temp.s(1), (select code from k where key = 'first')) $$, '22023', null, '… nor with the code from before');
 select pg_temp.as_user('d1');
 insert into k values ('second', public.shift_join_code(pg_temp.s(1)));
@@ -191,6 +192,35 @@ select pg_temp.as_user('a1');
 select is(public.end_shift(pg_temp.s(1), now() - interval '30 minutes') ->> 'status', 'already_ended', 'an owner who rode along does not move an automatic end');
 select pg_temp.as_user('e1');
 select is(public.end_shift(pg_temp.s(1), now() - interval '30 minutes') ->> 'status', 'ended', 'an editor who did not, still may');
+
+-- Joined by the bus and left at once: nothing stays open, and the driver may
+-- still take them off ------------------------------------------------------------
+select pg_temp.as_user('c1');
+select public.join_shift(pg_temp.s(2));
+select is((select count(*)::integer from public.shift where id = pg_temp.s(2)), 1, 'who rides along reads the shift');
+select is(public.end_shift(pg_temp.s(2)), '{"status": "left", "shift": null}'::jsonb, 'who joined by the bus leaves');
+select is((select count(*)::integer from public.shift where id = pg_temp.s(2)), 0, '… and reads the shift no longer');
+select pg_temp.as_user('e1');
+select is((select count(*)::integer from public.shift_assistants(pg_temp.s(2))), 0, 'the driver does not see them any more');
+insert into k values ('two', public.shift_join_code(pg_temp.s(2)));
+select is(public.remove_shift_assistant(pg_temp.s(2), pg_temp.u('c1')) ->> 'status', 'removed', 'a removal that crossed the leave counts');
+select isnt(public.shift_join_code(pg_temp.s(2)), (select code from k where key = 'two'), '… and makes a new code');
+select pg_temp.as_user('c1');
+select throws_ok($$ select public.join_shift(pg_temp.s(2)) $$, '42501', null, '… so they need it to come back');
+-- With the code, reading goes on after leaving, as before.
+select pg_temp.as_user('e1');
+insert into k values ('two-new', public.shift_join_code(pg_temp.s(2)));
+select pg_temp.as_user('c1');
+select public.join_shift(pg_temp.s(2), (select code from k where key = 'two-new'));
+select is(public.end_shift(pg_temp.s(2)) #>> '{shift,vehicle_name}', 'Bus 2', 'who joined with the code leaves and still reads the shift');
+-- Rode along by the bus until the end: the shift stays readable.
+select pg_temp.as_user('c2');
+select public.join_shift(pg_temp.s(2));
+select pg_temp.as_user('e1');
+select is(public.end_shift(pg_temp.s(2)) ->> 'status', 'ended', 'the driver ends the shift');
+select pg_temp.as_user('c2');
+select is((select count(*)::integer from public.shift where id = pg_temp.s(2)), 1, 'who rode along until the end still reads it');
+select is(public.add_shift_note(gen_random_uuid(), pg_temp.s(2), 'after') ->> 'status', 'saved', '… and may still add a note');
 
 select * from finish();
 rollback;

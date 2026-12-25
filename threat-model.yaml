@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:182b4f0cf4214d3ff7394e96088cf4d304516c3e22917ec1e0a18fcf3f2c5494
+prose_version: threat-model.md@sha256:08ea13a3996b9ab5b11c431a72d2f2430b1013baed3fdeecde9e5cf1b3cb6ad0
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -6783,12 +6783,15 @@ properties_disclaimed:
   - database
   statement: 'consent of the driver before a colleague joins: any owner, editor or driver of the operator can join any of
     its running shifts as an assistant, without the code and without being set for that bus; they then read that shift with
-    its positions and checks, also after they left unless the driver took them off, and until they leave can do what an assistant
-    may, such as telling riders about a delay from the fixed texts or ending the bus''s trip early; the driver and the office
-    see who is on the shift, and the driver can take them off, but nothing asks the driver first'
+    its positions and checks until they leave or are taken off (or after its end, if they stayed until then), and with it
+    the tracking ID of the driver''s phone, which does not change when they leave and with which positions could be sent for
+    the bus while the shift is open (R-DEVICE-ID-SECRET), and until they leave can do what an assistant may, such as telling
+    riders about a delay from the fixed texts or ending the bus''s trip early; the driver and the office see who is on the
+    shift, and the driver can take them off, but nothing asks the driver first'
   conditions: 'database; staff of one operator trust each other this far, another operator''s staff never join (P-TENANT-RLS);
-    others'' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver''s shift cannot be ended or its driver changed by joining.
-    Basis: a maintainer decision'
+    others'' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver''s shift cannot be ended or its driver changed by joining
+    (a takeover by someone who may drive the bus, or a change by the office, works as for anybody). An owner or editor who
+    once rode along on a shift cannot end that one with end_shift. Basis: a maintainer decision'
   tier: correctness-only
   false_friend: false
   provenance:
