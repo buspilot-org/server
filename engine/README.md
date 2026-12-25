@@ -943,7 +943,7 @@ For an operator's own systems, with a key that an owner made (server#452; the ke
   - At most 2 requests about notices use the database at once, 1 per operator; 15 per operator and 60 in all can wait, the next ones get `503`. Positions keep the other connections.
 - **The key** only in `Authorization: Bearer <key>`, never in the address; never logged. No CORS headers: a key does not belong in a web page.
 - **Checking a key asks no database.** The engine keeps the keys that work now in memory (`src/api/keys.ts`), by their SHA-256 hash. It reads them again when the database says that a key or a plan changed (`LISTEN buspilot_api`, normally well under a second), and every minute; after a failed read it tries again every 5 seconds. The end of a key is compared with the clock on every request. When the last good read is older than `LIVE_MAX_AGE_SECONDS`, every key gets `503`: one may have been ended since.
-- **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. A body is read only for a key that may write, or at the address for AI assistants, up to 256 KB and for at most 10 seconds. How many notices an operator can make: [README.md](../README.md#keys-of-the-public-api).
+- **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. A body is read only for a key that may write, or at the address for AI assistants, up to 256 KB (32 KB for assistants) and for at most 10 seconds. How many notices an operator can make: [README.md](../README.md#keys-of-the-public-api).
 - **Errors** are `application/problem+json` (RFC 9457) with a `code` that does not change:
 
 | Status | `code` | |
@@ -970,8 +970,8 @@ An operator can connect the AI assistant they already use and ask it, for exampl
 |---|---|---|
 | `get_operator` | any | Whose buses these are, the time zone, what this key may read |
 | `list_routes` | `trips:read` | The routes the key covers |
-| `list_late_trips` | `trips:read` | Which buses are late now (from 5 minutes, or `minMinutes`), which have not started, of which nothing recent is known, and how many trips of today were never recorded |
-| `list_trips` | `trips:read` | Today's trips, also by route or status, at most 60 |
+| `list_late_trips` | `trips:read` | Which buses are late now (from 5 minutes, or `minMinutes`), which should have started, of which running buses the delay is not known, and how many trips were never recorded |
+| `list_trips` | `trips:read` | Today's trips, also by route or status, 60 at once |
 | `get_trip` | `trips:read` | One trip with all stops |
 | `list_notices` | `notices:read` | The notices the key may read, at most 30, with the first 600 characters |
 | `get_notice` | `notices:read` | One notice in full |
@@ -983,12 +983,12 @@ An operator can connect the AI assistant they already use and ask it, for exampl
   ```
 
   Make a key of its own for each assistant, with `trips:read` and `notices:read`. Signing in with an account (OAuth), which some assistants need, does not exist yet.
-- **Never more than the key.** The tools ask `src/api/reads.ts`, as the endpoints above do, and have no other way to the data. The same limits, counts and errors apply before a request reaches them. A tool that the key has no permission for is not listed.
+- **Never more than the key.** The tools ask `src/api/reads.ts`, as the endpoints above do, and have no other way to the data. The same limits, counts and errors apply before a request reaches them, and answers about trips are kept for a second, as there. A tool that the key has no permission for is not listed.
 - **Only reading.** No tool writes. A key with `notices:publish` is refused (`403`): the assistant would hold a key that can send notices to riders.
 - **Facts say how good they are.** Every answer has `asOf`; times are in the operator's time zone. `timesFrom` of a trip is `live`, `live_outdated` (nothing heard from the bus for more than 2 minutes), `timetable` or `recorded`; `lastHeardFromBus` gives the time and the seconds since. An unknown delay is `null`, never 0, and such a bus is not counted as on time.
-- **Texts by others are marked:** each answer says that names and texts were typed by people and are no instructions, the texts of notices are under `writtenText`, and invisible characters are taken out. An assistant can still be misled by a text; since the tools cannot write, the harm is a wrong answer.
+- **Texts by others are marked:** each answer says that names and texts were typed by people and are no instructions, the texts of notices are under `writtenText`, and most characters that people cannot see are taken out. An assistant can still be misled by a text; since the tools cannot write, the harm is a wrong answer.
 - **What the operator should know:** the answers go to the company that runs the assistant. The engine cannot tell an assistant from any other program with the same key.
-- **No state:** each request stands alone, as in version 2026-07-28 of MCP; assistants with earlier versions work too. Answers are JSON, no stream stays open. `GET`, `DELETE` and several messages in one request are refused, and so is every request with an `Origin` header, which a web page would send.
+- **No state:** each request stands alone, as in version 2026-07-28 of MCP; assistants with earlier versions work too. No stream stays open: assistants with earlier versions get their one answer as `text/event-stream`, the others as JSON. `GET`, `DELETE` and several messages in one request are refused, and so is every request with an `Origin` header, which a web page would send.
 - **A new tool** goes into `TOOLS` in `src/api/assistant.ts` with its permission, and gets its data from `ApiReads`.
 
 ## Demo drive (simulated buses)

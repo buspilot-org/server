@@ -50,6 +50,8 @@ export interface AssistantTool {
   description: string;
   /** What the API asks for the same answer; null: every key has it. */
   permission: ApiPermission | null;
+  /** Made from the list of trips alone: the answer is kept for as long as that list is shared. */
+  fromTrips?: true;
   input: z.ZodObject;
   run: (ask: Ask, input: Record<string, unknown>) => object | Promise<object>;
 }
@@ -57,6 +59,10 @@ export interface AssistantTool {
 /** At most this many trips in a list, and notices: an assistant reads every word, and the user pays for it. */
 const TRIPS_MAX = 60;
 const NOTICES_MAX = 30;
+/** A trip that has not started is overdue from this many minutes, or from fewer if the user asks so. */
+const OVERDUE_MINUTES = 5;
+/** So long after its planned end it is still among those (ms): a late shuttle can be later than its whole trip takes. */
+const OVERDUE_FOR_MS = 60 * 60_000;
 /** Of the text of a notice in a list, in characters. */
 const BODY_IN_LIST = 600;
 
@@ -85,11 +91,13 @@ export function localTime(iso: string, tz: string): string {
  * and those that turn the direction of a text. With them a notice could carry
  * a second text that nobody in the office notices.
  */
-const UNSEEN = /[\u{E0000}-\u{E007F}\u00AD\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
+const UNSEEN = /[\u{E0000}-\u{E007F}\u00AD\u061C\u115F\u1160\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0]/gu;
+/** Japanese names and emoji need one of these after a character; a row of them would hide a text. */
+const UNSEEN_ROW = /(\u200C|\u200D|\p{Variation_Selector})(?:\u200C|\u200D|\p{Variation_Selector})+/gu;
 
-/** Every text in a value, also names of fields (languages), without unseen characters. */
+/** Every text in a value, also names of fields (languages), without most unseen characters. */
 function seen(value: unknown): unknown {
-  if (typeof value === 'string') return value.replace(UNSEEN, '');
+  if (typeof value === 'string') return value.replace(UNSEEN, '').replace(UNSEEN_ROW, '$1');
   if (Array.isArray(value)) return value.map(seen);
   if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, seen(v)]));
   return value;
@@ -193,9 +201,10 @@ function routeCovered({ key, ctx, reads }: Pick<Ask, 'key' | 'ctx' | 'reads'>, r
 }
 
 /** `total` always, so that a list that was cut does not look complete. */
-const listed = (trips: readonly ApiTrip[], say: (t: ApiTrip) => object): object => ({
-  total: trips.length, ...(trips.length > TRIPS_MAX ? { shown: TRIPS_MAX, hint: 'The list is cut. Ask again with a route or a status.' } : {}), trips: trips.slice(0, TRIPS_MAX).map(say),
-});
+const listed = (trips: readonly ApiTrip[], say: (t: ApiTrip) => object, hint: string, offset = 0): object => {
+  const shown = trips.slice(offset, offset + TRIPS_MAX);
+  return { total: trips.length, ...(shown.length < trips.length ? { shown: shown.length, offset, hint } : {}), trips: shown.map(say) };
+};
 
 export const TOOLS: readonly AssistantTool[] = [
   {
@@ -221,30 +230,33 @@ export const TOOLS: readonly AssistantTool[] = [
   {
     name: 'list_late_trips',
     title: 'Late buses',
-    description: 'Which buses are late now. Returns "late" (most delayed first), "notStarted" (should be under way by now but have not started, as far as is known) and "noCurrentData" (running, but nothing recent is known about their delay). Mention the last two to the user when they are not empty: those buses may be late too. "onTime" counts the running trips with live data below the limit, "neverRecorded" the trips of today whose planned time is over without any record that they ran: that is no proof that they did not run.',
+    description: 'Which buses are late now. Returns "late" (running, most delayed first), "notStarted" (should have started at least 5 minutes ago, or minMinutes if that is less, but have not, as far as is known; until an hour after their planned end) and "delayUnknown" (running, but their delay is not known: no recent signal, off the route, or nothing to compare with). Mention the last two to the user when they are not empty: those buses may be late too. "onTime" counts the running trips with a known delay below the limit. "neverRecorded" counts the trips whose planned end is more than an hour ago without any record that they ran: mention it if it is not 0, but it is no proof that they did not run.',
     permission: 'trips:read',
+    fromTrips: true,
     input: z.strictObject({
       routeId, minMinutes: z.int().min(1).max(180).default(5).describe('How many minutes late counts as late. The user\'s own number, if there is one.'),
     }),
     run: (ask, input) => {
-      const limitS = Number(input.minMinutes) * 60;
+      const limit = Number(input.minMinutes);
       const trips = tripsOf(ask, input.routeId);
       const names = namesOf(ask);
       const say = (t: ApiTrip): object => brief(ask, names, t);
       const active = trips.filter((t) => t.status === 'active');
       const known = active.filter((t) => timesFrom(t) === 'live' && t.delaySeconds !== null);
       const nowMs = ask.ctx.now.getTime();
-      const waiting = trips.filter((t) => t.status === 'planned' && t.plannedStart !== null && nowMs - Date.parse(t.plannedStart) >= limitS * 1000);
-      const over = (t: ApiTrip): boolean => t.plannedEnd !== null && Date.parse(t.plannedEnd) < nowMs;
+      const overdue = (t: ApiTrip): number => (nowMs - Date.parse(t.plannedStart ?? '')) / 60_000; // NaN without a planned start
+      const waiting = trips.filter((t) => t.status === 'planned' && overdue(t) >= Math.min(limit, OVERDUE_MINUTES));
+      const over = (t: ApiTrip): boolean => Date.parse(t.plannedEnd ?? t.plannedStart ?? '') + OVERDUE_FOR_MS < nowMs;
+      const hint = 'The list is cut. Ask again with a route.';
       // In the minutes that are shown: a bus that is said to be 5 minutes late is in the list from 5 minutes.
-      const late = known.filter((t) => (minutes(t.delaySeconds) ?? 0) >= Number(input.minMinutes)).sort((a, b) => (b.delaySeconds ?? 0) - (a.delaySeconds ?? 0));
+      const late = known.filter((t) => (minutes(t.delaySeconds) ?? 0) >= limit).sort((a, b) => (b.delaySeconds ?? 0) - (a.delaySeconds ?? 0));
       return {
         lateFromMinutes: input.minMinutes,
         runningTrips: active.length,
         onTime: known.length - late.length,
-        late: listed(late, say),
-        notStarted: listed(waiting.filter((t) => !over(t)), say),
-        noCurrentData: listed(active.filter((t) => !known.includes(t)), say),
+        late: listed(late, say, hint),
+        notStarted: listed(waiting.filter((t) => !over(t)), (t) => ({ ...say(t), minutesSincePlannedStart: Math.floor(overdue(t)) }), hint),
+        delayUnknown: listed(active.filter((t) => !known.includes(t)), say, hint),
         neverRecorded: waiting.filter(over).length,
       };
     },
@@ -252,18 +264,23 @@ export const TOOLS: readonly AssistantTool[] = [
   {
     name: 'list_trips',
     title: "Today's trips",
-    description: `Today's trips by planned start, with status, delay and next stop. At most ${TRIPS_MAX}, so give a route or a status when you can. Status: "planned" = not started, "active" = running, "completed" = ended, "cancelled". Stops and all times of one trip: get_trip.`,
+    description: `Today's trips by planned start, with status, delay and next stop. At most ${TRIPS_MAX} at once: give a route or a status when you can, and "offset" for the next ones. Status: "planned" = not started, "active" = running, "completed" = ended, "cancelled". Stops and all times of one trip: get_trip.`,
     permission: 'trips:read',
-    input: z.strictObject({ routeId, status: z.enum(TRIP_STATUSES).optional().describe('Only trips with this status.') }),
+    fromTrips: true,
+    input: z.strictObject({
+      routeId, status: z.enum(TRIP_STATUSES).optional().describe('Only trips with this status.'),
+      offset: z.int().min(0).max(100_000).default(0).describe('Leave out this many trips from the beginning of the list.'),
+    }),
     run: (ask, input) => {
       const names = namesOf(ask);
-      return listed(tripsOf(ask, input.routeId).filter((t) => input.status === undefined || t.status === input.status), (t) => brief(ask, names, t));
+      return listed(tripsOf(ask, input.routeId).filter((t) => input.status === undefined || t.status === input.status), (t) => brief(ask, names, t),
+        'The list is cut. Ask again with a route or a status, or with a larger offset.', Number(input.offset));
     },
   },
   {
     name: 'get_trip',
     title: 'One trip with its stops',
-    description: 'One trip with every stop: planned times, expected times (only while the bus is sending) and real times where the bus has been.',
+    description: 'One trip with every stop: planned times, real times where the bus has been, and expected times while the trip runs. With "live_outdated" the expected times are old: say so.',
     permission: 'trips:read',
     input: z.strictObject({ tripId: z.guid().describe('An ID from list_trips or list_late_trips.') }),
     run: (ask, input) => {
@@ -302,9 +319,22 @@ export const TOOLS: readonly AssistantTool[] = [
 /** The tools that a key has, always in the same order. */
 export const toolsFor = (key: ApiKey): AssistantTool[] => TOOLS.filter((t) => t.permission === null || key.permissions.includes(t.permission));
 
-/** What the assistant reads. */
-export async function runTool(tool: AssistantTool, o: { key: ApiKey; ctx: ViewContext; reads: ApiReads }, input: Record<string, unknown>): Promise<object> {
+/** By the list of trips itself, which ApiReads shares for a second among keys that may read the same, and only among those. */
+const tripAnswers = new WeakMap<readonly ApiTrip[], Map<string, string>>();
+/** More different questions than this about one list are answered, but not kept. */
+const ANSWERS_MAX = 50;
+
+/** What the assistant reads: JSON. */
+export async function runTool(tool: AssistantTool, o: { key: ApiKey; ctx: ViewContext; reads: ApiReads }, input: Record<string, unknown>): Promise<string> {
   const tz = o.ctx.dir.operators.get(o.key.operatorId)?.timezone ?? 'UTC';
+  const trips = tool.fromTrips ? o.reads.trips(o.key, o.ctx) : null;
+  const kept = trips && (tripAnswers.get(trips) ?? new Map<string, string>());
+  if (trips && kept) tripAnswers.set(trips, kept);
+  const question = JSON.stringify([tool.name, input]);
+  const before = kept?.get(question);
+  if (before !== undefined) return before;
   const said = await tool.run({ ...o, tz }, input);
-  return { asOf: localTime(o.ctx.now.toISOString(), tz), note: TEXT_NOTE, ...(seen(said) as object) };
+  const answer = JSON.stringify({ asOf: localTime(o.ctx.now.toISOString(), tz), note: TEXT_NOTE, ...(seen(said) as object) });
+  if (kept && kept.size < ANSWERS_MAX) kept.set(question, answer);
+  return answer;
 }

@@ -29,6 +29,8 @@ import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 
 export const MCP_PATH = '/api/mcp';
+/** A question is a few hundred bytes. */
+export const MCP_BODY_MAX = 32 * 1024;
 
 const NO_DATA = 'Buspilot has no current data right now, so this cannot be answered. That says nothing about the buses. Try again in half a minute.';
 
@@ -70,7 +72,10 @@ export function createMcpEndpoint({ reads, context, log }: McpEndpointDeps): (re
   const serverFor = ({ authInfo }: McpRequestContext): McpServer => {
     const key = authInfo?.extra?.key as ApiKey | undefined;
     if (!key) throw new Error('an MCP request without a checked key');
-    const server = new McpServer({ name: 'buspilot', title: 'Buspilot', version: '1.0.0' }, { instructions: INSTRUCTIONS });
+    const server = new McpServer({ name: 'buspilot', title: 'Buspilot', version: '1.0.0' }, {
+      // The tools of a key do not change while it is connected, and nobody could be told: there is no stream.
+      instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } },
+    });
     for (const tool of toolsFor(key)) {
       server.registerTool(tool.name, {
         title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -79,7 +84,7 @@ export function createMcpEndpoint({ reads, context, log }: McpEndpointDeps): (re
         const ctx = context();
         if (!ctx) return refuse(NO_DATA);
         try {
-          return { content: [{ type: 'text' as const, text: JSON.stringify(await runTool(tool, { key, ctx, reads }, input)) }] };
+          return { content: [{ type: 'text' as const, text: await runTool(tool, { key, ctx, reads }, input) }] };
         } catch (err) {
           if (err instanceof ToolRefusal) return refuse(err.message);
           // Never the text of another error: the SDK would hand it to the assistant.

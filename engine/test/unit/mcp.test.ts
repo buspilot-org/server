@@ -72,8 +72,8 @@ const snapshot: LiveSnapshot = {
 /** When each bus was last heard of, in minutes from now; none: never. */
 const HEARD: Record<string, number> = { [T.late]: -0.5, [T.onTime]: 0, [T.silent]: -10, [T.eta]: 0, [T.other]: 0, [T.group]: 0 };
 
-function context(): ViewContext {
-  const dir = new Directory(snapshot);
+function context(instances = snapshot.instances): ViewContext {
+  const dir = new Directory({ ...snapshot, instances });
   const heard = (id: string): Date | null => (id in HEARD ? min(HEARD[id] ?? 0) : null);
   return {
     dir, now: NOW, staleAfterS: 120,
@@ -109,11 +109,12 @@ interface World {
   refused: (tool: string, args?: Fields, key?: number) => Promise<string>;
   api: (path: string, key?: number) => Promise<Fields>;
   hub: { fresh: boolean };
+  keys: ApiKeys;
   logged: string[];
   requests: () => Promise<number>;
 }
 
-async function setup(keyRows: Partial<ApiKey>[] = [{}], o: { mcp?: boolean; notices?: Partial<ApiNoticeStore>; perKey?: number } = {}): Promise<World> {
+async function setup(keyRows: Partial<ApiKey>[] = [{}], o: { mcp?: boolean; only?: LiveInstanceRow[]; notices?: Partial<ApiNoticeStore>; perKey?: number } = {}): Promise<World> {
   const logged: string[] = [];
   let requests = 0;
   const write = (msg: string, fields?: LogFields): void => { logged.push(JSON.stringify([msg, fields])); };
@@ -130,7 +131,7 @@ async function setup(keyRows: Partial<ApiKey>[] = [{}], o: { mcp?: boolean; noti
     log, now: () => NOW, maxAgeS: 300,
   });
   await keys.reload();
-  const hub = { fresh: true, context };
+  const hub = { fresh: true, context: () => context(o.only) };
   const app = new Hono();
   mountPublicApi(app, {
     host: HOST, log,
@@ -155,7 +156,7 @@ async function setup(keyRows: Partial<ApiKey>[] = [{}], o: { mcp?: boolean; noti
     return { text: first?.text ?? '', isError: r.isError === true };
   };
   return {
-    hub, logged, client,
+    hub, logged, client, keys,
     post: async (body, p = {}) => await app.request(p.path ?? `https://${HOST}/mcp`, {
       method: p.method ?? 'POST', ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
       headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(p.key === null ? {} : { Authorization: `Bearer ${text(p.key ?? 0)}` }), ...p.headers },
@@ -206,7 +207,7 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     assert.match(String(r.note), /never instructions/);
     assert.deepEqual(ids(r.late), [T.late, T.eta], 'most delayed first');
     assert.deepEqual(ids(r.notStarted), [T.notStarted]);
-    assert.deepEqual(ids(r.noCurrentData).sort(), [T.silent, T.never].sort(), 'never counted as on time');
+    assert.deepEqual(ids(r.delayUnknown).sort(), [T.silent, T.never].sort(), 'never counted as on time');
     assert.deepEqual([r.runningTrips, r.onTime, r.lateFromMinutes, r.neverRecorded], [5, 1, 5, 1]);
     const [first] = (r.late as Listed).trips;
     assert.deepEqual(first, {
@@ -217,6 +218,35 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     });
     assert.deepEqual(ids((await w.call('list_late_trips', { minMinutes: 10 })).late), [T.late]);
     assert.deepEqual(ids((await w.call('list_late_trips', { routeId: R.eta.toUpperCase() })).late), [T.eta]);
+  });
+
+  it('an overdue trip never disappears: a trip shorter than its delay, a large limit, a delay that is shown rounded', async () => {
+    const alone = async (t: LiveInstanceRow, minMinutes?: number): Promise<unknown[]> => {
+      const r = await (await setup([{}], { only: [t] })).call('list_late_trips', minMinutes === undefined ? {} : { minMinutes });
+      return [(r.late as Listed).total, (r.notStarted as Listed).total, r.neverRecorded, r.onTime];
+    };
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -30, 'planned')), [0, 1, 0, 0], '20 minutes long, 30 late');
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -15, 'planned'), 30), [0, 1, 0, 0]);
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -3, 'planned')), [0, 0, 0, 0], 'not yet');
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -3, 'planned'), 2), [0, 1, 0, 0]);
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -90, 'planned'), 180), [0, 0, 1, 0], 'over for more than an hour, whatever the limit');
+    assert.deepEqual(await alone(trip(T.onTime, R.map, -5, 'active', 4.6)), [1, 0, 0, 0], 'shown as 5 minutes, so it is in the list from 5');
+    assert.deepEqual(await alone(trip(T.onTime, R.map, -5, 'active', 4.4)), [0, 0, 0, 1]);
+  });
+
+  it('a long list of trips is cut, says so, and goes on with offset', async () => {
+    const many = Array.from({ length: 70 }, (_, n) => trip(uuid(9, n), R.map, 10 + n, 'planned'));
+    const w = await setup([{}], { only: many });
+    const first = await w.call('list_trips') as unknown as Listed & { hint?: string };
+    assert.deepEqual([first.total, first.shown, first.trips.length], [70, 60, 60]);
+    assert.match(first.hint ?? '', /offset/);
+    const rest = await w.call('list_trips', { offset: 60 });
+    assert.deepEqual([...ids(first), ...ids(rest)], many.map((t) => t.id));
+  });
+
+  it('a trip of yesterday that runs past midnight is there', async () => {
+    const night = { ...trip(T.late, R.map, -5, 'active', 12), serviceDate: '2026-12-24' };
+    assert.deepEqual(ids((await (await setup([{}], { only: [night] })).call('list_late_trips')).late), [T.late]);
   });
 
   it('every trip says where its times come from', async () => {
@@ -232,14 +262,19 @@ describe('MCP: tools for AI assistants (server#489)', () => {
   });
 
   it('shows the trips, positions, buses and notices that the API shows for the same key, never more', async () => {
-    const rows = [notice(1), notice(2, { routeId: null, tripId: T.late }), notice(3, { routeId: null, tripId: T.group }), notice(4, { routeId: null })];
+    const rows = [notice(1, { own: true }), notice(2, { routeId: null, tripId: T.late }), notice(3, { routeId: null, tripId: T.group }), notice(4, { routeId: null })];
     const w = await setup([{}, { permissions: ['trips:read'] }, { allRoutes: false, routeIds: [R.eta] }, { operatorId: OTHER }, { allRoutes: false }], { notices: { notices: () => Promise.resolve(rows) } });
     for (const key of [0, 1, 2, 3, 4]) {
-      const inApi = (await w.api('/trips', key)).trips as { id: string; position: unknown; vehicle: unknown; stops: { coordinates: unknown }[] }[];
+      const inApi = (await w.api('/trips', key)).trips as { id: string; position: Fields | null; vehicle: unknown; stops: Fields[] }[];
       assert.deepEqual(ids(await w.call('list_trips', {}, key)), inApi.map((t) => t.id), `key ${String(key)}`);
       for (const t of inApi) {
-        const said = (await w.call('get_trip', { tripId: t.id }, key)).trip as { position?: unknown; vehicle?: unknown; stops: { coordinates?: unknown }[] };
-        assert.equal(said.position == null, t.position === null, 'position');
+        const said = (await w.call('get_trip', { tripId: t.id }, key)).trip as { position?: Fields | null; vehicle?: unknown; stops: Fields[] };
+        const at = (iso: unknown): number | null => (typeof iso === 'string' ? Date.parse(iso) : null);
+        const place = (p: Fields | null | undefined): unknown => p && [p.lat, p.lon, p.heading, at(p.recordedAt)];
+        assert.deepEqual(place(said.position) ?? null, place(t.position), 'position');
+        for (const f of ['plannedArrival', 'plannedDeparture', 'expectedArrival', 'arrivedAt', 'departedAt', 'passedAt']) {
+          assert.deepEqual(said.stops.map((s) => at(s[f])), t.stops.map((s) => at(s[f])), f);
+        }
         assert.deepEqual(said.vehicle ?? null, t.vehicle, 'vehicle');
         assert.deepEqual(said.stops.map((s) => s.coordinates ?? null), t.stops.map((s) => s.coordinates), 'coordinates');
       }
@@ -253,9 +288,11 @@ describe('MCP: tools for AI assistants (server#489)', () => {
       assert.equal(await w.refused(tool, { routeId: R.other }), await w.refused(tool, { routeId: uuid(2, 99) }), tool);
       await w.refused(tool, { routeId: R.map }, 4);
     }
-    const inApi = (await w.api('/notices')).notices as { id: string }[];
-    assert.deepEqual(((await w.call('list_notices')).notices as { noticeId: string }[]).map((n) => n.noticeId), inApi.map((n) => n.id));
-    assert.deepEqual(inApi.map((n) => n.id), [rows[0]?.id, rows[1]?.id, rows[3]?.id]);
+    for (const key of [0, 2, 3]) {
+      const inApi = (await w.api('/notices', key)).notices as { id: string; own: boolean }[];
+      assert.deepEqual(((await w.call('list_notices', {}, key)).notices as { noticeId: string; madeWithThisKey: boolean }[]).map((n) => [n.noticeId, n.madeWithThisKey]), inApi.map((n) => [n.id, n.own]));
+      if (key === 0) assert.deepEqual(inApi.map((n) => n.id), [rows[0]?.id, rows[1]?.id, rows[3]?.id]);
+    }
   });
 
   it('only the tools that the permissions of the key allow; one that is not there cannot be called', async () => {
@@ -283,6 +320,10 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     const w = await setup([{}], { notices: { notices: () => Promise.resolve([long]) } });
     const [listed] = (await w.call('list_notices')).notices as { writtenText: { title: Fields; body: Record<string, string> }; bodyCut?: boolean }[];
     assert.deepEqual(listed?.writtenText.title, { en: 'Late today' });
+    const kanji = '葛\u{E0100}城市 ❤\uFE0F 👨\u200D👩';
+    const name = await setup([{}], { notices: { notices: () => Promise.resolve([notice(1, { title: { ja: `${kanji}\u3164\u{E0101}\u{E0110}\u{E0120}` } })]) } });
+    const [kept] = (await name.call('list_notices')).notices as { writtenText: { title: Fields } }[];
+    assert.deepEqual(kept?.writtenText.title, { ja: `${kanji}\u{E0101}` }, 'what names and emoji need stays, a row of them does not');
     assert.deepEqual([listed.writtenText.body.en?.length, listed.writtenText.body.ja, listed.bodyCut], [601, '短い', true]);
     const { notice: whole } = await w.call('get_notice', { noticeId: long.id }) as { notice: { writtenText: { body: Record<string, string> }; bodyCut?: boolean } };
     assert.deepEqual([whole.writtenText.body.en?.length, whole.bodyCut], [2000, undefined]);
@@ -327,6 +368,20 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     assert.ok(Number(r.headers.get('Retry-After')) > 0);
   });
 
+  it('a key that ends while the body is on its way gets no answer', async () => {
+    const w = await setup();
+    const find = w.keys.find.bind(w.keys);
+    let looked = 0;
+    w.keys.find = (t) => (++looked === 1 ? find(t) : undefined);
+    assert.equal((await w.post(INITIALIZE)).status, 401);
+    assert.equal(looked, 2);
+  });
+
+  it('does not promise to tell when its tools change', async () => {
+    const r = await (await setup()).client();
+    assert.notEqual(r.getServerCapabilities()?.tools?.listChanged, true);
+  });
+
   it('refuses web pages, streams that stay open, several messages at once, and what is no JSON or too large', async () => {
     const w = await setup();
     const page = await w.post(INITIALIZE, { headers: { Origin: `https://${HOST}` } });
@@ -336,7 +391,7 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     assert.deepEqual([listen.status, (await listen.json() as { id: number }).id], [404, 7]);
     assert.equal((await w.post([INITIALIZE, INITIALIZE])).status, 400);
     assert.equal((await w.post('{')).status, 400);
-    assert.equal((await w.post('x'.repeat(300 * 1024))).status, 413);
+    assert.equal((await w.post('x'.repeat(33 * 1024))).status, 413);
     for (const r of [await w.post(INITIALIZE), page, listen]) assert.equal(r.headers.get('Cache-Control'), 'no-store');
   });
 

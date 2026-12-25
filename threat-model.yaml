@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:f51ca3906dd194b5e67e7cbbffdf603e5d37c264096d14db703f50fe5704318c
+prose_version: threat-model.md@sha256:bef9112b681f66b1d81f889dd25bd788de6868a3d66bcf7b5bedfd7031e147ec
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -825,7 +825,7 @@ entry_points:
     control_kinds:
     - data
     - resource-name
-    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 256 KB, one message for each request, read by
+    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 32 KB, one message for each request, read by
       the MCP SDK; each tool has a strict schema, unknown fields are refused; a route, trip or notice that the key may not
       read gets the same refusal as one that does not exist'
     provenance:
@@ -4839,7 +4839,7 @@ dependencies:
     source: engine/README.md, first section
 - name: modelcontextprotocol-server-zod
   relied_on_for: reading JSON-RPC messages, calling only a tool that was registered for this request, and only with input
-    that fits its schema; keeping nothing from one request to the next
+    that fits its schema; giving nothing of one request to another
   relied_on_properties: []
   caller_obligations_acknowledged: []
   adversary_capabilities_forwarded: []
@@ -6784,10 +6784,10 @@ properties_disclaimed:
   components:
   - engine-live
   statement: 'what an AI assistant does with the answers: it can report them wrongly or leave out how old they are; a text
-    in a notice or a name can steer it, although each answer marks texts by others and invisible characters are taken out;
-    what it read goes to the company that runs it and may be kept there; and the server cannot tell an assistant from another
-    program with the same key, nor which person asked it. A key with notices:draft can still make drafts through the public
-    API, outside the tools'
+    in a notice or a name can steer it, although each answer marks texts by others and most invisible characters are taken
+    out; what it read goes to the company that runs it and may be kept there; and the server cannot tell an assistant from
+    another program with the same key, nor which person asked it. A key with notices:draft can still make drafts through the
+    public API, outside the tools'
   conditions: 'engine-live; an owner chooses the key and its permissions and ends it (R-API-KEY-CARE), the tools only read
     (P-MCP-READ-ONLY), a draft is released by a person. Basis: stated'
   tier: security-critical

@@ -60,7 +60,7 @@ import { ipKey } from '../live/streams.ts';
 import type { ViewContext } from '../live/views.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
-import { createMcpEndpoint, MCP_PATH, refuseBeforeKey, refuseKeyFor } from './mcp.ts';
+import { createMcpEndpoint, MCP_BODY_MAX, MCP_PATH, refuseBeforeKey, refuseKeyFor } from './mcp.ts';
 import type { RateLimit } from './rate-limit.ts';
 import { RateLimiter } from './rate-limit.ts';
 
@@ -154,8 +154,8 @@ const BODY_MAX = 256 * 1024;
 const BODY_TIME_MS = 10_000;
 
 /** The JSON in the body. */
-async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' | 'too_slow' | 'body_too_large'> {
-  if (Number(c.req.header('Content-Length') ?? 0) > BODY_MAX) return 'body_too_large';
+async function readBody(c: Context, max = BODY_MAX): Promise<{ json: unknown } | 'invalid_json' | 'too_slow' | 'body_too_large'> {
+  if (Number(c.req.header('Content-Length') ?? 0) > max) return 'body_too_large';
   const reader = c.req.raw.body?.getReader();
   if (!reader) return 'invalid_json';
   const late = new AbortController();
@@ -165,7 +165,7 @@ async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' 
     let size = 0;
     for (let r = await reader.read(); !r.done; r = await reader.read()) {
       size += (r.value as Uint8Array).byteLength;
-      if (size > BODY_MAX) {
+      if (size > max) {
         void reader.cancel().catch(() => undefined);
         return 'body_too_large';
       }
@@ -230,8 +230,9 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
   };
 
   /** The key of a request that may go on, or the answer to one that may not. `allowed`: one of these permissions; null: every key may. */
+  const keyText = (c: Context): string | undefined => /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
   const checked = (c: Context, allowed: readonly ApiPermission[] | null): ApiKey | Response => {
-    const text = /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+    const text = keyText(c);
     if (text === undefined) return refuseKey(c, 'key_missing');
     // Before the look-up: a key made or ended since the last read would get the wrong answer.
     if (!keys.fresh) return problem(c, 'unavailable', 30);
@@ -313,12 +314,16 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     api.all(MCP_PATH, async (c) => {
       const refusal = refuseBeforeKey(c.req.raw);
       if (refusal) return refusal;
-      const key = checked(c, null);
-      if (key instanceof Response) return key;
-      const refusedKey = refuseKeyFor(key);
+      const checkedKey = checked(c, null);
+      if (checkedKey instanceof Response) return checkedKey;
+      const refusedKey = refuseKeyFor(checkedKey);
       if (refusedKey) return refusedKey;
-      const body = await readBody(c);
-      return typeof body === 'string' ? badBody(c, body) : assistant(c.req.raw, key, body.json);
+      const body = await readBody(c, MCP_BODY_MAX);
+      if (typeof body === 'string') return badBody(c, body);
+      // Again: a body may take 10 seconds, and the key can have been ended or changed meanwhile.
+      const key = keys.find(keyText(c) ?? '');
+      if (!key?.planAllows) return problem(c, 'key_invalid');
+      return refuseKeyFor(key) ?? assistant(c.req.raw, key, body.json);
     });
   }
 
