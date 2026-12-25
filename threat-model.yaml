@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7feac491563e5f0a3a3b08a25413bf7eadb455d60ffbfbed446c19e162c2bf10
+prose_version: threat-model.md@sha256:d655ac1f6ccd854d96ce9204067095593d52af8bdc8832aa22fdfc6f72317e97
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1136,7 +1136,7 @@ entry_points:
       may still set status directly under the older staff update policy); ended_by/end_reason only through it (trigger)
     provenance:
       kind: documented
-      source: engine/README.md "Ending a trip early"; supabase/tests/54_end_trip_early_test.sql
+      source: engine/README.md "Ending a trip early"; supabase/tests/54_end_trip_early_test.sql, supabase/tests/99_end_trip_open_stops_test.sql
 - component: database
   id: issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)
   parameters:

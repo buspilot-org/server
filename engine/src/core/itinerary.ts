@@ -121,6 +121,18 @@ function servingOrder(itin: Itinerary, stops: readonly StopProgress[], t: Thresh
   return { known, open: open.filter((i) => !together.includes(i)), together };
 }
 
+/**
+ * The stops in any order (sequences) being served now: the one the bus is
+ * at, and the open ones at the same place. A trip that ends here leaves
+ * nobody waiting at them (server#516).
+ */
+export function servedNow(itin: Itinerary, stops: readonly StopProgress[], t: Thresholds): ReadonlySet<number> {
+  if (itin.anyOrderFrom === undefined) return NONE;
+  const { together } = servingOrder(itin, stops, t);
+  const at = itin.stops.findIndex((_, i) => i >= (itin.anyOrderFrom ?? 0) && stops[i]?.state === 'arrived');
+  return new Set([at, ...together].flatMap((i) => itin.stops[i]?.sequence ?? []));
+}
+
 /** Two planned stops at the same place. */
 function samePoint(itin: Itinerary, i: number, j: number, t: Thresholds): boolean {
   const a = itin.stops[i];

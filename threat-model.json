@@ -994,7 +994,7 @@
       "component": "database",
       "caller_must_enforce": "none — crew (not left) of the open shift of the trip's vehicle, for its running trip or one of today's, or owners and editors of its operator; a trip any vehicle may run only by owners and editors through this function (staff may still set status directly under the older staff update policy); ended_by/end_reason only through it (trigger)",
       "provenance": "documented",
-      "source": "engine/README.md \"Ending a trip early\"; supabase/tests/54_end_trip_early_test.sql"
+      "source": "engine/README.md \"Ending a trip early\"; supabase/tests/54_end_trip_early_test.sql, supabase/tests/99_end_trip_open_stops_test.sql"
     },
     {
       "entry_point": "issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)",

@@ -59,6 +59,8 @@ import type { Clock } from '../core/engine.ts';
 import { addSeconds } from '../core/time.ts';
 import type { StopProgress, TripInstance, TripProgress, TripRuntime } from '../core/types.ts';
 import { anyOrderPlannedEnd, hasTimetable, isFinalStopState } from '../core/types.ts';
+import { servedNow } from '../core/itinerary.ts';
+import { defaultThresholds } from '../config.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { ImportedTimetable } from '../store/store.ts';
@@ -711,7 +713,10 @@ export class AlertDispatcher implements TripObserver {
     this.#latest.set(instance.id, { status: progress.status, run: progress.run, stops: progress.stops });
     // One cancelled alert per follow and trip: on a loop, only the first pass not yet served.
     const told = new Set<string>();
+    // Of the last stops in any order, the one the bus stands at is served: nobody waits there in vain (server#516).
+    const here = instance.itinerary === null ? null : servedNow(instance.itinerary, progress.stops, defaultThresholds);
     for (const { sub, sequence } of this.#targetsOf(instance)) {
+      if (here?.has(sequence) === true) continue;
       const state = progress.stops.find((s) => s.sequence === sequence)?.state;
       if (told.has(sub.id) || state === undefined || isFinalStopState(state) || isMuted(sub, now)) continue;
       told.add(sub.id);
