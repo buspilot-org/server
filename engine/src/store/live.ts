@@ -247,7 +247,7 @@ async function loadFollows(tx: Tx, i: Interner, deviceIds?: readonly string[]): 
   const onlyL = ids ? tx`and l.device_id = any(${ids}::uuid[])` : tx``;
   // Only devices with logged followed stops can see a stop location through
   // a subscription (private.follows_stop).
-  const [subscriptions, followed] = await Promise.all([
+  const [subscriptions, followed, paused] = await Promise.all([
     tx<{
       device_id: string; stop_id: string; scope: 'stop' | 'routes' | 'trip' | 'live_trip' | 'audience'; route_ids: string[];
       trip_id: string | null; trip_pattern_id: string | null; trip_instance_id: string | null;
@@ -286,6 +286,8 @@ async function loadFollows(tx: Tx, i: Interner, deviceIds?: readonly string[]): 
                 from private.followed_stop_log l
                where true ${onlyL}) x
        where rank <= 2`,
+    tx<{ device_id: string; id: string }[]>`
+      select s.device_id, s.id from public.subscription s where s.live_paused_at is not null ${onlyS}`,
   ]);
   return {
     subscriptions: subscriptions.map((s) => ({
@@ -294,6 +296,7 @@ async function loadFollows(tx: Tx, i: Interner, deviceIds?: readonly string[]): 
       audienceId: i(s.audience_id), audienceUsesStop: s.audience_uses_stop,
     })),
     followedStops: followed.map((f) => ({ deviceId: i(f.device_id), operatorId: i(f.operator_id), stopId: i(f.stop_id) })),
+    pausedFollows: paused.map((f) => ({ deviceId: i(f.device_id), id: f.id })),
   };
 }
 

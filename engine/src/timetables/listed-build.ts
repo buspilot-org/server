@@ -67,13 +67,20 @@ function flatFare(routes: readonly ListedRoute[]): number | null {
 /**
  * Added and removed dates. National holidays the calendar skips are removed
  * ones: `added` wins over them for the app, as in private.calendar_runs_on.
+ * Those it runs on (土日祝) are added ones, except where the operator removed
+ * the day: that wins over a holiday, but not over `added` in the app.
  */
 function datesOf(c: ListedCalendar): { added: DateRange[]; removed: DateRange[] } {
   const ranges = (type: 'added' | 'removed'): DateRange[] => c.exceptions.filter((e) => e.type === type).map((e) => [e.start, e.end]);
-  const removed = ranges('removed');
-  for (const day of c.holidays) if (!removed.some(([from, to]) => from <= day && day <= to)) removed.push([day, day]);
+  const added = ranges('added'), removed = ranges('removed');
+  const covers = (list: DateRange[], day: string): boolean => list.some(([from, to]) => from <= day && day <= to);
+  for (const day of c.holidays) {
+    if (covers(removed, day)) continue;
+    if (!c.runsOnHolidays) removed.push([day, day]);
+    else if (!covers(added, day)) added.push([day, day]);
+  }
   const sorted = (list: DateRange[]): DateRange[] => list.sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]));
-  return { added: sorted(ranges('added')), removed: sorted(removed) };
+  return { added: sorted(added), removed: sorted(removed) };
 }
 
 /** Two stops or more, times that never go back: what a rider can use (as the import keeps them). */

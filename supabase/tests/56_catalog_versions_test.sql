@@ -11,7 +11,7 @@
 --   calendar and trip; an imported operator (…01).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(48);
 
 -- A counter of an operator (0 without a row).
 create function pg_temp.cv(p_operator uuid, p_part text) returns bigint language sql as $$
@@ -238,6 +238,12 @@ select pg_temp.mark();
 insert into public.national_holiday (date, name) values ('2099-01-02', '{"ja": "テスト"}');
 select is(pg_temp.since('d0000000-0000-4000-8000-000000000001', 'timetable'), 1::bigint, 'a new national holiday raises timetable of an operator whose calendar skips holidays');
 select is(pg_temp.since('e5600000-0000-4000-8000-000000000011', 'timetable'), 0::bigint, '… not of one whose calendars do not');
+update public.service_calendar set run_on_national_holidays = true where operator_id = 'e5600000-0000-4000-8000-000000000011';
+select pg_temp.mark();
+insert into public.national_holiday (date, name) values ('2099-01-04', '{"ja": "テスト"}');
+select is(pg_temp.since('e5600000-0000-4000-8000-000000000011', 'timetable'), 1::bigint, '… but of one whose calendars run on holidays (server#484)');
+delete from public.national_holiday where date = '2099-01-04';
+update public.service_calendar set run_on_national_holidays = false;
 select pg_temp.mark();
 delete from public.national_holiday where date = '2099-01-03';
 delete from public.national_holiday where date = '2099-01-02';

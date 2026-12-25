@@ -4,7 +4,7 @@
 -- 23rd is a national holiday.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(81);
+select plan(82);
 
 create function pg_temp.i(n integer) returns uuid language sql immutable as
   $$ select ('a9000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid $$;
@@ -308,6 +308,22 @@ select ok(not has_function_privilege('anon', 'public.delete_weekly_shift(uuid, t
       and not has_function_privilege('authenticated', 'private.fill_planned_shifts(uuid, timestamptz)', 'execute'), 'not for riders, and the job is not callable');
 select is((select count(*)::int from pg_trigger where tgname = 'z_support_change' and tgrelid in ('public.weekly_shift'::regclass, 'public.weekly_shift_trip'::regclass)), 2,
   'what support changes is logged');
+-- ---------------------------------------------------------------------------
+-- A calendar that runs on national holidays (土日祝, server#484)
+-- ---------------------------------------------------------------------------
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays, run_on_national_holidays) values
+  (pg_temp.i(590), pg_temp.i(1), '土日祝', 96, '2026-04-01', '2028-03-31', false, true);
+insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time) values
+  (pg_temp.i(890), pg_temp.i(1), pg_temp.i(301), pg_temp.i(590), 30000);
+insert into public.weekly_shift (id, operator_id, weekdays, start_time, end_time, with_trips) values
+  (pg_temp.i(990), pg_temp.i(1), 1, 25200, 43200, true);
+insert into public.weekly_shift_trip (operator_id, weekly_shift_id, trip_id) values (pg_temp.i(1), pg_temp.i(990), pg_temp.i(890));
+select is(
+  (select array_agg(to_jsonb(d) ->> 'service_date' order by to_jsonb(d) ->> 'service_date')
+     from private.weekly_shift_days(pg_temp.i(1), '2026-11-16', '2026-11-29') d
+    where to_jsonb(d)::text like '%' || pg_temp.i(990) || '%'),
+  array['2026-11-23'], 'a Monday shift with a 土日祝 trip: only on the Monday that is a holiday');
+
 select lives_ok($$ delete from public.operator where id = pg_temp.i(1) $$, 'an operator with a weekly plan can be deleted');
 
 select * from finish();
