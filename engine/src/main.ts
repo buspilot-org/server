@@ -304,17 +304,18 @@ const apiNotices = apiKeys && new ApiNotices({
   onPush: () => { news?.runAgain().catch((err: unknown) => { log.warn('news pushes failed', { error: errorMessage(err) }); }); },
 });
 if (apiKeys) {
-  log.info('public API is on', { host: config.publicApi.host });
+  log.info('public API is on', { host: config.publicApi.host, mcp: config.publicApi.mcp });
   if (config.live.clientIpHeader === null) log.warn('LIVE_CLIENT_IP_HEADER is not set: tries with wrong API keys are not limited per address');
 } else if (config.publicApi.host !== null) {
   log.warn('PUBLIC_API_HOST is set but PUBLIC_API is off: that host name answers 404 to everything');
 }
+if (config.publicApi.mcp && !apiKeys) log.warn('PUBLIC_API_MCP is on but PUBLIC_API is off: assistants cannot connect');
 const app = createApp({
   engine, positionLimits: config.positions, clientIpHeader: config.live.clientIpHeader, log, checkDatabase: () => store.ping(), ...(alerts ? { alertMetrics: () => alerts.metrics, alertsDryRun: alerts.dryRun } : {}),
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
-  publicApi: { host: config.publicApi.host, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
+  publicApi: { host: config.publicApi.host, mcp: config.publicApi.mcp, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
   process: { startedAt: STARTED_AT, revision: REVISION, lastExit: lifecycle.lastExit, uncleanEnds: lifecycle.uncleanEnds, memory: () => memory.state },
 });
