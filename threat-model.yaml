@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:a31f5327e603cd5466898f29a6dc044a45935eeac1f124e93a72fe9dfd04da52
+prose_version: threat-model.md@sha256:d3266460fb16151fd383caa736ab1e2a95d4594c363e1438f7f28b35fc395817
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1125,9 +1125,9 @@ entry_points:
       kind: documented
       source: 'supabase/migrations/20261205100000_system_check.sql header: "Reveals nothing else: no shift, vehicle or operator."'
 - component: database
-  id: end_trip_early(trip_instance, reason)
+  id: end_trip_early(trip_instance, reason, only planned)
   parameters:
-  - name: trip instance, reason
+  - name: trip instance, reason, whether only a trip not started
     attacker_controllable: true
     control_kinds:
     - resource-name
