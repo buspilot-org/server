@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:201f0dba42e466b5a97557bb8f51b3eef546a91555fa60fb0b710c5c5875a10e
+prose_version: threat-model.md@sha256:e9072568279cead765df2ecf8afc152cf2b4006bcbfea0e452136cde8ac73413
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2021,9 +2021,9 @@ entry_points:
       kind: documented
       source: README "Weekly plan"; supabase/migrations/20270305100000_weekly_shifts.sql header
 - component: database
-  id: save_pattern_stops(…), trip_pattern.archived_at
+  id: save_pattern_stops(…), trip_pattern.archived_at, valid_from, valid_until
   parameters:
-  - name: pattern, route, stop list
+  - name: pattern, route, stop list, first and last day
     attacker_controllable: true
     control_kinds:
     - resource-name
@@ -2032,7 +2032,7 @@ entry_points:
     caller_must_enforce: none — owners and editors (caller's rights, RLS)
     provenance:
       kind: documented
-      source: README "Editing a pattern's stops", "Archiving a pattern"
+      source: README "Editing a pattern's stops", "Archiving a pattern", "Patterns with dates"
 - component: database
   id: publish_post_now(post)
   parameters:
