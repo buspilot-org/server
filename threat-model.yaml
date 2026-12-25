@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:f2a525d91ae4dfb1cdb09ea10bc07f253c1c56702176facc8ebb892bad9eabb4
+prose_version: threat-model.md@sha256:751b35c9c3efe4a1ec095d3faa7498fba105632338d959edcbd9fad5a241413e
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1543,16 +1543,21 @@ entry_points:
 - component: database
   id: submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check
   parameters:
-  - name: answers, readings, record id
+  - name: answers, readings, record id, a run ID made on the phone, shift
     attacker_controllable: true
     control_kinds:
+    - resource-name
     - data
     caller_must_enforce: none — staff of the operator; answers checked per item; nobody confirms their own failed blocking
       check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken "no" of the last
-      24 hours, never a reading)
+      24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another
+      person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle
+      whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the
+      shift
     provenance:
       kind: documented
-      source: supabase/migrations/20261130100000_shifts.sql header
+      source: supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql
+        header
 - component: database
   id: issue_vehicle_phone_id(vehicle, replace)
   parameters:
@@ -6127,9 +6132,10 @@ properties_disclaimed:
     (within the last 7 days) and the reason, and records the shift without asking for a takeover, for start checks or about
     a failed alcohol check (it returns missing and failed checks to the app); the end time the driver, an owner or an editor
     sends is believed too, between the start and now (limits when it replaces an automatic end: the end_shift row); start
-    checks sent later keep the phone''s time, from an hour before the start; an earlier shift of the same phone ends at the
-    reported time, also one another person started on a bus the caller may drive; if another tracking shift is open on the
-    bus, riders see only the timetable until one is left, so a driver of the operator can hide a bus''s live data this way'
+    checks sent later keep the phone''s time, from an hour before the start (one the server already had keeps the server''s);
+    an earlier shift of the same phone ends at the reported time, also one another person started on a bus the caller may
+    drive; if another tracking shift is open on the bus, riders see only the timetable until one is left, so a driver of the
+    operator can hide a bus''s live data this way'
   conditions: 'database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may
     drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they
     were on one bus together for more than 5 minutes at a time and the one on it first was not ended there by the Engine.
