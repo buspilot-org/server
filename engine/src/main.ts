@@ -32,6 +32,8 @@ import { LiveHub } from './live/hub.ts';
 import { ScanCounter } from './live/scans.ts';
 import { StreamRegistry } from './live/streams.ts';
 import { createLogger, errorMessage } from './log.ts';
+import { RoutingClient } from './routing/client.ts';
+import { RoadTimes } from './routing/road-times.ts';
 import { PgStore } from './store/pg.ts';
 import { LiveReplica, REPLICATED_PARTS, compareParts } from './live/replica.ts';
 import { EngineReplica } from './core/replica.ts';
@@ -213,7 +215,12 @@ if (verifier === null) log.warn('SUPABASE_URL is not set: the endpoints for memb
 const streams = new StreamRegistry(config.live.streams, log);
 // Scans of printed sheets, added to print_sheet_scan once a minute.
 const scans = new ScanCounter({ store, log });
-const engine = new Engine({ store, loadGate, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
+// Drive times by road from the operator's own Valhalla (server#124); off unless ROUTING_URL is set. Nothing waits for it.
+const routing = config.routingUrl === null ? null : new RoutingClient({ url: config.routingUrl, log });
+const roads = routing && new RoadTimes(routing);
+if (config.routingOff !== null) log.warn('routing is off', { reason: config.routingOff });
+routing?.start();
+const engine = new Engine({ store, loadGate, roads, thresholds: config.thresholds, log, observers: [...(alerts ? [alerts] : []), liveHub] });
 engineRef = engine;
 
 async function createInstances(): Promise<number> {
@@ -316,6 +323,7 @@ const app = createApp({
   ...(areas ? { areas } : {}), ...(restrictedAreas ? { restrictedAreas } : {}), listedAreas,
   live: { hub: liveHub, verifier, streams, log, clientIpHeader: config.live.clientIpHeader, scans, sharedViews, search: listedAreas, ...(centrifugo ? { centrifugo } : {}) },
   ...(publishedFeeds ? { gtfsRt: publishedFeeds } : {}), ...(publisherLive ? { publisherLive } : {}),
+  ...(routing && roads ? { routing: () => ({ ...routing.state, ...roads.metrics }) } : {}),
   publicApi: { host: config.publicApi.host, mcp: config.publicApi.mcp, ...(apiKeys && apiNotices ? { keys: apiKeys, notices: apiNotices } : {}) },
   phoneHealth: store,
   staff: { store, push: alerts === null ? 'off' : alerts.dryRun ? 'dry_run' : 'available' },
@@ -681,6 +689,7 @@ function shutdown(signal: string): void {
   void publishedFeeds?.close();
   void apiKeys?.close();
   publisherLive?.close();
+  routing?.stop();
   void streams.closeAll().then(() => follower?.close()).then(() => liveHub.close()).then(() => {
     server.close(() => {
       // Let sends in progress finish (they are claimed already), save the

@@ -12,6 +12,7 @@ import type { I18nText, RecentPositionWrite, StopState, TripStatus, VehicleState
 import { offDutyState, phaseHasPosition, stopStateRank } from '../../src/core/types.ts';
 import { LocalPlane, Polyline, distance, type XY } from '../../src/geo/plane.ts';
 import { silentLogger, type LogFields, type Logger } from '../../src/log.ts';
+import type { RoadTimes } from '../../src/routing/road-times.ts';
 import type { EndedShiftRow, InstanceRow, LeftBusRow, PersistResult, ShiftRow, SnapshotRows, Store, VehicleDeviceRow } from '../../src/store/store.ts';
 
 export const TZ = 'Asia/Tokyo';
@@ -532,6 +533,8 @@ export class Scenario {
   engine: Engine;
   /** More observers of the engine (e.g. the live hub); take effect at the next restart(). */
   readonly observers: TripObserver[] = [];
+  /** Drive times by road (server#124); take effect at the next restart(). */
+  roads: RoadTimes | null = null;
 
   private constructor(def: RouteDef, thresholds: Thresholds, alertConfig: Partial<AlertConfig>) {
     this.def = def;
@@ -605,7 +608,7 @@ export class Scenario {
   }
 
   #newEngine(): Engine {
-    return new Engine({ store: this.store, thresholds: this.thresholds, clock: this.clock, log: silentLogger, observers: [this.alerts, ...this.observers] });
+    return new Engine({ store: this.store, thresholds: this.thresholds, clock: this.clock, log: silentLogger, observers: [this.alerts, ...this.observers], roads: this.roads });
   }
 
   /** Simulates an engine restart: a new engine (and dispatcher) that only knows what is in the store. */

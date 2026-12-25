@@ -31,6 +31,8 @@ services:
     env_file:
       - .env
     # No published port: the engine is reached only through the tunnel.
+    # routing: to ask valhalla (ROUTING_URL); empty while that is off.
+    networks: [default, routing]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
       interval: 30s
@@ -204,7 +206,7 @@ services:
     # (MIT) on tiles built from OpenStreetMap. Off until the host opts in
     # (COMPOSE_PROFILES, or `docker compose --profile routing up -d valhalla`),
     # and it needs tiles first (valhalla-build): see README.md, "valhalla
-    # service". The engine does not ask it yet.
+    # service". The engine asks it once ROUTING_URL is set.
     profiles: ["routing"]
     # After a new version, also from Dependabot: build the tiles again.
     image: &valhalla-image ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
@@ -213,7 +215,7 @@ services:
     environment:
       ROUTING_THREADS: ${ROUTING_THREADS:-2}
     # No published port, and a network without a way out: it answers from the
-    # tiles alone. The engine joins this network with its routing client.
+    # tiles alone. Only the engine is on this network too.
     networks: [routing]
     volumes:
       - ./valhalla:/opt/buspilot:ro
@@ -293,7 +295,7 @@ networks:
   # Every other service. Named here because podman-compose would otherwise put
   # them on the only network it finds.
   default: {}
-  # Only valhalla (and later the engine), without a way out.
+  # Only valhalla and the engine, without a way out.
   routing:
     internal: true
 

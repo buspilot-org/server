@@ -377,7 +377,7 @@ The engine's own view is in `/healthz` under `live.centrifugo` (channels, token 
 
 ## valhalla service
 
-[Valhalla](https://github.com/valhalla/valhalla) (MIT) computes drive times and routes on the road network, for the arrival times of trips without a timetable (server#124). It answers from tiles built from an [OpenStreetMap](https://www.openstreetmap.org/copyright) extract. It is in `compose.yaml` under the Compose profile `routing`, so it stays off until you switch it on. **The engine does not ask it yet**, so on a host it is of no use before the engine's routing client is there.
+[Valhalla](https://github.com/valhalla/valhalla) (MIT) computes drive times and routes on the road network, for the arrival times of trips without a timetable (server#124). It answers from tiles built from an [OpenStreetMap](https://www.openstreetmap.org/copyright) extract. It is in `compose.yaml` under the Compose profile `routing`, so it stays off until you switch it on. The engine asks it only with `ROUTING_URL` (engine/README.md, "Drive times by road").
 
 **Build the tiles, then switch it on:**
 
@@ -389,6 +389,14 @@ docker compose --profile routing exec valhalla cat /data/current/BUILD   # which
 ```
 
 To start it with every `docker compose up`, add `routing` to `COMPOSE_PROFILES` in `.env`. Leave `routing-build` out of it.
+
+**Let the engine use it:** set `ROUTING_URL=http://valhalla:8002` in `.env`, then
+
+```bash
+docker compose up -d engine
+```
+
+`/healthz` then shows `routing` with `"answering": true`. To switch it off, remove the setting and run the same command. The engine runs on without the service, so stopping it for new tiles is safe. **Never set the address of a public routing server:** the engine sends it where buses are. It refuses public addresses.
 
 **What the build does** ([`valhalla/build.sh`](valhalla/build.sh)): it downloads the extract (default: Kansai, from [Geofabrik](https://download.geofabrik.de/asia/japan.html)) and compares it with the MD5 checksum published beside it, builds the admin data and the tiles, packs them into one file, and checks that file: a route between two places, on roads that belong to a country and, in Japan, are driven on the left. Only then does it switch to the new tiles. If a step fails, the ones in use stay. It keeps the tiles before those too, and deletes the download (after a failed build it stays, for the next try).
 
@@ -430,7 +438,7 @@ docker compose --profile routing restart valhalla
 
 **Build elsewhere, serve here.** The service needs only the folder that `current` points to (`tiles.tar` and `BUILD`), so another machine with the same Valhalla version can build it. Copy the folder into the volume `valhalla-data`, with a name that contains `-valhalla-`, owned by root and readable for all (`chown -R 0:0`, `chmod -R a+rX`; otherwise later builds cannot remove it), and set `current` as above.
 
-**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine will join that network with its routing client; nothing else should. It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
+**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine is on that network too; nothing else should be. It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
 
 **No log of coordinates.** Valhalla's own log is off, and its access log, which would hold the whole request for `GET`, is discarded ([`serve.sh`](valhalla/serve.sh)). So `docker compose logs valhalla` shows only errors at start.
 

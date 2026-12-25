@@ -14,8 +14,9 @@
 import type { TripObserver } from '../alerts/types.ts';
 import { NO_GATE, type LoadGate } from './load-gate.ts';
 import type { Thresholds } from '../config.ts';
-import type { XY } from '../geo/plane.ts';
+import type { LocalPlane, XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
+import type { RoadTimes } from '../routing/road-times.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
@@ -164,6 +165,8 @@ export class Engine {
   readonly #clock: Clock;
   readonly #log: Logger;
   readonly #observers: TripObserver[];
+  /** Drive times by road for live trips without planned times (server#124); null: the straight line. */
+  readonly #roads: RoadTimes | null;
   #cache: Cache | null = null;
   /**
    * The database row of each cached trip instance, which the change log
@@ -271,11 +274,12 @@ export class Engine {
     lastShiftReloadAt: null,
   };
 
-  constructor(opts: { store: Store; thresholds: Thresholds; clock?: Clock; log: Logger; observer?: TripObserver; observers?: TripObserver[]; loadGate?: Pick<LoadGate, 'run'> }) {
+  constructor(opts: { store: Store; thresholds: Thresholds; clock?: Clock; log: Logger; observer?: TripObserver; observers?: TripObserver[]; loadGate?: Pick<LoadGate, 'run'>; roads?: RoadTimes | null }) {
     this.#store = opts.store;
     this.#gate = opts.loadGate ?? NO_GATE;
     this.#observers = [...(opts.observer ? [opts.observer] : []), ...(opts.observers ?? [])];
     this.#t = opts.thresholds;
+    this.#roads = opts.roads ?? null;
     this.#clock = opts.clock ?? systemClock;
     this.#startedAt = this.#clock.now();
     this.#log = opts.log;
@@ -416,6 +420,16 @@ export class Engine {
       patterns: cache.patterns.size,
       tripInstances,
     });
+    this.#prepareRoads(this.#clock.now());
+  }
+
+  /** Asks ahead for the roads of trips that may run now (server#124), so that the first position finds them; nothing waits. */
+  #prepareRoads(now: Date): void {
+    if (this.#roads === null) return;
+    for (const tr of this.#trips.values()) {
+      const itin = tr.instance.itinerary;
+      if (itin !== null && (tr.progress.status === 'planned' || tr.progress.status === 'active') && windowOpen(tr, now, this.#t)) this.#roads.prepare(itin.stops);
+    }
   }
 
   /**
@@ -995,7 +1009,7 @@ export class Engine {
     const copy: TripRuntime = { ...trip, progress: l.progress };
     const r = trip.instance.pattern !== null
       ? this.#followShape(copy, { ...l.progress }, xy, at, p, false)
-      : this.#followItinerary(copy, { ...l.progress }, xy, at, p);
+      : this.#followItinerary(copy, { ...l.progress }, xy, at, p, null);
     const onTrip = advanceLateTrip(l, r.progress, at, t.tripWindowAfterS);
     // Inside the trip's window #process has kept it already.
     const keep = onTrip && !(processed && windowOpen(trip, at, t));
@@ -1076,6 +1090,8 @@ export class Engine {
       if (!mustClear(w)) continue;
       jobs.push(this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, mustClear)));
     }
+    this.#roads?.keepOnly((id) => this.#trips.get(id)?.progress.status === 'active');
+    this.#prepareRoads(now);
     this.#endShifts(now, jobs);
     for (const vehicleId of this.#held.keys()) if (!this.#shared.has(vehicleId)) jobs.push(this.#drain(vehicleId));
     for (const [shiftId, l] of this.#lateTrips) {
@@ -1501,7 +1517,7 @@ export class Engine {
       const r = trip.instance.pattern !== null
         ? this.#followShape(trip, progress, xy, at, p, justStarted)
         : trip.instance.itinerary !== null
-          ? this.#followItinerary(trip, progress, xy, at, p)
+          ? this.#followItinerary(trip, progress, xy, at, p, late ? null : operator.plane)
           : { progress, changes: [], etas: new Map<number, Date>(), logs: [] };
       progress = r.progress;
       if (!late) {
@@ -1925,8 +1941,8 @@ export class Engine {
     return { progress, changes, etas, logs };
   }
 
-  /** A live trip with planned stops and no shape (itinerary.ts). */
-  #followItinerary(trip: TripRuntime, start: TripProgress, xy: XY, at: Date, p: PositionInput): FollowResult {
+  /** A live trip with planned stops and no shape (itinerary.ts). `plane`: of a live position, to look up times by road; null: a late one, which gives no times. */
+  #followItinerary(trip: TripRuntime, start: TripProgress, xy: XY, at: Date, p: PositionInput, plane: LocalPlane | null): FollowResult {
     const itin = trip.instance.itinerary;
     if (itin === null) throw new Error('followItinerary needs planned stops');
     const r = updateItinerary(itin, {
@@ -1947,7 +1963,7 @@ export class Engine {
       recentFixes: [],
       lastConfirmedStopSequence: lastConfirmedStop(r.stops),
     };
-    const etas = allStopsFinal(r.stops) ? new Map<number, Date>() : itineraryEtas(itin, r.stops, xy, at, this.#t);
+    const etas = allStopsFinal(r.stops) ? new Map<number, Date>() : itineraryEtas(itin, r.stops, xy, at, this.#t, plane && this.#roads?.trip(trip.instance.id, plane));
     if (itin.anyOrderFrom === undefined) return { progress, changes: r.changes, etas, logs: [] };
     return {
       progress, changes: r.changes, etas, logs: [],
