@@ -3,7 +3,7 @@
 -- (Monday–Friday calendar with skip_national_holidays, two trips).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(16);
+select plan(30);
 
 delete from public.trip_instance;
 
@@ -51,6 +51,59 @@ select is(
   2,
   'an added exception wins over a national holiday'
 );
+
+-- Also on national holidays (土日祝, server#484) ---------------------------------
+-- 2026-11-23 and 2027-03-22 are Monday holidays, 2027-05-04 a Tuesday,
+-- 2027-02-11 a Thursday, 2027-03-21 a Sunday.
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays, run_on_national_holidays) values
+  ('f5000000-0000-4000-8000-000000000501', 'd0000000-0000-4000-8000-000000000001', '土日祝', 96, '2026-11-01', '2027-03-31', false, true),
+  ('f5000000-0000-4000-8000-000000000502', 'd0000000-0000-4000-8000-000000000001', '祝日のみ', 0, '2026-11-01', '2027-03-31', false, true);
+insert into public.calendar_exception (operator_id, calendar_id, start_date, end_date, type) values
+  ('d0000000-0000-4000-8000-000000000001', 'f5000000-0000-4000-8000-000000000501', '2026-12-29', '2027-01-03', 'removed'),
+  ('d0000000-0000-4000-8000-000000000001', 'f5000000-0000-4000-8000-000000000501', '2027-02-10', '2027-02-11', 'removed'),
+  ('d0000000-0000-4000-8000-000000000001', 'f5000000-0000-4000-8000-000000000501', '2027-02-10', '2027-02-10', 'added');
+create function pg_temp.runs(p_calendar text, p_date date) returns boolean language sql as $$
+  select private.calendar_runs_on(c.id, c.weekdays, c.start_date, c.end_date, c.skip_national_holidays, c.run_on_national_holidays, p_date)
+    from public.service_calendar c where c.name = p_calendar
+$$;
+select ok(pg_temp.runs('土日祝', '2026-11-22'), '土日祝 runs on a Sunday');
+select ok(pg_temp.runs('土日祝', '2026-11-23'), '… on a Monday that is a holiday');
+select ok(not pg_temp.runs('土日祝', '2026-11-24'), '… not on an ordinary Tuesday');
+select ok(pg_temp.runs('土日祝', '2027-03-21'), '… on a holiday that is a Sunday');
+select ok(not pg_temp.runs('土日祝', '2027-01-01'), '… not on a holiday the operator removed');
+select ok(not pg_temp.runs('土日祝', '2027-02-11'), '… nor on one inside a removed range');
+select ok(pg_temp.runs('土日祝', '2027-02-10'), '… but on an added day, which wins over removed');
+select ok(not pg_temp.runs('土日祝', '2027-05-04'), '… not on a holiday after its last day');
+select ok(pg_temp.runs('祝日のみ', '2026-11-23') and not pg_temp.runs('祝日のみ', '2026-11-22'), 'without weekdays: only on holidays');
+select throws_ok(
+  $$ update public.service_calendar set skip_national_holidays = true where id = 'f5000000-0000-4000-8000-000000000501' $$,
+  '23514', null, 'a calendar cannot both skip holidays and run on them'
+);
+select is(
+  (select run_on_national_holidays from public.service_calendar where id = 'd0000000-0000-4000-8000-000000000501'),
+  false, 'existing calendars do not run on holidays by themselves'
+);
+insert into public.trip (operator_id, pattern_id, service_calendar_id, start_time)
+select t.operator_id, t.pattern_id, 'f5000000-0000-4000-8000-000000000501', 36000
+  from public.trip t where t.service_calendar_id = 'd0000000-0000-4000-8000-000000000501' limit 1;
+delete from public.trip_instance;
+select is(
+  private.create_trip_instances('2026-11-23', '2026-11-24'),
+  3, 'the scheduler: the holiday gets the 土日祝 trip, Tuesday the two weekday trips'
+);
+select results_eq(
+  $$ select service_date from public.trip_instance ti join public.trip t on t.id = ti.trip_id
+      where t.service_calendar_id = 'f5000000-0000-4000-8000-000000000501' $$,
+  $$ values ('2026-11-23'::date) $$, '… the 土日祝 trip on the holiday only'
+);
+select results_eq(
+  $$ select service_date, national_holiday is not null from public.service_days('2026-11-20', '2026-11-29', 'd0000000-0000-4000-8000-000000000001')
+      where calendar_id = 'f5000000-0000-4000-8000-000000000501' $$,
+  $$ values ('2026-11-21'::date, false), ('2026-11-22'::date, false), ('2026-11-23'::date, true), ('2026-11-28'::date, false), ('2026-11-29'::date, false) $$,
+  'service_days(): weekends and the holiday, marked as one'
+);
+delete from public.trip where service_calendar_id = 'f5000000-0000-4000-8000-000000000501';
+delete from public.service_calendar where name in ('土日祝', '祝日のみ');
 
 -- service_days() ------------------------------------------------------------
 insert into auth.users (id, is_anonymous) values ('f5000000-0000-4000-8000-000000000001', true);
