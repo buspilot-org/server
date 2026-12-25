@@ -240,9 +240,10 @@ export function triggerAt(sub: Subscription, stops: readonly TimetableStopRow[],
  * alerts (`live`: trip_id:service_date of trip instances). `aheadS`: also
  * those due within this time, by the timetable or by the live data: a late
  * bus stays in the list from its scheduled trigger on, so its feed is asked
- * until it is told.
+ * until it is told. `unheard` hears of passes whose planned time is over (up
+ * to MAX_DELAY_S ago) and of which the publisher says nothing now.
  */
-export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>, publisher?: PassLookup, aheadS = 0, maybeLate?: () => void): TimetablePass[] {
+export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>, publisher?: PassLookup, aheadS = 0, unheard?: (tripId: string, date: string, sequence: number, atMs: number) => void): TimetablePass[] {
   if (sub.scope === 'live_trip' || sub.scope === 'audience' || sub.operatorId !== idx.operatorId || isMuted(sub, now)) return [];
   const at = idx.byStop.get(sub.stopId);
   if (at === undefined) return [];
@@ -279,14 +280,14 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
         // That a late bus is cancelled is told at once, not as late as the bus was.
         const trigger = said?.kind === 'expected' ? new Date(scheduledTrigger.getTime() + delayMs) : scheduledTrigger;
         const over = atMs + delayMs <= nowMs;
-        if (over && (said !== null || maybeLate === undefined)) continue;
+        if (over && (said !== null || unheard === undefined)) continue;
         if (!over && Math.min(trigger.getTime(), scheduledTrigger.getTime()) > nowMs + aheadS * 1000) continue;
         const key = `${cal.id}:${date}`;
         let running = runs.get(key);
         if (running === undefined) runs.set(key, running = runsOn(cal, date, idx.holidays));
         if (!running || live.has(tripDateKey(trip.id, date))) continue;
         if (over) {
-          maybeLate?.();
+          unheard?.(trip.id, date, stop.sequence, atMs);
           continue;
         }
         out.push({

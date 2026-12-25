@@ -57,6 +57,8 @@ export class SubscriptionChanges {
   #deviceTimer: NodeJS.Timeout | null = null;
   /** Changed devices not looked up yet. */
   readonly #devices = new Set<string>();
+  /** Changed devices without a loaded follow, while a read is due or under way: it may bring their first one. */
+  readonly #newDevices = new Set<string>();
   #failures = 0;
   #running = false;
   #again = false;
@@ -73,6 +75,7 @@ export class SubscriptionChanges {
   apply(changes: readonly RowChange[]): void {
     let reload = false;
     const devices: string[] = [];
+    const others: string[] = [];
     let notices = false;
     let followed: FollowedNow | null = null;
     for (const c of changes) {
@@ -91,20 +94,21 @@ export class SubscriptionChanges {
       }
       followed ??= this.#o.followed();
       if (c.table === 'device') {
-        if (followed.devices.has(String(c.row.id))) devices.push(String(c.row.id));
+        (followed.devices.has(String(c.row.id)) ? devices : others).push(String(c.row.id));
       } else if (followed.liveTrips.has(String(c.row.trip_instance_id))) {
         reload = true;
       }
     }
     if (notices) this.#o.sendNotices();
     if (reload) this.request();
+    if (this.#timer !== null || this.#running) for (const id of others) this.#newDevices.add(id);
     // Also when the follows are read anyway: that read may already be under way.
-    if (devices.length > 0) this.#checkDevices(devices);
+    this.#checkDevices(devices);
   }
 
   /** Looks soon (debounced) whether one of the changed devices has another push target or language. */
   #checkDevices(ids: readonly string[]): void {
-    if (this.#closed) return;
+    if (this.#closed || ids.length === 0) return;
     for (const id of ids) this.#devices.add(id);
     this.#deviceTimer ??= setTimeout(() => {
       this.#deviceTimer = null;
@@ -140,6 +144,10 @@ export class SubscriptionChanges {
       this.metrics.reloads++;
       await this.#o.reload();
       this.#failures = 0;
+      const followed = this.#o.followed();
+      this.#checkDevices([...this.#newDevices].filter((id) => followed.devices.has(id)));
+      // Else kept: the next read may bring their follow.
+      if (!this.#again && this.#timer === null) this.#newDevices.clear();
     } catch (err) {
       failed = true;
       this.metrics.failures++;

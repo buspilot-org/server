@@ -691,7 +691,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
       previous = run.catch(() => undefined);
       return run;
     };
-    const [ofStops, ofTrips, ofAudiences, byRef, routes, following] = await Promise.all([
+    // Before the follows: a push target that comes meanwhile then differs from this one, and the follows are read again (server#502).
+    const following = await sql<DeviceTarget[]>`
+      select d.id as "deviceId", ${this.#deviceTarget()} as target from public.device d
+       where exists (select 1 from public.subscription s where s.device_id = d.id)`;
+    const [ofStops, ofTrips, ofAudiences, byRef, routes] = await Promise.all([
       inBatches(sql<Row[]>`
         -- A device's visible routes, worked out once per device (materialized,
         -- grouped), not once per follow: inlined, it ran per subscription,
@@ -833,9 +837,6 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
-      sql<DeviceTarget[]>`
-        select d.id as "deviceId", ${this.#deviceTarget()} as target from public.device d
-         where exists (select 1 from public.subscription s where s.device_id = d.id)`,
     ]);
     return {
       subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef],

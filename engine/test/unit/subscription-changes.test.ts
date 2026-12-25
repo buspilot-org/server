@@ -83,6 +83,30 @@ describe('subscription changes', () => {
     assert.equal(asked, 1, 'nothing after close');
   });
 
+  it('a push target that comes while the first follow of a device is read is not missed (server#502)', async () => {
+    const devices = new Set<string>();
+    const asked: (readonly string[])[] = [];
+    let release = (): void => undefined;
+    let reads = 0;
+    const changes = new SubscriptionChanges({
+      reload: () => { reads++; return reads > 1 ? Promise.resolve() : new Promise((r) => { release = () => { devices.add('new'); r(); }; }); },
+      followed: () => ({ devices, liveTrips: new Set() }),
+      targetsChanged: (ids) => { asked.push(ids); return Promise.resolve(true); },
+      sendNotices: () => undefined, log: silentLogger, debounceMs: 20,
+    });
+    changes.apply([upd('subscription', { id: 's1', device_id: 'new' })]);
+    await wait(40);
+    changes.apply([upd('device', { id: 'new' }), upd('device', { id: 'follows-nothing' })]);
+    release();
+    await wait(80);
+    assert.deepEqual(asked, [['new']]);
+    assert.equal(reads, 2);
+    changes.apply([upd('device', { id: 'follows-nothing' })]);
+    await wait(40);
+    assert.equal(asked.length, 1);
+    changes.close();
+  });
+
   it('a failed read is tried again after the backoff', async () => {
     let calls = 0;
     const t = setup({ retryMs: [40], reload: () => { calls++; return calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve(); } });
