@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:83a19b8e5ec59f9bcdbc3f2d52d631e8c6faf06ad0b66c37f8d1a32f9b70b9f2
+prose_version: threat-model.md@sha256:0113f175369a0c77be02ba5a89c5983f93447c68f334dc193f9b4cc6bd1c53d8
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 672
+  documented: 676
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -2150,6 +2150,20 @@ entry_points:
       kind: maintainer
       date: 2026-12
     obligation_id: ob-39ac62-trusted-checked-against-the-ma
+- component: engine-live
+  id: publishers' live data files (GTFS-Realtime, read by the Engine with PUBLISHER_REALTIME)
+  parameters:
+  - name: 'address, size, speed, protobuf content: trip and stop ids, delays, positions, notices with text and links'
+    attacker_controllable: true
+    control_kinds:
+    - size
+    - rate
+    - data
+    - resource-name
+    caller_must_enforce: none — P-PUBLISHER-LIVE-GUARDED; that a delay, a position or a notice is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)
+    provenance:
+      kind: documented
+      source: engine/README.md "Live data of publishers"
 - component: gtfs-service
   id: gtfs-data.jp API answers
   parameters:
@@ -4239,6 +4253,20 @@ outputs:
     provenance:
       kind: documented
       source: docs/area-files.md "In short"
+- channel: publishers' live data and notices in route and stop views of imported routes
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Live data of publishers"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-publishers-live-data-and-notices-in-route-and-stop
+    statement: that they are true, polite or current (D-FEED-CONTENT-AS-PUBLISHED); that a linked page is harmless; that the
+      text is safe for HTML (R-ESCAPE-FEED-TEXT)
+    provenance:
+      kind: documented
+      source: engine/README.md "Live data of publishers"
 - channel: listed area files and their catalogue (/v1/public/listed-areas…)
   component: engine-live
   taint: constrained
@@ -6210,6 +6238,20 @@ properties_claimed:
   provenance:
     kind: documented
     source: 'gtfs/README.md "What it does", steps 3, 4 and 6; "Second source: ODPT"'
+- id: P-PUBLISHER-LIVE-GUARDED
+  components:
+  - engine-live
+  kind: resource-bound
+  conditions: only with PUBLISHER_REALTIME set; the default limits in engine/src/publisher-rt
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-resource-exhaustion
+  - wrong-output
+  provenance:
+    kind: documented
+    source: engine/README.md "Live data of publishers"; engine/test/unit/publisher-rt-fetch.test.ts, engine/test/unit/publisher-rt-read.test.ts,
+      engine/test/unit/publisher-rt-notices.test.ts
 - id: P-FEED-CONTAINED
   components:
   - gtfs-service
@@ -6993,7 +7035,8 @@ properties_disclaimed:
   - engine-live
   statement: 'that an imported timetable is true, complete or harmless as text: a publisher can list a false time, a wrong
     fare or boarding rule, a stop in the wrong place, or a name that is markup or an insult; the import checks form, not truth,
-    and shows names as written'
+    and shows names as written. The same goes for its live data and its notices to riders (server#91): a false delay, an insult,
+    or a link or a phone number of a swindler'
   conditions: 'gtfs-service, engine-live; clients escape the text (R-ESCAPE-FEED-TEXT), and a file whose trips or stops are
     dropped by more than a fifth is not imported. Basis: maintainer ruling'
   tier: correctness-only
@@ -7220,8 +7263,9 @@ downstream_responsibilities:
     source: 'supabase/migrations/20270216100000_gtfs_publication.sql comment: "Published in the feed"'
 - id: R-ESCAPE-FEED-TEXT
   component: gtfs-service
-  statement: clients and consumers escape names and headsigns of imported feeds, area files and published feeds before they
-    render them, and open the CSV files as data, not as spreadsheet formulas.
+  statement: clients and consumers escape names and headsigns of imported feeds, area files and published feeds, and publishers'
+    notices in the live API, before they render them, say that a notice comes from the bus company, and open the CSV files
+    as data, not as spreadsheet formulas.
   enforces:
   - D-FEED-CONTENT-AS-PUBLISHED
   provenance:

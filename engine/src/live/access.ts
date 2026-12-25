@@ -287,6 +287,11 @@ export class AccessIndex {
     return this.#imported ? new Set(this.#imported.stopRoutes(stopId)) : EMPTY;
   }
 
+  /** Routes serving the stop that the viewer may see. */
+  visibleRoutesAt(uid: string | null, stopId: string): string[] {
+    return [...this.#routesAt(stopId)].filter((id) => this.routeAccess(uid, id) >= 1);
+  }
+
   #role(uid: string | null, operatorId: string): StaffRole | undefined {
     return uid === null ? undefined : this.#staff.get(uid)?.get(operatorId);
   }

@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, delete-checklist-photos, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 758,
+    "documented": 762,
     "inferred": 0
   },
   "components": [
@@ -246,7 +246,8 @@
         "GET /v1/staff/…",
         "POST /v1/vehicle-events",
         "JWKS document",
-        "timetables/manifest.json, the timetable file and area files (read by the Engine)"
+        "timetables/manifest.json, the timetable file and area files (read by the Engine)",
+        "publishers' live data files (GTFS-Realtime, read by the Engine with PUBLISHER_REALTIME)"
       ],
       "touches": [
         "filesystem",
@@ -1688,6 +1689,15 @@
       "source": "maintainer ruling, 2026-12"
     },
     {
+      "entry_point": "publishers' live data files (GTFS-Realtime, read by the Engine with PUBLISHER_REALTIME)",
+      "parameter": "address, size, speed, protobuf content: trip and stop ids, delays, positions, notices with text and links",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-PUBLISHER-LIVE-GUARDED; that a delay, a position or a notice is true is not checked (D-FEED-CONTENT-AS-PUBLISHED)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Live data of publishers\""
+    },
+    {
       "entry_point": "gtfs-data.jp API answers",
       "parameter": "organization and feed ids, file uids, names, licence, addresses",
       "attacker_controllable": "yes",
@@ -1865,7 +1875,7 @@
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency, gtfs service**: one import runs at a time, by a lock in the database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an operator's feed are kept apart by a claim on its row \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), the Edge Function `delete-checklist-photos` at `SUPABASE_URL`, once a day and without a key (`engine/src/checklist-photos.ts`, server#32), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), the Edge Function `delete-checklist-photos` at `SUPABASE_URL`, once a day and without a key (`engine/src/checklist-photos.ts`, server#32), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173), and, only with `PUBLISHER_REALTIME` set, the live data addresses that feed publishers entered at the repository, over https on the standard port and only at public addresses (`engine/src/publisher-rt/fetch.ts`, server#47; `P-PUBLISHER-LIVE-GUARDED`). Search: `grep -rn \"fetch(\\|node:net\\|node:https\\?\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`) and `request` of `node:https` in `publisher-rt/fetch.ts`; the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
@@ -2755,6 +2765,14 @@
       "source": "gtfs/README.md \"What it does\", steps 3, 4 and 6; \"Second source: ODPT\""
     },
     {
+      "property": "P-PUBLISHER-LIVE-GUARDED",
+      "violation_symptom": "info-leak, x-resource-exhaustion, wrong-output",
+      "severity_tier": "security",
+      "conditions": "only with PUBLISHER_REALTIME set; the default limits in engine/src/publisher-rt",
+      "provenance": "documented",
+      "source": "engine/README.md \"Live data of publishers\"; engine/test/unit/publisher-rt-fetch.test.ts, engine/test/unit/publisher-rt-read.test.ts, engine/test/unit/publisher-rt-notices.test.ts"
+    },
+    {
       "property": "P-FEED-CONTAINED",
       "violation_symptom": "integrity-bypass",
       "severity_tier": "security",
@@ -3302,7 +3320,7 @@
     "keep the gtfs service's bucket private (no public access, no custom domain); give the service a token that can read and write that bucket only, and the Engine another one that can only read it.",
     "put the operators' own feeds in a second bucket with its own token; on its domain set the cache rule \"Bypass cache\" and check cf-cache-status before the first operator publishes; before changing to another feeds bucket or taking the setting away, switch publishing off for everyone and wait until the files are gone. Whether the hosted service is set up this way is operator configuration, not a promise of this model.",
     "an owner enters only a website, phone number and email address that may be public: they are part of the published file.",
-    "clients and consumers escape names and headsigns of imported feeds, area files and published feeds before they render them, and open the CSV files as data, not as spreadsheet formulas.",
+    "clients and consumers escape names and headsigns of imported feeds, area files and published feeds, and publishers' notices in the live API, before they render them, say that a notice comes from the bus company, and open the CSV files as data, not as spreadsheet formulas.",
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running.",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI. Without it nothing refuses a session of a driver without an email address that was not opened with a card.",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published.",

@@ -128,4 +128,13 @@ describe('shared stream views (server#250)', () => {
       for (const v of seq) assert.deepEqual(shared.next(v, digestOf(v)), plain.next(v));
     }
   });
+
+  it('a publisher\'s notices come with the whole view, and not again with every bus that moves', () => {
+    const view = (eta: string, notices?: object[]) => ({ v: 1, generatedAt: eta, trips: [{ id: 'a', eta }, { id: 'b' }], ...(notices ? { notices } : {}) });
+    const d = new ContentDiffer(true);
+    const n = [{ id: 'n1' }];
+    assert.deepEqual(d.next(view('1', n)), view('1', n));
+    assert.deepEqual(d.next(view('2', n)), { v: 1, generatedAt: '2', partial: true, trips: [{ id: 'a', eta: '2' }] });
+    assert.deepEqual(d.next(view('2')), view('2'), 'taken back: the whole view, without');
+  });
 });
