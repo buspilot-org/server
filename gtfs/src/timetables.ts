@@ -344,7 +344,9 @@ export function earlierFiles(manifest: Manifest | null): Map<string, string[]> {
 export function uncheckedFeeds(earlier: ReadonlyMap<string, readonly string[]>, open: ReadonlySet<string>, files: ReadonlyMap<string, string>): NonNullable<Manifest['unchecked']> {
   return [...earlier].flatMap(([key, old]) => {
     if (files.has(key) && !open.has(key)) return [];
-    const rest = old.filter((f) => f !== files.get(key)).slice(0, MAX_UNCHECKED_FILES);
+    const all = old.filter((f) => f !== files.get(key));
+    // The oldest always: the last one checked to the end.
+    const rest = all.length > MAX_UNCHECKED_FILES ? [...all.slice(0, MAX_UNCHECKED_FILES - 1), ...all.slice(-1)] : all;
     return rest.length > 0 ? [{ key, files: rest }] : [];
   });
 }

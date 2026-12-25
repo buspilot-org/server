@@ -13,7 +13,8 @@
 --   from_trip, to_trip       refs, for a follow of one departure
 --   covered_by               refs of routes or trips: the follow goes, if
 --                            another one of its device, of the same scope at
---                            the same stop, has one of them
+--                            the same stop, has one of them, and it has no
+--                            route but drop_routes, or still from_trip
 -- p_joined, a JSON array, per joined route of the feed:
 --   route_ref, add_routes, drop
 -- failed: follows and joined routes that could not be moved and stay as they
@@ -47,8 +48,12 @@ begin
 
       if v_move ? 'covered_by' then
         v_add := array(select jsonb_array_elements_text(v_move->'covered_by'));
+        v_drop := array(select jsonb_array_elements_text(coalesce(v_move->'drop_routes', '[]')));
         delete from public.subscription s
          where s.id = v_sub.id
+           and s.trip_ref is not distinct from v_move->>'from_trip'
+           and not exists (select 1 from public.subscription_route k
+                            where k.subscription_id = s.id and k.route_ref <> all(v_drop))
            and exists (select 1 from public.subscription o
                         where o.device_id = v_sub.device_id and o.id <> v_sub.id and o.scope = v_sub.scope
                           and o.feed_key = p_feed_key and o.stop_ref = v_sub.stop_ref
@@ -57,8 +62,8 @@ begin
                                            where sr.subscription_id = o.id and sr.route_ref = any(v_add))));
         get diagnostics v_n = row_count;
         if v_n = 0 then
-          -- The rider ended the other follow meanwhile: this one is moved with the next check.
-          raise exception 'no other follow of the device has the next edition';
+          -- The rider changed one of them meanwhile: planned again with the next check.
+          raise exception 'no other follow of the device has the next edition, or this one has more';
         end if;
         v_moved := v_moved + 1;
       elsif v_sub.scope = 'trip' then

@@ -271,7 +271,7 @@ describe('two follows of one phone in two editions (server#505)', () => {
     const p = plan(two, f, before);
     assert.deepEqual(p.moves, [{ id: 'jan', add_routes: [ref(FEB.id)], drop_routes: [] }], 'only the later one goes on');
     const q = plan(p.follows, f, over);
-    assert.deepEqual(q.moves, [{ id: 'dec', covered_by: [ref(JAN.id), ref(FEB.id)] }]);
+    assert.deepEqual(q.moves, [{ id: 'dec', drop_routes: [ref(DEC.id)], covered_by: [ref(JAN.id), ref(FEB.id)] }]);
     assert.deepEqual(q.follows.map((x) => x.id), ['jan']);
     assert.deepEqual(followChanges(q.follows, [], f.view, []).changes, [], 'and nothing is ended with a notice');
   });
@@ -282,7 +282,7 @@ describe('two follows of one phone in two editions (server#505)', () => {
   });
 
   it('when the first edition left the feed as well', () => {
-    assert.deepEqual(plan([of('dec', [DEC.id]), of('jan', [JAN.id])], feed([JAN]), over, feed([DEC, JAN])).moves, [{ id: 'dec', covered_by: [ref(JAN.id)] }]);
+    assert.deepEqual(plan([of('dec', [DEC.id]), of('jan', [JAN.id])], feed([JAN]), over, feed([DEC, JAN])).moves, [{ id: 'dec', drop_routes: [ref(DEC.id)], covered_by: [ref(JAN.id)] }]);
   });
 
   it('never both: each of several goes to a later one, the latest stays', () => {
@@ -290,6 +290,29 @@ describe('two follows of one phone in two editions (server#505)', () => {
     const p = plan(three, f, '2027-04-10T04:00');
     assert.deepEqual(p.follows.map((x) => x.id), ['feb']);
     assert.deepEqual(p.moves.map((m) => m.covered_by), [[ref(JAN.id), ref(FEB.id)], [ref(FEB.id)]]);
+  });
+
+  it('also when the later edition is issued again under another date', () => {
+    const again: R = { ...JAN, id: 'R1_20261230', from: '2026-12-30' };
+    const now = feed([DEC, again]);
+    const p = plan([of('dec', [DEC.id]), of('jan', [JAN.id])], now, before, feed([DEC, JAN]));
+    assert.deepEqual(p.moves, [{ id: 'jan', add_routes: [ref(again.id)], drop_routes: [ref(JAN.id)] }]);
+    assert.deepEqual(plan(p.follows, now, over).moves, [{ id: 'dec', drop_routes: [ref(DEC.id)], covered_by: [ref(again.id)] }]);
+    // Both left at once: the later one goes on first, then the other goes.
+    assert.deepEqual(plan([of('dec', [DEC.id]), of('jan', [JAN.id])], feed([again]), over, feed([DEC, JAN])).moves, [
+      { id: 'jan', add_routes: [ref(again.id)], drop_routes: [ref(JAN.id)] },
+      { id: 'dec', drop_routes: [ref(DEC.id)], covered_by: [ref(again.id)] },
+    ]);
+  });
+
+  it('two departures that would move to the same one', () => {
+    const trip = (id: string, t: string) => follow('trip', { id, deviceId: 'phone', tripRef: ref(t) });
+    const g = feed([DEC, { ...JAN, to: '2027-01-03' }, { ...JAN, id: 'R1_20270104', from: '2027-01-04' }]);
+    // No check ran over the holidays.
+    assert.deepEqual(plan([trip('dec', `t-${DEC.id}`), trip('jan', `t-${JAN.id}`)], g, '2027-01-05T04:00').moves, [
+      { id: 'jan', from_trip: ref(`t-${JAN.id}`), to_trip: ref('t-R1_20270104') },
+      { id: 'dec', from_trip: ref(`t-${DEC.id}`), covered_by: [ref('t-R1_20270104')] },
+    ]);
   });
 
   it('two of the same edition stay two, as the rider made them', () => {
@@ -306,6 +329,7 @@ describe('two follows of one phone in two editions (server#505)', () => {
     assert.equal(goesOn({ weekdays: 0b1100000 }, { weekdays: 0b11111 }), true);
     assert.equal(goesOn({}, { onDate: '2026-12-31' }), true);
     assert.equal(goesOn({}, { mutedUntil: jst('2026-12-31T00:00') }), true);
+    assert.equal(goesOn({}, { weekdays: 127 }), false, 'every day');
     assert.equal(goesOn({ weekdays: 0b1 }, { weekdays: 0b11111 }), false);
     assert.equal(goesOn({ onDate: '2026-12-31' }, { weekdays: 0b1000 }), false, 'a Thursday');
     assert.equal(goesOn({ onDate: '2026-12-31' }, { weekdays: 0b10000 }), true);
@@ -315,7 +339,7 @@ describe('two follows of one phone in two editions (server#505)', () => {
   it('of one departure the same way', () => {
     const trip = (id: string, t: string) => follow('trip', { id, deviceId: 'phone', tripRef: ref(t) });
     const p = plan([trip('dec', `t-${DEC.id}`), trip('jan', `t-${JAN.id}`)], f, over);
-    assert.deepEqual(p.moves, [{ id: 'dec', covered_by: [ref(`t-${JAN.id}`)] }]);
+    assert.deepEqual(p.moves, [{ id: 'dec', from_trip: ref(`t-${DEC.id}`), covered_by: [ref(`t-${JAN.id}`)] }]);
     assert.deepEqual(p.follows.map((x) => x.id), ['jan']);
     assert.equal(plan([trip('dec', `t-${DEC.id}`), { ...trip('jan', `t-${JAN.id}`), deviceId: 'other' }], f, over).follows.length, 2);
   });
@@ -340,6 +364,8 @@ describe('several earlier files (server#506)', () => {
     assert.deepEqual(uncheckedFeeds(earlier, new Set(['a']), files), [{ key: 'a', files: ['a2', 'a1'] }, { key: 'c', files: ['c1'] }, { key: 'd', files: ['d1'] }]);
     assert.deepEqual(uncheckedFeeds(earlier, new Set(['b', 'e']), new Map([['a', 'a3'], ['b', 'b1'], ['c', 'c1'], ['d', 'd1'], ['e', 'e1']])), [], 'nothing to compare with');
     const many = new Map([['a', ['7', '6', '5', '4', '3', '2', '1']]]);
-    assert.equal(uncheckedFeeds(many, new Set(), new Map())[0]?.files.length, MAX_UNCHECKED_FILES);
+    const files5 = uncheckedFeeds(many, new Set(), new Map())[0]?.files;
+    assert.equal(files5?.length, MAX_UNCHECKED_FILES);
+    assert.deepEqual([files5[0], files5.at(-1)], ['7', '1'], 'with the last one that was checked');
   });
 });

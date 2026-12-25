@@ -300,6 +300,49 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
       assert.equal((await readManifest(storage))?.unchecked, undefined);
     });
 
+    it('is remembered when single follows fail, or the feed is held', async () => {
+      await start('I');
+      await receiveAndApply(files('I', [jan]));
+      await sql`
+        create function public.test_refuse_follow_route() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`;
+      await sql`create trigger test_refuse before insert on public.subscription_route for each row execute function public.test_refuse_follow_route()`;
+      try {
+        assert.ok((await at('2026-12-28T19:00:00Z')).build);
+      } finally {
+        await sql`drop function public.test_refuse_follow_route() cascade`;
+      }
+      assert.deepEqual(await state(), { routes: ['I_20261202'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked?.length, 1);
+
+      // Three more followed stops, none of them in the file: held.
+      await sql`
+        insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref)
+        select ${operator}, ${DEVICE}, 'stop', ${KEY}, ${`${KEY}:gone`} || n from generate_series(1, 3) n`;
+      assert.equal((await at('2026-12-29T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: ['I_20261202'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked?.length, 1, 'still due');
+
+      await sql`delete from public.subscription where device_id = ${DEVICE} and scope = 'stop'`;
+      assert.equal((await at('2026-12-30T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: ['I_20261229'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked, undefined);
+    });
+
+    it('lets a follow go whose next edition another one of the phone has (server#505)', async () => {
+      const LATER = 'a5130000-0000-4000-8000-000000000032';
+      await start('J');
+      await receiveAndApply(files('J', [dec, jan]));
+      await sql.begin(async (tx) => {
+        await tx`insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref) values (${LATER}, ${operator}, ${DEVICE}, 'routes', ${KEY}, ${`${KEY}:S1`})`;
+        await tx`insert into public.subscription_route (operator_id, subscription_id, route_ref) values (${operator}, ${LATER}, ${`${KEY}:J_20261229`})`;
+      });
+      assert.ok((await at('2026-12-20T19:00:00Z')).build);
+      assert.deepEqual(await state(), { routes: ['J_20261202'], notices: 0 });
+      assert.equal((await at('2026-12-29T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: null, notices: 0 });
+      assert.deepEqual((await sql<{ id: string }[]>`select id from public.subscription where device_id = ${DEVICE}`).map((x) => x.id), [LATER]);
+    });
+
     it('waits for a feed that is missing from a build, with its codes', async () => {
       await start('H');
       const [code] = await sql<{ code: string }[]>`select code from public.public_code where ref = ${`${KEY}:H_20261202`} and gone_at is null`;

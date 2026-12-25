@@ -12,9 +12,10 @@
  *   a later edition of its route, or in the same route if both trip ids have
  *   a date (one without can come back, server#504).
  * - Where another follow of the device at the stop already has the later
- *   edition, the rider chose that one: it is not added here too, or each bus
- *   would be announced twice (server#505). A follow with nothing else left
- *   goes, without a notice.
+ *   edition, or moves to it from one in between, the rider chose that one,
+ *   with its settings: the edition is not added here too, or each bus would
+ *   be announced twice (server#505). A follow with nothing else left goes,
+ *   without a notice.
  *
  * Postgres applies it (private.move_ref_follows).
  */
@@ -32,7 +33,7 @@ export interface FollowMove {
   drop_routes?: string[];
   from_trip?: string;
   to_trip?: string;
-  /** The follow goes, if another one of its device at its stop has one of these routes or trips. */
+  /** The follow goes, if another one of its device at its stop has one of these routes or trips, and it has no route or trip itself but `drop_routes` or `from_trip`. */
   covered_by?: string[];
 }
 
@@ -91,6 +92,17 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
     const of = `${f.deviceId} ${f.stopRef} ${f.scope}`;
     siblings.set(of, [...(siblings.get(of) ?? []), f]);
   }
+  /** The first day of a route or trip, from the newest file that has it. */
+  const firstDay = (ref: string, kind: 'route' | 'trip'): number | null => {
+    const id = gtfsIdOf(ref, key);
+    if (id === null) return null;
+    for (const s of [now, ...old]) {
+      const first = s.editions[kind](id)?.first;
+      if (first !== undefined) return first;
+    }
+    return null;
+  };
+  const isLater = (a: string, b: string, kind: 'route' | 'trip'): boolean => (firstDay(a, kind) ?? -Infinity) > (firstDay(b, kind) ?? Infinity);
   /** The device's other follows of this kind at the stop that alert at least on the days this one does. */
   const covering = (f: RefFollow): RefFollow[] =>
     (siblings.get(`${String(f.deviceId)} ${f.stopRef} ${f.scope}`) ?? []).filter((s) => s !== f && covers(s, f, at));
@@ -110,7 +122,9 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
       const forThis = (ref: string): { there: string[]; covered: boolean } => {
         const there = goesOn(ref).later.filter(stopsThere);
         // One that also has this edition was double before: left as the rider made it.
-        const theirs = there.findIndex((r) => !has.has(r) && others.some((s) => s.routeRefs.includes(r) && !s.routeRefs.includes(ref)));
+        const apart = others.filter((s) => !s.routeRefs.includes(ref));
+        const theirs = there.findIndex((r) => !has.has(r)
+          && apart.some((s) => s.routeRefs.some((x) => x === r || (isLater(x, ref, 'route') && goesOn(x).later.includes(r)))));
         return theirs < 0 ? { there, covered: false } : { there: there.slice(0, theirs), covered: true };
       };
       const add = new Set<string>();
@@ -135,7 +149,7 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
       const routeRefs = [...kept, ...added];
       if (added.length === 0 && drop.size === 0) return [f];
       if (routeRefs.length === 0) {
-        moves.push({ id: f.id, covered_by: [...new Set([...drop].flatMap((ref) => goesOn(ref).later.filter(stopsThere)))] });
+        moves.push({ id: f.id, drop_routes: [...drop], covered_by: [...new Set([...drop].flatMap((ref) => goesOn(ref).later.filter(stopsThere)))] });
         return [];
       }
       moves.push({ id: f.id, add_routes: added, drop_routes: [...drop] });
@@ -144,8 +158,9 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
     if (f.scope === 'trip' && f.tripRef !== null) {
       const to = nextTrip(f, f.tripRef);
       if (to === null) return [f];
-      if (covering(f).some((s) => s.tripRef === to)) {
-        moves.push({ id: f.id, covered_by: [to] });
+      const from = f.tripRef;
+      if (covering(f).some((s) => s.tripRef !== null && (s.tripRef === to || (isLater(s.tripRef, from, 'trip') && nextTrip(s, s.tripRef) === to)))) {
+        moves.push({ id: f.id, from_trip: from, covered_by: [to] });
         return [];
       }
       moves.push({ id: f.id, from_trip: f.tripRef, to_trip: to });
@@ -200,6 +215,8 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
     if (!drop) joinedAfter.add(ref);
     for (const r of add) joinedAfter.add(r);
   }
+  // The follows that go last: by then the others have the editions they move to.
+  moves.sort((a, b) => Number(a.covered_by !== undefined) - Number(b.covered_by !== undefined));
   return { moves, joinedMoves, follows: after, joined: [...joinedAfter] };
 }
 
@@ -207,7 +224,7 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
 function covers(a: RefFollow, b: RefFollow, at: Date): boolean {
   if (a.mutedUntil && a.mutedUntil > at) return false;
   if (a.onDate) return a.onDate === b.onDate;
-  if (a.weekdays == null) return true;
+  if (a.weekdays == null || a.weekdays === 127) return true;
   if (b.onDate) return (a.weekdays & weekdayBit(dayOf(b.onDate))) !== 0;
-  return b.weekdays != null && (b.weekdays & ~a.weekdays) === 0;
+  return ((b.weekdays ?? 127) & ~a.weekdays) === 0;
 }

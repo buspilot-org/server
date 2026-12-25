@@ -2,7 +2,7 @@
 -- 20270317100000_route_editions.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(43);
+select plan(44);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a9700000-0000-4000-8000-00000000000a', 'editions-a', '{"ja": "甲バス"}', 'import', 'public');
@@ -131,17 +131,22 @@ create function pg_temp.follows() returns text[] language sql as $$
 
 select is(
   (select array[moved, failed] from private.move_ref_follows('1234567890123-ed',
-     '[{"id": "a9730000-0000-4000-8000-000000000011", "covered_by": ["1234567890123-ed:A3"]}]')),
+     '[{"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A1"], "covered_by": ["1234567890123-ed:A3"]}]')),
   array[0, 1], 'not if no other follow at the same stop has it');
 select is(
   (select array[moved, failed] from private.move_ref_follows('1234567890123-ed',
-     '[{"id": "a9730000-0000-4000-8000-000000000014", "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:T_a"]}]')),
+     '[{"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_a", "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:T_a"]}]')),
   array[0, 1], 'nor for a follow of another kind, or itself');
+select is(
+  (select array[moved, failed] from private.move_ref_follows('1234567890123-ed', '[
+     {"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A0"], "covered_by": ["1234567890123-ed:A2"]},
+     {"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_0", "covered_by": ["1234567890123-ed:T_b"]}]')),
+  array[0, 2], 'nor if the rider gave it another route or trip meanwhile');
 select is(pg_temp.follows(), array['11', '12', '13', '14', '15'], 'all are still there');
 select is(
   (select array[moved, failed] from private.move_ref_follows('1234567890123-ed', '[
-     {"id": "a9730000-0000-4000-8000-000000000011", "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:A3"]},
-     {"id": "a9730000-0000-4000-8000-000000000014", "covered_by": ["1234567890123-ed:T_b"]}]')),
+     {"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A1"], "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:A3"]},
+     {"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_a", "covered_by": ["1234567890123-ed:T_b"]}]')),
   array[2, 0], 'a follow whose next edition another one has');
 select is(pg_temp.follows(), array['12', '13', '15'], 'goes');
 select is((select count(*)::int from public.follow_notice where device_id = 'f9700000-0000-4000-8000-00000000000b'), 0, 'without a notice');
