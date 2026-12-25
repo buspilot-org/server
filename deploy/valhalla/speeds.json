@@ -1,0 +1,35 @@
+[
+  {
+    "iso3166-1": "JP",
+    "rural": {
+      "way": [null, 50, 50, 40, 40, 30, 20, null],
+      "link_exiting": [null, 40, 40, 30, 30],
+      "link_turning": [null, 40, 40, 30, 30],
+      "roundabout": [null, 25, 25, 25, 20, 20, 15, null],
+      "driveway": null,
+      "alley": null,
+      "parking_aisle": null,
+      "drive-through": null
+    },
+    "suburban": {
+      "way": [null, 50, 50, 40, 40, 30, 20, null],
+      "link_exiting": [null, 40, 40, 30, 30],
+      "link_turning": [null, 40, 40, 30, 30],
+      "roundabout": [null, 25, 25, 25, 20, 20, 15, null],
+      "driveway": null,
+      "alley": null,
+      "parking_aisle": null,
+      "drive-through": null
+    },
+    "urban": {
+      "way": [null, 50, 50, 40, 40, 30, 20, null],
+      "link_exiting": [null, 40, 40, 30, 30],
+      "link_turning": [null, 40, 40, 30, 30],
+      "roundabout": [null, 25, 25, 25, 20, 20, 15, null],
+      "driveway": null,
+      "alley": null,
+      "parking_aisle": null,
+      "drive-through": null
+    }
+  }
+]
