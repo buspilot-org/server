@@ -33,6 +33,8 @@ const L_PATTERN = 'b1170000-0000-4000-8000-000000000001';
 const L_TOUR = 'b1170000-0000-4000-8000-000000000002';
 const L_EARLY = 'b1170000-0000-4000-8000-000000000003';
 const L_REACHED = 'b1170000-0000-4000-8000-000000000004';
+const L_OPEN = 'b1170000-0000-4000-8000-000000000005';
+const EDITOR = 'b1170000-0000-4000-8000-0000000000f1';
 const DEV = { member: 'b1170000-0000-4000-8000-0000000000d1', outsider: 'b1170000-0000-4000-8000-0000000000d2' } as const;
 const SUB = { member: 'b1170000-0000-4000-8000-0000000000e1', outsider: 'b1170000-0000-4000-8000-0000000000e2' } as const;
 
@@ -44,8 +46,8 @@ async function cleanup(): Promise<void> {
   // Kept positions and archived tracks of the test dates (2027), from any DB test.
   await sql`delete from public.recent_position where fix_time >= '2027-01-01'`;
   await sql`delete from public.trip_track where service_date >= '2027-01-01'`;
-  await sql`delete from public.trip_instance where id = any(${[L_PATTERN, L_TOUR, L_EARLY, L_REACHED]}::uuid[])`;
-  await sql`delete from auth.users where id = any(${Object.values(DEV)}::uuid[])`;
+  await sql`delete from public.trip_instance where id = any(${[L_PATTERN, L_TOUR, L_EARLY, L_REACHED, L_OPEN]}::uuid[])`;
+  await sql`delete from auth.users where id = any(${[...Object.values(DEV), EDITOR]}::uuid[])`;
 }
 
 describe('live trips against the seeded database', () => {
@@ -194,6 +196,53 @@ describe('live trips against the seeded database', () => {
     const rows = await sql<{ subscription_id: string; stop_sequence: number; kind: string; result: string }[]>`
       select subscription_id, stop_sequence, kind::text as kind, result from public.alert_delivery where trip_instance_id = ${L_TOUR}`;
     assert.deepEqual([...rows], [{ subscription_id: SUB.member, stop_sequence: 20, kind: 'approaching', result: 'sent' }]);
+  });
+
+  it('ended with one of the last stops in any order not served: only its rider is told, once, also after a restart (server#516)', async () => {
+    const follows = { served: 'b1170000-0000-4000-8000-0000000000e3', open: 'b1170000-0000-4000-8000-0000000000e4' };
+    await sql`
+      insert into public.trip_instance (id, operator_id, service_date, kind, started_by, title)
+      values (${L_OPEN}, ${OPERATOR}, ${DATE}, 'live', 'driver', ${sql.json({ en: 'Back from the game' })})`;
+    await sql`
+      insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id, any_order) values
+        (${OPERATOR}, ${L_OPEN}, 10, ${stopIds[0] ?? ''}, false),
+        (${OPERATOR}, ${L_OPEN}, 20, ${stopIds[2] ?? ''}, true),
+        (${OPERATOR}, ${L_OPEN}, 30, ${stopIds[3] ?? ''}, true)`;
+    await sql`insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id) values (${OPERATOR}, ${L_OPEN}, ${AUDIENCE})`;
+    await sql`
+      insert into public.subscription (id, operator_id, device_id, trip_instance_id, stop_sequence, trigger, trigger_value) values
+        (${follows.open}, ${OPERATOR}, ${DEV.member}, ${L_OPEN}, 20, 'minutes', 5),
+        (${follows.served}, ${OPERATOR}, ${DEV.member}, ${L_OPEN}, 30, 'minutes', 5)`;
+    await sql`insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values (${EDITOR}, 'open-stops-editor@example.test', false, '{}')`;
+    await sql`insert into public.staff_role (operator_id, user_id, role) values (${OPERATOR}, ${EDITOR}, 'editor')`;
+    await sql`update public.trip_instance set status = 'active', started_at = now() where id = ${L_OPEN}`;
+    await sql`
+      update public.stop_event set state = 'departed', arrived_at = now(), departed_at = now()
+       where trip_instance_id = ${L_OPEN} and stop_sequence in (10, 30)`;
+
+    const answer = await sql.begin(async (tx) => {
+      await tx`select set_config('request.jwt.claims', ${JSON.stringify({ sub: EDITOR, role: 'authenticated' })}, true)`;
+      await tx`set local role authenticated`;
+      return (await tx<{ r: unknown }[]>`select public.end_trip_early(${L_OPEN}) as r`)[0]?.r;
+    });
+    assert.deepEqual(answer, { status: 'ended' });
+
+    const clock = new FakeClock(new Date('2027-03-05T00:16:00Z'));
+    const sender = new FakeSender(clock);
+    for (let start = 0; start < 2; start++) {
+      const entry = buildCache(await store.loadSnapshot(clock.now())).instances.get(L_OPEN);
+      assert.ok(entry);
+      const trip = { instance: entry.instance, scheduledVehicleId: null, progress: progressFromRow(entry.row, entry.instance) };
+      const d = new AlertDispatcher({ store, sender, clock, log: silentLogger, config: { ...defaultAlertConfig, staleAfterS: 120 } });
+      await d.reloadSubscriptions();
+      d.tripsReloaded([trip]);
+      d.tripsChanged([trip], []);
+      await d.idle();
+    }
+    assert.deepEqual(sender.sent.map((m) => [m.payload.data.subscription_id, m.payload.data.kind]), [[follows.open, 'cancelled']]);
+    assert.match(sender.sent[0]?.payload.notification.body ?? '', /^This trip has ended early\. The bus won't come to /);
+    assert.deepEqual([...await sql`select stop_sequence, kind::text as kind, result from public.alert_delivery where trip_instance_id = ${L_OPEN}`],
+      [{ stop_sequence: 20, kind: 'cancelled', result: 'sent' }]);
   });
 
   it('runs a live trip on the seed pattern: auto start, stop events created and moved forward, completed', async () => {

@@ -12,7 +12,7 @@
 --   bus accounts: S1 (B1), S2 (B2)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(36);
+select plan(37);
 
 create function pg_temp.noon_tz() returns text language sql as $$
   select case when o > 0 then 'Etc/GMT-' || o when o < 0 then 'Etc/GMT+' || -o else 'Etc/GMT' end
@@ -192,6 +192,21 @@ select is(public.bus_end_trip_early('a7700000-0000-4000-8000-000000000004') ->> 
   'cancelled', 'another bus''s timetable trip that this bus runs today ends');
 select is(public.bus_end_trip_early('a7700000-0000-4000-8000-000000000007', 'road_closed') ->> 'status',
   'ended', 'the running live trip of this bus ends');
+-- Its last stops in any order: S1 is served, S2 not (server#516).
+reset role;
+insert into public.trip_instance (id, operator_id, service_date, kind, vehicle_id, status, started_by, title) values
+  ('a7700000-0000-4000-8000-000000000009', 'a7000000-0000-4000-8000-000000000001', (now() at time zone pg_temp.noon_tz())::date, 'live',
+   'a7100000-0000-4000-8000-000000000001', 'planned', 'driver', '{"en": "Back from the game"}');
+insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id, any_order) values
+  ('a7000000-0000-4000-8000-000000000001', 'a7700000-0000-4000-8000-000000000009', 1, 'a7300000-0000-4000-8000-000000000001', false),
+  ('a7000000-0000-4000-8000-000000000001', 'a7700000-0000-4000-8000-000000000009', 2, 'a7300000-0000-4000-8000-000000000002', true),
+  ('a7000000-0000-4000-8000-000000000001', 'a7700000-0000-4000-8000-000000000009', 3, 'a7300000-0000-4000-8000-000000000001', true);
+update public.trip_instance set status = 'active', started_at = now() where id = 'a7700000-0000-4000-8000-000000000009';
+update public.stop_event set state = 'departed', arrived_at = now(), departed_at = now()
+ where trip_instance_id = 'a7700000-0000-4000-8000-000000000009' and stop_sequence in (1, 3);
+set local role authenticated;
+select is(public.bus_end_trip_early('a7700000-0000-4000-8000-000000000009') ->> 'status',
+  'ended', 'a trip with one of its last stops in any order not served ends early, not completed');
 select is(auth.uid(), 'b7000000-0000-4000-8000-000000000051'::uuid, 'the call is the bus''s again afterwards');
 
 -- The editor drives instead: as an editor, end_trip_early alone would end any

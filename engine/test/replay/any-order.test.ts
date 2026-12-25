@@ -228,6 +228,59 @@ describe('stops in any order: the end of the trip', () => {
   });
 });
 
+describe('stops in any order: the trip is ended before every stop is served (server#516)', () => {
+  /** Ends the running trip as end_trip_early stores it with a stop left to serve. */
+  async function endEarly(s: Scenario): Promise<void> {
+    Object.assign(s.store.instance('L'), { status: 'cancelled', endedAt: s.clock.now() });
+    await s.reload();
+    await s.reload();
+  }
+
+  it('the rider at the open stop is told once that the bus won\'t come; the one already served hears nothing new', async () => {
+    const s = await scenario();
+    await s.feed(drive(s).goTo(BYPASS, 40).goTo(GROUND, 40).dwell(90).goTo(HOME, 40).fixes);
+    const served = alertsOf(s, 'G');
+    await endEarly(s);
+    await s.restart();
+    assert.equal(alertsOf(s, 'S').filter((k) => k === 'cancelled').length, 1);
+    assert.deepEqual(alertsOf(s, 'G'), served);
+    const m = s.sender.sent.find((x) => x.payload.data.kind === 'cancelled');
+    assert.match(m?.payload.notification.body ?? '', /途中で終了しました|has ended early/);
+  });
+
+  it('while the bus stands at the other stop: its riders are not told that the bus won\'t come', async () => {
+    const s = await scenario();
+    await s.feed(drive(s).goTo(BYPASS, 40).goTo(GROUND, 40).dwell(90).fixes);
+    assert.equal(s.state('L', 3), 'arrived');
+    await endEarly(s);
+    assert.equal(alertsOf(s, 'S').filter((k) => k === 'cancelled').length, 1);
+    assert.ok(!alertsOf(s, 'G').includes('cancelled'));
+  });
+
+  it('nor are those of a second stop at the same place', async () => {
+    const s = await scenario({
+      stops: [
+        { sequence: 1, at: AWAY, plannedDeparture: local('16:00') },
+        { sequence: 2, at: STATION, plannedArrival: local('16:20'), anyOrder: true },
+        { sequence: 3, at: { x: 2000, y: 2050 }, plannedArrival: local('16:40'), anyOrder: true },
+        { sequence: 4, at: GROUND, plannedArrival: local('16:45'), anyOrder: true },
+      ],
+    }, [follow('S', 2), follow('T', 3), follow('G', 4)]);
+    await s.feed(drive(s).goTo(STATION, 40).dwell(90).fixes);
+    assert.deepEqual([s.state('L', 2), s.state('L', 3), s.state('L', 4)], ['arrived', 'upcoming', 'upcoming']);
+    await endEarly(s);
+    assert.deepEqual(['S', 'T', 'G'].map((id) => alertsOf(s, id).includes('cancelled')), [false, false, true]);
+  });
+
+  it('stops in order: everyone from the stop the bus is at on is told, as before', async () => {
+    const s = await scenario({ stops: stops.map((x) => ({ ...x, anyOrder: false })) });
+    await s.feed(drive(s).goTo(STATION, 40).dwell(60).fixes);
+    assert.equal(s.state('L', 2), 'arrived');
+    await endEarly(s);
+    assert.deepEqual(['S', 'G'].map((id) => alertsOf(s, id).filter((k) => k === 'cancelled').length), [1, 1]);
+  });
+});
+
 describe('stops in any order: "N stops before"', () => {
   it('counts the other open stop as one before: two stops before when the bus leaves the away ground, one before when the other is served', async () => {
     const s = await scenario({}, [

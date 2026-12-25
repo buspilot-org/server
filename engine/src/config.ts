@@ -183,7 +183,7 @@ export const defaultThresholds: Thresholds = {
   passedMarginM: 50,
   finalLeaveM: 50,
   finalLeaveFixes: 2,
-  itineraryArrivedRadiusM: 75,
+  itineraryArrivedRadiusM: 75, // Also in the database: private.trip_served (20270321100000_end_trip_open_stops.sql).
   itineraryLeaveM: 150,
   itineraryLeaveFixes: 3,
   itinerarySkipStops: 2,
