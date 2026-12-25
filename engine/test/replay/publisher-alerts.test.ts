@@ -45,6 +45,8 @@ interface Sim {
   restartAt?: string;
   /** How long the vehicle file takes (s): the evaluations of that time run while it is asked. */
   vpTakesS?: number;
+  /** Told of each request of the trip updates. */
+  asked?: (now: Date) => void;
 }
 
 /** T0800, due at the followed stop at 08:05, "5 minutes before", from 07:30 to 08:40: `<time> <kind> <source>` of each alert. */
@@ -59,6 +61,7 @@ async function sim(o: Sim): Promise<string[]> {
       fetch: (url) => {
         const now = s.clock.now();
         const tu = url.endsWith('tu');
+        if (tu) o.asked?.(now);
         const list = tu ? o.tu(now) : o.vp?.(now) ?? [];
         if (list === null) return Promise.resolve({ kind: 'failed', reason: 'timeout' });
         const wait = tu || o.vpTakesS === undefined ? Promise.resolve() : new Promise<void>((resolve) => { held.push({ until: now.getTime() + (o.vpTakesS ?? 0) * 1000, resolve }); });
@@ -148,6 +151,32 @@ describe('timetable alerts and the poller together (server#47)', () => {
     assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:01:00' }), ['08:00 cancelled live']);
     assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:01:00' }), ['08:20 approaching live']);
     assert.deepEqual(await sim({ tu: () => null, restartAt: '07:59:55' }), ['08:00 approaching timetable']);
+  });
+
+  it('a restart after the planned time does not lose a late bus (server#501)', async () => {
+    for (const restartAt of ['08:05:00', '08:06:00', '08:10:00', '08:19:00']) {
+      assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt }), ['08:20 approaching live'], restartAt);
+    }
+    assert.deepEqual(await sim({ tu: (now) => (now < at('08:12:00') ? null : [late(1200)]), restartAt: '08:10:00' }), ['08:00 approaching timetable'], 'told before: not again');
+    assert.deepEqual(await sim({ tu: () => [late(1200)], restartAt: '08:22:00' }), ['08:20 approaching live'], 'not twice');
+    assert.deepEqual(await sim({ tu: () => [CANCELLED], restartAt: '08:10:00' }), ['08:00 cancelled live']);
+  });
+
+  it('a feed that is silent for a while around the planned time does not lose a late bus (server#501)', async () => {
+    const silent = (from: string, to: string) => (now: Date): Entry[] | null => (now >= at(from) && now < at(to) ? null : [late(1200)]);
+    assert.deepEqual(await sim({ tu: silent('08:06:00', '08:13:00') }), ['08:20 approaching live']);
+  });
+
+  it('after a restart a feed is asked only until it answers, or for half an hour', async () => {
+    const after = async (tu: Sim['tu']): Promise<string[]> => {
+      const asked: string[] = [];
+      await sim({ tu, restartAt: '08:06:00', asked: (now) => { if (now >= at('08:06:00')) asked.push(new Date(now.getTime() + 9 * 3600_000).toISOString().slice(11, 16)); } });
+      return asked;
+    };
+    const gone = await after(() => []);
+    assert.ok(gone.length > 0 && gone.length <= 4 && (gone.at(-1) ?? '') < '08:09', String(gone));
+    const failing = await after(() => null);
+    assert.ok(failing.length <= 8 && (failing.at(-1) ?? '') < '08:38', String(failing));
   });
 
   it('what is read counts only once the whole round is in: a slow vehicle file opens no gap', async () => {

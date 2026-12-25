@@ -123,6 +123,25 @@ describe('alerts against the seeded database', () => {
     assert.deepEqual(dry.map((x) => x.id).sort(), [SUB.member, SUB.memberLoop, SUB.noToken].sort());
     assert.equal(dry.find((x) => x.id === SUB.noToken)?.pushToken, '');
     assert.equal(route.name.ja, '朝便A');
+  });
+
+  it('a device with a follow has a target that changes with its push target and language only (server#502)', async () => {
+    const id = DEV.noToken;
+    const loaded = async () => (await store.loadSubscriptions()).followingDevices?.find((d) => d.deviceId === id)?.target;
+    const now = async () => (await store.loadDeviceTargets([id]))[0]?.target;
+    const first = await loaded();
+    assert.ok(first, 'also without a push target');
+    await sql`update public.device set last_seen_at = now() + interval '1 minute' where id = ${id}`;
+    assert.equal(await now(), first, 'an app start');
+    await sql`update public.device set push_token = 'fid-new' where id = ${id}`;
+    const allowed = await now();
+    assert.notEqual(allowed, first);
+    assert.equal(await loaded(), allowed);
+    await sql`update public.device set language = 'en' where id = ${id}`;
+    assert.notEqual(await now(), allowed);
+    await sql`update public.device set push_token = null, language = 'ja' where id = ${id}`;
+    assert.equal(await now(), first);
+    assert.deepEqual(await store.loadDeviceTargets([]), []);
 
     // The route made public: everyone with a push target.
     await sql`update public.route set visibility = 'public' where id = ${ROUTE}`;

@@ -153,6 +153,8 @@ export interface PublisherFeeds {
   speaks(feedKey: string): boolean;
   /** It is asked, and has not answered yet. */
   awaits(feedKey: string): boolean;
+  /** It gives trip updates, and they may be used. */
+  tellsDelays(feedKey: string): boolean;
 }
 
 /** Whether a fresh vehicle names a stop before this one: the bus is not past it. */
@@ -240,7 +242,7 @@ export function triggerAt(sub: Subscription, stops: readonly TimetableStopRow[],
  * bus stays in the list from its scheduled trigger on, so its feed is asked
  * until it is told.
  */
-export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>, publisher?: PassLookup, aheadS = 0): TimetablePass[] {
+export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, live: ReadonlySet<string>, publisher?: PassLookup, aheadS = 0, maybeLate?: () => void): TimetablePass[] {
   if (sub.scope === 'live_trip' || sub.scope === 'audience' || sub.operatorId !== idx.operatorId || isMuted(sub, now)) return [];
   const at = idx.byStop.get(sub.stopId);
   if (at === undefined) return [];
@@ -276,11 +278,17 @@ export function duePasses(sub: Subscription, idx: TimetableIndex, now: Date, liv
         const delayMs = said === null || said.kind === 'none' ? 0 : said.delayS * 1000;
         // That a late bus is cancelled is told at once, not as late as the bus was.
         const trigger = said?.kind === 'expected' ? new Date(scheduledTrigger.getTime() + delayMs) : scheduledTrigger;
-        if (atMs + delayMs <= nowMs || Math.min(trigger.getTime(), scheduledTrigger.getTime()) > nowMs + aheadS * 1000) continue;
+        const over = atMs + delayMs <= nowMs;
+        if (over && (said !== null || maybeLate === undefined)) continue;
+        if (!over && Math.min(trigger.getTime(), scheduledTrigger.getTime()) > nowMs + aheadS * 1000) continue;
         const key = `${cal.id}:${date}`;
         let running = runs.get(key);
         if (running === undefined) runs.set(key, running = runsOn(cal, date, idx.holidays));
         if (!running || live.has(tripDateKey(trip.id, date))) continue;
+        if (over) {
+          maybeLate?.();
+          continue;
+        }
         out.push({
           sub, tripId: trip.id, routeId: pattern.routeId, patternId, serviceDate: date, sequence: stop.sequence,
           ...(trip.ref === undefined ? {} : { tripRef: trip.ref }),

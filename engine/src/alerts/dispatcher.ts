@@ -73,12 +73,13 @@ export type AlertTimetables = (stopIds: readonly string[]) => Iterable<ImportedT
 /** After a failed timetable load, the same followed stops are tried again at most this often (ms), unless forced. */
 export const TIMETABLE_RETRY_MS = 10 * 60_000;
 import type { DueConfig } from './due.ts';
+import { LateChecks } from './late-checks.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
 import { buildNoticePayload, buildPausePayload, buildPayload } from './messages.ts';
 import { MAX_DELAY_S } from '../publisher-rt/match.ts';
-import type { LivePass, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
+import type { LivePass, PassLookup, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
 import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey, vehicleBefore } from './timetable.ts';
 import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
 import { kindOf } from './types.ts';
@@ -177,6 +178,9 @@ export class Limiter {
   }
 }
 
+/** A follow as `LateChecks` knows it: another stop, trip or day is another follow. */
+const lateKey = (s: Subscription): string => `${s.id}:${s.stopId}:${s.tripId ?? ''}:${s.onDate ?? ''}`;
+
 export class AlertDispatcher implements TripObserver {
   readonly #store: AlertStore;
   /** null: dry run, nothing is sent. */
@@ -191,8 +195,8 @@ export class AlertDispatcher implements TripObserver {
   /** The loaded follows; by id through the index (`#current`): a map by id cost much memory with many follows (server#322). */
   #subs: readonly Subscription[] = [];
   #routes = new Map<string, RouteInfo>();
-  /** Devices with any follow, loaded or not (server#243: which device changes matter). */
-  #followingDevices: ReadonlySet<string> = new Set();
+  /** Devices with any follow, loaded or not (server#243: which device changes matter), and their targets as loaded (server#502). */
+  #followingDevices: ReadonlyMap<string, string | null> = new Map();
   /** Live trips a `live_trip` follow points at. */
   #followedLiveTrips: ReadonlySet<string> = new Set();
   readonly #gate: Pick<LoadGate, 'run'>;
@@ -216,7 +220,8 @@ export class AlertDispatcher implements TripObserver {
    * feed is no longer asked or falls silent: the timetable must not announce
    * the pass after all. A delay only tells until when a cancellation matters.
    */
-  readonly #lastSaid = new Map<string, { said: LivePass; until: Date }>();
+  readonly #lastSaid = new Map<string, { said: LivePass; until: Date; silent?: true }>();
+  readonly #lateChecks = new LateChecks();
   /** Feeds with a pass whose alert is due soon and not sent yet, as of the last evaluation. */
   #feedsWanted: ReadonlySet<string> = new Set();
   /** Since when each of them is wanted without a break. */
@@ -311,7 +316,11 @@ export class AlertDispatcher implements TripObserver {
     const { subscriptions: subs, routes, followingDevices } = await this.#store.loadSubscriptions({ withoutPushTarget: this.dryRun });
     this.#index = indexFollows(subs);
     this.#subs = subs;
-    this.#followingDevices = new Set([...(followingDevices ?? []), ...subs.map((s) => s.deviceId)]);
+    this.#followingDevices = new Map([
+      ...subs.map((s): [string, null] => [s.deviceId, null]),
+      ...(followingDevices ?? []).map((d): [string, string] => [d.deviceId, d.target]),
+    ]);
+    this.#lateChecks.keep(new Set(subs.map(lateKey)));
     this.#followedLiveTrips = new Set(subs.flatMap((s) => (s.scope === 'live_trip' && s.tripInstanceId !== null ? [s.tripInstanceId] : [])));
     this.#routes = new Map(routes.map((r) => [r.id, r]));
     this.#invalidTargets.clear();
@@ -323,8 +332,14 @@ export class AlertDispatcher implements TripObserver {
   }
 
   /** Which device and live trip changes may change the loaded follows (alerts/subscription-changes.ts). */
-  followedNow(): { devices: ReadonlySet<string>; liveTrips: ReadonlySet<string> } {
+  followedNow(): { devices: Pick<ReadonlySet<string>, 'has'>; liveTrips: ReadonlySet<string> } {
     return { devices: this.#followingDevices, liveTrips: this.#followedLiveTrips };
+  }
+
+  /** Whether one of the devices has another push target or language than the loaded follows (server#502). */
+  async targetsChanged(deviceIds: readonly string[]): Promise<boolean> {
+    const now = await this.#store.loadDeviceTargets(deviceIds);
+    return now.some((d) => this.#followingDevices.has(d.deviceId) && this.#followingDevices.get(d.deviceId) !== d.target);
   }
 
   /** Pushes new follow notices now (a notice was written; also done after every reload). */
@@ -534,12 +549,17 @@ export class AlertDispatcher implements TripObserver {
   }
 
   /** What is known of a pass: what the publisher says now, else what it settled before. */
-  #said(tripRef: string, serviceDate: string, sequence: number): LivePass | null {
+  #said(tripRef: string, serviceDate: string, sequence: number, fellSilent?: () => void): LivePass | null {
     const key = `${tripRef}@${serviceDate}#${String(sequence)}`;
     const run = this.#publisher?.(tripRef, serviceDate);
     let now = livePass(run, sequence);
-    const last = this.#lastSaid.get(key)?.said ?? null;
+    const before = this.#lastSaid.get(key);
+    const last = before?.said ?? null;
     if (now === null) {
+      if (before?.said.kind === 'expected' && !before.silent && this.#publisherFeeds?.speaks(feedKeyOf(tripRef)) === false) {
+        before.silent = true;
+        fellSilent?.();
+      }
       if (last === null || last.kind === 'expected') return null;
       // Taken back: the run is listed again without it, or fresh trip updates no longer have the
       // cancellation. A bus that went past just disappears from them: that stays, unless its vehicle
@@ -601,12 +621,19 @@ export class AlertDispatcher implements TripObserver {
       const wanted = new Set<string>();
       this.#feedsWanted = wanted;
       if (this.#timetables.size === 0) return;
-      const publisher = this.#publisher === null ? undefined : this.#said.bind(this);
       for (const sub of this.#subs) {
         if (sub.scope === 'live_trip' || !this.#timetables.has(sub.operatorId)) continue;
         const idx = this.#timetableIndex(sub.operatorId);
         if (idx === undefined) continue;
-        for (const pass of duePasses(sub, idx, now, this.#instanceTrips, publisher, publisher ? PUBLISHER_AHEAD_S : 0)) {
+        const feeds = sub.feedKey === undefined || isMuted(sub, now) ? null : this.#publisherFeeds;
+        const key = feeds === null ? '' : lateKey(sub);
+        const publisher: PassLookup | undefined = this.#publisher === null ? undefined
+          : (ref, date, sequence) => this.#said(ref, date, sequence, () => { this.#lateChecks.again(key); });
+        let late = false;
+        const look = feeds !== null && this.#lateChecks.pending(key);
+        const passes = duePasses(sub, idx, now, this.#instanceTrips, publisher, publisher ? PUBLISHER_AHEAD_S : 0, look ? () => { late = true; } : undefined);
+        if (look && sub.feedKey !== undefined && this.#lateChecks.look(key, late, sub.feedKey, feeds, now)) wanted.add(sub.feedKey);
+        for (const pass of passes) {
           // Also after "cancelled" or "left out": the publisher may take it back while the bus is still to come.
           if (sub.feedKey !== undefined && publisher && !this.#timetableClaimed.has(passKey(sub, pass, pass.sequence, 'approaching'))) wanted.add(sub.feedKey);
           if (pass.triggerAt <= now && pass.live?.kind !== 'none' && !this.#awaitsAnswer(sub, pass, now)) this.#dispatch(pendingPass(sub, pass));
