@@ -236,18 +236,49 @@ describe('drive times by road', () => {
   });
 
   it('only the very first answer is waited for, not every new try', async () => {
-    for (const kind of ['none', 'failed'] as const) {
-      let now = 0;
+    for (const kind of ['none', 'failed', 'notAsked'] as const) {
+      let now = T0;
       const all = new RoadTimes(new Roads(() => kind), { factors: PLAIN, nowMs: () => now });
       const roads = all.trip('T', plane);
       let soon = 0;
       for (let s = 0; s <= 900; s += 10) {
-        now = s * 1000;
+        now = T0 + s * 1000;
         if (s % 30 === 0) all.keepOnly(() => true);
         if (roads.toNext(HOME, AWAY, { x: 0, y: 500 }, at(s)) === 'soon') soon++;
         await settle();
       }
       assert.ok(soon <= 2, `${soon} positions without a time (${kind})`);
+    }
+  });
+
+  it('a route already known stays while the service cannot be asked', async () => {
+    let now = T0;
+    const source = new Roads(direct);
+    const all = new RoadTimes(source, { factors: PLAIN, nowMs: () => now });
+    all.leg(HOME, AWAY);
+    await settle();
+    source.way = () => 'notAsked';
+    now += 25 * 3600_000; // old enough to be asked for again
+    all.leg(HOME, AWAY);
+    await settle();
+    now += 30_000;
+    all.keepOnly(() => true);
+    assert.equal(all.leg(HOME, AWAY)?.length, 1);
+  });
+
+  it('no way between the stops is known: no position is without a time after a departure', async () => {
+    const stops = [0, 1, 2, 3, 4, 5].map((i) => stop(i + 1, { x: i * 5000, y: 0 }));
+    const all = new RoadTimes(new Roads(() => 'none'), { factors: PLAIN, nowMs: () => T0 });
+    all.prepare(stops);
+    await settle();
+    const roads = all.trip('T', plane);
+    for (const [i, to] of stops.entries()) {
+      const from = stops[i - 1];
+      if (!from) continue;
+      for (let s = 0; s < 60; s += 10) {
+        assert.equal(roads.toNext(from, to, { x: from.point.x + s * 10, y: 0 }, at(i * 600 + s)), null);
+        await settle();
+      }
     }
   });
 
