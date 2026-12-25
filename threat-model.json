@@ -1129,7 +1129,7 @@
       "parameter": "client-made id, shift id, text, time",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift's crew and still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift's start to now",
+      "caller_must_enforce": "none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift's crew, was not taken off by the driver, and is still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift's start to now",
       "provenance": "documented",
       "source": "README \"Notes from the crew to the office\"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note"
     },

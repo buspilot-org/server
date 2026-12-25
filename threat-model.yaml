@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:08ea13a3996b9ab5b11c431a72d2f2430b1013baed3fdeecde9e5cf1b3cb6ad0
+prose_version: threat-model.md@sha256:6b5151bcfd6bcc3600fb4bcfdb9f79c6665a3f3705845344b297a853e91b075f
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1343,8 +1343,9 @@ entry_points:
     - data
     - resource-name
     - size
-    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7
-      days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew, was not taken off by the
+      driver, and is still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved
+      into the shift''s start to now'
     provenance:
       kind: documented
       source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note

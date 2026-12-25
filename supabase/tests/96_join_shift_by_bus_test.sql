@@ -7,7 +7,7 @@
 --   shifts of J: V1 (D1, tracks), V2 (ED), V3 ended
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(81);
+select plan(85);
 
 create function pg_temp.u(p text) returns uuid language sql immutable as $$ select ('b9600000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.s(n integer) returns uuid language sql immutable as $$ select ('a9620000-0000-4000-8000-00000000000' || n)::uuid $$;
@@ -221,6 +221,30 @@ select is(public.end_shift(pg_temp.s(2)) ->> 'status', 'ended', 'the driver ends
 select pg_temp.as_user('c2');
 select is((select count(*)::integer from public.shift where id = pg_temp.s(2)), 1, 'who rode along until the end still reads it');
 select is(public.add_shift_note(gen_random_uuid(), pg_temp.s(2), 'after') ->> 'status', 'saved', '… and may still add a note');
+
+-- The times moving afterwards change nothing about who reads the shift ----------
+reset role;
+insert into public.shift (id, operator_id, vehicle_id, vehicle_name, started_by, started_at) values
+  (pg_temp.s(5), pg_temp.op(1), pg_temp.v(3), 'Bus 3', pg_temp.u('d1'), now() - interval '3 hours');
+insert into public.shift_crew (operator_id, shift_id, user_id, role, tracking, joined_at) values
+  (pg_temp.op(1), pg_temp.s(5), pg_temp.u('d1'), 'driver', false, now() - interval '3 hours');
+set local role authenticated;
+select pg_temp.as_user('c1');
+select public.join_shift(pg_temp.s(5));
+select public.end_shift(pg_temp.s(5));
+select pg_temp.as_user('c2');
+select public.join_shift(pg_temp.s(5));
+select pg_temp.as_user('d1');
+select is(public.end_shift(pg_temp.s(5), now() - interval '1 hour') ->> 'status', 'ended', 'the driver''s end arrives late, with an earlier time');
+select pg_temp.as_user('c1');
+select is((select count(*)::integer from public.shift where id = pg_temp.s(5)), 0, 'who left before does not read the shift again');
+select is(public.add_shift_note(gen_random_uuid(), pg_temp.s(5), 'waited') ->> 'status', 'saved', '… but a note that waited on their phone is still taken');
+reset role;
+update public.shift_crew set left_at = joined_at where shift_id = pg_temp.s(5) and user_id = pg_temp.u('c2');
+update public.shift set ended_at = now() + interval '1 hour' where id = pg_temp.s(5);
+set local role authenticated;
+select pg_temp.as_user('c2');
+select is((select count(*)::integer from public.shift where id = pg_temp.s(5)), 1, 'who stayed until the end reads it, also when the end moved later');
 
 select * from finish();
 rollback;

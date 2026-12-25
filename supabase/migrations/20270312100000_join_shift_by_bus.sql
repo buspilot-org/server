@@ -27,12 +27,16 @@
 alter table public.shift_crew
   add column removed_at timestamptz,
   add column joined_by_code boolean not null default false,
+  add column left_early boolean not null default false,
   add constraint shift_crew_removed_check check (removed_at is null or (role = 'assistant' and left_at is not null));
 
 comment on column public.shift_crew.removed_at is
   'The driver took this assistant off the shift (they also have left_at). Joining with the driver''s code clears it.';
 comment on column public.shift_crew.joined_by_code is
   'An assistant who joined with the code on the driver''s phone, not by picking the bus: reads the shift''s notes.';
+
+comment on column public.shift_crew.left_early is
+  'An assistant left while the shift went on (end_shift), as opposed to staying until its end. Kept apart from left_at: the shift''s end can move later.';
 
 -- Until now everybody joined with the code.
 update public.shift_crew set joined_by_code = true where role = 'assistant';
@@ -48,7 +52,7 @@ revoke all on private.shift_join_code from public, anon, authenticated;
 -- As in 20261130100000_shifts.sql, but not for who was taken off, and for who
 -- joined by the bus only while they ride along, or if they stayed until the
 -- shift ended: else they read neither the shift nor its positions, checks and
--- notes any more. (Crew sends notes and checks that waited before the leave.)
+-- notes any more.
 create or replace function private.is_shift_crew(p_shift_id uuid)
 returns boolean
 language sql
@@ -61,8 +65,7 @@ as $$
      where c.shift_id = p_shift_id
        and c.user_id = (select auth.uid())
        and c.removed_at is null
-       and (c.role = 'driver' or c.joined_by_code or c.left_at is null
-            or exists (select 1 from public.shift s where s.id = c.shift_id and s.ended_at <= c.left_at))
+       and (c.role = 'driver' or c.joined_by_code or not c.left_early)
   )
 $$;
 
@@ -95,6 +98,55 @@ alter policy "office and the shift's crew read notes" on public.shift_note
 
 comment on table public.shift_note is
   'Notes from the crew to the office (server#427). May name children: read by owners, editors, their author, the shift''s driver and assistants who joined with the driver''s code. Written through add_shift_note.';
+
+-- As in 20270304150000_shift_notes.sql, for whoever is or was on the shift's
+-- crew, but not for who was taken off. Not is_shift_crew: a note can wait on
+-- the phone longer than the leave, and writing one opens nothing to read.
+create or replace function public.add_shift_note(p_id uuid, p_shift_id uuid, p_body text, p_written_at timestamptz default now())
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_shift public.shift;
+  v_note public.shift_note;
+begin
+  select s.* into v_shift from public.shift s where s.id = p_shift_id;
+  if v_uid is null or v_shift.id is null
+     or not exists (
+       select 1 from public.shift_crew c
+        where c.shift_id = v_shift.id and c.user_id = v_uid and c.removed_at is null)
+     or not private.staff_has_role(v_shift.operator_id, '{owner,editor,driver}') then
+    raise exception 'not on the crew of this shift' using errcode = 'insufficient_privilege';
+  end if;
+  if p_id is null or btrim(coalesce(p_body, '')) = '' or char_length(p_body) > 1000 then
+    raise exception 'a note has 1-1000 characters' using errcode = 'invalid_parameter_value';
+  end if;
+  if v_shift.ended_at < now() - interval '7 days' then
+    raise exception 'the shift ended more than 7 days ago' using errcode = 'invalid_parameter_value';
+  end if;
+  if exists (select 1 from private.shift_note_deleted d where d.id = p_id) then
+    return jsonb_build_object('status', 'already_saved', 'id', p_id);
+  end if;
+  insert into public.shift_note (id, operator_id, shift_id, user_id, body, written_at)
+  values (p_id, v_shift.operator_id, v_shift.id, v_uid, btrim(p_body),
+          -- The phone's clock can be wrong: never before the shift, never ahead.
+          least(greatest(coalesce(p_written_at, now()), v_shift.started_at), now()))
+  on conflict (id) do nothing
+  returning * into v_note;
+  if v_note.id is null then
+    select * into v_note from public.shift_note n where n.id = p_id;
+    if v_note.user_id is distinct from v_uid or v_note.shift_id <> v_shift.id then
+      raise exception 'this id is taken' using errcode = 'unique_violation';
+    end if;
+    return jsonb_build_object('status', 'already_saved', 'id', v_note.id);
+  end if;
+  return jsonb_build_object('status', 'saved', 'id', v_note.id);
+end;
+$$;
 
 -- -----------------------------------------------------------------------------
 -- Joining
@@ -177,7 +229,7 @@ begin
   insert into public.shift_crew as c (operator_id, shift_id, user_id, role, tracking, joined_by_code)
   values (v_shift.operator_id, p_shift_id, v_uid, 'assistant', false, p_code is not null)
   on conflict (shift_id, user_id) do update
-    set left_at = null, removed_at = null, joined_by_code = c.joined_by_code or (excluded.joined_by_code and c.role = 'assistant');
+    set left_at = null, left_early = false, removed_at = null, joined_by_code = c.joined_by_code or (excluded.joined_by_code and c.role = 'assistant');
 
   return jsonb_build_object('status', 'joined', 'shift', private.shift_json(p_shift_id));
 end;
@@ -385,7 +437,7 @@ begin
   -- Also an owner or editor who rides along: "Leave" in Crew, or a leave
   -- sent again, must never end the driver's shift.
   if v_role = 'assistant' then
-    update public.shift_crew set left_at = greatest(joined_at, v_end)
+    update public.shift_crew set left_at = greatest(joined_at, v_end), left_early = true
      where shift_id = p_shift_id and user_id = v_uid and left_at is null;
     return jsonb_build_object('status', 'left', 'shift',
       case when private.can_edit(v_shift.operator_id) or private.is_shift_crew(p_shift_id) then private.shift_json(p_shift_id) end);
