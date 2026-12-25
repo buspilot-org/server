@@ -95,7 +95,7 @@ const alerts = push.alerts === 'off' ? null : new AlertDispatcher({
 const retention = pushSender === null ? null : new RetentionWarner({ store, sender: pushSender, clock: systemClock, log });
 // News posts with "send notification" switched on, pushed once each (server#136).
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
-// Notices from the office to the crew (server#425).
+// Notices from the office to the crew (server#425), shift reminders and plan changes (server#467).
 const crewPushes = pushSender === null ? null : new CrewPusher({ store, sender: pushSender, log });
 // Emails to owners when support access starts and ends (server#198); like every other send, not in a dry run.
 const supportMails = config.mail === null || config.alertsDryRun ? null

@@ -265,11 +265,31 @@ export interface CrewNoticePush {
 }
 
 /** Pushes to the crew (server#425). The database picks and claims them. */
+
+/** A claimed push about a crew member's planned shifts (server#467): one news to one sign-in. */
+export interface CrewShiftPush {
+  pushId: string;
+  /** A shift is coming up, or the plan changed. */
+  kind: 'reminder' | 'plan';
+  sessionId: string;
+  operatorId: string;
+  /** Never logged. */
+  pushToken: string;
+  language: string | null;
+  /** This attempt, from 1. */
+  attempts: number;
+  /** Of no use after this (a reminder: the shift begins). */
+  ttlS: number;
+}
 export interface CrewPushStore {
   /** Claims what to send now (private.claim_crew_notice_pushes); whoever got it sends it. */
   claimCrewNoticePushes(limit: number, maxAgeS: number): Promise<CrewNoticePush[]>;
   /** Stores the outcome; `retry`: due again after `retryInS`. */
   finishCrewNoticePush(noticeId: string, sessionId: string, result: string, retryInS: number | null): Promise<void>;
+  /** Looks which reminders and plan changes are due (private.queue_crew_shift_pushes); before claiming them. */
+  queueCrewShiftPushes(): Promise<void>;
+  claimCrewShiftPushes(limit: number): Promise<CrewShiftPush[]>;
+  finishCrewShiftPush(pushId: string, sessionId: string, result: string, retryInS: number | null): Promise<void>;
   clearCrewPushToken(sessionId: string, token: string): Promise<void>;
 }
 

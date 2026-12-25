@@ -127,4 +127,41 @@ describe('crew pushes against the database', () => {
     assert.equal(n[0] + n[1], 1);
     assert.equal(await posts(), 1);
   });
+
+  it('a changed plan wakes the engine; two engines tell the person once, without names or times (server#467)', async () => {
+    await sql`update public.operator set crew_quiet_from = null, crew_quiet_to = null where id = ${OPERATOR}`;
+    const heard: string[] = [];
+    const unlisten = await a.listenCrewMessages((p) => heard.push(p), () => undefined);
+    await sql`insert into public.planned_shift (operator_id, service_date, user_id, vehicle_id, starts_at, ends_at)
+      values (${OPERATOR}, current_date + 2, ${JA}, ${VEHICLE}, now() + interval '2 days', now() + interval '50 hours')`;
+    for (let i = 0; i < 100 && heard.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    await unlisten();
+    assert.deepEqual(heard, [`planned_shift:${OPERATOR}`]);
+    const sender = new FakeSender(new FakeClock(new Date()));
+    await pusher(a, sender).run();
+    assert.equal(sender.sent.length, 0, 'more changes may follow');
+    await sql`update private.planned_shift_change set notify_first = now() - interval '10 minutes', notify_last = now() - interval '10 minutes' where user_id = ${JA}`;
+    await Promise.all([pusher(a, sender).run(), pusher(b, sender).run()]);
+    await pusher(b, sender).run();
+    assert.deepEqual(sender.sent.map((m) => [m.target, m.payload.data.type]), [['crew-ja', 'plan_change']]);
+    assert.ok(!JSON.stringify(sender.sent).includes('Bus 1'));
+  });
+
+  it('reminds of a shift once, until it begins', async () => {
+    await sql`insert into public.planned_shift (operator_id, service_date, user_id, starts_at, ends_at)
+      values (${OPERATOR}, current_date, ${JA}, now() + interval '50 minutes', now() + interval '3 hours')`;
+    // Planned yesterday; the trigger would keep the time of the insert.
+    await sql.begin(async (tx) => {
+      await tx`alter table public.planned_shift disable trigger planned_shift_start_set`;
+      await tx`update public.planned_shift set start_set_at = now() - interval '1 day' where user_id = ${JA}`;
+      await tx`alter table public.planned_shift enable trigger planned_shift_start_set`;
+    });
+    await sql`delete from private.planned_shift_change where user_id = ${JA}`;
+    const sender = new FakeSender(new FakeClock(new Date()));
+    await Promise.all([pusher(a, sender).run(), pusher(b, sender).run()]);
+    await pusher(b, sender).run();
+    assert.deepEqual(sender.sent.map((m) => [m.target, m.payload.data.type]), [['crew-ja', 'shift_reminder']]);
+    const ttl = Number.parseInt(sender.sent[0]?.payload.android.ttl ?? '', 10);
+    assert.ok(ttl > 2900 && ttl <= 3000, 'of no use once the shift begins');
+  });
 });
