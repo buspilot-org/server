@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import type { Notice, NoticeTimetable } from '../../src/publisher-rt/notices.ts';
-import { MAX_BODY, MAX_NOTICES, MAX_TITLE, activeKey, noticesAtStop, noticesOnRoute, plainText, readNotices, safeLink } from '../../src/publisher-rt/notices.ts';
+import { MAX_ALERTS, MAX_BODY, MAX_NAMED, MAX_NOTICES, MAX_STOPS, MAX_TITLE, activeKey, noticesAtStop, noticesOnRoute, plainText, readNotices, safeLink } from '../../src/publisher-rt/notices.ts';
 import { readFeed } from '../../src/publisher-rt/read.ts';
 import { rtFile } from '../publisher-feed.ts';
 
@@ -62,6 +62,19 @@ describe('publishers\' notices: whom they are about', () => {
   it('nobody, when the timetable does not have what it names, or it names nothing', () => {
     const old = [{ agencyId: '1', routeId: 'OLD' }, { agencyId: '1', trip: { tripId: 'OLD' } }, { agencyId: '1', stopId: 'OLD' }];
     assert.deepEqual(read({ informedEntity: old }, { informedEntity: [] }), []);
+    assert.deepEqual(read({ informedEntity: [{ agencyId: '1', trip: { startDate: '20261225' } }] }), [], 'a trip it does not name');
+  });
+
+  it('buses only: a notice for all trains is not for these riders', () => {
+    assert.deepEqual(read({ informedEntity: [{ agencyId: '1', routeType: 1 }] }), []);
+    assert.equal(onRoute(read({ informedEntity: [{ routeType: 3 }] })).length, 1);
+    assert.equal(onRoute(read({ informedEntity: [{ routeType: 702 }] })).length, 1);
+  });
+
+  it('at a stop only the routes the viewer may see', () => {
+    const n = read({ informedEntity: [{ stopId: 'S2' }] });
+    assert.deepEqual(noticesAtStop(n, ref('S2'), [ref('R2')], now)[0]?.routeIds, [ref('R2')]);
+    assert.deepEqual(noticesAtStop(n, ref('S2'), [], now), []);
   });
 });
 
@@ -97,6 +110,7 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(plainText('<b>運休</b><br/>1月<script>alert(1)</script>', 100), '運休\n1月alert(1)');
     assert.equal(plainText('<<b>script>x', 100), 'x', 'also when taking out one makes another');
     assert.equal(plainText('A\u202Eevil\u202C\u200B\u0000\u0007B', 100), 'AevilB');
+    assert.equal(plainText('<<<<<<b>b>b>b>b>img src=x onerror=alert(1)>hi', 100), 'img src=x onerror=alert(1)hi', 'nested deeper than it looks');
     assert.equal(plainText(' a \r\n\r\n\r\n\r\n  b\t c ', 100), 'a\n\nb c');
     assert.equal(plainText('a\r\nb', 100, true), 'a b');
     assert.equal(plainText('5 < 6 と ＜重要＞', 100), '5 < 6 と ＜重要＞');
@@ -109,7 +123,31 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(Array.from(v.body.ja ?? '').length, MAX_BODY);
     const from = performance.now();
     plainText('<a'.repeat(2_000_000), MAX_BODY);
+    const wide = ja('\u3000'.repeat(957));
+    read(...Array.from({ length: 1750 }, () => ({ headerText: wide })), { headerText: { translation: Array.from({ length: 1750 }, () => wide.translation[0]) } });
     assert.ok(performance.now() - from < 1000);
+    assert.equal(plainText(' 運休 \n\u3000\n\u3000本日', 100, true), '運休 本日');
+  });
+
+  it('looks up no more than a limit, and each id once', () => {
+    const asked = { stops: 0, trips: 0 };
+    const counting: NoticeTimetable = {
+      ...timetable,
+      trip: (k, id) => { asked.trips++; return timetable.trip(k, id); },
+      routesAt: () => { asked.stops++; return Array.from({ length: 5 }, (_, i) => ref(`R${String(i)}`)); },
+    };
+    const look = (...informedEntity: Record<string, unknown>[]) => {
+      asked.stops = 0; asked.trips = 0;
+      return readNotices(KEY, readFeed(rtFile(new Date(now), [{ id: 'A', alert: alert({ informedEntity }) }])), counting);
+    };
+    const times = (n: number, f: (i: number) => Record<string, unknown>) => Array.from({ length: n }, (_, i) => f(i));
+    look(...times(5000, () => ({ stopId: 'S2' })), ...times(5000, () => ({ trip: { tripId: 'T1' } })));
+    assert.deepEqual(asked, { stops: 1, trips: 0 }, 'the stop alone used up the limit');
+    look(...times(3000, (i) => ({ stopId: `S${String(i)}` })));
+    assert.equal(asked.stops, MAX_STOPS);
+    look(...times(MAX_NAMED + 500, (i) => ({ trip: { tripId: `X${String(i)}` } })));
+    assert.equal(asked.trips, MAX_NAMED);
+    assert.equal(read(...times(MAX_ALERTS + 5, (i) => ({ descriptionText: ja(String(i)) }))).length, MAX_ALERTS);
   });
 
   it('in Japanese and English only, without readings; no language is Japanese', () => {
@@ -127,13 +165,13 @@ describe('publishers\' notices: text from outside', () => {
     assert.deepEqual(onRoute(read({ url: ja('javascript:alert(1)') }))[0]?.url, {});
   });
 
-  it('at most ten on one route, the one ending first at the top; an id given twice counts once', () => {
+  it('at most ten on one route, the one ending first at the top; the same id for two texts does not hide one', () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ descriptionText: ja(String(i)), activePeriod: [{ end: now / 1000 + (30 - i) * DAY }] }));
     const shown = onRoute(read(...many));
     assert.equal(shown.length, MAX_NOTICES);
     assert.equal(shown[0]?.body.ja, '29');
     const twice = readFeed(rtFile(new Date(now), [{ id: 'A', alert: alert({}) }, { id: 'A', alert: alert({ descriptionText: ja('他') }) }]));
-    assert.equal(readNotices(KEY, twice, timetable).length, 1);
+    assert.equal(new Set(readNotices(KEY, twice, timetable).map((n) => n.id)).size, 2);
   });
 
   it('keeps its id when the publisher changes the text', () => {

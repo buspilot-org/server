@@ -392,7 +392,10 @@ export class ContentDiffer {
     if (whole) return content;
     const removed = [...before.keys()].filter((id) => !next.has(id));
     if (changed.length === 0 && removed.length === 0) return null;
-    return { ...content, partial: true, trips: changed, ...(removed.length > 0 ? { removed } : {}) };
+    // A publisher's notices can be long, and are in the head: unchanged, so not told again with every bus that moves.
+    const rest: Record<string, unknown> = { ...content };
+    delete rest.notices;
+    return { ...rest, partial: true, trips: changed, ...(removed.length > 0 ? { removed } : {}) };
   }
 }
 

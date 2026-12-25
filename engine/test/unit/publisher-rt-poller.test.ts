@@ -337,7 +337,52 @@ describe('asking publishers for live data', () => {
       assert.deepEqual(view.seen, []);
     });
 
-    it('never hold up the live data of the same round', async () => {
+    it('are looked up again in a new timetable file, without asking the publisher', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      const [first] = askedAlerts();
+      const path = join(dir, 'next.sqlite');
+      writeMergedFeeds(path, [{ ...spec, route: { ...spec.route, gtfsId: 'R9' }, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      db = new DatabaseSync(path, { readOnly: true });
+      await run(p, 10, view.look);
+      assert.deepEqual(view.seen, [], 'the route is gone');
+      db.close();
+      db = withAlerts;
+      await run(p, 10, view.look);
+      assert.equal(view.seen.length, 1);
+      assert.deepEqual(askedAlerts(), [first]);
+    });
+
+    it('are asked for again after a new timetable file when nobody looked meanwhile', async () => {
+      const p = live();
+      p.noticesOfRoute(ROUTE);
+      await run(p, WATCH_S + 10);
+      const path = join(dir, 'later.sqlite');
+      writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      db = new DatabaseSync(path, { readOnly: true });
+      p.noticesOfRoute(ROUTE);
+      await run(p, 5);
+      assert.equal(askedAlerts().length, 2);
+      assert.deepEqual(askedAlerts()[1]?.validators, {}, 'the whole file');
+      assert.equal(bodies(p).length, 1);
+      db.close();
+    });
+
+    it('do not make an alert wait for live data that is not being asked for', async () => {
+      const p = live();
+      answer = (url) => (url === TU ? { kind: 'failed', reason: 'HTTP 429', retryAfterS: 3600 } : url === AL ? { kind: 'unchanged' } : good(url));
+      p.ofRoute(ROUTE);
+      await run(p, WATCH_S + 200);
+      answer = (url) => (url === AL ? new Promise(() => undefined) : good(url));
+      p.ofRoute(ROUTE);
+      p.tick();
+      await new Promise(setImmediate);
+      assert.equal(askedAlerts().length, 2, 'under way');
+      assert.equal(p.awaits(FEED_KEY), false);
+    });
+
+    it('never hold up live data: of the same feed or of another one', async () => {
       let release: () => void = () => undefined;
       answer = (url) => (url === AL ? new Promise((resolve) => { release = () => { resolve(alerts()); }; }) : good(url));
       const p = live();
@@ -347,6 +392,11 @@ describe('asking publishers for live data', () => {
       await new Promise(setImmediate);
       assert.equal(p.ofRoute(ROUTE).length, 1, 'the bus is there');
       assert.equal(p.awaits(FEED_KEY), false);
+      now = new Date(now.getTime() + 60_000);
+      p.tick();
+      await new Promise(setImmediate);
+      await new Promise(setImmediate);
+      assert.deepEqual(asked.filter((a) => a.at === now.getTime()).map((a) => a.url), [TU, VP], 'the host is asked for live data all the same');
       release();
       await p.idle();
       assert.equal(bodies(p).length, 1);

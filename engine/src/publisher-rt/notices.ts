@@ -27,9 +27,16 @@ export const MAX_BODY = 1000;
 const MAX_URL = 500;
 /** Longer, or without an end: not news, but advertising or a forgotten entry. */
 export const MAX_VALID_S = 366 * 24 * 3600;
-/** At most this many alerts of a file, and this many routes, stops and trips named in them, are looked at. */
+/**
+ * At most this many alerts of a file are looked at, this many routes and
+ * trips they are about (a stop counts for every route that serves it), and
+ * this many different stops: the lookups must not hold up the Engine.
+ */
 export const MAX_ALERTS = 2000;
-export const MAX_ENTITIES = 20_000;
+export const MAX_NAMED = 10_000;
+export const MAX_STOPS = 1000;
+/** Of a text's translations only the first ones are looked at, and per language at most two. */
+const MAX_TRANSLATIONS = 20;
 /** At most this many notices on a route or stop. */
 export const MAX_NOTICES = 10;
 
@@ -89,8 +96,10 @@ export function plainText(s: string, max: number, oneLine = false): string {
     if (less === t) break;
     t = less;
   }
+  // Nested deeper than any text is: no brackets at all then.
+  if (t.search(TAG) >= 0) t = t.replace(/[<>]/g, '');
   t = t.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\S\n\u3000]+/g, ' ');
-  t = (oneLine ? t.replace(/\s*\n\s*/g, ' ') : t.replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
+  t = (oneLine ? t.split('\n').map((l) => l.trim()).filter((l) => l !== '').join(' ') : t.replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
   const chars = Array.from(t); // whole characters, not halves of an emoji
   return chars.length <= max ? t : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
@@ -105,9 +114,10 @@ function languageOf(tag: string | undefined): 'ja' | 'en' | null {
 
 function texts(t: RtText | undefined, clean: (s: string) => string): I18nText {
   const out: I18nText = {};
-  for (const { text, language } of t?.translation ?? []) {
+  const tries = { ja: 2, en: 2 };
+  for (const { text, language } of t?.translation.slice(0, MAX_TRANSLATIONS) ?? []) {
     const l = languageOf(language);
-    if (l === null || text === undefined || out[l] !== undefined) continue;
+    if (l === null || text === undefined || out[l] !== undefined || tries[l]-- <= 0) continue;
     const s = clean(text);
     if (s !== '') out[l] = s;
   }
@@ -150,12 +160,33 @@ function widen(target: Target, routeId: string, trip: string | null, stop: strin
   else r.stops?.add(stop);
 }
 
+type Entity = RtAlert['informedEntity'][number];
+
+/** `t`, asked once per id: a file names the same few routes, trips and stops again and again. */
+function remembering(t: NoticeTimetable, feedKey: string): NoticeTimetable & { stops: number } {
+  const once = <T>(find: (id: string) => T): ((id: string) => T) => {
+    const known = new Map<string, T>();
+    return (id) => {
+      if (!known.has(id)) known.set(id, find(id));
+      return known.get(id) as T;
+    };
+  };
+  const trip = once((id) => t.trip(feedKey, id));
+  const hasRoute = once((id) => t.hasRoute(feedKey, id));
+  const out = { stops: 0, trip: (_: string, id: string) => trip(id), hasRoute: (_: string, id: string) => hasRoute(id), routesAt: (_: string, id: string) => routesAt(id), tripCount: t.tripCount.bind(t) };
+  const routesAt = once((id) => (++out.stops > MAX_STOPS ? [] : t.routesAt(feedKey, id)));
+  return out;
+}
+
+/** Bus, trolleybus and their extended types: a notice for all trains is not for these riders. */
+const isBus = (type: number): boolean => type === 3 || type === 11 || (type >= 200 && type < 300) || (type >= 700 && type < 900);
+
 /**
  * Whom an entity names: the most exact field decides. What the timetable
  * does not have names nobody: an old route id must not make it a notice for
- * the whole operator.
+ * the whole operator. Returns how many routes or trips it added.
  */
-function resolve(target: Target, feedKey: string, e: RtAlert['informedEntity'][number], timetable: NoticeTimetable): void {
+function resolve(target: Target, feedKey: string, e: Entity, timetable: NoticeTimetable): number {
   const stop = e.stopId ? stableRef(feedKey, e.stopId) ?? null : null;
   const routeGtfsId = e.routeId || e.trip?.routeId;
   if (e.trip?.tripId) {
@@ -165,32 +196,41 @@ function resolve(target: Target, feedKey: string, e: RtAlert['informedEntity'][n
     const route = timetable.hasRoute(feedKey, routeGtfsId) ? stableRef(feedKey, routeGtfsId) : undefined;
     if (route !== undefined) widen(target, route, null, stop);
   } else if (e.stopId) {
-    for (const route of timetable.routesAt(feedKey, e.stopId)) widen(target, route, null, stop);
-  } else if (e.agencyId || e.routeType !== undefined) target.everywhere = true;
+    const routes = timetable.routesAt(feedKey, e.stopId);
+    for (const route of routes) widen(target, route, null, stop);
+    return Math.max(1, routes.length);
+  } else if (e.trip) {
+    // A trip it does not name: nobody, not everybody.
+  } else if (e.routeType !== undefined ? isBus(e.routeType) : e.agencyId) target.everywhere = true;
+  return 1;
 }
 
 /** The notices of a file, equal texts joined. Those that are over or not yet valid too: `noticesOn` looks at the time. */
 export function readNotices(feedKey: string, feed: RtFeed, timetable: NoticeTimetable): Notice[] {
   const byText = new Map<string, Notice>();
-  let left = MAX_ENTITIES;
-  const seen = new Set<string>();
+  const found = remembering(timetable, feedKey);
+  let left = MAX_NAMED;
+  const names = new Set<string>();
   for (const { id, alert } of feed.entity.filter((e) => e.alert !== undefined).slice(0, MAX_ALERTS)) {
-    // The same id twice breaks the specification: the first counts.
-    if (!alert || (id !== undefined && seen.has(id))) continue;
-    if (id !== undefined) seen.add(id);
+    if (!alert) continue;
     const title = texts(alert.headerText, (s) => plainText(s, MAX_TITLE, true));
     const body = texts(alert.descriptionText, (s) => plainText(s, MAX_BODY));
     if (Object.keys(title).length === 0 && Object.keys(body).length === 0) continue;
     const target: Target = { everywhere: false, routes: new Map() };
-    const entities = alert.informedEntity.slice(0, Math.max(0, left));
-    left -= entities.length;
-    for (const e of entities) resolve(target, feedKey, e, timetable);
+    for (const e of alert.informedEntity) {
+      if (left <= 0) break;
+      left -= resolve(target, feedKey, e, found);
+    }
     if (!target.everywhere && target.routes.size === 0) continue;
     const url = texts(alert.url, safeLink);
     const key = JSON.stringify([title, body, url]);
     let notice = byText.get(key);
     if (!notice) {
-      const name = createHash('sha256').update(`${feedKey}\n${id ?? key}`).digest('base64url').slice(0, 16);
+      const nameOf = (what: string): string => createHash('sha256').update(`${feedKey}\n${what}`).digest('base64url').slice(0, 16);
+      let name = nameOf(id ?? key);
+      // Some give every alert the same id: the text tells them apart.
+      if (names.has(name)) name = nameOf(`${id ?? ''}\n${key}`);
+      names.add(name);
       byText.set(key, notice = { id: name, title, body, url, parts: [] });
     }
     notice.parts.push({ periods: periodsOf(alert), target });
