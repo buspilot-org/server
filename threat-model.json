@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 724,
+    "documented": 727,
     "inferred": 0
   },
   "components": [
@@ -66,7 +66,9 @@
         "card_sign_in(phone_secret, card_secret, pin, start_code, new_pin, keep_session), record_card_session(session, card, phone, user, pin_version), end_card_session(session)",
         "signup_open()",
         "claim_signup_account(client), signup_unconfirmed_account(email), create_operator_for_signup(…)",
-        "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+        "start_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+        "shifts_to_join(operator), join_shift(shift, code)",
+        "shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)",
         "resolve_shift_overlap(id)",
         "submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check",
         "issue_vehicle_phone_id(vehicle, replace)",
@@ -1393,13 +1395,31 @@
       "source": "README \"Staff sign-in email\", \"Auth emails with a plain-text part\"; supabase/functions/send-auth-email/render.ts header: \"Values are HTML-escaped in the HTML part\""
     },
     {
-      "entry_point": "start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
+      "entry_point": "start_shift, end_shift, change_shift_vehicle, vehicle_trips_today",
       "parameter": "vehicle, phone ID, shift, takeover; for a start sent later a shift ID made on the phone and the start time",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an end time sent by the driver, an owner or an editor replaces an end the Engine set, earlier or later, but not if it is more than 16 hours after the start, and not past the next shift of the same phone or person",
+      "caller_must_enforce": "none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an assistant, also one who is an owner or editor, only leaves with end_shift and moves no end; an end time sent by the driver, or by an owner or editor who did not ride along, replaces an end the Engine set, earlier or later, but not if it is more than 16 hours after the start, and not past the next shift of the same phone or person",
       "provenance": "documented",
       "source": "engine/README.md \"Shifts\"; supabase/migrations/20261130100000_shifts.sql header: \"positions of one operator's phone must never reach another's vehicle\""
+    },
+    {
+      "entry_point": "shifts_to_join(operator), join_shift(shift, code)",
+      "parameter": "operator id, shift id, code from the driver's phone",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — staff of the operator, not support or a bus screen, else 42501; the list has the running shifts' ids, bus names and drivers' display names only; joining makes an assistant, never a driver, and never tracks (D-SHIFT-JOIN-ANY-STAFF); a code must be the shift's current one, else 22023; who the driver took off the shift needs one",
+      "provenance": "documented",
+      "source": "README \"Joining a shift as an assistant\"; supabase/tests/96_join_shift_by_bus_test.sql"
+    },
+    {
+      "entry_point": "shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)",
+      "parameter": "shift id, user id",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — only the driver on that open shift (bus_shift_join_code: only the screen of its bus), else 42501, the same for an unknown id; the code has 122 random bits and is replaced when someone is taken off; only assistants can be taken off",
+      "provenance": "documented",
+      "source": "README \"Joining a shift as an assistant\"; supabase/migrations/20270312100000_join_shift_by_bus.sql"
     },
     {
       "entry_point": "resolve_shift_overlap(id)",
@@ -2532,7 +2552,7 @@
       "severity_tier": "security",
       "conditions": "notes from the crew are read only by real owners and editors of the operator and by the crew of that shift while they are staff, not by support, other drivers, riders or the public; they are in no push, log or live message, and go with the shift",
       "provenance": "documented",
-      "source": "README \"Notes from the crew to the office\"; supabase/migrations/20270304150000_shift_notes.sql header"
+      "source": "README \"Notes from the crew to the office\", \"Joining a shift as an assistant\"; supabase/migrations/20270304150000_shift_notes.sql header"
     },
     {
       "property": "P-LOGS-NO-POSITIONS",
@@ -3057,6 +3077,13 @@
       "false_friend": true,
       "provenance": "documented",
       "source": "supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README \"Starting a shift without signal\", \"Ending a shift without signal\"; engine/README.md \"Two shifts on one bus\""
+    },
+    {
+      "property": "D-SHIFT-JOIN-ANY-STAFF",
+      "reason": "database; staff of one operator trust each other this far, another operator's staff never join (P-TENANT-RLS); others' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver's shift cannot be ended or its driver changed by joining. Basis: a maintainer decision",
+      "false_friend": false,
+      "provenance": "documented",
+      "source": "README \"Joining a shift as an assistant\"; maintainer, 2026-12"
     },
     {
       "property": "D-PLAN-LIMITS-NOT-ACCESS-RULES",
