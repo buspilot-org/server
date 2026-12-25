@@ -169,6 +169,33 @@ describe('notices of the public API against the database', () => {
     assert.deepEqual(await codeOf(await ask(drafts, 'POST', `/notices/${draftId}/withdraw`)), [409, 'notice_locked']);
   });
 
+  /** Asks while `change` is done but not committed yet; the answer once it is. */
+  async function during(change: (tx: typeof sql) => Promise<unknown>, request: () => Promise<Response>): Promise<Response> {
+    let asked: Promise<Response> | undefined;
+    await sql.begin(async (tx) => {
+      await change(tx as unknown as typeof sql);
+      let answered = false;
+      asked = request().finally(() => { answered = true; });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(answered, false, 'it waits');
+    });
+    assert.ok(asked);
+    return await asked;
+  }
+
+  it('a person saves at the same moment, or the route is deleted: the write waits, and then knows', async () => {
+    const made = await (await ask(drafts, 'POST', '/notices', notice('race'), 'race-1')).json() as Answer;
+    const path = `/notices/${made.notice.id}`;
+    const changed = await during(async (tx) => {
+      await tx`select set_config('request.jwt.claims', ${JSON.stringify({ sub: OWNER, role: 'authenticated' })}, true)`;
+      await tx`set local role authenticated`;
+      await tx`update public.post set title = '{"ja": "by a person"}' where id = ${made.notice.id}`;
+    }, () => ask(drafts, 'PATCH', path, { title: { ja: 'X' } }));
+    assert.deepEqual(await codeOf(changed), [409, 'notice_locked']);
+    const created = await during((tx) => tx`delete from public.route where id = ${OTHER_ROUTE}`, () => ask(sender, 'POST', '/notices', notice('y', { target: { route: OTHER_ROUTE } }), 'race-2'));
+    assert.deepEqual(await codeOf(created), [404, 'not_found']);
+  });
+
   it('a key that ended writes nothing, even before the engine has heard of it; its notices stay', async () => {
     const key = keys.find(drafts.key);
     assert.ok(key);

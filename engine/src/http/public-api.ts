@@ -46,7 +46,7 @@ import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { ApiKey, ApiKeys, ApiPermission } from '../api/keys.ts';
-import type { ApiNotices, NoticeRefusal } from '../api/notices.ts';
+import type { ApiNotices, NoticeRefusal, NoticeRow } from '../api/notices.ts';
 import { apiNotice, END_RULE, InvalidNotice, newNoticeOf, noticeChangeOf, NoticesUnavailable, warningsOf } from '../api/notices.ts';
 import type { ApiTrip } from '../api/trips.ts';
 import { apiRoutes, apiTripById, apiTrips, covers, showsTrip, TRIP_STATUSES } from '../api/trips.ts';
@@ -143,7 +143,7 @@ const TRIPS_SHARED_MAX = 20;
 
 /**
  * The last trips per group of keys, and the answers made from them per
- * filter: the only answers whose size grows with the operator's timetable. A
+ * filter: their size grows with the operator's timetable. A
  * key may ask 60 times at once, and positions and arrival alerts run in the
  * same process (threat-model.md, `API-LOAD`).
  */
@@ -173,6 +173,9 @@ class SharedTrips {
   }
 }
 
+/** A list of notices is filtered and written out once in this time (ms); the trips of late messages may change meanwhile. */
+const NOTICES_SHARED_MS = 1000;
+
 /** Set by `mountPublicApi` for requests on the public host name. */
 interface Env { Bindings: { publicHost?: boolean } }
 
@@ -184,8 +187,8 @@ const BODY_MAX = 256 * 1024;
 /** A body that takes longer is given up (ms). */
 const BODY_TIME_MS = 10_000;
 
-/** The JSON in the body; undefined: none, or not JSON. */
-async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' | 'body_too_large'> {
+/** The JSON in the body. */
+async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' | 'too_slow' | 'body_too_large'> {
   if (Number(c.req.header('Content-Length') ?? 0) > BODY_MAX) return 'body_too_large';
   const reader = c.req.raw.body?.getReader();
   if (!reader) return 'invalid_json';
@@ -202,12 +205,16 @@ async function readBody(c: Context): Promise<{ json: unknown } | 'invalid_json' 
       }
       parts.push(r.value as Uint8Array);
     }
-    return late.signal.aborted ? 'invalid_json' : { json: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))) as unknown };
+    return late.signal.aborted ? 'too_slow' : { json: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))) as unknown };
   } catch {
-    return 'invalid_json';
+    return late.signal.aborted ? 'too_slow' : 'invalid_json';
   } finally {
     clearTimeout(timer);
   }
+}
+
+function badBody(c: Context, why: 'invalid_json' | 'too_slow' | 'body_too_large'): Response {
+  return why === 'too_slow' ? problem(c, 'invalid_json', undefined, { field: null, detail: 'The body did not arrive within 10 seconds.' }) : problem(c, why);
 }
 
 /** An answer to a write: about this moment, for nobody to keep. */
@@ -327,7 +334,18 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
   /** A late message from the crew names its trip: only with one that the key is shown. */
   const readable = (key: ApiKey, ctx: ViewContext) => (n: { tripId: string | null }): boolean => n.tripId === null || showsTrip(ctx, key, n.tripId);
 
-  endpoint('/api/v1/notices', 'notices:read', async (key, ctx) => render({ notices: (await notices.list(key)).filter(readable(key, ctx)).map(apiNotice) }));
+  // By the list itself: ApiNotices keeps one for a while, and only for the same key with the same rights.
+  const lists = new WeakMap<readonly NoticeRow[], { at: number; answer: Rendered }>();
+  endpoint('/api/v1/notices', 'notices:read', async (key, ctx) => {
+    const rows = await notices.list(key);
+    const now = nowMs();
+    let kept = lists.get(rows);
+    if (!kept || now - kept.at >= NOTICES_SHARED_MS || now < kept.at) {
+      kept = { at: now, answer: render({ notices: rows.filter(readable(key, ctx)).map(apiNotice) }) };
+      lists.set(rows, kept);
+    }
+    return kept.answer;
+  });
 
   endpoint('/api/v1/notices/:id', 'notices:read', async (key, ctx, c) => {
     const id = (c.req.param('id') ?? '').toLowerCase();
@@ -343,7 +361,7 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     const idempotencyKey = c.req.header('Idempotency-Key') ?? '';
     if (!/^[\x21-\x7e]{1,255}$/.test(idempotencyKey)) return problem(c, 'idempotency_key_required');
     const body = await readBody(c);
-    if (typeof body === 'string') return problem(c, body);
+    if (typeof body === 'string') return badBody(c, body);
     const r = await notices.create(key, idempotencyKey, newNoticeOf(body.json));
     if (r.status !== 'ok') return refused(c, r);
     const notice = apiNotice(r.notice);
@@ -356,7 +374,7 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     const id = c.req.param('id').toLowerCase();
     if (!isUuid(id)) return problem(c, 'not_found');
     const body = await readBody(c);
-    if (typeof body === 'string') return problem(c, body);
+    if (typeof body === 'string') return badBody(c, body);
     const r = await notices.change(key, id, noticeChangeOf(body.json));
     if (r.status !== 'ok') return refused(c, r);
     const notice = apiNotice(r.notice);

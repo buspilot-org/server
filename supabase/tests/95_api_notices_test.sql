@@ -284,6 +284,9 @@ select is((select count(*) from private.api_notices(pg_temp.id('d4'))), 200::big
 select is((select n -> 'title' ->> 'ja' from private.api_notices(pg_temp.id('d4')) n offset 1 limit 1), 'n1', '… the newest');
 select is((select count(*) from public.post p cross join lateral private.api_notices(pg_temp.id('d4'), p.id) where p.title ->> 'ja' = 'n250'), 1::bigint, '… older ones by their ID');
 
+update public.post set body = jsonb_build_object('ja', repeat('x', 10000), 'en', repeat('x', 10000)) where route_id = pg_temp.id('b2');
+select is((select count(*) from private.api_notices(pg_temp.id('d4'))), 50::bigint, 'fewer when the texts are long: about 1 MB together');
+
 -- =============================================================================
 -- Keys that end or are replaced
 -- =============================================================================

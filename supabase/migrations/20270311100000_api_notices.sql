@@ -336,6 +336,8 @@ begin
   if v_refused is null and p_publish and 'notices:publish' <> all (v_key.permissions) then
     v_refused := 'permission_required';
   end if;
+  -- A route that is being deleted: wait, then it is not found.
+  perform 1 from public.route r where r.id = p_route_id and r.operator_id = v_key.operator_id for key share;
   if v_refused is null and not private.api_key_covers(v_key, p_route_id) then
     v_refused := 'not_found';
   end if;
@@ -472,7 +474,7 @@ begin
     return jsonb_build_object('status', 'ok');
   end if;
   if v_post.published_at <= now() then
-    -- As private.end_late_messages: a push that waits is not sent any more.
+    -- As private.end_late_messages: a push that has not started is not sent any more.
     update public.post p set expires_at = greatest(now(), p.published_at + interval '1 microsecond') where p.id = v_post.id;
   else
     -- No rider has seen it.
@@ -494,7 +496,9 @@ comment on function private.api_withdraw_notice(uuid, uuid) is
 -- riders see now on the routes it covers; to all members only for a key with
 -- all routes. Never one for a group. A late message from the crew is marked
 -- by its tripId: the engine shows it only if it shows the trip. The newest
--- 200, without counting late messages; with p_id only that one.
+-- 200, without counting late messages, and fewer when their texts are longer
+-- than about 1 MB together: the engine handles the list in the process that
+-- also handles positions. With p_id only that one.
 create function private.api_notices(p_key_id uuid, p_id uuid default null)
 returns setof jsonb
 language sql
@@ -520,9 +524,12 @@ as $$
        and case when p.id in (select o.post_id from own o) then p.published_at is null or p.expires_at is null or p.expires_at > now() - interval '30 days'
                 else p.published_at <= now() and (p.expires_at is null or p.expires_at > now()) end
   ), newest as (
-    (select r.* from readable r where r.trip_instance_id is null order by r.at desc, r.id limit 200)
+    select r.post, r.own, r.at, r.id from (
+      select x.*, sum(octet_length((x.post).title::text) + octet_length((x.post).body::text)) over (order by x.at desc, x.id rows between unbounded preceding and 1 preceding) as before
+        from (select y.* from readable y where y.trip_instance_id is null order by y.at desc, y.id limit 200) x
+    ) r where coalesce(r.before, 0) < 1000000
     union all
-    select r.* from readable r where r.trip_instance_id is not null
+    select r.post, r.own, r.at, r.id from readable r where r.trip_instance_id is not null
   )
   select private.api_notice_json(n.post, n.own) from newest n order by n.at desc, n.id
 $$;

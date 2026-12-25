@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:c87abd24b4d97eca10579ddad1199c6ee279298002ed4ae8df1fb7fab602ed1b
+prose_version: threat-model.md@sha256:93b8d0a5e18a4187cdea1725584f286da6588aeea0039212493f050122c9297c
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -712,8 +712,8 @@ entry_points:
     - size
     caller_must_enforce: none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER),
       50 a second for all keys together (429); a body is read only for a key with notices:draft or notices:publish, up to
-      256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once and 30 wait,
-      else 503
+      256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once, 1 per operator,
+      and 15 per operator and 60 in all wait, else 503
     provenance:
       kind: documented
       source: engine/README.md "Public API", "Limits"
@@ -747,8 +747,8 @@ entry_points:
     attacker_controllable: true
     control_kinds:
     - resource-name
-    caller_must_enforce: 'none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 in
-      the list, besides late messages of the crew'
+    caller_must_enforce: 'none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 and
+      about 1 MB of text in the list, besides late messages of the crew'
     provenance:
       kind: documented
       source: engine/README.md "Public API"; engine/public-api.openapi.json

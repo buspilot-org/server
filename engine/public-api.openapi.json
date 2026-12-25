@@ -401,7 +401,7 @@
       "get": {
         "operationId": "listNotices",
         "summary": "Notices to riders",
-        "description": "Needs `notices:read`. The newest first, at most 200:\n\n- the notices that riders see now on the routes this key covers, and those to all members if the key covers all routes, whoever wrote them;\n- the crew's messages that a trip is late, as long as the trip is shown (`target.trip`), on top of the 200;\n- the notices this key made (`own`), also drafts, scheduled ones, and those that ended in the last 30 days. A key that replaced another one takes over its notices.\n\nDrafts written in Office and notices for a group are never there. A change can take 10 seconds to show here, `GET /notices/{id}` has it at once.",
+        "description": "Needs `notices:read`. The newest first, at most 200, and fewer when the texts are very long (about 1 MB together); older ones by their ID:\n\n- the notices that riders see now on the routes this key covers, and those to all members if the key covers all routes, whoever wrote them;\n- the crew's messages that a trip is late, as long as the trip is shown (`target.trip`), on top of the 200;\n- the notices this key made (`own`), also drafts, scheduled ones, and those that ended in the last 30 days. A key that replaced another one takes over its notices.\n\nDrafts written in Office and notices for a group are never there. A change can take 10 seconds to show here, `GET /notices/{id}` has it at once.",
         "parameters": [{ "$ref": "#/components/parameters/IfNoneMatch" }],
         "responses": {
           "200": {
@@ -601,7 +601,7 @@
       "post": {
         "operationId": "withdrawNotice",
         "summary": "Withdraw a notice this key made",
-        "description": "Needs `notices:draft` or `notices:publish`. Takes no body. A published notice ends now: riders no longer see it, and a push that has not gone out yet is not sent. One that no rider has seen, a draft or a scheduled one, is deleted. No limit but the requests a minute.\n\n`notice_locked` as for changing. Asked again for a notice that has ended: `204` again; for one that was deleted, `404`.",
+        "description": "Needs `notices:draft` or `notices:publish`. Takes no body. A published notice ends now: riders no longer see it, and a push that has not started is not sent. If sending has begun, some phones can still get it. One that no rider has seen, a draft or a scheduled one, is deleted. No limit but the requests a minute.\n\n`notice_locked` as for changing. Asked again for a notice that has ended: `204` again; for one that was deleted, `404`.",
         "parameters": [{ "$ref": "#/components/parameters/NoticeId" }],
         "responses": {
           "204": { "description": "It is withdrawn." },
@@ -645,7 +645,7 @@
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "BadNotice": {
-        "description": "`invalid_notice`: a field is missing, unknown or has a value that is not allowed; `field` names it and `detail` says what it should be. `invalid_json`: the body is not JSON. `idempotency_key_required` (only when creating): the header is missing or not allowed.",
+        "description": "`invalid_notice`: a field is missing, unknown or has a value that is not allowed; `field` names it and `detail` says what it should be. `invalid_json`: the body is not JSON, or did not arrive within 10 seconds. `idempotency_key_required` (only when creating): the header is missing or not allowed.",
         "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
       },
       "NoticeConflict": {
@@ -872,7 +872,7 @@
             "description": "Only for the key's own notices with a push, else `null`.",
             "required": ["phones", "fewerThanFive"],
             "properties": {
-              "phones": { "type": ["integer", "null"], "minimum": 5, "description": "Phones the push was sent to; `null` when it has not gone out, or went to fewer than 5." },
+              "phones": { "type": ["integer", "null"], "minimum": 5, "description": "Phones the push was meant for when sending began; `null` when it has not begun, or when they were fewer than 5." },
               "fewerThanFive": { "type": "boolean", "description": "It went to fewer than 5 phones, perhaps to none: the exact number could tell who they are." }
             }
           }

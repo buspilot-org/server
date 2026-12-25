@@ -46,7 +46,7 @@ const snapshot: LiveSnapshot = {
 
 const text = (n: number): string => `bpk_${String(n).padStart(8, '0')}_${String(n).padStart(48, '0')}`;
 
-interface Api { ask: (method: string, path: string, o?: { key?: number; body?: unknown; headers?: Record<string, string> }) => Promise<Response>; tick: (ms: number) => void; pushes: () => number; set: (keys: Partial<ApiKey>[]) => Promise<void> }
+interface Api { ask: (method: string, path: string, o?: { key?: number; body?: unknown; headers?: Record<string, string> }) => Promise<Response>; tick: (ms: number) => void; pushes: () => number; set: (keys: Partial<ApiKey>[]) => Promise<void>; raw: (r: Request) => Promise<Response> }
 
 async function setup(store: Partial<ApiNoticeStore>, first: Partial<ApiKey>[] = [{}]): Promise<Api> {
   let ms = NOW.getTime();
@@ -81,6 +81,7 @@ async function setup(store: Partial<ApiNoticeStore>, first: Partial<ApiKey>[] = 
     }),
     tick: (n) => { ms += n; }, pushes: () => pushes,
     set: async (k) => { rows = k; await keys.reload(); },
+    raw: async (r) => await app.request(r),
   };
 }
 
@@ -153,13 +154,44 @@ describe('public API: reading notices (server#454)', () => {
     let most = 0;
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => { release = r; });
-    const s = await setup({ notices: async (_k, id) => { most = Math.max(most, ++open); await gate; open--; return id === null ? [] : [notice(1, { id })]; } });
+    // Five other operators: OP's key asks far too much, and theirs still get their answers.
+    const others = [1, 2, 3, 4, 5].map((n) => ({ operatorId: uuid(900 + n) }));
+    const s = await setup({ notices: async (_k, id) => { most = Math.max(most, ++open); await gate; open--; return id === null ? [] : [notice(1, { id })]; } }, [{}, ...others]);
     const asked = Array.from({ length: 35 }, (_, n) => s.ask('GET', `/notices/${uuid(n)}`));
     await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([open, most], [1, 1], 'one operator uses one at a time');
+    const theirs = others.map((_, n) => s.ask('GET', `/notices/${uuid(n)}`, { key: n + 1 }));
+    await new Promise((r) => setTimeout(r, 20));
     release();
-    const statuses = (await Promise.all(asked)).map((r) => r.status);
+    const count = async (all: Promise<Response>[], status: number): Promise<number> => (await Promise.all(all)).filter((r) => r.status === status).length;
+    assert.deepEqual([await count(asked, 200), await count(asked, 503)], [15, 20]);
+    assert.equal(await count(theirs, 200), 5);
     assert.equal(most, 2);
-    assert.deepEqual([statuses.filter((x) => x === 200).length, statuses.filter((x) => x === 503).length], [30, 5]);
+  });
+
+  it('a list asked for many times at once is written out once a second', async () => {
+    let written = 0;
+    const n = notice(1);
+    const title = n.title;
+    Object.defineProperty(n, 'title', { enumerable: true, get: () => { written++; return title; } });
+    const s = await setup({ notices: () => Promise.resolve([n]) });
+    await Promise.all(Array.from({ length: 30 }, () => s.ask('GET', '/notices')));
+    assert.equal(written, 1);
+    s.tick(1000);
+    await s.ask('GET', '/notices');
+    assert.equal(written, 2);
+  });
+
+  it('a body that does not arrive in time: 400, and it says so', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = await setup({});
+    const body = new ReadableStream({ start: (c) => { c.enqueue(new TextEncoder().encode('{"title":')); } });
+    const asked = s.raw(new Request('http://x/api/v1/notices', { method: 'POST', headers: { 'Authorization': `Bearer ${text(0)}`, 'Idempotency-Key': 'k' }, body, duplex: 'half' }));
+    await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(10_000);
+    const r = await asked;
+    assert.equal(r.status, 400);
+    assert.match((await r.json() as { detail: string }).detail, /within 10 seconds/);
   });
 });
 

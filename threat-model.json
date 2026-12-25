@@ -686,7 +686,7 @@
       "parameter": "request rate, body size",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER), 50 a second for all keys together (429); a body is read only for a key with notices:draft or notices:publish, up to 256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once and 30 wait, else 503",
+      "caller_must_enforce": "none — 60 a minute per key, 20 a minute per client address without a key that works (only with LIVE_CLIENT_IP_HEADER), 50 a second for all keys together (429); a body is read only for a key with notices:draft or notices:publish, up to 256 KB and for at most 10 seconds (413, 400); at most 2 requests about notices use the database at once, 1 per operator, and 15 per operator and 60 in all wait, else 503",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\", \"Limits\""
     },
@@ -713,7 +713,7 @@
       "parameter": "notice id",
       "attacker_controllable": "yes",
       "component": "engine-live",
-      "caller_must_enforce": "none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 in the list, besides late messages of the crew",
+      "caller_must_enforce": "none — P-API-READ-NOTICES: everything that the key may not read is 404; at most the newest 200 and about 1 MB of text in the list, besides late messages of the crew",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
     },

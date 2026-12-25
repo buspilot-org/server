@@ -43,7 +43,7 @@ export interface NoticeRow {
   endsAt: string | null;
   updatedAt: string;
   push: boolean;
-  /** Phones the push went to; null: not sent (yet), or not the key's own. */
+  /** Phones the push was meant for when sending began; null: not sent (yet), or not the key's own. */
   phones: number | null;
 }
 
@@ -291,7 +291,9 @@ const KEPT_MS = 10_000;
 const KEPT_MAX = 50;
 /** Requests that use the database at once: most of its few connections stay free for positions. */
 const AT_ONCE = 2;
-const WAITING_MAX = 30;
+const WAITING_MAX = 60;
+/** Of these for one operator, one after another: a busy system must not keep the others from a cancellation. */
+const WAITING_MAX_EACH = 15;
 
 export class ApiNotices {
   readonly #store: ApiNoticeStore;
@@ -299,6 +301,8 @@ export class ApiNotices {
   readonly #onPush: () => void;
   readonly #limiter = new Limiter(AT_ONCE);
   #waiting = 0;
+  /** Per operator with requests that wait or run. */
+  readonly #each = new Map<string, { waiting: number; limiter: Limiter }>();
   readonly #kept = new Map<string, { at: number; operatorId: string; rows: Promise<NoticeRow[]> }>();
 
   constructor(o: ApiNoticesOptions) {
@@ -307,16 +311,20 @@ export class ApiNotices {
     this.#onPush = o.onPush ?? ((): void => undefined);
   }
 
-  async #ask<T>(run: () => Promise<T>): Promise<T> {
-    if (this.#waiting >= WAITING_MAX) throw new NoticesUnavailable('too many requests wait for the database');
+  async #ask<T>(key: ApiKey, run: () => Promise<T>): Promise<T> {
+    const each = this.#each.get(key.operatorId) ?? { waiting: 0, limiter: new Limiter(1) };
+    if (this.#waiting >= WAITING_MAX || each.waiting >= WAITING_MAX_EACH) throw new NoticesUnavailable('too many requests wait for the database');
+    this.#each.set(key.operatorId, each);
     this.#waiting++;
+    each.waiting++;
     try {
-      return await this.#limiter.run(run);
+      return await each.limiter.run(() => this.#limiter.run(run));
     } catch (err) {
       if (LASTING.test((err as { code?: string }).code ?? '')) throw err;
       throw new NoticesUnavailable('the database did not answer', { cause: err });
     } finally {
       this.#waiting--;
+      if (--each.waiting === 0) this.#each.delete(key.operatorId);
     }
   }
 
@@ -328,7 +336,7 @@ export class ApiNotices {
     for (const [k, v] of this.#kept) if (now - v.at >= KEPT_MS || now < v.at) this.#kept.delete(k);
     const kept = this.#kept.get(who);
     if (kept) return kept.rows;
-    const rows = this.#ask(() => this.#store.notices(key.id, null));
+    const rows = this.#ask(key, () => this.#store.notices(key.id, null));
     const mine = { at: now, operatorId: key.operatorId, rows };
     const forget = (): void => { if (this.#kept.get(who) === mine) this.#kept.delete(who); };
     const oldest = this.#kept.size >= KEPT_MAX ? this.#kept.keys().next().value : undefined;
@@ -340,7 +348,7 @@ export class ApiNotices {
   }
 
   async byId(key: ApiKey, id: string): Promise<NoticeRow | null> {
-    return (await this.#ask(() => this.#store.notices(key.id, id)))[0] ?? null;
+    return (await this.#ask(key, () => this.#store.notices(key.id, id)))[0] ?? null;
   }
 
   async create(key: ApiKey, idempotencyKey: string, n: NewNotice): Promise<NoticeWritten> {
@@ -360,7 +368,7 @@ export class ApiNotices {
   /** Also after an error: the write may have been done. */
   async #write<T>(key: ApiKey, run: () => Promise<T>): Promise<T> {
     try {
-      return await this.#ask(run);
+      return await this.#ask(key, run);
     } finally {
       for (const [k, v] of this.#kept) if (v.operatorId === key.operatorId) this.#kept.delete(k);
     }
