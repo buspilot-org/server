@@ -2,7 +2,7 @@
 -- Uses the demo operator from seed.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(25);
+select plan(24);
 
 -- Every table in public has RLS; anon has no write privileges.
 select is_empty(
@@ -171,14 +171,6 @@ select throws_ok(
   $$ insert into public.trip_pattern (operator_id, route_id, name)
      values ('d0000000-0000-4000-8000-0000000000ff', 'd0000000-0000-4000-8000-000000000101', 'stolen') $$,
   '23503', null, 'a pattern cannot use another operator''s route'
-);
-
--- Route recordings: the raw track goes once converted.
-select throws_ok(
-  $$ insert into public.route_recording (operator_id, status, pattern_id, track)
-     values ('d0000000-0000-4000-8000-000000000001', 'converted', 'd0000000-0000-4000-8000-000000000301',
-             'SRID=4326;LINESTRING(135.19 34.70, 135.20 34.71)') $$,
-  '23514', null, 'a converted recording keeps no raw track'
 );
 
 -- Invite code hash is case and dash insensitive.

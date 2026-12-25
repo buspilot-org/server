@@ -126,6 +126,8 @@ export interface InstanceRow {
   notBefore: Date | null;
   /** Live trips on a pattern: `trip_instance.planned_start` (server#355); null: none. */
   plannedStart: Date | null;
+  /** A live trip that records the line of a pattern (route_recording, server#488); never changes. */
+  recording?: boolean;
   plannedStops: readonly PlannedStopRow[];
 }
 

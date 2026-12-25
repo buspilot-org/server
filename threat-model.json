@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, delete-checklist-photos, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 748,
+    "documented": 759,
     "inferred": 0
   },
   "components": [
@@ -78,6 +78,7 @@
         "vehicle_trackers(operator)",
         "vehicle_booking (Data API), log_vehicle_booking(…)",
         "save_live_trip(…)",
+        "start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)",
         "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
         "save_pattern_stops(…), trip_pattern.archived_at",
         "publish_post_now(post)",
@@ -237,6 +238,8 @@
         "GET /api/v1/notices, GET /api/v1/notices/{id}",
         "POST /api/v1/notices",
         "PATCH /api/v1/notices/{id}, POST /api/v1/notices/{id}/withdraw",
+        "POST /api/mcp (on PUBLIC_API_HOST: /mcp)",
+        "POST /api/mcp",
         "GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json",
         "GET /v1/member/areas, /areas/:id/:version.json",
         "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
@@ -756,6 +759,24 @@
       "caller_must_enforce": "none — P-API-NOTICE-OWN: another's notice is 404; checked like a new one; target, category and push cannot be changed, an ended notice does not come back",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\"; engine/public-api.openapi.json"
+    },
+    {
+      "entry_point": "POST /api/mcp (on PUBLIC_API_HOST: /mcp)",
+      "parameter": "Authorization: Bearer <key>, Origin, method",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-MCP-SAME-AS-KEY: the check of P-API-KEY-CHECKED, before any of the body is read; any Origin is 403, another method 405",
+      "provenance": "documented",
+      "source": "engine/README.md \"AI assistants (MCP)\""
+    },
+    {
+      "entry_point": "POST /api/mcp",
+      "parameter": "JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes, offset",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 32 KB, one message for each request, read by the MCP SDK; each tool has a strict schema, unknown fields are refused; a route, trip or notice that the key may not read gets the same refusal as one that does not exist",
+      "provenance": "documented",
+      "source": "engine/README.md \"AI assistants (MCP)\"; engine/test/unit/mcp.test.ts"
     },
     {
       "entry_point": "GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json",
@@ -1532,6 +1553,15 @@
       "source": "README \"Live trips\""
     },
     {
+      "entry_point": "start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)",
+      "parameter": "pattern, vehicle, day, recording id, version of the line looked at",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — starting: caller's rights, as save_live_trip; line and decision: owners and editors of the operator; a line is used only in the version that was looked at; the drive has no route and no audience, so riders do not see it; the table is not writable through the Data API",
+      "provenance": "documented",
+      "source": "README \"Recording a pattern's line\""
+    },
+    {
       "entry_point": "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
       "parameter": "weekdays, times, person, vehicle, trips, dates, note",
       "attacker_controllable": "yes",
@@ -1959,6 +1989,14 @@
       "discouraged": false,
       "provenance": "documented",
       "source": "engine/README.md \"Running\", PUBLIC_API_HOST"
+    },
+    {
+      "name": "PUBLIC_API_MCP",
+      "default": "off",
+      "effect": "narrows P-MCP-SAME-AS-KEY",
+      "discouraged": false,
+      "provenance": "documented",
+      "source": "engine/README.md \"Running\", \"AI assistants (MCP)\""
     },
     {
       "name": "POSITIONS_*, LIVE_STREAMS_* limits",
@@ -2411,6 +2449,22 @@
       "conditions": "PUBLIC_API on; the key has notices:read; the route is in use and covered by the key; a late message only while its trip is shown to the key",
       "provenance": "documented",
       "source": "engine/README.md \"Public API\"; supabase/tests/95_api_notices_test.sql, engine/test/unit/public-api-notices.test.ts"
+    },
+    {
+      "property": "P-MCP-SAME-AS-KEY",
+      "violation_symptom": "info-leak, x-authentication-bypass",
+      "severity_tier": "security",
+      "conditions": "PUBLIC_API and PUBLIC_API_MCP on; the conditions of P-API-KEY-CHECKED, P-API-READ-COVERED, P-API-POSITION-MAP-ONLY, P-API-NO-PEOPLE and P-API-READ-NOTICES",
+      "provenance": "documented",
+      "source": "engine/README.md \"AI assistants (MCP)\"; engine/test/unit/mcp.test.ts"
+    },
+    {
+      "property": "P-MCP-READ-ONLY",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "PUBLIC_API and PUBLIC_API_MCP on; requests to POST /api/mcp, not other uses of the same key",
+      "provenance": "documented",
+      "source": "engine/README.md \"AI assistants (MCP)\"; engine/test/unit/mcp.test.ts"
     },
     {
       "property": "P-POSITION-ONLY-ACTIVE-TRIP",
@@ -3035,6 +3089,13 @@
       "source": "maintainer ruling, 2026-12"
     },
     {
+      "property": "D-MCP-ASSISTANT",
+      "reason": "engine-live; an owner chooses the key and its permissions and ends it (R-API-KEY-CARE), the tools only read (P-MCP-READ-ONLY), a draft is released by a person. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "engine/README.md \"AI assistants (MCP)\": \"An assistant can still be misled by a text\""
+    },
+    {
       "property": "D-STAFF-CARD-MAKER-KNOWS",
       "reason": "database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered phone. Basis: stated",
       "false_friend": true,
@@ -3248,7 +3309,7 @@
     "with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_SECRET in the host's .env, shared only with Centrifugo's own settings. The deploy setup does this when followed as written: the centrifugo service publishes no port, serves the server API (with the key), health and metrics only on its internal port 9000, reachable only on the Compose network, gets only its two keys from .env, and the tunnel sends only /connection/websocket to its client port.",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "set PUBLIC_API_HOST and restart the Engine before a tunnel or proxy sends the public API's host name to it, and keep the two names the same; otherwise the Engine's internal addresses answer there.",
-    "an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys when an owner leaves or an integrator changes; and names vehicles without a driver's name or a licence plate before giving vehicles:read.",
+    "an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys when an owner leaves or an integrator changes; and names vehicles without a driver's name or a licence plate before giving vehicles:read; and gives an AI assistant a key of its own with trips:read and notices:read, after deciding that the company that runs it may see these data.",
     "treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office, keep LOG_LEVEL at info, and do not turn on Cloudflare features that store full request URLs for senders that use the query string.",
     "keep a Cloudflare cache rule that caches the Engine's public JSON (/v1/public/…) as its Cache-Control headers ask (5 s for answers, 30 s for 404), since the Engine itself does not limit public GETs; never add a cache rule for /v1/member/….",
     "before the first feed only for signed-in clients is imported, and while there is one, never run a gtfs service from before server#217, also not as a rollback: it puts every feed into the public area files; the Engine refuses such builds, but only since it reads no schema below 7, so don't roll it back behind that either; when an open feed becomes restricted, check that the new build is live, wait until 11 minutes after the switch (areas.lastSwitchAt in /healthz; the Engine still serves the replaced files until then), then purge /v1/public/areas* and /v1/public/shapes* at the edge; a build in which a feed's file fails is not published, so a newly restricted feed stays public until the failing one is fixed or excluded.",
@@ -3382,7 +3443,7 @@
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
       "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
-      "cites": "properties_provided[22]",
+      "cites": "properties_provided[24]",
       "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {
@@ -3400,13 +3461,13 @@
     {
       "reported_as": "the Engine answers Access-Control-Allow-Origin: *",
       "why_safe": "Covers engine-live; symptom 'x-csrf'. Exact-match conditions (§1.15): the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential.",
-      "cites": "properties_provided[20]",
+      "cites": "properties_provided[22]",
       "suppression": "the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential"
     },
     {
       "reported_as": "the live API answers 404 instead of 403 for a route the viewer may not see",
       "why_safe": "Covers engine-live; symptom 'x-wrong-status'. Exact-match conditions (§1.15): the route exists and the viewer lacks access.",
-      "cites": "properties_provided[19]",
+      "cites": "properties_provided[21]",
       "suppression": "the route exists and the viewer lacks access"
     }
   ],

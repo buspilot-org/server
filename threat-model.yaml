@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7703f2c6d8aa83f65963e06749fe75a5dc08e644bf77b72312a8dd1a4b8fffca
+prose_version: threat-model.md@sha256:8df2a46012e2f47f4c5604601dd5a6b78f1a42ac9829455c5f134cdc1743f426
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 662
+  documented: 673
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -805,6 +805,32 @@ entry_points:
     provenance:
       kind: documented
       source: engine/README.md "Public API"; engine/public-api.openapi.json
+- component: engine-live
+  id: 'POST /api/mcp (on PUBLIC_API_HOST: /mcp)'
+  parameters:
+  - name: 'Authorization: Bearer <key>, Origin, method'
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY: the check of P-API-KEY-CHECKED, before any of the body is read; any Origin
+      is 403, another method 405'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"
+- component: engine-live
+  id: POST /api/mcp
+  parameters:
+  - name: JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes, offset
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    caller_must_enforce: 'none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 32 KB, one message for each request, read by
+      the MCP SDK; each tool has a strict schema, unknown fields are refused; a route, trip or notice that the key may not
+      read gets the same refusal as one that does not exist'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
 - component: engine-live
   id: GET /v1/public/listed-areas, /v1/public/listed-areas/:id/:version.json
   parameters:
@@ -1929,6 +1955,19 @@ entry_points:
     provenance:
       kind: documented
       source: README "Live trips"
+- component: database
+  id: start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)
+  parameters:
+  - name: pattern, vehicle, day, recording id, version of the line looked at
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — starting: caller''s rights, as save_live_trip; line and decision: owners and editors of the
+      operator; a line is used only in the version that was looked at; the drive has no route and no audience, so riders do
+      not see it; the table is not writable through the Data API'
+    provenance:
+      kind: documented
+      source: README "Recording a pattern's line"
 - component: database
   id: save_weekly_shift(…), delete_weekly_shift(id, updated_at)
   parameters:
@@ -3159,7 +3198,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:794)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:795)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented
@@ -3778,6 +3817,20 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "Public API", "Errors"
+- channel: answers to AI assistants (POST /api/mcp)
+  component: engine-live
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-answers-to-ai-assistants-post-api-mcp
+    statement: 'that a name or text is safe for HTML (R-ESCAPE-STAFF-TEXT) or free of sentences meant to steer an assistant
+      (D-MCP-ASSISTANT); that the fields stay the same: they are written for an assistant to read, not for a program'
+    provenance:
+      kind: documented
+      source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
 - channel: staff check and status
   component: engine-live
   taint: constrained
@@ -4825,6 +4878,18 @@ dependencies:
   provenance:
     kind: documented
     source: engine/README.md, first section
+- name: modelcontextprotocol-server-zod
+  relied_on_for: reading JSON-RPC messages, calling only a tool that was registered for this request, and only with input
+    that fits its schema; giving nothing of one request to another
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"
 - name: postgres
   relied_on_for: parameterised tagged-template queries
   relied_on_properties: []
@@ -5052,6 +5117,16 @@ build_flags:
   provenance:
     kind: documented
     source: engine/README.md "Running", PUBLIC_API_HOST
+- name: PUBLIC_API_MCP
+  default: 'off'
+  security_relevant: true
+  maintainer_stance: supported
+  affects_properties:
+  - property_id: P-MCP-SAME-AS-KEY
+    effect: narrows
+  provenance:
+    kind: documented
+    source: engine/README.md "Running", "AI assistants (MCP)"
 - name: POSITIONS_*, LIVE_STREAMS_* limits
   default: see engine/README.md
   security_relevant: false
@@ -5608,6 +5683,30 @@ properties_claimed:
   provenance:
     kind: documented
     source: engine/README.md "Public API"; supabase/tests/95_api_notices_test.sql, engine/test/unit/public-api-notices.test.ts
+- id: P-MCP-SAME-AS-KEY
+  components:
+  - engine-live
+  kind: confidentiality
+  conditions: PUBLIC_API and PUBLIC_API_MCP on; the conditions of P-API-KEY-CHECKED, P-API-READ-COVERED, P-API-POSITION-MAP-ONLY,
+    P-API-NO-PEOPLE and P-API-READ-NOTICES
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-authentication-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
+- id: P-MCP-READ-ONLY
+  components:
+  - engine-live
+  kind: integrity
+  conditions: PUBLIC_API and PUBLIC_API_MCP on; requests to POST /api/mcp, not other uses of the same key
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "AI assistants (MCP)"; engine/test/unit/mcp.test.ts
 - id: P-POSITION-ONLY-ACTIVE-TRIP
   components:
   - database
@@ -6736,6 +6835,21 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-MCP-ASSISTANT
+  components:
+  - engine-live
+  statement: 'what an AI assistant does with the answers: it can report them wrongly or leave out how old they are; a text
+    in a notice or a name can steer it, although each answer marks texts by others and most invisible characters are taken
+    out; what it read goes to the company that runs it and may be kept there; and the server cannot tell an assistant from
+    another program with the same key, nor which person asked it. A key with notices:draft can still make drafts through the
+    public API, outside the tools'
+  conditions: 'engine-live; an owner chooses the key and its permissions and ends it (R-API-KEY-CARE), the tools only read
+    (P-MCP-READ-ONLY), a draft is released by a person. Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'engine/README.md "AI assistants (MCP)": "An assistant can still be misled by a text"'
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
@@ -7185,12 +7299,13 @@ downstream_responsibilities:
   statement: an operator makes one key for each recipient, with the fewest permissions and routes that do the job; keeps keys
     on servers, never in a web page or an app; ends a key that leaked at once, without the 7 days, and looks through the keys
     when an owner leaves or an integrator changes; and names vehicles without a driver's name or a licence plate before giving
-    vehicles:read.
+    vehicles:read; and gives an AI assistant a key of its own with trips:read and notices:read, after deciding that the company
+    that runs it may see these data.
   enforces:
   - D-API-KEY-BEARER
   provenance:
     kind: documented
-    source: README "Keys of the public API"; engine/README.md "Public API"
+    source: README "Keys of the public API"; engine/README.md "Public API", "AI assistants (MCP)"
 - id: R-DEVICE-ID-SECRET
   component: engine-positions
   statement: 'treat a device ID and the setup QR code as credentials: give dedicated phones the bpv- + 32 hex ID from Office,
