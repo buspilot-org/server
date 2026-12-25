@@ -293,11 +293,14 @@ describe('public API: the frame (server#452)', () => {
           socket.write(`POST /v1/operator HTTP/1.1\r\nHost: ${HOST}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n`);
         });
         socket.once('data', (d) => { resolve(d.toString()); socket.destroy(); }).on('error', reject);
+        socket.setTimeout(3000, () => { socket.destroy(new Error('no answer before the end of the body')); });
       });
       assert.match(first, /^HTTP\/1\.1 404 /);
       assert.deepEqual(s.logged, []);
     } finally {
-      await new Promise<void>((r) => { server.close(() => { r(); }); });
+      const closed = new Promise<void>((r) => { server.close(() => { r(); }); });
+      if ('closeAllConnections' in server) server.closeAllConnections();
+      await closed;
     }
   });
 

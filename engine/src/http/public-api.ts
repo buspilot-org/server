@@ -188,18 +188,13 @@ function hostName(host: string): string {
 export function mountPublicApi(app: Hono, o: { host: string | null; deps: PublicApiDeps | null; log: Logger }): void {
   const api = createPublicApi(o.deps, o.log);
   const host = o.host === null ? null : hostName(o.host);
-  const enter = (c: Context, env: Env['Bindings']): Response | Promise<Response> => {
-    // An address with a name or password in it cannot be made into a Request.
-    const { username, password } = new URL(c.req.url);
-    return username || password ? problem(c, 'not_found') : api.fetch(c.req.raw, env);
-  };
   if (host !== null) {
     app.use(async (c, next) => {
       // Both: a request line with a whole address (GET http://…) counts before the Host header in c.req.url.
       const asked = [c.req.header('Host') ?? '', new URL(c.req.url).host];
-      if (asked.some((h) => hostName(h) === host)) return enter(c, { publicHost: true });
+      if (asked.some((h) => hostName(h) === host)) return api.fetch(c.req.raw, { publicHost: true });
       return next();
     });
   }
-  if (o.deps) app.all('/api/*', (c) => enter(c, {}));
+  if (o.deps) app.all('/api/*', (c) => api.fetch(c.req.raw, {}));
 }
