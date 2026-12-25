@@ -28,7 +28,7 @@
         "my_routes(), delete_my_device()",
         "service_days(from, to, operator_id)",
         "tracking_shift_open(device_id)",
-        "end_trip_early(trip_instance, reason)",
+        "end_trip_early(trip_instance, reason, only planned)",
         "issue_bus_screen_code(vehicle), revoke_bus_screen(vehicle)",
         "claim_bus_screen_code(code), attach_bus_screen(user, vehicle, created_by)",
         "bus_screen_status(), bus_checklists(), bus_shift(shift)",
@@ -988,8 +988,8 @@
       "source": "supabase/migrations/20261205100000_system_check.sql header: \"Reveals nothing else: no shift, vehicle or operator.\""
     },
     {
-      "entry_point": "end_trip_early(trip_instance, reason)",
-      "parameter": "trip instance, reason",
+      "entry_point": "end_trip_early(trip_instance, reason, only planned)",
+      "parameter": "trip instance, reason, whether only a trip not started",
       "attacker_controllable": "yes",
       "component": "database",
       "caller_must_enforce": "none — crew (not left) of the open shift of the trip's vehicle, for its running trip or one of today's, or owners and editors of its operator; a trip any vehicle may run only by owners and editors through this function (staff may still set status directly under the older staff update policy); ended_by/end_reason only through it (trigger)",
