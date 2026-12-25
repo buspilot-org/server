@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:1e656e8ace697e5f435345583c3de46a2d296fd81db9168282d4f02898539768
+prose_version: threat-model.md@sha256:62181f878ad887f1c63d9c9424d54d663b14b916b39e7d02edd89cae2ae2ceff
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 669
+  documented: 672
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -112,7 +112,8 @@ components:
 - name: engine-live
   scope: in
   reachability_precondition: reachable by anyone for /v1/public, /v1/public/scans and /healthz, and for /v1/public/areas while
-    a timetable source is set (/v1/public/listed-areas always); with a valid access token for /v1/live, /v1/member and /v1/staff
+    a timetable source is set (/v1/public/listed-areas always); with a valid access token for /v1/live, /v1/member, /v1/staff
+    and /v1/vehicle-events
   provenance:
     kind: documented
     source: engine/README.md "Live API"
@@ -883,6 +884,22 @@ entry_points:
     provenance:
       kind: documented
       source: 'engine/README.md "System check": "Unknown IDs and IDs the caller may not check both answer 404"'
+- component: engine-live
+  id: POST /v1/vehicle-events
+  parameters:
+  - name: access token; deviceId, events[] (id, time, battery, warnings); body size, request rate
+    attacker_controllable: true
+    control_kinds:
+    - serialized-state
+    - data
+    - size
+    - rate
+    caller_must_enforce: none — P-JWT-VERIFIED, P-PHONE-HEALTH-OWN-SHIFT; anonymous accounts answer 404; each event has a
+      fixed form, everything else in it is dropped, tag events are ignored; at most 64 KiB (413), 100 events and 1 request
+      every 5 s per user, burst 20 (429)
+    provenance:
+      kind: documented
+      source: engine/README.md "Phone health"
 - component: edge-invite-staff
   id: POST /functions/v1/invite-staff
   parameters:
@@ -5730,6 +5747,18 @@ properties_claimed:
     kind: documented
     source: 'engine/README.md "Members": "not the legacy HS256 secret", "needs role = authenticated"; "System check": "anonymous
       rider accounts get 404"'
+- id: P-PHONE-HEALTH-OWN-SHIFT
+  components:
+  - engine-live
+  kind: authorization
+  conditions: the caller is the tracking driver of the shift of that device at the event's time, still on the staff; the bus
+    comes from the shift; health events only
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  provenance:
+    kind: documented
+    source: engine/README.md "Phone health"; engine/test/db/phone-health.test.ts, engine/test/unit/vehicle-events.test.ts
 - id: P-LIVE-CHANNEL-REVOKE
   components:
   - engine-live

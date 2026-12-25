@@ -28,7 +28,7 @@ import { listenLiveChanges, loadLiveInstances, loadLiveSnapshot } from './live.t
 import { dateInterner, interner, jsonInterner } from './intern.ts';
 import { groupInto, office } from './scope.ts';
 import type {
-  EndedShiftRow, InstanceRow, LeftBusRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
+  EndedShiftRow, InstanceRow, LeftBusRow, OperatorRow, PatternRow, PatternStopRow, PersistResult, PhoneHealthEvent, PhoneHealthStore, PlannedStopRow, ShapeRow, ShiftRow, SnapshotRows, StaffStore, StopEventRow, Store, VehicleAccess,
   VehicleDeviceRow,
 } from './store.ts';
 
@@ -43,7 +43,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore, PhoneHealthStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -93,6 +93,32 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
          where operator_id = ${operatorId}::uuid and user_id = ${userId}::uuid and role in ('owner', 'editor')
       ) as ok`;
     return row?.ok ?? false;
+  }
+
+  async keepPhoneHealth(userId: string, deviceId: string, events: readonly PhoneHealthEvent[]): Promise<number> {
+    if (!UUID.test(userId) || events.length === 0) return 0;
+    const rows = events.map((e) => ({ id: e.id, at: e.at.toISOString(), payload: e.payload }));
+    // The shift is found from the database, not from the engine's memory: who drove it counts, too.
+    const result = await this.sql`
+      insert into public.vehicle_event (vehicle_id, id, operator_id, type, occurred_at, payload)
+      select b.vehicle_id, e.id, b.operator_id, 'device_health', e.at, e.payload
+        from jsonb_to_recordset(${this.sql.json(rows)}) as e(id uuid, at timestamptz, payload jsonb)
+        cross join lateral (
+          select s.operator_id, x.vehicle_id
+            from public.shift_crew c
+            join public.shift s on s.id = c.shift_id
+            join public.staff_role sr on sr.operator_id = c.operator_id and sr.user_id = c.user_id
+            cross join lateral private.shift_stretches(s.id) x
+           where c.user_id = ${userId}::uuid and c.role = 'driver' and c.tracking
+             and s.tracking_device_id = ${deviceId} and not s.bus_screen
+             and (s.ended_at is null or s.ended_at > now() - make_interval(secs => ${ENDED_SHIFT_LATE_S}))
+             and x.vehicle_id is not null and x.from_at <= e.at and (x.left_at is null or e.at <= x.left_at)
+           order by x.from_at desc
+           limit 1
+        ) b
+       where e.at <= now() + interval '5 minutes'
+      on conflict do nothing`;
+    return result.count;
   }
 
   async ping(): Promise<void> {

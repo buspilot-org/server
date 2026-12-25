@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, delete-checklist-photos, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 755,
+    "documented": 758,
     "inferred": 0
   },
   "components": [
@@ -244,6 +244,7 @@
         "GET /v1/member/areas, /areas/:id/:version.json",
         "GET /v1/staff/vehicles/:id/check, /operators/:id/status",
         "GET /v1/staff/…",
+        "POST /v1/vehicle-events",
         "JWKS document",
         "timetables/manifest.json, the timetable file and area files (read by the Engine)"
       ],
@@ -812,6 +813,15 @@
       "caller_must_enforce": "none — P-TENANT-RLS (read from the database per request); unknown and forbidden IDs both 404",
       "provenance": "documented",
       "source": "engine/README.md \"System check\": \"Unknown IDs and IDs the caller may not check both answer 404\""
+    },
+    {
+      "entry_point": "POST /v1/vehicle-events",
+      "parameter": "access token; deviceId, events[] (id, time, battery, warnings); body size, request rate",
+      "attacker_controllable": "yes",
+      "component": "engine-live",
+      "caller_must_enforce": "none — P-JWT-VERIFIED, P-PHONE-HEALTH-OWN-SHIFT; anonymous accounts answer 404; each event has a fixed form, everything else in it is dropped, tag events are ignored; at most 64 KiB (413), 100 events and 1 request every 5 s per user, burst 20 (429)",
+      "provenance": "documented",
+      "source": "engine/README.md \"Phone health\""
     },
     {
       "entry_point": "POST /functions/v1/invite-staff",
@@ -2489,6 +2499,14 @@
       "source": "engine/README.md \"Members\": \"not the legacy HS256 secret\", \"needs role = authenticated\"; \"System check\": \"anonymous rider accounts get 404\""
     },
     {
+      "property": "P-PHONE-HEALTH-OWN-SHIFT",
+      "violation_symptom": "integrity-bypass",
+      "severity_tier": "security",
+      "conditions": "the caller is the tracking driver of the shift of that device at the event's time, still on the staff; the bus comes from the shift; health events only",
+      "provenance": "documented",
+      "source": "engine/README.md \"Phone health\"; engine/test/db/phone-health.test.ts, engine/test/unit/vehicle-events.test.ts"
+    },
+    {
       "property": "P-LIVE-CHANNEL-REVOKE",
       "violation_symptom": "info-leak",
       "severity_tier": "security",
@@ -3425,7 +3443,7 @@
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
       "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
-      "cites": "properties_provided[24]",
+      "cites": "properties_provided[25]",
       "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {

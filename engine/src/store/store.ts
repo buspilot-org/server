@@ -329,3 +329,24 @@ export interface StaffStore {
   /** The user is an owner or editor of the operator. */
   canEditOperator(userId: string, operatorId: string): Promise<boolean>;
 }
+
+/** One reading of a phone's health (server#35), already reduced to the known fields. */
+export interface PhoneHealthEvent {
+  /** Made by the phone, so a resent event is stored once. */
+  id: string;
+  at: Date;
+  payload: {
+    battery: { level?: number | undefined; charging: boolean; source: string; temperatureC?: number | undefined; health: string };
+    warnings: string[];
+  };
+}
+
+export interface PhoneHealthStore {
+  /**
+   * Stores the events (vehicle_event) under the bus the user's shift was on
+   * at their time. Left out: events from outside a shift that this user drove
+   * and this device tracked, from a shift that ended more than a day ago, from the future,
+   * of a bus screen's shift, or of someone no longer on the staff. Idempotent. Returns how many were new.
+   */
+  keepPhoneHealth(userId: string, deviceId: string, events: readonly PhoneHealthEvent[]): Promise<number>;
+}
