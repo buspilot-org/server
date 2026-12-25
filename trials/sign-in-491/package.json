@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start:node": "node run.mjs node",
+    "start:online": "node online.mjs",
     "start:worker": "node run.mjs worker",
     "check": "for k in node worker; do for p in flow lives; do node check.mjs $k $p & done; done; TRIAL_PUBLIC=https://sign-in.test,https://office.test,https://engine.test node check.mjs node flow; wait"
   },

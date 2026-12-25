@@ -9,11 +9,20 @@ import { serve } from './lib.mjs';
 
 export const SCOPES = ['trips:read', 'notices:read'];
 
+/** Assistants with an older version of MCP get their one answer as an event stream, which temporary tunnels do not pass on well. */
+async function asJson(r) {
+  if (!r.headers.get('content-type')?.startsWith('text/event-stream')) return r;
+  const answers = (await r.text()).split(/\r?\n/).filter((l) => l.startsWith('data: {')).map((l) => l.slice(6));
+  const headers = new Headers(r.headers);
+  headers.set('content-type', 'application/json');
+  return new Response(answers.at(-1) ?? null, { status: answers.length ? r.status : 202, headers });
+}
+
 export function createEngine({ issuer, origin, lookUp, live }) {
   const mcp = createMcpHandler(({ authInfo }) => {
     const c = authInfo.extra.connection;
     const s = new McpServer({ name: 'buspilot-trial', version: '0.0.0' }, { capabilities: { tools: { listChanged: false } } });
-    s.registerTool('get_operator', { title: 'Operator and access', description: 'Whose buses these are.' }, () => ({
+    s.registerTool('get_operator', { title: 'Operator and access', description: 'Whose buses these are, and what this connection may read.', annotations: { readOnlyHint: true, openWorldHint: false } }, () => ({
       content: [{ type: 'text', text: JSON.stringify({ operator: c.operator, for: c.person, assistant: c.assistant, permissions: c.permissions }) }],
     }));
     return s;
@@ -35,6 +44,6 @@ export function createEngine({ issuer, origin, lookUp, live }) {
     const connection = found && live(found.connection);
     if (!connection) return refuse('invalid_token');
     if (r.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
-    return mcp.fetch(r, { authInfo: { token: '', clientId: found.connection, scopes: found.scopes, extra: { connection } } });
+    return asJson(await mcp.fetch(r, { authInfo: { token: '', clientId: found.connection, scopes: found.scopes, extra: { connection } } }));
   }, origin);
 }

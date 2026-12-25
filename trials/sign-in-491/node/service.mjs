@@ -133,7 +133,7 @@ export function createService({ issuer, office, officeInside, secret, resources,
       },
     },
   });
-  provider.proxy = issuer.startsWith('https:'); // the proxy in front must overwrite X-Forwarded-*
+  provider.proxy = issuer.startsWith('https:');
   provider.on('server_error', (_ctx, e) => console.error('server_error', e));
 
   const internal = (path, init) => fetch(officeInside + path, { ...init, headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' } });
@@ -142,7 +142,10 @@ export function createService({ issuer, office, officeInside, secret, resources,
   const callback = provider.callback();
   const send = (res, status, text) => { res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end(text); };
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url, issuer);
+    let url;
+    try { url = new URL(req.url, issuer); } catch { return send(res, 400, 'Not an address'); }
+    // The library builds its addresses from these. They are known here, so whatever the request says does not count.
+    if (provider.proxy) Object.assign(req.headers, { 'x-forwarded-proto': 'https', 'x-forwarded-host': new URL(issuer).host });
     // Nobody is remembered: the library's own session never comes back. With it, a second connection in
     // the same browser ends on a page for signing out, because each connection is an account of its own.
     if (req.headers.cookie) req.headers.cookie = req.headers.cookie.split('; ').filter((c) => !c.startsWith('_session')).join('; ');

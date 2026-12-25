@@ -15,17 +15,18 @@ export async function start(kind, base, ttl = { access: 3600, idle: 30 * DAY, lo
   const [issuer, officeUrl, engineUrl] = kind === 'node' && process.env.TRIAL_PUBLIC ? process.env.TRIAL_PUBLIC.split(',') : inside;
   const resources = [`${engineUrl}/mcp`, `${engineUrl}/other`];
   const secret = random();
-  const listen = (handler, port) => new Promise((ok, no) => { const s = createServer(handler).once('error', no).listen(port, 'localhost', () => ok(s)); });
+  const listen = (handler, port) => new Promise((ok, no) => { const s = createServer(handler).once('error', no).listen(port, '127.0.0.1', () => ok(s)); });
   const dir = mkdtempSync(join(tmpdir(), 'sign-in-trial-'));
   const servers = [];
-  let lookUp, onEnd, dump, stopService, child;
+  let lookUp, onEnd, dump, stopService, child, provider;
 
   if (kind === 'node') {
     const { createStore, createService } = await import('./node/service.mjs');
     const store = createStore(join(dir, 'store.sqlite'));
-    const { server } = createService({ issuer, office: officeUrl, officeInside: inside[1], secret, resources, store, ttl });
-    await new Promise((ok) => { server.listen(base, 'localhost', ok); });
+    const { server, provider: p } = createService({ issuer, office: officeUrl, officeInside: `http://127.0.0.1:${base + 1}`, secret, resources, store, ttl });
+    await new Promise((ok, no) => { server.once('error', no).listen(base, '127.0.0.1', ok); });
     servers.push(server);
+    provider = p;
     lookUp = async (token, resource) => store.lookUp(token, resource);
     onEnd = async (id) => store.endConnection(id);
     dump = async () => store.dump();
@@ -55,7 +56,7 @@ export async function start(kind, base, ttl = { access: 3600, idle: 30 * DAY, lo
     stopService?.();
     rmSync(dir, { recursive: true, force: true });
   };
-  return { kind, issuer, officeUrl, engineUrl, resources, secret, office, dump, stop };
+  return { kind, issuer, officeUrl, engineUrl, resources, secret, office, provider, servers, dump, stop };
 }
 
 if (import.meta.main) {

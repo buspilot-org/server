@@ -21,7 +21,7 @@ export const readTicket = (ticket, secret) => {
 /** node:http handler from a function (Request) => Response. */
 export const serve = (fn, origin) => async (req, res) => {
   const chunks = [];
-  for await (const c of req) chunks.push(c);
+  try { for await (const c of req) chunks.push(c); } catch { return res.destroy(); } // the other side went away
   const url = `${origin}${req.url}`;
   const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : Buffer.concat(chunks);
   let r;

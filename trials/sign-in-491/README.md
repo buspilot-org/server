@@ -8,6 +8,7 @@
 | `worker/` | the service with [@cloudflare/workers-oauth-provider](https://github.com/cloudflare/workers-oauth-provider), in the local Workers runtime |
 | `shared/` | the stand-ins, the same for both |
 | `check.mjs` | the same checks for both |
+| `online.mjs` | the Node service behind temporary public addresses, to try assistants on the web |
 
 ```bash
 pnpm install
@@ -29,10 +30,23 @@ By hand, on 2026-12-25: Claude Code 2.1.332 and the MCP Inspector 2.20.0 (in a b
 
 ## With assistants on the web
 
-They need public https addresses for the service, Office and the engine (ports 4910, 4911, 4912), for example from a tunnel. The Node version is prepared for that:
+They need public https addresses for the service, Office and the engine. This opens three temporary ones with random names (Cloudflare "quick tunnels", without an account; `cloudflared` must be installed):
 
 ```bash
-TRIAL_PUBLIC=https://<service>,https://<office>,https://<engine> pnpm start:node
+pnpm start:online
 ```
 
-`check.mjs` tests this form without being online. Whatever is in front must overwrite the `X-Forwarded-*` headers. Only for an hour or so, and only with the invented data.
+- **Whoever knows the addresses can sign in as anybody.** Invented data only, and only while somebody watches.
+- It writes each request to the screen, without codes and tokens, and lines with `EVENT` for registrations, tokens and refusals. A token lasts 5 minutes here, so a renewal can be seen.
+- `kill -USR2 <pid>` ends all connections, as "End" in Office would.
+- Ctrl-C closes the addresses and checks that they no longer lead here. After 60 minutes this happens by itself (`MINUTES=30` for less). If the program is killed, the tunnels end within seconds.
+
+What the person does (menus as documented by Anthropic and OpenAI on 2026-12-25), with the MCP address from the line `READY`:
+
+**Claude:** claude.ai/customize/connectors → **+ Add** → **Add custom connector** → paste the address → **Continue** → name `Buspilot trial` → sign-in method **OAuth**, and leave the client that Claude has selected → **Add** → **Connect** if it does not ask by itself → on the stand-in page: **tanaka** → **Connect**. In a new chat: **+** → **Connectors** → switch it on → ask "Use Buspilot trial: which operator can you read?" In a Team or Enterprise plan an owner first adds it in the organization settings under Connectors.
+
+**ChatGPT:** chatgpt.com/plugins → **+** → **Add custom MCP server** → name `Buspilot trial`, the address, authentication **OAuth** → tick **I understand and want to continue** → **Create as a plugin** → sign in on the stand-in page as above. In a new chat: **@**, choose the plugin, ask the same. OpenAI documents this for Business, Enterprise and Edu.
+
+Afterwards the person removes the connector and the plugin again.
+
+With other public addresses that lead to the ports 4910, 4911 and 4912: `TRIAL_PUBLIC=https://<service>,https://<office>,https://<engine> pnpm start:node`. `check.mjs` tests this form without being online.
