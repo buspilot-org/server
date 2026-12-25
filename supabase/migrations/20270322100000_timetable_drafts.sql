@@ -469,7 +469,7 @@ begin
   ),
   trips as materialized (
     select (t.n - 1)::integer as trip, t.v ->> 'route' as route, t.v ->> 'direction' as direction, t.v ->> 'days' as days,
-           coalesce(x.stops, 0) as stops, x.start, x.stop_keys, x.times, x.unreadable, x.backwards, x.long_wait
+           coalesce(x.stops, 0) as stops, x.start, x.stop_keys, x.times, x.unreadable, x.backwards, x.long_wait, x.half_a_day
       from jsonb_array_elements(v_doc -> 'trips') with ordinality as t (v, n)
       left join (
         select b.trip, count(*) as stops, (array_agg(b.arrival order by b.seq))[1] as start,
@@ -478,7 +478,8 @@ begin
                min(b.seq) filter (where b.arrival is null or b.departure is null) as unreadable,
                min(b.seq) filter (where b.departure < b.arrival or b.arrival < b.p) as backwards,
                -- Hours at one stop or between two: more likely a wrong time.
-               min(b.seq) filter (where b.departure - b.arrival > 14400 or b.arrival - b.p > 14400) as long_wait
+               min(b.seq) filter (where b.departure - b.arrival > 14400 or b.arrival - b.p > 14400) as long_wait,
+               coalesce(bool_or(b.departure - b.arrival > 43200 or b.arrival - b.p > 43200), false) as half_a_day
           from (select m.*, lag(m.departure) over (partition by m.trip order by m.seq) as p from times m) b
          group by b.trip) x on x.trip = t.n - 1
   ),
@@ -585,7 +586,7 @@ begin
      where r.given is null and exists (select 1 from trips t where t.route = r.key)
        and private.timetable_name_key(r.name) in (select o.k from own_routes o)
     union all
-    select 'question', 'long_wait', concat_ws(':', t.route, t.direction, t.days, t.start, t.long_wait),
+    select case when t.half_a_day then 'must_fix' else 'question' end, 'long_wait', concat_ws(':', t.route, t.direction, t.days, t.start, t.long_wait),
            jsonb_build_object('trip', t.trip, 'stop_index', t.long_wait - 1)
       from trips t where t.long_wait is not null
     union all
@@ -1003,7 +1004,7 @@ begin
   update public.trip_pattern p set archived_at = clock_timestamp()
    where p.operator_id = p_draft.operator_id and p.archived_at is null
      and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v)
-     and (exists (select 1 from public.route_recording rr where rr.operator_id = p.operator_id and rr.pattern_id = p.id)
+     and (exists (select 1 from public.route_recording rr where rr.operator_id = p.operator_id and rr.pattern_id = p.id and rr.status <> 'discarded')
           or (p.shape_id is not null and not exists (
                 select 1 from public.trip_pattern o
                  where o.operator_id = p.operator_id and o.route_id = p.route_id and o.shape_id = p.shape_id
@@ -1367,6 +1368,21 @@ begin
   -- have none, so it is quick now and slow once today's runs are there.
   set constraints public.sync_pattern_stop_events immediate;
   set constraints public.sync_pattern_stop_events deferred;
+  -- A drive for a timetable that was taken back, not decided yet: its line is
+  -- for the pattern with the same stops now.
+  if cardinality(v_p.takes_back) > 0 then
+    update public.route_recording rr set pattern_id = n.id
+      from public.trip_pattern o
+     cross join lateral (
+       select p.id from public.trip_pattern p
+        where p.operator_id = v_op and p.route_id = o.route_id and p.archived_at is null
+          and array(select ps.stop_id from public.pattern_stop ps where ps.pattern_id = p.id order by ps.stop_sequence)
+            = array(select ps.stop_id from public.pattern_stop ps where ps.pattern_id = o.id order by ps.stop_sequence)
+        order by p.shape_id is not null, p.id limit 1) n
+     where rr.operator_id = v_op and rr.status in ('recording', 'review') and o.id = rr.pattern_id and o.archived_at is not null
+       and o.id in (select v::uuid from public.timetable_draft d cross join lateral jsonb_array_elements_text(d.changes -> 'patterns') v
+                     where d.id = any (v_p.takes_back));
+  end if;
 
   with made as (
     insert into public.trip (operator_id, pattern_id, service_calendar_id, start_time, headsign)

@@ -6,7 +6,7 @@
 -- first day on it must be the draft, and on other routes nothing may change.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(111);
+select plan(112);
 
 insert into auth.users (id, email, is_anonymous) values
   ('ed486000-0000-4000-8000-0000000000e1', 'editor-draft@example.test', false),
@@ -405,6 +405,12 @@ insert into public.shape (id, operator_id, geom, source) values
   ('d4867000-0000-4000-8000-000000000002', 'd4860000-0000-4000-8000-000000000002', 'SRID=4326;LINESTRING(135 35, 135.01 35)', 'recording');
 update public.trip_pattern set shape_id = 'd4867000-0000-4000-8000-000000000002' where operator_id = 'd4860000-0000-4000-8000-000000000002';
 update public.pattern_stop set dist_along_shape = (stop_sequence - 1) * 910 where operator_id = 'd4860000-0000-4000-8000-000000000002';
+insert into public.trip_instance (id, operator_id, service_date, kind, route_id, title, visible_until, ended_at, status)
+values ('d4868000-0000-4000-8000-000000000001', 'd4860000-0000-4000-8000-000000000002', pg_temp.today(), 'live',
+        (select id from public.route where operator_id = 'd4860000-0000-4000-8000-000000000002'), '{"ja": "x"}', now(), now(), 'completed');
+insert into public.route_recording (operator_id, status, pattern_id, trip_instance_id)
+select operator_id, 'review', id, 'd4868000-0000-4000-8000-000000000001' from public.trip_pattern
+ where operator_id = 'd4860000-0000-4000-8000-000000000002' order by id limit 1;
 create temp table first_one as select id, content from public.timetable_draft where id in (select id from second);
 grant select on first_one to authenticated;
 select pg_temp.act_as('e2');
@@ -430,6 +436,8 @@ reset role;
 select is((select count(*) from public.trip t join public.trip_pattern p on p.id = t.pattern_id join public.pattern_stop ps on ps.pattern_id = p.id and ps.stop_sequence = 2
             where t.operator_id = 'd4860000-0000-4000-8000-000000000002' and p.archived_at is null and p.shape_id = 'd4867000-0000-4000-8000-000000000002' and ps.dist_along_shape = 910),
   3::bigint, 'and keeps the line that was driven for the first');
+select is((select p.archived_at from public.route_recording rr join public.trip_pattern p on p.id = rr.pattern_id where rr.trip_instance_id = 'd4868000-0000-4000-8000-000000000001'),
+  null, 'and a drive that nobody has looked at yet');
 update public.timetable_draft set closed_at = now() - interval '31 days' where id = pg_temp.id(10);
 select is(private.purge_timetable_drafts(), 1, 'closed drafts go after 30 days, the others stay');
 
