@@ -1578,7 +1578,7 @@
       "parameter": "a timetable as a JSON document, dates, answers, draft id, fingerprint of the preview",
       "attacker_controllable": "yes",
       "component": "database",
-      "caller_must_enforce": "none — drafts: owners, editors and support with an open grant (RLS); apply and take back: owners and editors only; the functions run with the database owner's rights and check the draft's operator first (P0002 for an unknown or somebody else's draft); routes and stops named in the document count only if they are the operator's; form checked on write, at most 1 MB, 2000 trips and 20 open drafts",
+      "caller_must_enforce": "none — drafts: owners, editors and support with an open grant (RLS); apply and take back: owners and editors only; the functions run with the database owner's rights and check the draft's operator first (P0002 for an unknown or somebody else's draft); routes and stops named in the document count only if they are the operator's; form checked on write, at most 1 MB, 2000 trips, 20 open drafts and 100 new ones a day",
       "provenance": "documented",
       "source": "README \"Timetable drafts\""
     },

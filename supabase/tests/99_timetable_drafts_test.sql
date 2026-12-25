@@ -6,7 +6,7 @@
 -- first day on it must be the draft, and on other routes nothing may change.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(102);
+select plan(111);
 
 insert into auth.users (id, email, is_anonymous) values
   ('ed486000-0000-4000-8000-0000000000e1', 'editor-draft@example.test', false),
@@ -83,6 +83,13 @@ select results_eq(
   $$ values (0, 1, 85800, 85800), (0, 2, 86280, 86520), (0, 3, 87000, 87000), (0, 4, 90000, 90000),
             (1, 1, 85800, 85800), (1, 2, 87000, 87000), (1, 3, 87600, 87600), (2, 1, 32400, 32400), (2, 2, 28800, 28800) $$,
   'after midnight counts on, by day the times stay as they are');
+select results_eq(
+  $$ select trip, seq, arrival, departure from private.timetable_stop_times(
+       '{"trips": [{"stops": [["a", "23:50"], ["b", "0:10"], ["c", "24:20"], ["d", "0:30"]]}, {"stops": [["a", "23:50"], ["b", "24:05", "0:07"], ["c", "24:20"]]},
+                   {"stops": [["a", "24:10"], ["b", "0:20"], ["c", "24:30"]]}, {"stops": [["a", "17:00"], ["b", "24:10"], ["c", "0:20"]]}]}') $$,
+  $$ values (0, 1, 85800, 85800), (0, 2, 87000, 87000), (0, 3, 87600, 87600), (0, 4, 88200, 88200), (1, 1, 85800, 85800), (1, 2, 86700, 86820), (1, 3, 87600, 87600),
+            (2, 1, 87000, 87000), (2, 2, 87600, 87600), (2, 3, 88200, 88200), (3, 1, 61200, 61200), (3, 2, 87000, 87000), (3, 3, 87600, 87600) $$,
+  'a trip may mix 0:10 and 24:10');
 insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays, run_on_national_holidays)
 select ('d486c000-0000-4000-8000-00000000000' || n)::uuid, 'd4860000-0000-4000-8000-000000000002', 'k', w, '2026-01-01', '2027-12-31', h = 'skip', h = 'also'
   from (values (1, 31, 'skip'), (2, 96, 'also'), (3, 127, 'weekday'), (4, 0, 'also')) v (n, w, h);
@@ -327,14 +334,16 @@ select is(pg_temp.codes(9, 'must_fix'), 'no_dates', 'dates may come later');
 reset role;
 insert into public.stop (operator_id, name, location) values (pg_temp.op(), '{"ja": "駅"}', 'SRID=4326;POINT(135 35)');
 insert into public.gtfs_publication (operator_id, feed_code, enabled) values (pg_temp.op(), 'timetable-drafts', true);
-delete from public.national_holiday where date > pg_temp.today() + 80;
+delete from public.national_holiday where date >= date_trunc('year', pg_temp.today());
+insert into public.national_holiday (date, name) values (date_trunc('year', pg_temp.today())::date - 40, '{"ja": "勤労感謝の日"}');
 update public.timetable_draft set valid_from = pg_temp.today() where id = pg_temp.id(9);
 select pg_temp.act_as('e1');
-select is(pg_temp.codes(9, 'question'), 'stop_several', 'two stops of that name: which one?');
-select is(pg_temp.codes(9, 'must_fix'), 'stop_without_reading until_beyond_holidays', 'a published feed needs readings, holidays must be known');
+update public.timetable_draft set answers = '{"stop_several:b": "x"}' where id = pg_temp.id(9);
+select is(pg_temp.codes(9, 'must_fix'), 'stop_several stop_without_reading until_beyond_holidays',
+  'two stops of that name: only the document says which; a published feed needs readings, holidays must be known');
 
 -- Form, others, limits, retention -------------------------------------------------
-select throws_ok(format($$ insert into public.timetable_draft (operator_id, content, source) values (%L, %L, 'template') $$, pg_temp.op(), c), '22023', null, 'refused: ' || w)
+select throws_like(format($$ insert into public.timetable_draft (operator_id, content, source) values (%L, %L, 'template') $$, pg_temp.op(), c), 'timetable draft: %', 'refused: ' || w)
   from (values ('{}', 'no version'), ('{"version": 1, "stops": [], "routes": [], "days": []}', 'no trips'),
                ('{"version": 1, "stops": [{"key": "a", "name": "x"}], "routes": [], "days": [], "trips": []}', 'a name without language'),
                ('{"version": 1, "stops": [], "routes": [], "days": [], "trips": [{"route": "r", "days": "d", "stops": []}]}', 'an unknown route'),
@@ -352,6 +361,75 @@ select lives_ok($$ select public.discard_timetable_draft(pg_temp.id(10)) $$, 'an
 select pg_temp.act_as('e1');
 select throws_ok($$ select pg_temp.draft(100 + n, 0, 9, '{"version": 1, "stops": [], "routes": [], "days": [], "trips": []}') from generate_series(1, 21) n $$, '54000', null, 'at most 20 open drafts');
 reset role;
+insert into public.timetable_draft (operator_id, content, source)
+select pg_temp.op(), '{"version": 1, "stops": [], "routes": [], "days": [], "trips": []}', 'template'
+  from generate_series(1, 20 - (select count(*)::integer from public.timetable_draft where operator_id = pg_temp.op() and status = 'open'));
+select pg_temp.act_as('e2');
+select throws_ok($$ select pg_temp.draft(99, 0, 9, '{"version": 1, "stops": [], "routes": [], "days": [], "trips": []}') $$, '42501', null, 'another operator''s full list shows nothing');
+reset role;
+update private.operator_row_limit set max_rows = 1 where table_name = 'timetable_draft';
+select pg_temp.act_as('e2');
+create temp table second (id uuid);
+with d as (insert into public.timetable_draft (operator_id, valid_from, valid_until, content, source)
+  select 'd4860000-0000-4000-8000-000000000002', pg_temp.today() + 10, pg_temp.today() + 90, pg_temp.doc(
+    '[{"key": "a", "name": {"ja": "山"}, "lat": 35, "lng": 135}, {"key": "b", "name": {"ja": "川"}, "lat": 35, "lng": 135.01}]', '[{"key": "r", "name": {"ja": "山線"}}]',
+    '[{"key": "w", "name": "平日", "weekdays": 31, "holidays": "weekday"}]', 'r|w|a 8:00, b 8:10', 'r|w|a 8:00, b 8:10', 'r|w|a 9:00, b 14:10'), 'template' returning id)
+insert into second select id from d;
+select throws_ok($$ insert into public.timetable_draft (operator_id, content, source) values ('d4860000-0000-4000-8000-000000000002', '{"version": 1, "stops": [], "routes": [], "days": [], "trips": []}', 'template') $$,
+  '54000', null, 'a day''s number of drafts is limited');
+reset role;
+delete from private.operator_row_limit where table_name = 'timetable_draft';
+create function pg_temp.look() returns jsonb language sql volatile as $$ select public.preview_timetable_draft(id) from second $$;
+create function pg_temp.look_codes(p_level text) returns text language sql volatile as $$
+  select string_agg(distinct c ->> 'code', ' ' order by c ->> 'code') from jsonb_array_elements(pg_temp.look() -> 'checks') c where c ->> 'level' = p_level $$;
+create function pg_temp.answer_all() returns void language sql volatile as $$
+  update public.timetable_draft d set answers = (select jsonb_object_agg(c ->> 'id', 'yes') from jsonb_array_elements(pg_temp.look() -> 'checks') c where c ->> 'level' = 'question')
+   where d.id in (select id from second) $$;
+
+-- Two trips at the same time, with two headsigns
+update public.timetable_draft set content = jsonb_set(jsonb_set(content, '{trips,0,headsign}', '{"ja": "北"}'), '{trips,1,headsign}', '{"ja": "南"}') where id in (select id from second);
+select pg_temp.act_as('e2');
+select is(pg_temp.look_codes('question'), 'long_wait trips_twice', 'five hours between two stops: asked');
+select pg_temp.answer_all();
+reset role;
+update private.operator_row_limit set max_rows = (select count(*) from public.trip where operator_id = 'd4860000-0000-4000-8000-000000000002') + 2 where table_name = 'trip';
+select pg_temp.act_as('e2');
+select is(pg_temp.look_codes('must_fix'), 'too_many', 'the preview knows the limits that apply would run into');
+reset role;
+update private.operator_row_limit set max_rows = 100000 where table_name = 'trip';
+select pg_temp.act_as('e2');
+select ok(public.apply_timetable_draft((select id from second), pg_temp.look() ->> 'fingerprint') is not null, 'a first timetable that starts later');
+-- Its line is driven before it starts, and then a time is corrected.
+reset role;
+insert into public.shape (id, operator_id, geom, source) values
+  ('d4867000-0000-4000-8000-000000000002', 'd4860000-0000-4000-8000-000000000002', 'SRID=4326;LINESTRING(135 35, 135.01 35)', 'recording');
+update public.trip_pattern set shape_id = 'd4867000-0000-4000-8000-000000000002' where operator_id = 'd4860000-0000-4000-8000-000000000002';
+update public.pattern_stop set dist_along_shape = (stop_sequence - 1) * 910 where operator_id = 'd4860000-0000-4000-8000-000000000002';
+create temp table first_one as select id, content from public.timetable_draft where id in (select id from second);
+grant select on first_one to authenticated;
+select pg_temp.act_as('e2');
+update second set id = gen_random_uuid();
+insert into public.timetable_draft (id, operator_id, valid_from, valid_until, content, source)
+select (select id from second), 'd4860000-0000-4000-8000-000000000002', pg_temp.today() + 10, pg_temp.today() + 90, content, 'template' from first_one;
+select ok(pg_temp.look_codes('question') like '%route_same_name%', 'the same file again: is it the same route?');
+reset role;
+update public.timetable_draft set content = jsonb_set(content, '{routes,0,route_id}', (select to_jsonb(id) from public.route where operator_id = 'd4860000-0000-4000-8000-000000000002'))
+ where id in (select id from second);
+select pg_temp.act_as('e2');
+select pg_temp.answer_all();
+reset role;
+savepoint same_again;
+update public.timetable_draft set valid_from = valid_from + 1 where id in (select id from second);
+select pg_temp.act_as('e2');
+select is(pg_temp.look() -> 'routes' -> 0 ->> 'unchanged', '3', 'the same timetable again changes no trip, whatever the headsigns');
+rollback to same_again;
+update public.timetable_draft set content = jsonb_set(content, '{trips,2,stops,1,1}', '"9:12"') where id in (select id from second);
+select pg_temp.act_as('e2');
+select is(public.apply_timetable_draft((select id from second), pg_temp.look() ->> 'fingerprint') -> 'taken_back', (select jsonb_agg(id) from first_one), 'the corrected one replaces it');
+reset role;
+select is((select count(*) from public.trip t join public.trip_pattern p on p.id = t.pattern_id join public.pattern_stop ps on ps.pattern_id = p.id and ps.stop_sequence = 2
+            where t.operator_id = 'd4860000-0000-4000-8000-000000000002' and p.archived_at is null and p.shape_id = 'd4867000-0000-4000-8000-000000000002' and ps.dist_along_shape = 910),
+  3::bigint, 'and keeps the line that was driven for the first');
 update public.timetable_draft set closed_at = now() - interval '31 days' where id = pg_temp.id(10);
 select is(private.purge_timetable_drafts(), 1, 'closed drafts go after 30 days, the others stay');
 

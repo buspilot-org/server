@@ -27,7 +27,8 @@
 --           that weekday), "also" (runs on them, whatever the weekday). An
 --           extra day wins over a closed one, as calendar_exception does.
 --   trips   per stop its time, or arrival and departure. "24:10", and "0:10"
---           after "23:50", are after midnight on the same service day.
+--           after "23:50", are after midnight on the same service day; a trip
+--           may use both.
 --
 -- What apply does, from valid_from on: a trip with the same stops, times and
 -- days keeps its row. A trip that isn't in the draft ends the day before and
@@ -243,18 +244,35 @@ begin
     new.route_ids := array(select (r ->> 'route_id')::uuid from jsonb_array_elements(new.content -> 'routes') r
                             where r ->> 'route_id' is not null order by 1);
   end if;
-  if tg_op = 'INSERT' then
-    perform private.lock_row_limit('timetable_draft', array[new.operator_id::text]);
-    if (select count(*) from public.timetable_draft d where d.operator_id = new.operator_id and d.status = 'open') >= 20 then
-      perform private.raise_limit('open timetable drafts per operator', 'open_timetable_drafts', 20);
-    end if;
-  end if;
   return new;
+end;
+$$;
+
+-- After the insert, so after row-level security: nobody learns how many
+-- drafts another operator has.
+create function private.timetable_draft_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform private.lock_row_limit('timetable_draft', array[new.operator_id::text]);
+  if (select count(*) from public.timetable_draft d where d.operator_id = new.operator_id and d.status = 'open') > 20 then
+    perform private.raise_limit('open timetable drafts per operator', 'open_timetable_drafts', 20);
+  end if;
+  return null;
 end;
 $$;
 
 create trigger timetable_draft_before_write before insert or update on public.timetable_draft
   for each row execute function private.timetable_draft_before_write();
+create trigger timetable_draft_limit after insert on public.timetable_draft
+  for each row execute function private.timetable_draft_limit();
+insert into private.operator_row_limit (table_name, max_rows, per_day, what, key) values
+  ('timetable_draft', 100, true, 'timetable drafts per day', 'timetable_drafts_per_day');
+create trigger timetable_draft_operator_day_limit_ins after insert on public.timetable_draft
+  referencing new table as new_rows for each statement execute function private.limit_rows_per_operator_day();
 create trigger set_updated_at before update on public.timetable_draft
   for each row execute function private.set_updated_at();
 create trigger z_support_change after insert or delete or update on public.timetable_draft
@@ -327,24 +345,25 @@ as $$
       from jsonb_array_elements(p_content -> 'trips') with ordinality as t (v, n)
      cross join lateral jsonb_array_elements(t.v -> 'stops') with ordinality as s (v, n)
   ),
-  before as (
-    select r.*, lag(r.d) over (partition by r.trip order by r.seq) as p from raw r
+  -- By the clock, an early time after a late one is the next day. "24:10"
+  -- says its day itself. A trip may mix the two.
+  clock as (
+    select r.*, r.a % 86400 < 21600 and lag(r.d % 86400) over w >= 64800 as night_a,
+           r.d % 86400 < 21600 and r.a % 86400 >= 64800 as night_d,
+           first_value(r.a / 86400) over w as day_first,
+           max(greatest(r.a, r.d) / 86400) over (w rows between unbounded preceding and 1 preceding) as day_before
+      from raw r window w as (partition by r.trip order by r.seq)
   ),
-  -- 0:10 after 23:50 (or after 24:05) is the next day.
   nights as (
-    select b.*, (b.a < 21600 and (b.p >= 86400 or b.p between 64800 and 86399)) as at_a,
-           (b.d < 21600 and (b.a >= 86400 or b.a between 64800 and 86399)) as at_d
-      from before b
-  ),
-  days as (
-    select n.*, coalesce(sum(n.at_a::integer + n.at_d::integer) over (partition by n.trip order by n.seq
-                               rows between unbounded preceding and 1 preceding), 0) as nights
-      from nights n
+    select c.*, coalesce(c.day_first, 0) + coalesce(sum(coalesce(c.night_a, false)::integer + coalesce(c.night_d, false)::integer)
+             over (partition by c.trip order by c.seq rows between unbounded preceding and 1 preceding), 0)
+             + coalesce(c.night_a, false)::integer as nights
+      from clock c
   )
   select trip, seq, stop_key,
-         (a + 86400 * (nights + coalesce(at_a, false)::integer))::integer,
-         (d + 86400 * (nights + coalesce(at_a, false)::integer + coalesce(at_d, false)::integer))::integer
-    from days
+         (a % 86400 + 86400 * greatest(nights, day_before, a / 86400))::integer,
+         (d % 86400 + 86400 * greatest(nights + coalesce(night_d, false)::integer, day_before, a / 86400, d / 86400))::integer
+    from nights
 $$;
 
 -- Whether a kind of day of the document runs on a date. The same order as
@@ -428,7 +447,8 @@ declare
   v_from constant date := p_draft.valid_from;
   v_until constant date := p_draft.valid_until;
   v_today constant date := private.timetable_today(p_draft.operator_id);
-  v_holidays_to constant date := (select max(h.date) from public.national_holiday h);
+  -- The list is made for whole years.
+  v_holidays_to constant date := (select make_date(extract(year from max(h.date))::integer, 12, 31) from public.national_holiday h);
   v_publishes constant boolean := exists (
     select 1 from public.gtfs_publication g where g.operator_id = p_draft.operator_id and g.enabled);
   v_runs constant boolean := exists (
@@ -439,19 +459,26 @@ begin
     select * from private.timetable_stop_times(v_doc)
   ),
   stops as materialized (
-    select s.*, own.location as own_location, coalesce(own.name, s.name) as real_name
+    select s.*, length(s.name_key) as len, own.location as own_location, coalesce(own.name, s.name) as real_name
       from private.timetable_stops(v_op, v_doc) s left join public.stop own on own.id = s.stop_id
+  ),
+  own_keys as materialized (
+    select k.id, k.k, length(k.k) as len
+      from (select o.id, private.timetable_name_key(o.name) as k from public.stop o where o.operator_id = v_op offset 0) k
+     where length(k.k) >= 1
   ),
   trips as materialized (
     select (t.n - 1)::integer as trip, t.v ->> 'route' as route, t.v ->> 'direction' as direction, t.v ->> 'days' as days,
-           coalesce(x.stops, 0) as stops, x.start, x.stop_keys, x.times, x.unreadable, x.backwards
+           coalesce(x.stops, 0) as stops, x.start, x.stop_keys, x.times, x.unreadable, x.backwards, x.long_wait
       from jsonb_array_elements(v_doc -> 'trips') with ordinality as t (v, n)
       left join (
         select b.trip, count(*) as stops, (array_agg(b.arrival order by b.seq))[1] as start,
                array_agg(b.stop_key order by b.seq) as stop_keys,
                array_agg(b.arrival * 1000000::bigint + b.departure order by b.seq) as times,
                min(b.seq) filter (where b.arrival is null or b.departure is null) as unreadable,
-               min(b.seq) filter (where b.departure < b.arrival or b.arrival < b.p) as backwards
+               min(b.seq) filter (where b.departure < b.arrival or b.arrival < b.p) as backwards,
+               -- Hours at one stop or between two: more likely a wrong time.
+               min(b.seq) filter (where b.departure - b.arrival > 14400 or b.arrival - b.p > 14400) as long_wait
           from (select m.*, lag(m.departure) over (partition by m.trip order by m.seq) as p from times m) b
          group by b.trip) x on x.trip = t.n - 1
   ),
@@ -464,6 +491,9 @@ begin
     select r ->> 'key' as key, r -> 'name' as name, own.id, own.active, (r ->> 'route_id')::uuid as given
       from jsonb_array_elements(v_doc -> 'routes') r
       left join public.route own on own.operator_id = v_op and own.id = (r ->> 'route_id')::uuid
+  ),
+  own_routes as materialized (
+    select o.id, private.timetable_name_key(o.name) as k from public.route o where o.operator_id = v_op
   ),
   gaps as (
     select t.*, t.start - lag(t.start) over w as gap_before, lead(t.start) over w - t.start as gap_after
@@ -523,23 +553,19 @@ begin
        and case when r.id is not null then private.route_is_public(r.id)
                 else (select o.default_visibility = 'public' from public.operator o where o.id = v_op) end
     union all
-    -- Questions ----------------------------------------------------------------
-    select 'question', 'stop_several', s.key,
-           jsonb_build_object('stop', s.key, 'stop_ids', (select jsonb_agg(o.id order by o.id) from public.stop o
-                                                           where o.operator_id = v_op and private.timetable_name_key(o.name) = s.name_key))
+    -- Only the document can say which one: by stop_id, or "new": true.
+    select 'must_fix', 'stop_several', s.key,
+           jsonb_build_object('stop', s.key, 'stop_ids', (select jsonb_agg(o.id order by o.id) from own_keys o where o.k = s.name_key))
       from stops s where s.match = 'several'
     union all
-    select 'question', 'stop_similar', s.key, jsonb_build_object('stop', s.key, 'stop_ids', x.ids)
+    -- Questions ----------------------------------------------------------------
+    select 'question', 'stop_similar', s.key, jsonb_build_object('stop', s.key, 'stop_ids', jsonb_agg(o.id order by o.id))
       from stops s
-     cross join lateral (
-       select jsonb_agg(o.id order by o.id) as ids
-         from public.stop o
-        cross join lateral (select private.timetable_name_key(o.name) as k) k
-        where o.operator_id = v_op and k.k <> s.name_key and least(length(k.k), length(s.name_key)) >= 2
-          and abs(length(k.k) - length(s.name_key)) <= 3
-          and (strpos(k.k, s.name_key) > 0 or strpos(s.name_key, k.k) > 0)) x
-     where s.match = 'new' and x.ids is not null
-       and not exists (select 1 from jsonb_array_elements(v_doc -> 'stops') e where e ->> 'key' = s.key and e -> 'new' = 'true')
+      join own_keys o on o.len >= 2 and o.len between s.len - 3 and s.len + 3 and o.k <> s.name_key
+                     and (strpos(o.k, s.name_key) > 0 or strpos(s.name_key, o.k) > 0)
+     where s.match = 'new' and s.len >= 2
+       and s.key not in (select e ->> 'key' from jsonb_array_elements(v_doc -> 'stops') e where e -> 'new' = 'true')
+     group by s.key
     union all
     select 'question', 'stops_same_name', min(s.key), jsonb_build_object('stops', jsonb_agg(s.key order by s.key))
       from stops s
@@ -551,6 +577,17 @@ begin
       from days d
      where d.d ->> 'weekdays' is null
         or normalize(d.name, NFKC) !~* '(平日|休日|祝|毎日|全日|[月火水木金土日]曜|^[月火水木金土日・、,~〜-]+$|weekday|weekend|holiday|daily|every ?day|monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
+    union all
+    -- The same file twice would make every trip twice.
+    select 'question', 'route_same_name', r.key,
+           jsonb_build_object('route', r.key, 'route_ids', (select jsonb_agg(o.id order by o.id) from own_routes o where o.k = private.timetable_name_key(r.name)))
+      from routes r
+     where r.given is null and exists (select 1 from trips t where t.route = r.key)
+       and private.timetable_name_key(r.name) in (select o.k from own_routes o)
+    union all
+    select 'question', 'long_wait', concat_ws(':', t.route, t.direction, t.days, t.start, t.long_wait),
+           jsonb_build_object('trip', t.trip, 'stop_index', t.long_wait - 1)
+      from trips t where t.long_wait is not null
     union all
     select 'question', 'route_without_trips', r.key, jsonb_build_object('route', r.key)
       from routes r
@@ -705,14 +742,34 @@ begin
                           order by x.day)) as kind
       from public.service_calendar c where c.id in (select o.calendar_id from own o)
   ),
-  doc_n as (
-    select d.*, row_number() over (partition by d.route, d.stops, d.arr, d.dep, d.kind order by d.trip) as n from doc d
-  ),
-  own_n as (
-    select o.*, c.kind, row_number() over (partition by o.route, o.stops, o.arr, o.dep, c.kind order by o.id) as n
+  own_k as materialized (
+    select o.*, c.kind, row_number() over (partition by o.route, o.stops, o.arr, o.dep, c.kind, o.direction, o.headsign order by o.id) as n
       from own o join own_calendars c on c.id = o.calendar_id
   ),
+  doc_k as materialized (
+    select d.*, row_number() over (partition by d.route, d.stops, d.arr, d.dep, d.kind, d.direction, d.headsign order by d.trip) as n from doc d
+  ),
+  -- Exactly the same trip first; then one where only one side names the
+  -- direction, or the document has no headsign.
+  exact as materialized (
+    select d.trip, o.id, o.calendar_id, o.kind
+      from doc_k d
+      join own_k o on o.route = d.route and o.stops = d.stops and o.arr = d.arr and o.dep = d.dep and o.kind = d.kind and o.n = d.n
+                  and o.direction is not distinct from d.direction and o.headsign is not distinct from d.headsign
+  ),
+  doc_n as (
+    select d.trip, d.route, d.stops, d.arr, d.dep, d.kind, d.direction, d.headsign,
+           row_number() over (partition by d.route, d.stops, d.arr, d.dep, d.kind order by d.direction, d.headsign, d.trip) as n
+      from doc_k d where d.trip not in (select e.trip from exact e)
+  ),
+  own_n as (
+    select o.id, o.calendar_id, o.route, o.stops, o.arr, o.dep, o.kind, o.direction, o.headsign,
+           row_number() over (partition by o.route, o.stops, o.arr, o.dep, o.kind order by o.direction, o.headsign, o.id) as n
+      from own_k o where o.id not in (select e.id from exact e)
+  ),
   same as materialized (
+    select e.* from exact e
+    union all
     select d.trip, o.id, o.calendar_id, o.kind
       from doc_n d
       join own_n o on o.route = d.route and o.stops = d.stops and o.arr = d.arr and o.dep = d.dep and o.kind = d.kind and o.n = d.n
@@ -910,7 +967,8 @@ as $$
   end
 $$;
 
--- Undoes an applied draft. Its new stops and routes stay. The caller holds
+-- Undoes an applied draft. Its new stops and routes stay, and lines driven for
+-- it. The caller holds
 -- the locks and has asked timetable_take_back_problem.
 create function private.undo_timetable_draft(p_draft public.timetable_draft)
 returns void
@@ -940,8 +998,19 @@ begin
   end loop;
   delete from public.trip t
    where t.operator_id = p_draft.operator_id and t.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'trips') v);
+  -- A pattern with a line or a drive that recorded one is archived instead: a
+  -- corrected timetable takes the line over from there (line_from).
+  update public.trip_pattern p set archived_at = clock_timestamp()
+   where p.operator_id = p_draft.operator_id and p.archived_at is null
+     and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v)
+     and (exists (select 1 from public.route_recording rr where rr.operator_id = p.operator_id and rr.pattern_id = p.id)
+          or (p.shape_id is not null and not exists (
+                select 1 from public.trip_pattern o
+                 where o.operator_id = p.operator_id and o.route_id = p.route_id and o.shape_id = p.shape_id
+                   and o.id not in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v))));
   delete from public.trip_pattern p
-   where p.operator_id = p_draft.operator_id and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v);
+   where p.operator_id = p_draft.operator_id and p.archived_at is null
+     and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v);
   delete from public.service_calendar c
    where c.operator_id = p_draft.operator_id and c.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'calendars') v);
   update public.timetable_draft d set status = 'taken_back', closed_at = clock_timestamp(), closed_by = (select auth.uid())
@@ -959,6 +1028,39 @@ set search_path = ''
 as $$
   select pg_advisory_xact_lock_shared(hashtextextended('timetable-scheduler', 0));
   select pg_advisory_xact_lock(hashtextextended('timetable:' || p_operator_id::text, 0));
+$$;
+
+-- What a calculated plan would go over: the operator's row limits, which
+-- apply would run into, and 1,000 new patterns at once (each with its own
+-- running times), so that apply stays within the API's 8 seconds.
+create function private.timetable_plan_limits(p_operator_id uuid, p_plan jsonb)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  with made (table_name, n) as (
+    select 'stop', jsonb_array_length(p_plan -> 'stops')
+    union all select 'route', jsonb_array_length(p_plan -> 'routes')
+    union all select 'trip', jsonb_array_length(p_plan -> 'trips')
+    union all select 'trip_pattern', (select count(*)::integer from jsonb_array_elements(p_plan -> 'patterns') p where p ->> 'pattern_id' is null)
+    union all select 'service_calendar', jsonb_array_length(p_plan -> 'days')
+                       + (select count(*)::integer from jsonb_array_elements(p_plan -> 'calendars') c where (c ->> 'copy')::boolean)
+  ),
+  had (table_name, n) as (
+    select 'stop', count(*) from public.stop x where x.operator_id = p_operator_id
+    union all select 'route', count(*) from public.route x where x.operator_id = p_operator_id
+    union all select 'trip', count(*) from public.trip x where x.operator_id = p_operator_id
+    union all select 'trip_pattern', count(*) from public.trip_pattern x where x.operator_id = p_operator_id
+    union all select 'service_calendar', count(*) from public.service_calendar x where x.operator_id = p_operator_id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('level', 'must_fix', 'code', 'too_many', 'id', 'too_many:' || x.key,
+                                               'limit', x.key, 'max', x.max, 'count', x.n) order by x.key), '[]')
+    from (select l.key, l.max_rows as max, h.n + m.n as n
+            from made m join had h using (table_name) join private.operator_row_limit l using (table_name)
+           where m.n > 0 and not l.per_day and h.n + m.n > l.max_rows
+          union all
+          select 'new_patterns_per_draft', 1000, m.n from made m where m.table_name = 'trip_pattern' and m.n > 1000) x
 $$;
 
 -- For preview and apply: takes back applied drafts of these routes that would
@@ -996,9 +1098,20 @@ begin
     end if;
   end loop;
 
+  -- Taking back may have moved trips to another calendar: nobody puts a trip
+  -- on it until this is done.
+  perform 1 from public.service_calendar c
+    where c.id in (select t.service_calendar_id from private.timetable_running_trips(p_draft.operator_id, p_draft.route_ids, p_draft.valid_from) t)
+    order by c.id for update;
+
   checks := v_blocked || private.timetable_checks(p_draft);
   if not exists (select 1 from jsonb_array_elements(checks) c where c ->> 'level' = 'must_fix') then
     plan := private.timetable_plan(p_draft);
+    v_blocked := private.timetable_plan_limits(p_draft.operator_id, plan);
+    if v_blocked <> '[]' then
+      checks := v_blocked || checks;
+      plan := null;
+    end if;
   end if;
   -- The draft, what it would do, and everything on its routes that it was
   -- worked out from.
@@ -1114,8 +1227,11 @@ end;
 $$;
 
 -- Puts the draft into service from its first day. p_fingerprint is the
--- preview's: if the draft, its routes or the day changed since, nothing
--- happens (serialization_failure, hint "timetable:preview_again").
+-- preview's: if the draft or its routes changed since, nothing happens
+-- (serialization_failure, hint "timetable:preview_again"). If something must
+-- be fixed or answered, also since the preview, because the day changed for
+-- example: check_violation, hint "timetable:open_points". Either way the
+-- preview says what.
 create function public.apply_timetable_draft(p_id uuid, p_fingerprint text)
 returns jsonb
 language plpgsql
@@ -1149,13 +1265,13 @@ begin
 
   v_p := private.prepare_timetable_draft(v_draft);
   v_plan := v_p.plan;
+  if v_plan is not null and v_p.fingerprint is distinct from p_fingerprint then
+    raise exception 'the timetable changed since the preview'
+      using errcode = 'serialization_failure', hint = 'timetable:preview_again';
+  end if;
   if v_plan is null or exists (
        select 1 from jsonb_array_elements(v_p.checks) c where c ->> 'level' = 'question' and c -> 'answered' = 'false') then
     raise exception 'timetable draft has open points' using errcode = 'check_violation', hint = 'timetable:open_points';
-  end if;
-  if v_p.fingerprint is distinct from p_fingerprint then
-    raise exception 'the timetable changed since the preview'
-      using errcode = 'serialization_failure', hint = 'timetable:preview_again';
   end if;
   v_today := private.timetable_today(v_op);
 
@@ -1247,6 +1363,10 @@ begin
                 where ps.pattern_id in (select (x ->> 'line_from')::uuid from jsonb_array_elements(v_plan -> 'patterns') x)) l
       on l.pattern_id = (p.v ->> 'line_from')::uuid and l.n = s.n
    where p.v ->> 'pattern_id' is null;
+  -- This trigger looks for runs of the pattern, once per stop. New patterns
+  -- have none, so it is quick now and slow once today's runs are there.
+  set constraints public.sync_pattern_stop_events immediate;
+  set constraints public.sync_pattern_stop_events deferred;
 
   with made as (
     insert into public.trip (operator_id, pattern_id, service_calendar_id, start_time, headsign)
@@ -1380,13 +1500,13 @@ select cron.schedule('buspilot-purge-timetable-drafts', '42 18 * * *', 'select p
 
 revoke execute on function
   private.timetable_time(text), private.timetable_name_key(jsonb), private.timetable_content_problem(jsonb),
-  private.timetable_draft_before_write(), private.timetable_stops(uuid, jsonb), private.timetable_stop_times(jsonb),
+  private.timetable_draft_before_write(), private.timetable_draft_limit(), private.timetable_stops(uuid, jsonb), private.timetable_stop_times(jsonb),
   private.timetable_day_runs(jsonb, date), private.timetable_running_trips(uuid, uuid[], date),
   private.timetable_changeover_ready(), private.timetable_today(uuid),
   private.timetable_checks(public.timetable_draft), private.timetable_plan(public.timetable_draft),
   private.timetable_calendar(uuid), private.set_timetable_calendar(uuid, jsonb), private.timetable_day_exceptions(jsonb, date, date),
   private.timetable_applied_state(uuid, jsonb), private.timetable_take_back_problem(public.timetable_draft),
-  private.undo_timetable_draft(public.timetable_draft), private.lock_timetable(uuid),
+  private.undo_timetable_draft(public.timetable_draft), private.lock_timetable(uuid), private.timetable_plan_limits(uuid, jsonb),
   private.prepare_timetable_draft(public.timetable_draft), private.timetable_draft_for(uuid, boolean, text),
   private.purge_timetable_drafts()
 from public, anon, authenticated;
