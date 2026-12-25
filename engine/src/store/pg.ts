@@ -335,13 +335,14 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         vehicle_id: string | null; status: TripStatus; started_by: 'schedule' | 'driver';
         progress_m: number; progress_at: Date | null; last_confirmed_stop_sequence: number | null;
         off_route_since: Date | null; started_at: Date | null; ended_at: Date | null; created_at: Date; run: number;
-        title: I18nText | null; visible_until: Date | null; not_before: Date | null; planned_start: Date | null;
+        title: I18nText | null; visible_until: Date | null; not_before: Date | null; planned_start: Date | null; recording: boolean;
       }[]>`
         select ti.id, ti.operator_id, ti.service_date::text as service_date, ti.pattern_id, ti.route_id,
                ti.vehicle_id, ti.status, ti.started_by,
                ti.progress_m, ti.progress_at, ti.last_confirmed_stop_sequence, ti.off_route_since,
                ti.started_at, ti.ended_at, ti.created_at, ti.run, ti.title, ti.visible_until, ti.not_before,
-               ti.planned_start
+               ti.planned_start,
+               exists (select 1 from public.route_recording rr where rr.trip_instance_id = ti.id) as recording
           from public.trip_instance ti
           left join public.route r on r.id = ti.route_id
          where ti.kind = 'live'
@@ -404,7 +405,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         startedBy: i(r.started_by), progressM: r.progress_m, progressAt: dt(r.progress_at), lastConfirmedStopSequence: r.last_confirmed_stop_sequence,
         offRouteSince: dt(r.off_route_since), startedAt: dt(r.started_at), endedAt: dt(r.ended_at), run: r.run,
         stopEvents: eventsByInstance.get(r.id) ?? NO_STOP_EVENTS,
-        title: r.title, visibleUntil: dt(r.visible_until), createdAt: dt(r.created_at), notBefore: dt(r.not_before), plannedStart: dt(r.planned_start),
+        title: r.title, visibleUntil: dt(r.visible_until), createdAt: dt(r.created_at), notBefore: dt(r.not_before), plannedStart: dt(r.planned_start), recording: r.recording,
         plannedStops: plannedByInstance.get(r.id)?.sort((a, b) => a.sequence - b.sequence) ?? NO_PLANNED_STOPS,
       })),
     ];
