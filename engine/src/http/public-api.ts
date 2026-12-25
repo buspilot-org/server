@@ -138,6 +138,9 @@ class SharedTrips {
       const oldest = this.#kept.size >= TRIPS_SHARED_MAX ? this.#kept.keys().next().value : undefined;
       if (oldest !== undefined) this.#kept.delete(oldest);
       this.#kept.set(who, kept);
+      // Not held in memory until somebody asks again: the lists of a large operator are megabytes.
+      const mine = kept;
+      setTimeout(() => { if (this.#kept.get(who) === mine) this.#kept.delete(who); }, TRIPS_SHARED_MS).unref();
     }
     const { routeId, status } = filter;
     const what = `${routeId ?? ''} ${status ?? ''}`;

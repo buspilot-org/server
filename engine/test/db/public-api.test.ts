@@ -157,8 +157,9 @@ describe('public API against the database', () => {
       await sql`insert into public.gtfs_publication (operator_id, enabled) values (${OPERATOR}, true) on conflict (operator_id) do update set enabled = true`;
       dir = new Directory(await store.loadLiveSnapshot() as LiveSnapshot);
 
-      // A new file tells the keys nothing: the read every minute finds it.
+      // A new file tells the keys nothing: the read every minute finds it. The names come just after the keys.
       await keys.refresh();
+      for (let i = 0; i < 40 && !keys.names.gtfsRoutes.has(route); i++) await new Promise((r) => setTimeout(r, 50));
       const routes = await assertDescribed('/routes', await get(board.key, '/routes')) as { routes: { id: string; gtfsRouteId: string | null }[] };
       assert.deepEqual(routes.routes.map((r) => [r.id, r.gtfsRouteId]), [[route, 'line-1']]);
       interface Trip { kind: string; status: string; vehicle: { id: string; name: string } | null; stops: { coordinates: object | null }[] }

@@ -510,7 +510,7 @@
             "description": "Who can see the route. `public`: everybody. `invited_map`: invited riders; some of their groups may see the bus on a map. `invited_eta`: invited riders, who see only arrival times; this API then shows no positions and no coordinates either.",
             "enum": ["public", "invited_map", "invited_eta"]
           },
-          "gtfsRouteId": { "type": ["string", "null"], "description": "The `route_id` in the operator's published GTFS file; `null` when the route is not in it." }
+          "gtfsRouteId": { "type": ["string", "null"], "description": "The `route_id` in the operator's published GTFS file; `null` when the route is not in it, and for a moment after the server started." }
         }
       },
       "Trips": {

@@ -67,10 +67,14 @@ export class PgApiKeyStore implements ApiKeyStore {
   }
 
   async apiNames(): Promise<ApiNames> {
-    const [vehicles, routes] = await Promise.all([
-      this.#sql<{ vehicle_id: string; api_id: string; name: string }[]>`select vehicle_id, api_id, name from private.api_vehicles()`,
-      this.#sql<{ route_id: string; gtfs_route_id: string }[]>`select route_id, gtfs_route_id from private.api_gtfs_routes()`,
-    ]);
+    // Given up after a while (a lock, say), so that it is logged and tried again and the connection is free for others.
+    const { vehicles, routes } = await this.#sql.begin(async (tx) => {
+      await tx`set local statement_timeout = '30s'`;
+      return {
+        vehicles: await tx<{ vehicle_id: string; api_id: string; name: string }[]>`select vehicle_id, api_id, name from private.api_vehicles()`,
+        routes: await tx<{ route_id: string; gtfs_route_id: string }[]>`select route_id, gtfs_route_id from private.api_gtfs_routes()`,
+      };
+    });
     return {
       vehicles: new Map(vehicles.map((v) => [v.vehicle_id, { id: v.api_id, name: v.name }])),
       gtfsRoutes: new Map(routes.map((r) => [r.route_id, r.gtfs_route_id])),
