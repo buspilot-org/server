@@ -438,6 +438,8 @@ export interface LiveTripDef {
   /** trip_instance.planned_start, with onPattern (server#355). */
   plannedStart?: Date;
   routeId?: string | null;
+  /** It records the line of a pattern (server#488). */
+  recording?: boolean;
 }
 
 export function hhmm(s: string): number {
@@ -625,7 +627,7 @@ export class Scenario {
       progressM: 0, progressAt: null, lastConfirmedStopSequence: null, offRouteSince: null, startedAt: null, endedAt: null, run: 0,
       stopEvents: stops.map((p) => ({ sequence: p.sequence, state: 'upcoming', arrivedAt: null, departedAt: null, passedAt: null, eta: null })),
       title: def.title ?? { ja: 'アウェー戦', en: 'Away game' }, visibleUntil: def.visibleUntil ?? null, createdAt: def.createdAt ?? new Date(0),
-      notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null,
+      notBefore: def.notBefore ?? null, plannedStart: def.plannedStart ?? null, recording: def.recording ?? false,
       plannedStops: stops.map((p) => {
         const ll = this.plane.toLonLat(p.at);
         return { sequence: p.sequence, stopId: p.stopId ?? `live-stop-${p.sequence}`, lon: ll.lon, lat: ll.lat, plannedArrival: p.plannedArrival ?? null, plannedDeparture: p.plannedDeparture ?? null, anyOrder: p.anyOrder ?? false };
