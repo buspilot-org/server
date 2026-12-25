@@ -151,7 +151,7 @@ export class LiveReplica {
     this.#fetching.clear();
     this.metrics.syncs++;
     this.#hub.applyChangeLog(
-      { ...this.#accessPart(), instances: loaded.instances ?? [], subscriptions: loaded.subscriptions ?? [], followedStops: loaded.followedStops ?? [] },
+      { ...this.#accessPart(), instances: loaded.instances ?? [], subscriptions: loaded.subscriptions ?? [], followedStops: loaded.followedStops ?? [], pausedFollows: loaded.pausedFollows ?? [] },
       { loadedParts: REPLICATED_PARTS },
       { all: true },
     );
@@ -433,6 +433,7 @@ export class LiveReplica {
           this.#hub.applyChangeLog({
             subscriptions: [...cur.subscriptions.filter((x) => !devices.has(x.deviceId)), ...(loaded.subscriptions ?? [])],
             followedStops: [...cur.followedStops.filter((x) => !devices.has(x.deviceId)), ...(loaded.followedStops ?? [])],
+            pausedFollows: [...(cur.pausedFollows ?? []).filter((x) => !devices.has(x.deviceId)), ...(loaded.pausedFollows ?? [])],
           }, { changed: new Set<AccessGroup>(['follows']) }, { all: true });
         }
       }
@@ -459,7 +460,7 @@ export class LiveReplica {
           this.#followsRetryMs = FOLLOWS_DEBOUNCE_MS;
           if (epoch !== this.#epoch) return;
           this.#hub.applyChangeLog(
-            { subscriptions: loaded.subscriptions ?? [], followedStops: loaded.followedStops ?? [] },
+            { subscriptions: loaded.subscriptions ?? [], followedStops: loaded.followedStops ?? [], pausedFollows: loaded.pausedFollows ?? [] },
             { loadedParts: ['follows'], changed: new Set<AccessGroup>(['follows']) },
             { all: true },
           );
@@ -489,9 +490,9 @@ export function compareParts(mine: LiveSnapshot, fresh: Partial<LiveSnapshot>): 
   const norm = (xs: readonly unknown[]): string[] => xs.map((x) => JSON.stringify(x, (_k, v: unknown) => (
     Array.isArray(v) && v.length > 0 && typeof v[0] === 'object' ? v.map((e) => JSON.stringify(e)).sort() : v
   ))).sort();
-  const names = ['staffRoles', 'driverVehicles', 'memberships', 'audienceRoutes', 'tripAudiences', 'instances', 'subscriptions', 'followedStops'] as const;
+  const names = ['staffRoles', 'driverVehicles', 'memberships', 'audienceRoutes', 'tripAudiences', 'instances', 'subscriptions', 'followedStops', 'pausedFollows'] as const;
   return names.map((name) => {
-    const a = norm(mine[name]);
+    const a = norm(mine[name] ?? []);
     const b = norm((fresh[name] ?? []));
     const sa = new Set(a);
     const sb = new Set(b);

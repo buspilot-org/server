@@ -171,6 +171,12 @@ export interface LiveSnapshot {
   }[];
   /** private.followed_stop_log: the first two stops per device and operator (by log order). */
   followedStops: { deviceId: string; operatorId: string; stopId: string }[];
+  /**
+   * Follows whose live times and alerts are paused (`subscription.live_paused_at`,
+   * server#260), of every device; absent: none. Only for `me.follows`, so the
+   * app reads its follows again when a pause starts or ends.
+   */
+  pausedFollows?: { deviceId: string; id: string }[];
   /** Earlier slugs (route_slug_history, stop_slug_history): old readable links keep resolving. */
   routeSlugHistory: { operatorId: string; slug: string; routeId: string }[];
   stopSlugHistory: { operatorId: string; slug: string; stopId: string }[];

@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -847,6 +847,33 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
   async claimNotice(id: string): Promise<boolean> {
     const rows = await this.sql`update public.follow_notice set pushed_at = now() where id = ${id} and pushed_at is null returning id`;
     return rows.length > 0;
+  }
+
+  async loadPausePushes(): Promise<PausePush[]> {
+    const rows = await this.sql<{
+      device_id: string; operator_id: string; operator_name: I18nText; stop_name: I18nText | null; push_token: string; language: string | null;
+    }[]>`
+      select s.device_id, s.operator_id, o.name as operator_name, d.push_token, d.language,
+             case when count(distinct s.stop_id) = 1 then (array_agg(st.name))[1] end as stop_name
+        from public.subscription s
+        join public.device d on d.id = s.device_id
+        join public.operator o on o.id = s.operator_id
+        left join public.stop st on st.id = s.stop_id
+       where s.pause_push_requested_at > now() - interval '30 minutes'
+         and s.live_paused_at is not null
+         and d.push_token is not null and d.push_token <> ''
+       group by s.device_id, s.operator_id, o.name, d.push_token, d.language
+       order by min(s.pause_push_requested_at)
+       limit 500`;
+    return rows.map((r) => ({
+      deviceId: r.device_id, operatorId: r.operator_id, operatorName: r.operator_name, stopName: r.stop_name,
+      pushToken: r.push_token, language: r.language,
+    }));
+  }
+
+  async claimPausePush(deviceId: string, operatorId: string): Promise<number | null> {
+    const [row] = await this.sql<{ seconds: number | null }[]>`select private.claim_pause_push(${deviceId}, ${operatorId}) as seconds`;
+    return row?.seconds ?? null;
   }
 
   async claimDelivery(c: DeliveryClaim): Promise<string | null> {
