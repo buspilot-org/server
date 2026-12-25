@@ -40,6 +40,7 @@ import { extrasKey } from './extras.ts';
 import { continueRefFollows, endRefFollows, forwardRouteCodes } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';
 import type { HeldLock } from './lock.ts';
+import { ImportLockLost } from './lock.ts';
 import type { Logger } from './log.ts';
 import { errorMessage } from './log.ts';
 import { mergeFeedFiles } from './merge.ts';
@@ -172,7 +173,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       if (record?.schema !== SCHEMA_VERSION) {
         await deps.lock?.confirm();
         try {
-          record = await buildFeedFile(deps, f, f.feed_key, work, now(), publishedFile(manifest, f.feed_key));
+          record = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
         } catch (err) {
           summary.feedFilesFailed++;
@@ -183,7 +184,12 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       ready.push({ ...f, feed_key: f.feed_key, timetable_file: record });
     }
     // A merged build without a feed that has a file would drop its timetable: keep the current one.
-    if (summary.feedFilesFailed > 0) return summary;
+    // Riders of all feeds still move on within it.
+    if (summary.feedFilesFailed > 0) {
+      await continueRefFollows(deps, manifest?.feeds ?? [], work);
+      return summary;
+    }
+    await forwardCodes(deps, ready, manifest, work);
 
     const operatorIds = ready.map((f) => f.operator_id);
     const extras = await readPgExtras(sql, operatorIds);
@@ -210,13 +216,14 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
           { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
         await deps.lock?.confirm();
         try {
-          f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now(), publishedFile(manifest, f.feed_key));
+          f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now());
           summary.feedFilesBuilt++;
           got = await deps.storage.getToFile(f.timetable_file.key, path);
           if (got?.sha256 !== f.timetable_file.sha256) throw new Error(`${f.timetable_file.key} not readable as written`);
         } catch (err) {
           summary.feedFilesFailed++;
           log.error('timetable file not built', { feed: `${f.organization_id}/${f.feed_id}`, error: errorMessage(err) });
+          await continueRefFollows(deps, manifest?.feeds ?? [], work);
           return summary;
         }
       }
@@ -314,11 +321,39 @@ export function replacedBuilds(manifest: Manifest | null, file: string, at: stri
   return out;
 }
 
-const publishedFile = (manifest: Manifest | null, feedKey: string): string | null =>
-  manifest?.feeds.find((f) => f.key === feedKey)?.file ?? null;
+/**
+ * Leads the codes of routes that are in the published build, but no longer in
+ * their feed's file, to their next editions (server#498). Before the codes are
+ * read for the merge, and with every run until the new files are published.
+ */
+async function forwardCodes(deps: TimetableDeps, feeds: readonly { feed_key: string; timetable_file: FeedFileRecord }[], manifest: Manifest | null, work: string): Promise<void> {
+  const published = new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file]));
+  for (const { feed_key: key, timetable_file: { key: file } } of feeds) {
+    const before = published.get(key);
+    if (before === undefined || before === file) continue;
+    const [newPath, oldPath] = [join(work, `codes-new-${key}.sqlite`), join(work, `codes-old-${key}.sqlite`)];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // A file missing in the bucket: a missing new one is built again below, an old one is lost.
+        if (!(await deps.storage.getToFile(before, oldPath)) || !(await deps.storage.getToFile(file, newPath))) break;
+        await deps.lock?.confirm();
+        const forwarded = await forwardRouteCodes(deps.sql, key, newPath, oldPath);
+        if (forwarded > 0) deps.log.info('public codes lead to the next edition', { feed_key: key, forwarded });
+        break;
+      } catch (err) {
+        if (err instanceof ImportLockLost) throw err;
+        // After this build is published nothing tells what left, so try again; but codes don't hold the timetable back.
+        if (attempt < 3) continue;
+        deps.log.error('public codes not led to the next edition', { feed_key: key, error: errorMessage(err) });
+        break;
+      }
+    }
+    await rm(newPath, { force: true });
+    await rm(oldPath, { force: true });
+  }
+}
 
-/** `published`: the feed's file in the build riders have now, for what left since. */
-async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string, work: string, now: Date, published: string | null): Promise<FeedFileRecord> {
+async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string, work: string, now: Date): Promise<FeedFileRecord> {
   if (!f.storage_key) throw new Error('the active version has no copy');
   const zip = await deps.storage.get(f.storage_key);
   if (!zip) throw new Error(`our copy ${f.storage_key} is missing`);
@@ -344,12 +379,6 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
     const [codes] = await deps.sql<{ issued: number; revived: number; gone: number }[]>`
       select * from private.sync_public_codes_of_feed(${feedKey}, ${routeRefs}::text[], ${stopRefs}::text[])`;
     if (codes && codes.issued + codes.revived + codes.gone > 0) deps.log.info('public codes by ref', { feed: name, ...codes });
-    const oldPath = join(work, `${f.version_id}-published.sqlite`);
-    if (published !== null && published !== key && await deps.storage.getToFile(published, oldPath)) {
-      const forwarded = await forwardRouteCodes(deps.sql, feedKey, path, oldPath);
-      if (forwarded > 0) deps.log.info('public codes lead to the next edition', { feed: name, forwarded });
-      await rm(oldPath, { force: true });
-    }
   } catch (err) {
     deps.log.error('public codes by ref not synced', { feed: name, error: errorMessage(err) });
   }

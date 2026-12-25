@@ -74,38 +74,45 @@ declare
   v_changed boolean;
 begin
   for v_move in select value from jsonb_array_elements(coalesce(p_moves, '[]')) loop
-    select s.* into v_sub
-      from public.subscription s
-     where s.id = (v_move->>'id')::uuid and s.feed_key = p_feed_key
-       and s.stop_id is null and s.trip_instance_id is null
-       for update;
-    continue when v_sub.id is null;
+    -- One follow that can't be moved must not hold back the others of the feed.
+    begin
+      select s.* into v_sub
+        from public.subscription s
+       where s.id = (v_move->>'id')::uuid and s.feed_key = p_feed_key
+         and s.stop_id is null and s.trip_instance_id is null
+         for update;
+      continue when v_sub.id is null;
 
-    if v_sub.scope = 'trip' then
-      -- Only to a trip of the same feed, and only from the one it was found for.
-      continue when v_sub.trip_ref is distinct from v_move->>'from_trip'
-        or not private.is_ref_of(v_move->>'to_trip', p_feed_key);
-      perform set_config('buspilot.move_ref_follows', 'on', true);
-      update public.subscription s set trip_ref = v_move->>'to_trip' where s.id = v_sub.id;
-      perform set_config('buspilot.move_ref_follows', '', true);
-      v_moved := v_moved + 1;
-    elsif v_sub.scope = 'routes' then
-      v_add := array(select jsonb_array_elements_text(coalesce(v_move->'add_routes', '[]')));
-      v_drop := array(select jsonb_array_elements_text(coalesce(v_move->'drop_routes', '[]')));
-      insert into public.subscription_route (operator_id, subscription_id, route_ref)
-      select v_sub.operator_id, v_sub.id, r from unnest(v_add) r group by r
-      on conflict do nothing;
-      get diagnostics v_n = row_count;
-      v_changed := v_n > 0;
-      delete from public.subscription_route sr
-       where sr.subscription_id = v_sub.id and sr.route_ref = any(v_drop)
-         and exists (select 1 from public.subscription_route k
-                      where k.subscription_id = v_sub.id and k.route_ref <> all(v_drop));
-      get diagnostics v_n = row_count;
-      if v_changed or v_n > 0 then
+      if v_sub.scope = 'trip' then
+        -- Only to a trip of the same feed, and only from the one it was found for.
+        continue when v_sub.trip_ref is distinct from v_move->>'from_trip'
+          or not private.is_ref_of(v_move->>'to_trip', p_feed_key);
+        perform set_config('buspilot.move_ref_follows', 'on', true);
+        update public.subscription s set trip_ref = v_move->>'to_trip' where s.id = v_sub.id;
+        perform set_config('buspilot.move_ref_follows', '', true);
         v_moved := v_moved + 1;
+      elsif v_sub.scope = 'routes' then
+        v_add := array(select jsonb_array_elements_text(coalesce(v_move->'add_routes', '[]')));
+        v_drop := array(select jsonb_array_elements_text(coalesce(v_move->'drop_routes', '[]')));
+        -- Off before on: the limit of routes per follow is checked after each statement.
+        delete from public.subscription_route sr
+         where sr.subscription_id = v_sub.id and sr.route_ref = any(v_drop)
+           and (exists (select 1 from unnest(v_add) r where r <> all(v_drop))
+                or exists (select 1 from public.subscription_route k
+                            where k.subscription_id = v_sub.id and k.route_ref <> all(v_drop)));
+        get diagnostics v_n = row_count;
+        v_changed := v_n > 0;
+        insert into public.subscription_route (operator_id, subscription_id, route_ref)
+        select v_sub.operator_id, v_sub.id, r from unnest(v_add) r group by r
+        on conflict do nothing;
+        get diagnostics v_n = row_count;
+        if v_changed or v_n > 0 then
+          v_moved := v_moved + 1;
+        end if;
       end if;
-    end if;
+    exception when others then
+      raise warning 'follow % not moved to the next edition: %', v_move->>'id', sqlerrm;
+    end;
   end loop;
 
   for v_move in select value from jsonb_array_elements(coalesce(p_joined, '[]')) loop
@@ -142,8 +149,11 @@ alter table public.public_code
 comment on column public.public_code.next_ref is
   'The route (by ref) that a route which left the feed goes on in (server#498). Counts only while gone_at is set.';
 
--- p_moves, a JSON array: from, to (refs of routes of the feed). A code led to
--- `from` before goes on to `to` as well.
+-- p_moves, a JSON array: from, to (refs of routes of the feed): the routes of
+-- the published timetable that are not in the next one. The code of `from`
+-- goes on to `to`, and so do codes led to `from` before. A build that was
+-- never published may have led them further already: a code still pointing
+-- where that build led `from`, to a route that is gone again, follows too.
 create function private.forward_route_codes(p_feed_key text, p_moves jsonb)
 returns integer
 language sql
@@ -151,15 +161,24 @@ security definer
 set search_path = ''
 as $$
   with m as (
-    select value->>'from' as from_ref, value->>'to' as to_ref from jsonb_array_elements(p_moves)
-  ), done as (
-    update public.public_code c
-       set next_ref = m.to_ref
-      from m
+    select x.value->>'from' as from_ref, x.value->>'to' as to_ref, p.next_ref as before
+      from jsonb_array_elements(p_moves) x
+      left join public.public_code p
+        on p.kind = 'route' and p.feed_key = p_feed_key and p.ref = x.value->>'from' and p.gone_at is not null and p.revoked_at is null
+       and not exists (select 1 from public.public_code l
+                        where l.kind = 'route' and l.feed_key = p_feed_key and l.ref = p.next_ref and l.gone_at is null)
+     where private.is_ref_of(x.value->>'to', p_feed_key)
+  ), found as (
+    select distinct on (c.code) c.code, m.to_ref
+      from public.public_code c
+      join m on m.from_ref = c.ref or m.from_ref = c.next_ref or m.before = c.next_ref
      where c.kind = 'route' and c.feed_key = p_feed_key and c.route_id is null
-       and c.gone_at is not null and c.revoked_at is null
-       and m.from_ref = coalesce(c.next_ref, c.ref)
-       and m.to_ref <> c.ref and private.is_ref_of(m.to_ref, p_feed_key)
+       and c.gone_at is not null and c.revoked_at is null and m.to_ref <> c.ref
+     order by c.code, m.from_ref = c.ref desc, coalesce(m.from_ref = c.next_ref, false) desc
+  ), done as (
+    update public.public_code c set next_ref = f.to_ref
+      from found f
+     where c.code = f.code and c.next_ref is distinct from f.to_ref
     returning 1
   )
   select count(*)::integer from done
@@ -168,7 +187,7 @@ $$;
 revoke execute on function private.forward_route_codes(text, jsonb) from public;
 
 comment on function private.forward_route_codes(text, jsonb) is
-  'Leads the codes of routes that left an imported feed to their next edition; called by the gtfs service when it builds the feed''s file (server#498).';
+  'Leads the codes of routes that left an imported feed to their next edition; called by the gtfs service before it publishes a build with a new file of the feed (server#498).';
 
 -- As in 20270111100000_ref_publish.sql, plus: the code of a route that left
 -- answers with the route's next edition, while that is in the feed.

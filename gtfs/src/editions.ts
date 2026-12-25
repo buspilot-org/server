@@ -80,11 +80,16 @@ export class FeedEditions {
   readonly #routes = new Map<string, Edition>();
   readonly #lines = new Map<string, Edition[]>();
   readonly #days: ReadonlyMap<number, { first: number; last: number; weekdays: number }>;
+  readonly #calendars: ReadonlyMap<number, CalendarRow>;
+  /** Trips by route, as asked for: many follows can be on one route. */
+  readonly #ofRoute = new Map<string, TripFacts[]>();
 
   constructor(db: DatabaseSync, feed: number) {
     this.#db = db;
     this.#feed = feed;
-    this.#days = calendarDays(db, feed);
+    const calendars = calendarRows(db, feed);
+    this.#calendars = new Map(calendars.map((c) => [c.id, c]));
+    this.#days = calendarDays(calendars);
     const rows = db.prepare(`
       select r.gtfs_id, r.name, r.short_name, r.route_type, p.direction,
              (select group_concat(s.gtfs_id, char(10) order by ps.seq) from pattern_stop ps join stop s on s.id = ps.stop where ps.pattern = p.id) as stops,
@@ -151,11 +156,13 @@ export class FeedEditions {
   }
 
   trip(gtfsId: string): TripFacts | null {
-    return this.#trips('t.gtfs_id = ?', gtfsId)[0] ?? null;
+    return this.#trips('t.feed = ? and t.gtfs_id = ?', gtfsId)[0] ?? null;
   }
 
   tripsOfRoute(gtfsId: string): TripFacts[] {
-    return this.#trips('r.gtfs_id = ?', gtfsId);
+    let trips = this.#ofRoute.get(gtfsId);
+    if (!trips) this.#ofRoute.set(gtfsId, trips = this.#trips('r.feed = ? and r.gtfs_id = ?', gtfsId));
+    return trips;
   }
 
   #trips(where: string, id: string): TripFacts[] {
@@ -163,7 +170,7 @@ export class FeedEditions {
       select t.gtfs_id, t.start_time, t.calendar, t.pattern, r.gtfs_id as route, p.direction,
              (select group_concat(s.gtfs_id, char(10) order by ps.seq) from pattern_stop ps join stop s on s.id = ps.stop where ps.pattern = p.id) as stops
         from trip t join pattern p on p.id = t.pattern join route r on r.id = p.route
-       where t.feed = ? and ${where}`).all(this.#feed, id) as {
+       where ${where}`).all(this.#feed, id) as {
       gtfs_id: string; start_time: number; calendar: number; pattern: number; route: string; direction: number | null; stops: string;
     }[];
     return rows.flatMap((t) => {
@@ -178,7 +185,7 @@ export class FeedEditions {
   /** Whether the trip runs on the day. */
   tripRunsOn(gtfsId: string, day: number): boolean {
     const t = this.#db.prepare('select calendar from trip where feed = ? and gtfs_id = ?').get(this.#feed, gtfsId) as { calendar: number } | undefined;
-    const c = t && calendarRows(this.#db, this.#feed).find((x) => x.id === t.calendar);
+    const c = t && this.#calendars.get(t.calendar);
     return c !== undefined && runsOn(c, day);
   }
 }
@@ -199,8 +206,11 @@ export function editionAfterLeaving(gtfsId: string, old: FeedEditions, now: Feed
   // New with this file. Its days may overlap those the previous file had planned.
   const n = firstAlone(last.gtfsId, now.sameLine(last).filter((x) => !old.has(x.gtfsId) && x.first >= last.first && x.first - last.last <= MAX_GAP_DAYS));
   if (n === null) return null;
-  // Another route that left at the same time could go on in it as well.
-  const rivals = old.sameLine(n).filter((x) => !now.has(x.gtfsId) && x.last >= last.first);
+  // Another route could go on in it as well: one that left at the same time, or one still in the feed.
+  const rivals = [
+    ...old.sameLine(n).filter((x) => !now.has(x.gtfsId) && x.last >= last.first),
+    ...now.sameLine(n).filter((x) => follows(x, n)),
+  ];
   return lastAlone(n.gtfsId, rivals)?.gtfsId === last.gtfsId ? n : null;
 }
 
@@ -230,9 +240,9 @@ function calendarRows(db: DatabaseSync, feed: number): CalendarRow[] {
 }
 
 /** First and last service day of each calendar that has one, and its weekdays (of its dates, for one of single dates). */
-function calendarDays(db: DatabaseSync, feed: number): Map<number, { first: number; last: number; weekdays: number }> {
+function calendarDays(calendars: readonly CalendarRow[]): Map<number, { first: number; last: number; weekdays: number }> {
   const out = new Map<number, { first: number; last: number; weekdays: number }>();
-  for (const c of calendarRows(db, feed)) {
+  for (const c of calendars) {
     let from = Math.min(c.first, ...c.added.map(([a]) => a));
     let to = Math.max(c.last, ...c.added.map(([, b]) => b));
     while (from <= to && !runsOn(c, from)) from++;

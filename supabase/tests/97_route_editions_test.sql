@@ -2,7 +2,7 @@
 -- 20270317100000_route_editions.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(30);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a9700000-0000-4000-8000-00000000000a', 'editions-a', '{"ja": "甲バス"}', 'import', 'public');
@@ -66,6 +66,24 @@ select is(
      '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-xx:R"], "drop_routes": []}]')),
   0, 'a follow of another feed is not touched');
 
+-- Many routes at once: 26 off and 26 on stay within the 50 of a follow; and a
+-- follow that can't be moved doesn't hold back another.
+insert into public.subscription_route (operator_id, subscription_id, route_ref)
+select 'a9700000-0000-4000-8000-00000000000a', 'a9730000-0000-4000-8000-000000000001', '1234567890123-ed:M' || n || '_old' from generate_series(1, 49) n;
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed', jsonb_build_array(jsonb_build_object(
+     'id', 'a9730000-0000-4000-8000-000000000001',
+     'add_routes', (select jsonb_agg('1234567890123-ed:M' || n || '_new') from generate_series(1, 26) n),
+     'drop_routes', (select jsonb_agg('1234567890123-ed:M' || n || '_old') from generate_series(1, 26) n))))),
+  1, 'a full follow moves');
+select is(cardinality(pg_temp.routes()), 50, 'and is still full');
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed', '[
+     {"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-ed:M1_x", "1234567890123-ed:M2_x"], "drop_routes": ["1234567890123-ed:R_new"]},
+     {"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-ed:T_mid"}]')),
+  1, 'one too many: skipped, and the next follow moves');
+select ok(cardinality(pg_temp.routes()) = 50 and 'R_new' = any(pg_temp.routes()), 'the skipped one is as it was');
+
 -- =============================================================================
 -- Follows of one departure
 -- =============================================================================
@@ -79,11 +97,11 @@ select is(
   0, 'not from another trip than it follows');
 select is(
   (select moved from private.move_ref_follows('1234567890123-ed',
-     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-xx:T_new"}]')),
+     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_mid", "to_trip": "1234567890123-xx:T_new"}]')),
   0, 'nor to one of another feed');
 select is(
   (select moved from private.move_ref_follows('1234567890123-ed',
-     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-ed:T_new"}]')),
+     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_mid", "to_trip": "1234567890123-ed:T_new"}]')),
   1, 'the departure of the next edition');
 select is(pg_temp.trip(), 'T_new', 'is followed now');
 select throws_ok($$ update public.subscription set trip_ref = '1234567890123-ed:T_x' where id = 'a9730000-0000-4000-8000-000000000002' $$,
@@ -106,6 +124,13 @@ select is(pg_temp.opens(), 'R_new', 'and opens that');
 select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_newer'], '{}');
 select private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_new", "to": "1234567890123-ed:R_newer"}]');
 select is(pg_temp.opens(), 'R_newer', 'and the one after');
+-- R_build was in a build that was never published; the published one still has R_newer.
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_build'], '{}');
+select private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_newer", "to": "1234567890123-ed:R_build"}]');
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_newest'], '{}');
+select is(private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_newer", "to": "1234567890123-ed:R_newest"}]'), 3,
+  'also past a build that was never published: the codes of R_old, R_new and R_newer');
+select is(pg_temp.opens(), 'R_newest', 'the oldest code opens the newest edition');
 select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_old'], '{}');
 select is(pg_temp.opens(), 'R_old', 'a route that is back has its own code again');
 

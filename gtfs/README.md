@@ -94,7 +94,9 @@ Some publishers put the date of the timetable edition in their route and trip id
 
 - **Follows of chosen routes and joined routes** get all later editions that stop at the followed stop added while both are in the feed. An edition is taken off once it is over (two days after its last service day, since its last buses can run after midnight) or left the feed.
 - **Follows of one departure** move at the first check after its last bus: to the one trip with the same stops, start, time at the stop and weekdays, in the same route or a later edition.
-- **Codes** of a route that left the feed lead to its next edition (`public_code.next_ref`).
+- **Codes** of a route that left the feed lead to its next edition (`public_code.next_ref`). What left is found by comparing the published build with the new files, before each publish.
+
+Known limits: a rider who takes off only the next edition of a route while the old one is still followed gets it back with the next check (the rider app takes off all editions of a line together). A departure follow moves with the daily check, so a bus before it on the first day of an edition is missed.
 
 Riders get no notice of this (`private.move_ref_follows`, `private.forward_route_codes`).
 

@@ -207,4 +207,31 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
       db.close();
     }
   });
+
+  it('moves riders within the published build when a new file can\'t be built (server#498)', async () => {
+    const FOLLOW = 'a5130000-0000-4000-8000-000000000021';
+    const edition = (id: string, from: string, to: string) => ({ id, from, to });
+    const files = (editions: { id: string; from: string; to: string }[]) => minimalFeed({
+      'routes.txt': `route_id,agency_id,route_long_name,route_type\n${editions.map((e) => `R_${e.id},A,循環線,3\n`).join('')}`,
+      'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n${
+        editions.map((e) => `C_${e.id},1,1,1,1,1,1,1,${e.from},${e.to}\n`).join('')}`,
+      'trips.txt': `route_id,service_id,trip_id\n${editions.map((e) => `R_${e.id},C_${e.id},T_${e.id}\n`).join('')}`,
+      'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${
+        editions.map((e) => `T_${e.id},08:00:00,08:00:00,S1,1\nT_${e.id},08:10:00,08:10:00,S2,2\n`).join('')}`,
+    });
+    const at = (time: string) => buildTimetables({ sql, storage, log: silentLogger, workDir: dir, onlySources: [source], now: () => new Date(time) });
+    const both = [edition('a_20261202', '20261202', '20261228'), edition('a_20261229', '20261229', '20270401')];
+    await receiveAndApply(files(both));
+    assert.ok((await at('2026-12-19T19:00:00Z')).build);
+    await sql.begin(async (tx) => {
+      await tx`insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref) values (${FOLLOW}, ${operator}, ${DEVICE}, 'routes', ${KEY}, ${`${KEY}:S1`})`;
+      await tx`insert into public.subscription_route (operator_id, subscription_id, route_ref) values (${operator}, ${FOLLOW}, ${`${KEY}:R_a_20261202`})`;
+    });
+    await receiveAndApply(files([...both, edition('b', '20261202', '20270401')]));
+    await storage.delete(`gtfs-data.jp/${ORG}/one/rp-${String(n)}.zip`);
+    const run = await at('2026-12-20T19:00:00Z');
+    assert.deepEqual([run.feedFilesFailed, run.build], [1, null]);
+    assert.deepEqual((await sql<{ r: string }[]>`select split_part(route_ref, ':', 2) as r from public.subscription_route where subscription_id = ${FOLLOW} order by 1`).map((x) => x.r),
+      ['R_a_20261202', 'R_a_20261229']);
+  });
 });

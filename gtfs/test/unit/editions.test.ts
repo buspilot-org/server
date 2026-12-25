@@ -120,6 +120,10 @@ describe('the next edition of a route', () => {
     const parallel = feed([{ ...DEC, id: 'X' }, { ...JAN, id: 'Z' }]).editions;
     assert.equal(editionAfterLeaving('X', feed([{ ...DEC, id: 'X' }, { ...DEC, id: 'Z' }]).editions, parallel), null, 'one that was there at the same time');
     assert.equal(editionAfterLeaving('X', feed([{ ...DEC, id: 'X' }, { ...DEC, id: 'Y' }]).editions, feed([JAN]).editions), null, 'two left');
+    // R2 is still there, and goes on in its own next edition.
+    const two = feed([DEC, { ...DEC, id: 'R2_20261202' }]).editions;
+    assert.equal(editionAfterLeaving(DEC.id, two, feed([{ ...DEC, id: 'R2_20261202' }, { ...JAN, id: 'R2_20261229' }]).editions), null, 'the next edition of one that stays');
+    assert.equal(editionAfterLeaving(DEC.id, two, feed([{ ...DEC, id: 'R2_20261202' }, JAN]).editions)?.gtfsId, JAN.id, 'its own, beside one that stays');
   });
 });
 
@@ -178,6 +182,18 @@ describe('moving riders to the next edition', () => {
     const [m] = plan([all], f, '2026-12-30T04:00').moves;
     assert.equal(m?.add_routes?.length, MAX_ROUTES_PER_FOLLOW);
     assert.equal(m.drop_routes?.length, MAX_ROUTES_PER_FOLLOW);
+  });
+
+  it('takes a route off only for its next edition, however many others there are to add', () => {
+    // 26 lines that paused on 20 December until 4 January, 24 that change on the 29th.
+    const paused = Array.from({ length: 26 }, (_, i) => `P${String(i)}`);
+    const others = Array.from({ length: 24 }, (_, i) => `L${String(i)}`);
+    const f = feed([
+      ...paused.flatMap((l) => [{ ...DEC, id: `${l}_20261202`, name: l, to: '2026-12-20' }, { ...JAN, id: `${l}_20270104`, name: l, from: '2027-01-04' }]),
+      ...others.flatMap((l) => [{ ...DEC, id: `${l}_20261202`, name: l }, { ...JAN, id: `${l}_20261229`, name: l }]),
+    ]);
+    const p = plan([follow('routes', { routeRefs: [...paused, ...others].map((l) => ref(`${l}_20261202`)) })], f, '2026-12-23T04:00');
+    assert.deepEqual(new Set(p.follows[0]?.routeRefs), new Set([...paused.map((l) => ref(`${l}_20270104`)), ...others.map((l) => ref(`${l}_20261202`))]));
   });
 
   it('moves the follow of one departure once its last bus was there', () => {

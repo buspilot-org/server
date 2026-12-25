@@ -95,13 +95,17 @@ export function planMoves(follows: readonly RefFollow[], joined: readonly string
         if (done && there.length > 0) drop.add(ref);
       }
       // An edition already over is not added only to be taken off again.
-      for (const r of [...add]) {
+      const over = (r: string): boolean => {
         const next = goesOn(r);
-        if (next.done && next.later.some(stopsThere)) add.delete(r);
-      }
+        return next.done && next.later.some(stopsThere);
+      };
+      for (const r of [...add]) if (over(r)) add.delete(r);
+      // What takes the place of a route taken off comes first; there is always room for it.
+      const instead = new Set([...drop].flatMap((ref) => goesOn(ref).later.filter(stopsThere).find((r) => !over(r)) ?? []));
       const kept = f.routeRefs.filter((r) => !drop.has(r));
       // With very many routes, those that fit; the rest with a later check, when others are over.
-      const added = [...add].sort((a, b) => startOf(a) - startOf(b)).slice(0, Math.max(MAX_ROUTES_PER_FOLLOW - kept.length, 0));
+      const added = [...add].sort((a, b) => Number(instead.has(b)) - Number(instead.has(a)) || startOf(a) - startOf(b))
+        .slice(0, Math.max(MAX_ROUTES_PER_FOLLOW - kept.length, 0));
       const routeRefs = [...kept, ...added];
       if (routeRefs.length === 0 || (added.length === 0 && drop.size === 0)) return f;
       moves.push({ id: f.id, add_routes: added, drop_routes: [...drop] });
