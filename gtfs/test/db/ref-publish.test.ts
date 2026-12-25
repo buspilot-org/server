@@ -234,4 +234,129 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
     assert.deepEqual((await sql<{ r: string }[]>`select split_part(route_ref, ':', 2) as r from public.subscription_route where subscription_id = ${FOLLOW} order by 1`).map((x) => x.r),
       ['R_a_20261202', 'R_a_20261229']);
   });
+
+  describe('a check of the follows that is still due (server#506)', () => {
+    const FOLLOW = 'a5130000-0000-4000-8000-000000000031';
+    const files = (line: string, dates: [id: string, from: string, to: string][]) => minimalFeed({
+      'routes.txt': `route_id,agency_id,route_long_name,route_type\n${dates.map(([id]) => `${line}_${id},A,循環線,3\n`).join('')}`,
+      'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n${
+        dates.map(([id, from, to]) => `C_${id},1,1,1,1,1,1,1,${from},${to}\n`).join('')}`,
+      'trips.txt': `route_id,service_id,trip_id\n${dates.map(([id]) => `${line}_${id},C_${id},T_${id}\n`).join('')}`,
+      'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${
+        dates.map(([id]) => `T_${id},08:00:00,08:00:00,S1,1\nT_${id},08:10:00,08:10:00,S2,2\n`).join('')}`,
+    });
+    const dec: [string, string, string] = ['20261202', '20261202', '20261228'];
+    const jan: [string, string, string] = ['20261229', '20261229', '20270401'];
+    const at = (time: string) => buildTimetables({ sql, storage, log: silentLogger, workDir: dir, onlySources: [source], now: () => new Date(time) });
+    const state = async () => {
+      const [r] = await sql<{ routes: string[] | null; notices: number }[]>`
+        select (select array_agg(split_part(route_ref, ':', 2) order by route_ref) from public.subscription_route where subscription_id = ${FOLLOW}) as routes,
+               (select count(*)::int from public.follow_notice where device_id = ${DEVICE}) as notices`;
+      return { ...r };
+    };
+    /** The follow of the December edition, published. */
+    const start = async (line: string) => {
+      await sql`delete from public.subscription where device_id = ${DEVICE}`;
+      await sql`delete from public.follow_notice where device_id = ${DEVICE}`;
+      await receiveAndApply(files(line, [dec]));
+      assert.ok((await at('2026-12-19T19:00:00Z')).build);
+      await sql.begin(async (tx) => {
+        await tx`insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref) values (${FOLLOW}, ${operator}, ${DEVICE}, 'routes', ${KEY}, ${`${KEY}:S1`})`;
+        await tx`insert into public.subscription_route (operator_id, subscription_id, route_ref) values (${operator}, ${FOLLOW}, ${`${KEY}:${line}_20261202`})`;
+      });
+    };
+
+    it('is made up for with the next run, also one without a new build', async () => {
+      await start('F');
+      await receiveAndApply(files('F', [jan]));
+      await sql`alter function private.move_ref_follows(text, jsonb, jsonb) rename to move_ref_follows_off`;
+      try {
+        assert.ok((await at('2026-12-28T19:00:00Z')).build, 'the timetable is published all the same');
+      } finally {
+        await sql`alter function private.move_ref_follows_off(text, jsonb, jsonb) rename to move_ref_follows`;
+      }
+      assert.deepEqual(await state(), { routes: ['F_20261202'], notices: 0 });
+      assert.deepEqual((await readManifest(storage))?.unchecked?.map((u) => [u.key, u.files.length]), [[KEY, 1]]);
+
+      assert.equal((await at('2026-12-29T19:00:00Z')).build, null, 'no new build');
+      assert.deepEqual(await state(), { routes: ['F_20261229'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked, undefined, 'done');
+    });
+
+    it('is tried once more in the same run', async () => {
+      await start('G');
+      await receiveAndApply(files('G', [jan]));
+      let calls = 0;
+      const once = new Proxy(sql, {
+        get: (target, name) => {
+          // The first transaction reads what the build is made of, the second moves the follows.
+          if (name === 'begin' && ++calls === 2) return () => Promise.reject(new Error('connection lost'));
+          return Reflect.get(target, name) as unknown;
+        },
+      });
+      assert.ok((await buildTimetables({ sql: once, storage, log: silentLogger, workDir: dir, onlySources: [source], now: () => new Date('2026-12-28T19:00:00Z') })).build);
+      assert.equal(calls, 3);
+      assert.deepEqual(await state(), { routes: ['G_20261229'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked, undefined);
+    });
+
+    it('is remembered when single follows fail, or the feed is held', async () => {
+      await start('I');
+      await receiveAndApply(files('I', [jan]));
+      await sql`
+        create function public.test_refuse_follow_route() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`;
+      await sql`create trigger test_refuse before insert on public.subscription_route for each row execute function public.test_refuse_follow_route()`;
+      try {
+        assert.ok((await at('2026-12-28T19:00:00Z')).build);
+      } finally {
+        await sql`drop function public.test_refuse_follow_route() cascade`;
+      }
+      assert.deepEqual(await state(), { routes: ['I_20261202'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked?.length, 1);
+
+      // Three more followed stops, none of them in the file: held.
+      await sql`
+        insert into public.subscription (operator_id, device_id, scope, feed_key, stop_ref)
+        select ${operator}, ${DEVICE}, 'stop', ${KEY}, ${`${KEY}:gone`} || n from generate_series(1, 3) n`;
+      assert.equal((await at('2026-12-29T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: ['I_20261202'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked?.length, 1, 'still due');
+
+      await sql`delete from public.subscription where device_id = ${DEVICE} and scope = 'stop'`;
+      assert.equal((await at('2026-12-30T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: ['I_20261229'], notices: 0 });
+      assert.equal((await readManifest(storage))?.unchecked, undefined);
+    });
+
+    it('lets a follow go whose next edition another one of the phone has (server#505)', async () => {
+      const LATER = 'a5130000-0000-4000-8000-000000000032';
+      await start('J');
+      await receiveAndApply(files('J', [dec, jan]));
+      await sql.begin(async (tx) => {
+        await tx`insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref) values (${LATER}, ${operator}, ${DEVICE}, 'routes', ${KEY}, ${`${KEY}:S1`})`;
+        await tx`insert into public.subscription_route (operator_id, subscription_id, route_ref) values (${operator}, ${LATER}, ${`${KEY}:J_20261229`})`;
+      });
+      assert.ok((await at('2026-12-20T19:00:00Z')).build);
+      assert.deepEqual(await state(), { routes: ['J_20261202'], notices: 0 });
+      assert.equal((await at('2026-12-29T19:00:00Z')).build, null);
+      assert.deepEqual(await state(), { routes: null, notices: 0 });
+      assert.deepEqual((await sql<{ id: string }[]>`select id from public.subscription where device_id = ${DEVICE}`).map((x) => x.id), [LATER]);
+    });
+
+    it('waits for a feed that is missing from a build, with its codes', async () => {
+      await start('H');
+      const [code] = await sql<{ code: string }[]>`select code from public.public_code where ref = ${`${KEY}:H_20261202`} and gone_at is null`;
+      await sql`update public.gtfs_source set status = 'gone' where id = ${source}`;
+      assert.ok((await at('2026-12-20T19:00:00Z')).build, 'a build without the feed');
+      assert.deepEqual((await readManifest(storage))?.unchecked?.map((u) => u.key), [KEY]);
+      assert.deepEqual(await state(), { routes: ['H_20261202'], notices: 0 });
+
+      await sql`update public.gtfs_source set status = 'ok' where id = ${source}`;
+      await receiveAndApply(files('H', [jan]));
+      assert.ok((await at('2026-12-28T19:00:00Z')).build);
+      assert.deepEqual(await state(), { routes: ['H_20261229'], notices: 0 });
+      assert.equal((await sql<{ ref: string }[]>`select ref from public.resolve_public_code_ref(${code?.code ?? ''})`)[0]?.ref, `${KEY}:H_20261229`);
+      assert.equal((await readManifest(storage))?.unchecked, undefined);
+    });
+  });
 });

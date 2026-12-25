@@ -2,7 +2,7 @@
 -- 20270317100000_route_editions.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(33);
+select plan(44);
 
 insert into public.operator (id, slug, name, source, default_visibility) values
   ('a9700000-0000-4000-8000-00000000000a', 'editions-a', '{"ja": "甲バス"}', 'import', 'public');
@@ -110,6 +110,59 @@ select is(
 select is(pg_temp.trip(), 'T_new', 'is followed now');
 select throws_ok($$ update public.subscription set trip_ref = '1234567890123-ed:T_x' where id = 'a9730000-0000-4000-8000-000000000002' $$,
   '23514', null, 'otherwise what a follow targets still cannot change');
+
+-- =============================================================================
+-- Another follow of the device has the next edition already (server#505), and
+-- a joined route that can't be moved (server#506)
+-- =============================================================================
+
+insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref, trip_ref) values
+  ('a9730000-0000-4000-8000-000000000011', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000b', 'routes', '1234567890123-ed', '1234567890123-ed:S1', null),
+  ('a9730000-0000-4000-8000-000000000012', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000b', 'routes', '1234567890123-ed', '1234567890123-ed:S1', null),
+  ('a9730000-0000-4000-8000-000000000013', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000b', 'routes', '1234567890123-ed', '1234567890123-ed:S2', null),
+  ('a9730000-0000-4000-8000-000000000014', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000b', 'trip', '1234567890123-ed', '1234567890123-ed:S1', '1234567890123-ed:T_a'),
+  ('a9730000-0000-4000-8000-000000000015', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000b', 'trip', '1234567890123-ed', '1234567890123-ed:S1', '1234567890123-ed:T_b');
+insert into public.subscription_route (operator_id, subscription_id, route_ref) values
+  ('a9700000-0000-4000-8000-00000000000a', 'a9730000-0000-4000-8000-000000000011', '1234567890123-ed:A1'),
+  ('a9700000-0000-4000-8000-00000000000a', 'a9730000-0000-4000-8000-000000000012', '1234567890123-ed:A2'),
+  ('a9700000-0000-4000-8000-00000000000a', 'a9730000-0000-4000-8000-000000000013', '1234567890123-ed:A3');
+create function pg_temp.follows() returns text[] language sql as $$
+  select array_agg(right(id::text, 2) order by id) from public.subscription where device_id = 'f9700000-0000-4000-8000-00000000000b' $$;
+
+select is(
+  (select array[moved, failed] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A1"], "covered_by": ["1234567890123-ed:A3"]}]')),
+  array[0, 1], 'not if no other follow at the same stop has it');
+select is(
+  (select array[moved, failed] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_a", "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:T_a"]}]')),
+  array[0, 1], 'nor for a follow of another kind, or itself');
+select is(
+  (select array[moved, failed] from private.move_ref_follows('1234567890123-ed', '[
+     {"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A0"], "covered_by": ["1234567890123-ed:A2"]},
+     {"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_0", "covered_by": ["1234567890123-ed:T_b"]}]')),
+  array[0, 2], 'nor if the rider gave it another route or trip meanwhile');
+select is(pg_temp.follows(), array['11', '12', '13', '14', '15'], 'all are still there');
+select is(
+  (select array[moved, failed] from private.move_ref_follows('1234567890123-ed', '[
+     {"id": "a9730000-0000-4000-8000-000000000011", "drop_routes": ["1234567890123-ed:A1"], "covered_by": ["1234567890123-ed:A2", "1234567890123-ed:A3"]},
+     {"id": "a9730000-0000-4000-8000-000000000014", "from_trip": "1234567890123-ed:T_a", "covered_by": ["1234567890123-ed:T_b"]}]')),
+  array[2, 0], 'a follow whose next edition another one has');
+select is(pg_temp.follows(), array['12', '13', '15'], 'goes');
+select is((select count(*)::int from public.follow_notice where device_id = 'f9700000-0000-4000-8000-00000000000b'), 0, 'without a notice');
+
+insert into public.public_route_member (device_id, operator_id, feed_key, route_ref) values
+  ('f9700000-0000-4000-8000-00000000000b', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed', '1234567890123-ed:J1'),
+  ('f9700000-0000-4000-8000-00000000000b', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed', '1234567890123-ed:K1');
+select is(
+  (select array[moved, joined, failed] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000012", "add_routes": ["1234567890123-ed:A4"], "drop_routes": []}]',
+     '[{"route_ref": "1234567890123-ed:J1", "add_routes": ["not a ref"], "drop": true},
+       {"route_ref": "1234567890123-ed:K1", "add_routes": ["1234567890123-ed:K2"], "drop": true}]')),
+  array[1, 1, 1], 'a joined route that can''t be moved holds back neither the follows nor the others');
+select ok('J1' = any(pg_temp.joined('f9700000-0000-4000-8000-00000000000b')), 'it is as it was');
+select ok('K2' = any(pg_temp.joined('f9700000-0000-4000-8000-00000000000b')) and 'K1' <> all(pg_temp.joined('f9700000-0000-4000-8000-00000000000b')), 'the other one moved');
+select is((select count(*)::int from public.subscription_route where subscription_id = 'a9730000-0000-4000-8000-000000000012'), 2, 'the follow too');
 
 -- =============================================================================
 -- Codes

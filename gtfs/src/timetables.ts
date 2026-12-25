@@ -59,6 +59,8 @@ const NO_PG_IDS: PgIds = {
 
 export const MANIFEST_KEY = 'timetables/manifest.json';
 export const KEEP_BUILDS_MS = 3 * 24 * 3600_000;
+/** The most earlier files to remember of a feed whose follows are not checked. */
+export const MAX_UNCHECKED_FILES = 5;
 
 /** What a version's `timetable_file` records. */
 export interface FeedFileRecord {
@@ -82,6 +84,12 @@ export interface Manifest {
   areas?: ManifestAreas;
   /** The area files of restricted feeds, served only signed in (server#217). A key of its own, so an engine that doesn't know it never serves them. */
   restrictedAreas?: ManifestAreas;
+  /**
+   * Feeds whose follows are still to be checked against these earlier files,
+   * the newest first (follows.ts, server#506): the check failed or was held,
+   * or the feed is missing from this build.
+   */
+  unchecked?: { key: string; files: string[] }[];
   /** `areas`: the bucket keys of the replaced build's area files, deleted with it unless still named. */
   previous: { build: string; file: string; replacedAt: string; areas?: string[] }[];
 }
@@ -187,7 +195,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     // A merged build without a feed that has a file would drop its timetable: keep the current one.
     // Riders of all feeds still move on within it.
     if (summary.feedFilesFailed > 0) {
-      await continueRefFollows(deps, manifest?.feeds ?? [], work);
+      await continueFollows(deps, manifest, work);
       return summary;
     }
     await forwardCodes(deps, ready, manifest, work);
@@ -201,8 +209,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       AREA_FORMAT, AREA_BUILD,
     ]));
     if (manifest?.build === buildId()) {
-      await continueRefFollows(deps, manifest.feeds, work);
-      await dropOldBuilds(deps, manifest, now());
+      await dropOldBuilds(deps, await continueFollows(deps, manifest, work) ?? manifest, now());
       return summary;
     }
 
@@ -225,7 +232,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
         } catch (err) {
           summary.feedFilesFailed++;
           log.error('timetable file not built', { feed: `${f.organization_id}/${f.feed_id}`, error: errorMessage(err) });
-          await continueRefFollows(deps, manifest?.feeds ?? [], work);
+          await continueFollows(deps, manifest, work);
           return summary;
         }
       }
@@ -248,12 +255,15 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
     await deps.lock?.confirm();
     // Before the manifest: riders never see a build whose follows are still to end. If writing the
     // manifest fails, the next run publishes the same build (the follows are already ended).
-    await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file])), work);
+    const earlier = earlierFiles(manifest);
+    const open = await endRefFollows(deps, mergedPath, ready.map((f) => f.feed_key), earlier, work);
+    const unchecked = uncheckedFeeds(earlier, open, new Map(ready.map((f) => [f.feed_key, f.timetable_file.key])));
     const next: Manifest = {
       v: 1, schema: SCHEMA_VERSION, build, file, bytes: mergedBytes, sha256: sha, builtAt,
       feeds: ready.map((f) => ({ key: f.feed_key, version: f.version_id, fileUid: f.file_uid, prefId: f.pref_id, file: f.timetable_file.key })),
       areas,
       restrictedAreas,
+      ...(unchecked.length > 0 ? { unchecked } : {}),
       previous: replacedBuilds(manifest, file, builtAt),
     };
     await deps.lock?.confirm();
@@ -323,15 +333,47 @@ export function replacedBuilds(manifest: Manifest | null, file: string, at: stri
   return out;
 }
 
+/** The files each feed's follows were last checked against, the newest first: the published one, then those a check is still due for. */
+export function earlierFiles(manifest: Manifest | null): Map<string, string[]> {
+  const out = new Map((manifest?.feeds ?? []).map((f) => [f.key, [f.file]]));
+  for (const u of manifest?.unchecked ?? []) out.set(u.key, [...new Set([...(out.get(u.key) ?? []), ...u.files])]);
+  return out;
+}
+
+/** What the new manifest remembers: the feeds in `open`, and those that are not in the build (`files`: its file of each feed). */
+export function uncheckedFeeds(earlier: ReadonlyMap<string, readonly string[]>, open: ReadonlySet<string>, files: ReadonlyMap<string, string>): NonNullable<Manifest['unchecked']> {
+  return [...earlier].flatMap(([key, old]) => {
+    if (files.has(key) && !open.has(key)) return [];
+    const all = old.filter((f) => f !== files.get(key));
+    // The oldest always: the last one checked to the end.
+    const rest = all.length > MAX_UNCHECKED_FILES ? [...all.slice(0, MAX_UNCHECKED_FILES - 1), ...all.slice(-1)] : all;
+    return rest.length > 0 ? [{ key, files: rest }] : [];
+  });
+}
+
+/** Moves riders on within the published build, and checks the feeds whose check is still due. Returns the manifest as it is then. */
+async function continueFollows(deps: TimetableDeps, manifest: Manifest | null, work: string): Promise<Manifest | null> {
+  if (!manifest) return null;
+  const { unchecked = [], ...rest } = manifest;
+  const checked = await continueRefFollows(deps, manifest.feeds, new Map(unchecked.map((u) => [u.key, u.files])), work);
+  if (checked.size === 0) return manifest;
+  const left = unchecked.filter((u) => !checked.has(u.key));
+  const next: Manifest = { ...rest, ...(left.length > 0 ? { unchecked: left } : {}) };
+  await deps.lock?.confirm();
+  await putManifest(deps.storage, next);
+  return next;
+}
+
 /**
  * Leads the codes of routes that are in the published build, but no longer in
  * their feed's file, to their next editions (server#498). Before the codes are
  * read for the merge, and with every run until the new files are published.
+ * For a feed that is back after builds without it: from its last file.
  */
 async function forwardCodes(deps: TimetableDeps, feeds: readonly { feed_key: string; timetable_file: FeedFileRecord }[], manifest: Manifest | null, work: string): Promise<void> {
-  const published = new Map((manifest?.feeds ?? []).map((f) => [f.key, f.file]));
+  const published = earlierFiles(manifest);
   for (const { feed_key: key, timetable_file: { key: file } } of feeds) {
-    const before = published.get(key);
+    const before = published.get(key)?.[0];
     if (before === undefined || before === file) continue;
     const [newPath, oldPath] = [join(work, `codes-new-${key}.sqlite`), join(work, `codes-old-${key}.sqlite`)];
     for (let attempt = 1; ; attempt++) {
