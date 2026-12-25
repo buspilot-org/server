@@ -226,10 +226,11 @@ describe('MCP: tools for AI assistants (server#489)', () => {
       return [(r.late as Listed).total, (r.notStarted as Listed).total, r.neverRecorded, r.onTime];
     };
     assert.deepEqual(await alone(trip(T.notStarted, R.map, -30, 'planned')), [0, 1, 0, 0], '20 minutes long, 30 late');
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -51, 'planned')), [0, 0, 1, 0], 'over for more than half an hour');
     assert.deepEqual(await alone(trip(T.notStarted, R.map, -15, 'planned'), 30), [0, 1, 0, 0]);
     assert.deepEqual(await alone(trip(T.notStarted, R.map, -3, 'planned')), [0, 0, 0, 0], 'not yet');
     assert.deepEqual(await alone(trip(T.notStarted, R.map, -3, 'planned'), 2), [0, 1, 0, 0]);
-    assert.deepEqual(await alone(trip(T.notStarted, R.map, -90, 'planned'), 180), [0, 0, 1, 0], 'over for more than an hour, whatever the limit');
+    assert.deepEqual(await alone(trip(T.notStarted, R.map, -90, 'planned'), 180), [0, 0, 1, 0], 'long over, whatever the limit');
     assert.deepEqual(await alone(trip(T.onTime, R.map, -5, 'active', 4.6)), [1, 0, 0, 0], 'shown as 5 minutes, so it is in the list from 5');
     assert.deepEqual(await alone(trip(T.onTime, R.map, -5, 'active', 4.4)), [0, 0, 0, 1]);
   });
@@ -241,6 +242,8 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     assert.deepEqual([first.total, first.shown, first.trips.length], [70, 60, 60]);
     assert.match(first.hint ?? '', /offset/);
     const rest = await w.call('list_trips', { offset: 60 });
+    assert.deepEqual([rest.shown, rest.hint], [10, undefined], 'the last ones: nothing more to ask for');
+    assert.equal((await w.call('list_trips', { offset: 500 })).hint, undefined);
     assert.deepEqual([...ids(first), ...ids(rest)], many.map((t) => t.id));
   });
 
@@ -320,7 +323,7 @@ describe('MCP: tools for AI assistants (server#489)', () => {
     const w = await setup([{}], { notices: { notices: () => Promise.resolve([long]) } });
     const [listed] = (await w.call('list_notices')).notices as { writtenText: { title: Fields; body: Record<string, string> }; bodyCut?: boolean }[];
     assert.deepEqual(listed?.writtenText.title, { en: 'Late today' });
-    const kanji = '葛\u{E0100}城市 ❤\uFE0F 👨\u200D👩';
+    const kanji = '葛\u{E0100}城市 ❤\uFE0F 👨\u200D👩 ❤\uFE0F\u200D🔥';
     const name = await setup([{}], { notices: { notices: () => Promise.resolve([notice(1, { title: { ja: `${kanji}\u3164\u{E0101}\u{E0110}\u{E0120}` } })]) } });
     const [kept] = (await name.call('list_notices')).notices as { writtenText: { title: Fields } }[];
     assert.deepEqual(kept?.writtenText.title, { ja: `${kanji}\u{E0101}` }, 'what names and emoji need stays, a row of them does not');

@@ -769,7 +769,7 @@
     },
     {
       "entry_point": "POST /api/mcp",
-      "parameter": "JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes",
+      "parameter": "JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes, offset",
       "attacker_controllable": "yes",
       "component": "engine-live",
       "caller_must_enforce": "none — P-MCP-SAME-AS-KEY, P-MCP-READ-ONLY: at most 32 KB, one message for each request, read by the MCP SDK; each tool has a strict schema, unknown fields are refused; a route, trip or notice that the key may not read gets the same refusal as one that does not exist",

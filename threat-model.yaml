@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:5b57519b238f12d958c2b0a23fc7aee1ba21e3c7a4eb925a1a546421f384aeae
+prose_version: threat-model.md@sha256:7e8324ec2d30a997e2ae7b4a289615650e17fbee48289620decf0226dff02341
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -820,7 +820,7 @@ entry_points:
 - component: engine-live
   id: POST /api/mcp
   parameters:
-  - name: JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes
+  - name: JSON-RPC message, name of a tool, routeId, tripId, noticeId, status, minMinutes, offset
     attacker_controllable: true
     control_kinds:
     - data

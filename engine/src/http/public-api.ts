@@ -229,8 +229,9 @@ function createPublicApi(deps: PublicApiDeps | null, log: Logger): Hono<Env> {
     return problem(c, code);
   };
 
-  /** The key of a request that may go on, or the answer to one that may not. `allowed`: one of these permissions; null: every key may. */
   const keyText = (c: Context): string | undefined => /^Bearer +([^\s]+)$/i.exec(c.req.header('Authorization') ?? '')?.[1];
+
+  /** The key of a request that may go on, or the answer to one that may not. `allowed`: one of these permissions; null: every key may. */
   const checked = (c: Context, allowed: readonly ApiPermission[] | null): ApiKey | Response => {
     const text = keyText(c);
     if (text === undefined) return refuseKey(c, 'key_missing');

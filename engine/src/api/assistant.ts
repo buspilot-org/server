@@ -61,8 +61,8 @@ const TRIPS_MAX = 60;
 const NOTICES_MAX = 30;
 /** A trip that has not started is overdue from this many minutes, or from fewer if the user asks so. */
 const OVERDUE_MINUTES = 5;
-/** So long after its planned end it is still among those (ms): a late shuttle can be later than its whole trip takes. */
-const OVERDUE_FOR_MS = 60 * 60_000;
+/** So long after its planned end it is still among those (ms), as long as the API shows one of yesterday: a late shuttle can be later than its whole trip takes. */
+const OVERDUE_FOR_MS = 30 * 60_000;
 /** Of the text of a notice in a list, in characters. */
 const BODY_IN_LIST = 600;
 
@@ -93,11 +93,12 @@ export function localTime(iso: string, tz: string): string {
  */
 const UNSEEN = /[\u{E0000}-\u{E007F}\u00AD\u061C\u115F\u1160\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFEFF\uFFA0]/gu;
 /** Japanese names and emoji need one of these after a character; a row of them would hide a text. */
-const UNSEEN_ROW = /(\u200C|\u200D|\p{Variation_Selector})(?:\u200C|\u200D|\p{Variation_Selector})+/gu;
+const UNSEEN_ROW = /(?:\u200C|\u200D|\p{Variation_Selector}){2,}/gu;
+const oneOf = (row: string): string => (row.startsWith('\uFE0F\u200D') ? '\uFE0F\u200D' : String.fromCodePoint(row.codePointAt(0) ?? 0));
 
 /** Every text in a value, also names of fields (languages), without most unseen characters. */
 function seen(value: unknown): unknown {
-  if (typeof value === 'string') return value.replace(UNSEEN, '').replace(UNSEEN_ROW, '$1');
+  if (typeof value === 'string') return value.replace(UNSEEN, '').replace(UNSEEN_ROW, oneOf);
   if (Array.isArray(value)) return value.map(seen);
   if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, seen(v)]));
   return value;
@@ -203,7 +204,7 @@ function routeCovered({ key, ctx, reads }: Pick<Ask, 'key' | 'ctx' | 'reads'>, r
 /** `total` always, so that a list that was cut does not look complete. */
 const listed = (trips: readonly ApiTrip[], say: (t: ApiTrip) => object, hint: string, offset = 0): object => {
   const shown = trips.slice(offset, offset + TRIPS_MAX);
-  return { total: trips.length, ...(shown.length < trips.length ? { shown: shown.length, offset, hint } : {}), trips: shown.map(say) };
+  return { total: trips.length, ...(shown.length < trips.length ? { shown: shown.length, offset, ...(offset + shown.length < trips.length ? { hint } : {}) } : {}), trips: shown.map(say) };
 };
 
 export const TOOLS: readonly AssistantTool[] = [
@@ -230,7 +231,7 @@ export const TOOLS: readonly AssistantTool[] = [
   {
     name: 'list_late_trips',
     title: 'Late buses',
-    description: 'Which buses are late now. Returns "late" (running, most delayed first), "notStarted" (should have started at least 5 minutes ago, or minMinutes if that is less, but have not, as far as is known; until an hour after their planned end) and "delayUnknown" (running, but their delay is not known: no recent signal, off the route, or nothing to compare with). Mention the last two to the user when they are not empty: those buses may be late too. "onTime" counts the running trips with a known delay below the limit. "neverRecorded" counts the trips whose planned end is more than an hour ago without any record that they ran: mention it if it is not 0, but it is no proof that they did not run.',
+    description: 'Which buses are late now. Returns "late" (running, most delayed first), "notStarted" (should have started at least 5 minutes ago, or minMinutes if that is less, but have not, as far as is known; until half an hour after their planned end) and "delayUnknown" (running, but their delay is not known: no recent signal, off the route, or nothing to compare with). Mention the last two to the user when they are not empty: those buses may be late too. "onTime" counts the running trips with a known delay below the limit. "neverRecorded" counts the trips of today whose planned end is more than half an hour ago without any record that they ran: mention it if it is not 0, but it is no proof that they did not run.',
     permission: 'trips:read',
     fromTrips: true,
     input: z.strictObject({
