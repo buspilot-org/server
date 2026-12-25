@@ -27,6 +27,7 @@ Phones send their positions straight to the engine (server#41, internal concept 
 | `compose.override.example.yaml` | Host-specific additions (FCM key); copy to `compose.override.yaml` |
 | `data/cloudflared/config.example.yml` | Tunnel ingress; copy to `config.yml` |
 | `engine-update.sh`, `systemd/` | Optional automatic updates from GHCR (see [Automatic updates](#automatic-updates)) |
+| `valhalla/` | Build and start of the valhalla service (profile `routing`) |
 | `cosign.env`, `install-cosign.sh` | cosign's version and checksums, and its install and update on the host |
 
 `.env`, `gtfs.env`, `compose.override.yaml` and everything in `data/` except the example (including the updater's state in `data/engine-update/`) are ignored by git, so `git pull` never touches them.
@@ -373,6 +374,71 @@ The engine's own view is in `/healthz` under `live.centrifugo` (channels, token 
 **Update:** the image is pinned (`centrifugo/centrifugo:v6.10.6`). To update, change the tag in `compose.yaml` to a newer 6.x release from the [changelog](https://github.com/centrifugal/centrifugo/releases), then `docker compose up -d centrifugo`. Automatic updates (`engine-update.sh`) only update the engine.
 
 **Switch it off:** remove the `CENTRIFUGO_*` lines and `COMPOSE_PROFILES` from `.env`, the tunnel rule from `config.yml`, then `docker compose up -d --force-recreate engine cloudflared` and `docker compose --profile centrifugo rm -sf centrifugo`. The token endpoint then answers `404`, and apps use the engine's streams.
+
+## valhalla service
+
+[Valhalla](https://github.com/valhalla/valhalla) (MIT) computes drive times and routes on the road network, for the arrival times of trips without a timetable (server#124). It answers from tiles built from an [OpenStreetMap](https://www.openstreetmap.org/copyright) extract. It is in `compose.yaml` under the Compose profile `routing`, so it stays off until you switch it on. **The engine does not ask it yet**, so on a host it is of no use before the engine's routing client is there.
+
+**Build the tiles, then switch it on:**
+
+```bash
+docker compose --profile routing-build run --rm valhalla-build    # downloads the extract, builds, checks
+docker compose --profile routing up -d valhalla
+docker compose --profile routing ps valhalla                      # healthy
+docker compose --profile routing exec valhalla cat /data/current/BUILD   # which extract
+```
+
+To start it with every `docker compose up`, add `routing` to `COMPOSE_PROFILES` in `.env`. Leave `routing-build` out of it.
+
+**What the build does** ([`valhalla/build.sh`](valhalla/build.sh)): it downloads the extract (default: Kansai, from [Geofabrik](https://download.geofabrik.de/asia/japan.html)) and compares it with the MD5 checksum published beside it, builds the admin data and the tiles, packs them into one file, and checks that file: a route between two places, on roads that belong to a country and, in Japan, are driven on the left. Only then does it switch to the new tiles. If a step fails, the ones in use stay. It keeps the tiles before those too, and deletes the download (after a failed build it stays, for the next try).
+
+Two things are set for Japan:
+
+- **The country** ([`admins.py`](valhalla/admins.py)). A regional extract does not hold Japan's whole border. Valhalla would then leave the country out and take every road as driven on the right. The build adds Japan around the prefectures it finds.
+- **Speeds** ([`speeds.json`](valhalla/speeds.json)). Most Japanese roads have no speed limit in OpenStreetMap, and Valhalla's guess is too high (75 km/h on a main road outside a town), so it would avoid expressways. The file sets the limit that is typical for each class of road where one is mapped: 50 km/h on trunk and primary roads, 40 on secondary and tertiary, 30 on unclassified, 20 on residential roads. These replace mapped limits on the same classes. Expressways, where most limits are mapped, keep them. The price: a free expressway that is mapped as a trunk road also gets 50 km/h, which is too slow.
+
+Drive times are for an empty road, without traffic and with little for traffic lights, so in towns they are too short.
+
+**Settings** are in `.env.example` (`ROUTING_*`). Another region: `ROUTING_EXTRACT_URL`, and two places inside it for the check, `ROUTING_CHECK_FROM` and `ROUTING_CHECK_TO`, at most 200 km apart by road. To build the same tiles again, give the dated file (`.../kansai-261223.osm.pbf`) and its checksum in `ROUTING_EXTRACT_MD5`, on the same version of this repository. Geofabrik deletes most dated files after a while.
+
+**Size**, measured with the Kansai extract of 2026-12-23 on an Apple M-series Mac that was busy with other work (2 CPUs for the build). The Japan column is Kansai × 7.3, the ratio of the two extracts, **not a measurement**; for memory it is a cautious guess:
+
+| | Kansai | All of Japan (estimate) |
+|---|---|---|
+| Download | 358 MB | 2.6 GB |
+| Build time, without the download | 2 to 4 minutes | 15 to 30 minutes |
+| Memory while building | 0.6 to 0.9 GB (also built with `ROUTING_BUILD_MEMORY=1g`) | up to 7 GB: allow 8 GB |
+| Free disk while building | 3.2 GB | about 25 GB |
+| Tiles, for each build kept | 0.5 GB | about 4 GB |
+| Service memory at rest | 50 MB | not measured |
+| Service memory in use | 200 MB with routes and 5 × 5 matrices, 700 MB at most with 25 × 25 | not measured |
+| Answer, half of the requests / 95 % | route 20 / 45 ms, 5 × 5 matrix 180 / 300 ms | longer for long routes |
+
+**Every month,** run the build again and restart the service, which reads new tiles only when it starts:
+
+```bash
+docker compose --profile routing-build run --rm valhalla-build && docker compose --profile routing restart valhalla
+```
+
+To go back to the tiles before:
+
+```bash
+docker compose --profile routing-build run --rm valhalla-build ls -l /data                           # folders, and which is current
+docker compose --profile routing-build run --rm valhalla-build ln -sfn <folder> /data/current
+docker compose --profile routing restart valhalla
+```
+
+**Build elsewhere, serve here.** The service needs only the folder that `current` points to (`tiles.tar` and `BUILD`), so another machine with the same Valhalla version can build it. Copy the folder into the volume `valhalla-data`, with a name that contains `-valhalla-`, owned by root and readable for all (`chown -R 0:0`, `chmod -R a+rX`; otherwise later builds cannot remove it), and set `current` as above.
+
+**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine will join that network with its routing client; nothing else should. It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
+
+**No log of coordinates.** Valhalla's own log is off, and its access log, which would hold the whole request for `GET`, is discarded ([`serve.sh`](valhalla/serve.sh)). So `docker compose logs valhalla` shows only errors at start.
+
+**Licence.** The tiles are made from OpenStreetMap data (ODbL): show "© OpenStreetMap contributors" with a link to <https://www.openstreetmap.org/copyright> wherever people see a routed line or time.
+
+**Update Valhalla:** change the tag and the digest in `compose.yaml`, build the tiles again, then `docker compose --profile routing up -d valhalla`.
+
+**Switch it off:** `docker compose --profile routing rm -sf valhalla`, and take `routing` out of `COMPOSE_PROFILES`. `docker volume rm buspilot-engine_valhalla-data` deletes the tiles.
 
 ## Change log
 

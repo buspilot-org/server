@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:62c9816b712736d4a0607445023bc0f3faad445b3d762a350463f55f42a36c42
+prose_version: threat-model.md@sha256:977bc83fe8cced942e7fbeafe9df09b93850ecf61ba5391b93c8d2ec365d5306
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 593
+  documented: 606
   maintainer: 83
   inferred: 0
   assumption: 0
@@ -1292,6 +1292,86 @@ entry_points:
     provenance:
       kind: documented
       source: 'README "Support access (managed mode)": "nobody writes them directly", "Owners read it"; supabase/tests/48_support_access_test.sql'
+- component: database
+  id: create_api_key(operator, name, all_routes, routes, permissions, end)
+  parameters:
+  - name: operator id, name, route ids, permissions, end
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; name 1–60 characters,
+      known permissions, routes of the same operator (one answer for unknown and foreign ones), an end in the future, else
+      22023; the plan must have public_api; at most 10 active keys and 30 new ones a day; an end at most 10 years away'
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+- component: database
+  id: update_api_key(key, updated_at, name, all_routes, routes, permissions, end)
+  parameters:
+  - name: key id, the time last read, the whole form
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer
+      for an unknown key; checked like a new one; a form older than the last change is refused (BP409); keys can be given
+      more at most 30 times a day per operator; an ended, expired or replaced key cannot be changed'
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+- component: database
+  id: replace_api_key(key, end_old_now, end), end_api_key(key)
+  parameters:
+  - name: key id, whether the old one ends now, the new one's end
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer
+      for an unknown key; the new key has the old one''s name, permissions and routes, the old one ends at once or within
+      7 days'
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+- component: database
+  id: list_api_keys(operator), api_key_log(operator, key, before, limit), api_key_usage(operator, days)
+  parameters:
+  - name: operator id, filters
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; never a key or its
+      hash; at most 200 log entries and 366 days at a time'
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+- component: database
+  id: private.api_keys_in_use(operator), private.add_api_key_requests(counts), private.queue_ending_api_key_mails(), private.claim_api_key_mail(),
+    private.finish_api_key_mail(id, state, retry)
+  parameters:
+  - name: operator id, key ids with counts, email id and state
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270308110000_api_keys.sql grants
+    obligation_id: ob-ac946a-trusted
+- component: database
+  id: channel buspilot_api
+  parameters:
+  - name: key:<operator id> or plan
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted; nothing listens yet
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270308110000_api_keys.sql header
+    obligation_id: ob-6ccb9c-trusted-nothing-listens-yet
 - component: database
   id: operator_entitlements(operator), operator_plan_usage(operator)
   parameters:
@@ -3391,6 +3471,46 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "Emails about support access"
+- channel: emails about API keys (server#451)
+  component: engine-alerts
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Emails about API keys"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-emails-about-api-keys-server-451
+    statement: 'that every email arrives: at most once, a lost one is not sent again when the outcome is unknown; without
+      SMTP_* nobody is told'
+    provenance:
+      kind: documented
+      source: engine/README.md "Emails about API keys"
+- channel: results of create_api_key and replace_api_key
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Keys of the public API"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-results-of-create-api-key-and-replace-api-key
+    statement: 'that it can be shown again: only its hash is kept (P-API-KEY-HASH-ONLY)'
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"
+- channel: list_api_keys, api_key_log, api_key_usage
+  component: database
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-list-api-keys-api-key-log-api-key-usage
+    statement: that a name is safe for HTML (it is owner text); that it says who used a key (D-API-KEY-NO-PERSON)
+    provenance:
+      kind: documented
+      source: README "Keys of the public API"; supabase/tests/93_api_keys_test.sql
 - channel: follow-notice pushes
   component: engine-alerts
   taint: constrained
@@ -3886,7 +4006,8 @@ adversaries:
   - driving or being crew, starting a shift
   - 'being a rider of the operator: a membership of an audience, or a new follow while a grant is open'
   - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
-    notices to the crew and the crew's notes, reading late messages, making a bus screen or shared phone code
+    keys of the public API, notices to the crew and the crew's notes, reading late messages, making a bus screen or shared
+    phone code
   - the log of its own changes
   - the service role
   - the Engine's staff endpoints, which do not know support access
@@ -4498,7 +4619,7 @@ build_flags:
     effect: narrows
   provenance:
     kind: documented
-    source: engine/README.md "Running", "Emails about support access"
+    source: engine/README.md "Running", "Emails about support access", "Emails about API keys"
 - name: LOG_LEVEL=debug
   default: info
   security_relevant: true
@@ -4918,6 +5039,34 @@ properties_claimed:
     kind: documented
     source: 'README "Support access (managed mode)": "When the grant ends or runs out, the access is gone at once"; supabase/tests/48_support_access_test.sql,
       supabase/tests/92_support_not_a_rider_test.sql'
+- id: P-API-KEY-OWNERS-ONLY
+  components:
+  - database
+  - engine-alerts
+  kind: integrity
+  conditions: the functions create_api_key, update_api_key, replace_api_key, end_api_key, list_api_keys, api_key_log and api_key_usage
+    check private.staff_has_role for owner; the emails (engine-alerts) need SMTP_*
+  tier: security-critical
+  violation_symptoms:
+  - integrity-bypass
+  - info-leak
+  provenance:
+    kind: maintainer
+    date: 2026-12
+- id: P-API-KEY-HASH-ONLY
+  components:
+  - database
+  - engine-alerts
+  kind: confidentiality
+  conditions: private.api_key holds the hash and the first 12 characters; the key is only in the answer of create_api_key
+    and replace_api_key; the emails quote the first 12 characters
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: 'README "Keys of the public API": "The database keeps only a SHA-256 hash of the whole key"; supabase/tests/93_api_keys_test.sql,
+      engine/test/db/api-key-mail.test.ts'
 - id: P-PUBLIC-ONLY-BY-VISIBILITY
   components:
   - database
@@ -5931,6 +6080,19 @@ properties_disclaimed:
   provenance:
     kind: documented
     source: 'README "Support access (managed mode)": "what support created stays, like any edit"'
+- id: D-API-KEY-NO-PERSON
+  components:
+  - database
+  statement: 'tying a key of the public API to a person: it goes on working when its maker leaves the staff, everybody who
+    has its text is the same caller, and the log and the number of requests do not say who used it, from where or what was
+    read'
+  conditions: 'database; owners see who made a key and end it (P-API-KEY-OWNERS-ONLY); replace the keys of an owner who leaves
+    and end the old ones at once. Basis: stated'
+  tier: security-critical
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Keys of the public API": "A key belongs to the operator, not to a person"'
 - id: D-STAFF-CARD-MAKER-KNOWS
   components:
   - database
