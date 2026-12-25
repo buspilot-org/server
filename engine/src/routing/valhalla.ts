@@ -17,12 +17,19 @@ export interface RoadRoute {
 }
 
 /** The line must begin and end this near to the places asked for (m): farther, and it is another place. */
-const MAX_SNAP_M = 1000;
+const MAX_SNAP_M = 300;
+/** The way between the line's end and the stop (m/s). */
+const LAST_METRES_MPS = 5;
 /** No route may be faster on average (km/h)… */
 const MAX_AVERAGE_KMH = 110;
+/** …or slower, plus SLOW_START_S… */
+const MIN_AVERAGE_KMH = 5;
+const SLOW_START_S = 600;
 /** …or this much longer than the straight line, plus MAX_DETOUR_M. */
 const MAX_DETOUR = 8;
 const MAX_DETOUR_M = 20_000;
+/** The length of Japan has fewer. */
+const MAX_POINTS = 30_000;
 
 export function routeRequest(from: LonLat, to: LonLat, avoidTolls: boolean): object {
   const place = (p: LonLat): LonLat => ({ lon: round(p.lon), lat: round(p.lat) });
@@ -48,7 +55,7 @@ export function readRoute(body: unknown, from: LonLat, to: LonLat): RoadRoute | 
   const leg = trip?.legs?.[0] as { shape?: unknown; maneuvers?: unknown } | undefined;
   if (trip?.legs?.length !== 1 || typeof leg?.shape !== 'string' || !Array.isArray(leg.maneuvers) || trip.summary?.has_ferry === true) return null;
   const points = decodePolyline6(leg.shape);
-  if (points === null || points.length < 2) return null;
+  if (points === null || points.length < 2 || points.length > MAX_POINTS) return null;
   const plane = new LocalPlane(from);
   const xy = points.map((p) => plane.toXY(p));
   const step = xy.map((p, i) => distance(p, xy[i - 1] ?? p));
@@ -78,8 +85,15 @@ export function readRoute(body: unknown, from: LonLat, to: LonLat): RoadRoute | 
   const total = emptyS[emptyS.length - 1] ?? 0;
   const straightM = distance({ x: 0, y: 0 }, goal);
   if (lengthM > 0 && !(total > 0)) return null;
+  if (total > SLOW_START_S + lengthM / (MIN_AVERAGE_KMH / 3.6)) return null;
   if (total > 0 && lengthM / total > MAX_AVERAGE_KMH / 3.6) return null;
   if (lengthM > straightM * MAX_DETOUR + MAX_DETOUR_M) return null;
+  const restM = distance(last, goal);
+  if (restM > 1) {
+    points.push(to);
+    emptyS.push(total + restM / LAST_METRES_MPS);
+    expresswayS.push(expresswayS[expresswayS.length - 1] ?? 0);
+  }
   return { points, emptyS, expresswayS, hasToll: trip.summary?.has_toll === true };
 }
 

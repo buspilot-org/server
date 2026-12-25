@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:03fcf1d1298cbde1b7b406f3963b1a536fa0112481350079bf8fab59b9b7f808
+prose_version: threat-model.md@sha256:8e10f1c47a5fc13732b2d4b565645981b12f700e2147a06bd89ea72c27b48ef9
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1961,7 +1961,8 @@ entry_points:
     attacker_controllable: false
     control_kinds:
     - collaborator-implementation
-    caller_must_enforce: trusted for truth; still at most 4 MB and 1 second, and a route that makes no sense counts as none
+    caller_must_enforce: trusted for truth; still at most 512 KiB and 3 seconds, and a route that makes no sense counts as
+      none
     provenance:
       kind: documented
       source: engine/README.md "Drive times by road"
@@ -2935,7 +2936,7 @@ contract_dimensions:
 - component: engine-positions
   dimension: numeric-domain
   status: claimed
-  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:206);
+  conditions: coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in engine/src/config.ts:205);
     anything else dropped with 200; speed and accuracy have no upper bound
   property_id: P-POSITION-SENDER-BOUND
   provenance:
@@ -4803,9 +4804,11 @@ build_flags:
     source: engine/README.md "Running", "Route channels on Centrifugo"
 - name: ROUTING_URL
   default: unset (off)
-  security_relevant: false
+  security_relevant: true
   maintainer_stance: supported
-  affects_properties: []
+  affects_properties:
+  - property_id: P-LOGS-NO-POSITIONS
+    effect: narrows
   provenance:
     kind: documented
     source: engine/README.md "Running", "Drive times by road"
@@ -6919,8 +6922,10 @@ downstream_responsibilities:
   statement: 'with ROUTING_URL set, name only the operator''s own routing service, on a network that only the Engine shares
     with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed
     as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and
-    discards its access log. The Engine refuses public addresses, but cannot tell where a private name or a proxy leads.'
-  enforces: []
+    discards its access log. The Engine refuses all but private addresses and names, but cannot tell where a private name
+    or a proxy leads.'
+  enforces:
+  - P-LOGS-NO-POSITIONS
   provenance:
     kind: documented
     source: engine/README.md "Drive times by road"; deploy/README.md "valhalla service"

@@ -680,7 +680,7 @@ Reachability preconditions:
   engine/README.md "Running", `DATABASE_URL`)*. Fix times come from the
   phone; fixes more than 48 hours old or far in the future are dropped
   *(documented, engine/README.md "How a position is processed", step 2)*;
-  "far" is 5 minutes in the code (`engine/src/config.ts:206`).
+  "far" is 5 minutes in the code (`engine/src/config.ts:205`).
 - **Change notification to the gtfs service**: the channel `buspilot_gtfs`
   names an operator whose published timetable or settings changed; after a
   lost connection every feed is built again *(documented, gtfs/README.md
@@ -898,7 +898,7 @@ configuration is in-model even when the configuration is not the default.
 | `SUPABASE_URL` unset | Engine `.env` | unset | `/v1/live/…`, `/v1/member/…` and `/v1/staff/…` answer 503; public endpoints work | supported (members off) | *(documented, engine/README.md "Running", `SUPABASE_URL`)* |
 | `LIVE_CLIENT_IP_HEADER` | Engine `.env` | unset; `CF-Connecting-IP` in `deploy/.env.example` | set: per-IP limits for positions, streams, scans and wrong API keys; unset: none of them, and scan counts can be inflated by one client | set behind Cloudflare is the production posture; unset only for local development; set while the Engine is reachable directly is unsupported (the header can be forged) | *(documented, engine/README.md "Running": "Only set it if every request comes through that proxy")*; posture *(maintainer, 2026-12)* |
 | `CENTRIFUGO_*` (`_API_URL`, `_API_KEY`, `_TOKEN_SECRET`, `_CLIENT_URL`, `_TOKEN_TTL_SECONDS`) | Engine `.env` | unset (off) | set: route views also go out on Centrifugo channels, the token endpoint answers, and a client that subscribes again with an unexpired token can keep a channel until the token expires (`D-CHANNEL-TOKEN-TTL`, 600 s by default); unset: SSE only, the token endpoint answers `404`. All four of the first or none (the Engine refuses to start otherwise); the token key at least 32 characters, the API key at least 16 | supported both ways; Centrifugo's server API must be reachable only from the Engine (`R-CENTRIFUGO-PRIVATE`) | *(documented, engine/README.md "Running", "Route channels on Centrifugo")* |
-| `ROUTING_URL` | Engine `.env` | unset (off) | set: the Engine sends the stops of live trips without planned times and, when a bus on such a trip has left the routed line, its position to the routing service there, as coordinates only; its answers change arrival times and when "N minutes before" alerts go out. A public IP address, or a name with a dot outside `.internal`, `.local`, `.lan`, `.home.arpa` and `.localhost`, is refused and routing stays off | supported with the operator's own service on a private network (`R-ROUTING-PRIVATE`); a public service behind a private name is unsupported | *(documented, engine/README.md "Running", "Drive times by road")* |
+| `ROUTING_URL` | Engine `.env` | unset (off) | set: the Engine sends the stops of live trips without planned times and, while a bus on such a trip is on its way to the first stop or has left the routed line, its position to the routing service there, as coordinates only; its answers change arrival times and when "N minutes before" alerts go out. An IP address that is neither loopback nor private, or a name with a dot outside `.internal`, `.local`, `.lan`, `.home.arpa` and `.localhost`, is refused and routing stays off | supported with the operator's own service on a private network (`R-ROUTING-PRIVATE`); a public service behind a private name is unsupported | *(documented, engine/README.md "Running", "Drive times by road")* |
 | `FCM_SERVICE_ACCOUNT_FILE` / `_JSON` | Engine `.env` | unset | unset: no arrival alerts, no follow-notice pushes | both supported | *(documented, engine/README.md "Running")* |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `OFFICE_URL` | Engine `.env` | unset | all five of the first set: the Engine emails every owner of an operator when support access starts, is renewed or ends (server#198) and when a key of the public API is made, replaced, widened or ends soon (server#451), TLS required; any unset or wrong: no such emails, support access and keys are unchanged; the server they name sees owners' addresses, names of operators and names and first characters of keys | both supported | *(documented, engine/README.md "Running", "Emails about support access", "Emails about API keys")* |
 | `LOG_LEVEL=debug` | Engine `.env` | `info` | logs each known device ID per position | debugging only; not for normal production *(maintainer, 2026-12)* | *(documented, deploy/README.md "Phones": "with `LOG_LEVEL=debug`, which logs each known device's ID")* |
@@ -1078,7 +1078,7 @@ are trigger functions or are granted to `service_role` only.
 | `custom_access_token_hook(event)` | the sign-in method and user | no: Supabase Auth only (`supabase_auth_admin`) | serialized-state | trusted | *(documented, README "Sign-in for app review")* |
 | `pg_notify` channels `buspilot_live`, `buspilot_shift`, `buspilot_trip_ended` | `buspilot_live`: table name, or `trip_instance:<id>` (the live API reloads only that instance, server#241; a malformed ID all trips, an unknown table everything); `catalog_version` (the counters table, raised by trigger on catalog writes of Office operators, server#253: the live API reloads its versions part); `buspilot_trip_ended`: trip instance ID (the engine reloads) | no: written by triggers and `end_trip_early` | data | trusted | *(documented, README "The engine"; engine/README.md "Ending a trip early", "Who sees what")* |
 | FCM answers | status, error codes | no: trusted collaborator | collaborator-implementation | trusted for shape | *(documented, engine/README.md "Sending" table)* |
-| Valhalla's answers (server#124) | route line, times, toll and ferry marks | no: the operator's own service, a trusted collaborator | collaborator-implementation | trusted for truth; still at most 4 MB and 1 second, and a route that makes no sense counts as none | *(documented, engine/README.md "Drive times by road")* |
+| Valhalla's answers (server#124) | route line, times, toll and ferry marks | no: the operator's own service, a trusted collaborator | collaborator-implementation | trusted for truth; still at most 512 KiB and 3 seconds, and a route that makes no sense counts as none | *(documented, engine/README.md "Drive times by road")* |
 | JWKS document | keys | no: trusted collaborator (Supabase Auth) | collaborator-implementation | trusted | *(documented, engine/README.md "Members": "verifies it with the project's signing keys")* |
 | Engine `.env`, FCM key, tunnel credentials | all settings | no: the operator | data | trusted | *(documented, deploy/README.md "Settings")* |
 | `timetables/manifest.json`, the timetable file and area files (read by the Engine) | keys, sizes, hashes, SQLite and JSON content | no: whoever can write the private bucket, trusted like the operator (`D-BUCKET-WRITER-DECIDES`) | serialized-state | trusted; checked against the manifest and opened read-only all the same (`P-TIMETABLE-FILE-CHECKED`) | *(maintainer, 2026-12)* |
@@ -1109,7 +1109,7 @@ are trigger functions or are granted to `service_role` only.
   1000) *(documented, engine/README.md "Positions (OsmAnd)"; "Running")*.
   In the code, not in the docs: body ≤ 8 KiB (`engine/src/http/positions.ts:81`),
   device ID 1–128 characters (`engine/src/osmand.ts:40`), fixes more than 5
-  minutes ahead dropped (`engine/src/config.ts:206`).
+  minutes ahead dropped (`engine/src/config.ts:205`).
 - Live API: streams 10 per user, 200 per IP, 2000 in all (a backstop: about ten addresses or IPv6 /64s can fill every slot, so the total and the logged refusals are what bound a flood); a client that does
   not read for 30 s is dropped; no Engine limit on polling *(documented,
   engine/README.md "Polling, caching and streams")*.
@@ -1293,7 +1293,7 @@ to a §1.12 ID; a `claimed` row to a §1.11 ID.
 | edge-send-auth-email | reference lifecycle | disclaimed | stateless per call: no `webhook-id` is kept, so a captured signed call sent again within its 5 minutes sends the same email again | §1.12 `D-AUTH-EMAIL-REPLAY` | *(documented, `supabase/functions/send-auth-email/handler.ts` header: "older or newer than 5 minutes, are refused")* |
 | edge-send-auth-email | concurrency/reentrancy | N/A — stateless per call, nothing stored | — | — | *(documented, `supabase/functions/send-auth-email/handler.ts` header)* |
 | edge-send-auth-email | resource complexity | claimed | one email per signed call, a 3.5-second deadline for the whole send; no limit of its own, so how many emails go out is up to Auth's own limits and to whoever holds the hook secret | §1.11 `P-AUTH-EMAIL-SIGNED` | *(documented, README "Staff sign-in email", "Auth emails with a plain-text part": "SMTP timeouts are short")* |
-| engine-positions | numeric domain | claimed | coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in `engine/src/config.ts:206`); anything else dropped with `200`; `speed` and `accuracy` have no upper bound | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "How a position is processed", step 2)* |
+| engine-positions | numeric domain | claimed | coordinates in WGS 84 ranges; fix time ≤ 48 h old and not far in the future (5 min in `engine/src/config.ts:205`); anything else dropped with `200`; `speed` and `accuracy` have no upper bound | §1.11 `P-POSITION-SENDER-BOUND` | *(documented, engine/README.md "How a position is processed", step 2)* |
 | engine-positions | failure atomicity | claimed | one transaction per position; memory updated only after the write; a failed write answers `503` and the phone resends | §1.11 `P-NO-COORDS-OUTSIDE-WINDOW` | *(documented, engine/README.md "How a position is processed", step 8)* |
 | engine-positions | recursive/cyclic topology | N/A — flat form fields | — | — | *(documented, engine/README.md "Request")* |
 | engine-positions | callback execution | N/A — no client-supplied code | — | — | *(maintainer, 2026-12)* |
@@ -1745,8 +1745,8 @@ alike) and the client apps must do for §1.5–§1.11 to hold.
   keep that service from logging requests: it gets positions of buses. The
   deploy setup does this when followed as written: the valhalla service
   publishes no port, is only on the Compose network `routing`, which has no
-  way out, and discards its access log. The Engine refuses public addresses,
-  but cannot tell where a private name or a proxy leads. *(documented,
+  way out, and discards its access log. The Engine refuses all but
+  private addresses and names, but cannot tell where a private name or a proxy leads. *(documented,
   engine/README.md "Drive times by road"; deploy/README.md "valhalla service")*
 - **`R-CENTRIFUGO-PRIVATE`** — with Centrifugo on, keep its server API
   (`CENTRIFUGO_API_URL`) reachable only from the Engine, and keep

@@ -26,7 +26,7 @@ const AWAY = stop(2, { x: 20_000, y: 0 });
 /** Roads along points in metres at a speed; `toll`: its other way. Counts what is asked. */
 class Roads implements RouteSource {
   asked: { from: XY; to: XY; avoidTolls: boolean }[] = [];
-  way: (from: XY, to: XY, avoidTolls: boolean) => { line: XY[]; s: number; toll?: boolean } | 'none' | 'failed';
+  way: (from: XY, to: XY, avoidTolls: boolean) => { line: XY[]; s: number; toll?: boolean } | 'none' | 'failed' | 'notAsked';
   constructor(way: Roads['way']) { this.way = way; }
   route(from: LonLat, to: LonLat, opts: { avoidTolls: boolean }): Promise<RouteAnswer> {
     const [a, b] = [plane.toXY(from), plane.toXY(to)];
@@ -121,6 +121,100 @@ describe('drive times by road', () => {
     assert.deepEqual(source.asked.map((q) => Math.round(q.from.y / 10) * 10), [0, 900]);
     for (let i = 0; i < 10; i++) await fix(roads, 1000, 90 + i * 5, 2000 + i * 200);
     assert.ok(source.asked.length <= 3);
+  });
+
+  /** 20 km of road round a bay in 30 minutes; the stop is 4 km away across the water. */
+  const BAY = stop(2, { x: 0, y: 4000 });
+  const bay: Roads['way'] = (a, b) => ({ line: [a, { x: 8000, y: a.y }, { x: 8000, y: b.y }, b], s: (16_000 - 2 * a.x + 4000) / 11.1 });
+  const bayLeft = (r: TripRoads, x: number, s: number, y = 0): number | null => r.toNext(HOME, BAY, { x, y }, at(s));
+
+  it('off the line, the last time counts down until the new route is there: no sudden straight line', async () => {
+    const source = new Roads(bay);
+    const roads = new RoadTimes(source, { factors: PLAIN }).trip('T', plane);
+    bayLeft(roads, 0, 0);
+    await settle();
+    const before = bayLeft(roads, 0, 0);
+    assert.ok(before !== null && before > 1700);
+    let answer: () => void = () => undefined;
+    const waits = new Promise<void>((r) => { answer = r; });
+    const real = source.route.bind(source);
+    source.route = async (...a) => { await waits; return real(...a); };
+    for (let i = 1; i <= 8; i++) {
+      const left = bayLeft(roads, i * 100, i * 10, 200);
+      assert.ok(left !== null && Math.abs(left - (before - i * 10)) < 60, `${String(left)} at fix ${i}`);
+    }
+    answer();
+    await settle();
+    const left = bayLeft(roads, 900, 90, 200);
+    assert.ok(left !== null && left > 1500, String(left));
+    // No answer at all: the straight line, as without a service.
+    source.way = () => 'failed';
+    for (let i = 0; i < 4; i++) bayLeft(roads, 1000, 200 + i * 10, 1500);
+    await settle();
+    assert.equal(bayLeft(roads, 1000, 240, 1500), null);
+  });
+
+  it('parked beside the road: asked once, and the time stays', async () => {
+    const source = new Roads((a, b) => ({ ...direct({ x: a.x, y: 0 }, b, false) as { line: XY[]; s: number } }));
+    const roads = new RoadTimes(source, { factors: PLAIN }).trip('T', plane);
+    await fix(roads, 0, 0);
+    await fix(roads, 5000, 300);
+    for (let s = 310; s < 2700; s += 10) near(await fix(roads, 5000, s, 200), 15, 6);
+    assert.equal(source.asked.length, 2);
+    near(await fix(roads, 5200, 2720), 14.8, 1);
+  });
+
+  it('comes back to its line after an outage', async () => {
+    const source = new Roads(direct);
+    const roads = new RoadTimes(source, { factors: PLAIN }).trip('T', plane);
+    await fix(roads, 0, 0);
+    source.way = () => 'failed';
+    for (let s = 10; s <= 3000; s += 10) await fix(roads, 500, s, 2000);
+    assert.equal(await fix(roads, 500, 3010, 2000), null);
+    assert.notEqual(await fix(roads, 1000, 3020), null);
+  });
+
+  it('out and back on the same road: at the start of the line, not at its end', async () => {
+    const roads = new RoadTimes(new Roads((a, b) => ({ line: [a, { x: 6000, y: 0 }, { x: 6000, y: 15 }, b], s: 1080 })), { factors: PLAIN }).trip('T', plane);
+    const near4 = stop(2, { x: 300, y: 15 });
+    const left = async (x: number, y: number, s: number): Promise<number> => {
+      roads.toNext(HOME, near4, { x, y }, at(s));
+      await settle();
+      return roads.toNext(HOME, near4, { x, y }, at(s)) ?? 0;
+    };
+    assert.ok(await left(400, 9, 0) > 900);
+    assert.ok(await left(600, 12, 20) > 900);
+  });
+
+  it('a rest stop without positions does not make the way ahead slow', async () => {
+    const roads = new RoadTimes(new Roads(direct), { factors: PLAIN }).trip('T', plane);
+    for (let s = 0; s <= 300; s += 10) await fix(roads, s * 16.67, s);
+    near(await fix(roads, 5200, 1500), 17.5, 0.3); // 43 if all of it counted
+  });
+
+  it('single fixes beside the line do not make the bus fast', async () => {
+    const roads = new RoadTimes(new Roads(direct), { factors: { ...PLAIN, ordinary: 1.5 } }).trip('T', plane);
+    let left: number | null = null;
+    for (let i = 0; i <= 60; i++) left = await fix(roads, i * 111, i * 10, i % 2 ? 100 : 0); // as expected
+    near(left, 20, 0.3);
+  });
+
+  it('prepare: legs without planned times are known before the first position', async () => {
+    const source = new Roads(direct);
+    const all = new RoadTimes(source, { factors: PLAIN });
+    all.prepare([HOME, AWAY, stop(3, { x: 20_000, y: 9000 }, { arr: at(0), dep: at(60) }), stop(4, { x: 30_000, y: 9000 }, { arr: at(900) })]);
+    await settle();
+    assert.equal(source.asked.length, 2);
+    near((all.trip('T', plane).toNext(HOME, AWAY, HOME.point, at(0)) ?? 0) / 60, 20);
+  });
+
+  it('not asked (the service was down): asked again at the next position', async () => {
+    const source = new Roads(() => 'notAsked');
+    const roads = new RoadTimes(source, { factors: PLAIN }).trip('T', plane);
+    assert.equal(await fix(roads, 0, 0), null);
+    source.way = direct;
+    await fix(roads, 0, 1);
+    near(await fix(roads, 0, 2), 20);
   });
 
   it('no route or no answer: the straight line, and a failed leg is asked for again after a minute', async () => {

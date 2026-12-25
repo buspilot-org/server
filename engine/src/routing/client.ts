@@ -27,15 +27,15 @@ export interface RoutingLimits {
 }
 
 export const defaultRoutingLimits: RoutingLimits = {
-  timeoutMs: 1000, maxParallel: 2, maxWaiting: 200, maxBytes: 4 * 1024 * 1024, failuresToPause: 3, probeUpMs: 60_000, probeDownMs: 15_000,
+  timeoutMs: 3000, maxParallel: 2, maxWaiting: 200, maxBytes: 512 * 1024, failuresToPause: 3, probeUpMs: 60_000, probeDownMs: 15_000,
 };
 
 /**
  * `none`: the service answered, but knows no usable route (a place outside
- * its data, a ferry, nonsense). `failed`: no answer, or not asked (paused,
- * too many waiting): another try later may work.
+ * its data, a ferry, nonsense). `failed`: no answer. `notAsked`: paused, or
+ * too many waiting. After these two another try later may work.
  */
-export type RouteAnswer = { kind: 'route'; route: RoadRoute } | { kind: 'none' } | { kind: 'failed' };
+export type RouteAnswer = { kind: 'route'; route: RoadRoute } | { kind: 'none' } | { kind: 'failed' } | { kind: 'notAsked' };
 
 export interface RouteSource {
   /** Never throws and never rejects. */
@@ -62,6 +62,11 @@ export class RoutingClient implements RouteSource {
   #failuresInARow = 0;
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
+  /** What the log said last: it tells of a change once, not with every try. */
+  #told: boolean | null = null;
+  /** The first look at the service has ended. */
+  readonly #looked: Promise<void>;
+  #endFirstLook: () => void = () => { /* set below */ };
   readonly state: RoutingState = { answering: null, routes: 0, noRoute: 0, failures: 0, notAsked: 0 };
 
   constructor(opts: { url: string; log: Logger; limits?: Partial<RoutingLimits>; fetch?: typeof fetch }) {
@@ -69,6 +74,7 @@ export class RoutingClient implements RouteSource {
     this.#limits = { ...defaultRoutingLimits, ...opts.limits };
     this.#fetch = opts.fetch ?? fetch;
     this.#log = opts.log;
+    this.#looked = new Promise((r) => { this.#endFirstLook = r; });
   }
 
   /** Looks at the service now and from time to time; nothing waits for it. */
@@ -79,14 +85,17 @@ export class RoutingClient implements RouteSource {
   stop(): void {
     this.#stopped = true;
     if (this.#timer) clearTimeout(this.#timer);
+    this.#endFirstLook();
     for (const go of this.#waiting.splice(0)) go();
   }
 
   async route(from: LonLat, to: LonLat, opts: { avoidTolls: boolean }): Promise<RouteAnswer> {
-    // Down, or not looked at yet: the straight line, without a request.
-    if (this.state.answering !== true || this.#stopped || this.#waiting.length >= this.#limits.maxWaiting) {
+    // Right after the start: the first look takes a moment, and the time limit at most.
+    if (this.state.answering === null) await this.#looked;
+    // Down: the straight line, without a request.
+    if (this.#isDown() || this.#stopped || this.#waiting.length >= this.#limits.maxWaiting) {
       this.state.notAsked++;
-      return { kind: 'failed' };
+      return { kind: 'notAsked' };
     }
     // One that waited takes over the place of the one that ended.
     if (this.#running >= this.#limits.maxParallel) await new Promise<void>((go) => this.#waiting.push(go));
@@ -95,7 +104,7 @@ export class RoutingClient implements RouteSource {
       // It may have gone down while this one waited.
       if (this.#isDown() || this.#hasStopped()) {
         this.state.notAsked++;
-        return { kind: 'failed' };
+        return { kind: 'notAsked' };
       }
       return await this.#ask(from, to, opts.avoidTolls);
     } finally {
@@ -114,11 +123,12 @@ export class RoutingClient implements RouteSource {
   }
 
   async #ask(from: LonLat, to: LonLat, avoidTolls: boolean): Promise<RouteAnswer> {
-    let res: { status: number; body: unknown };
+    let route: RoadRoute | null;
     try {
-      res = await this.#request('/route', JSON.stringify(routeRequest(from, to, avoidTolls)));
+      const res = await this.#request('/route', JSON.stringify(routeRequest(from, to, avoidTolls)));
       // 400: it answered that there is no route (or no road near a place).
       if (res.status !== 200 && res.status !== 400) throw new Error('unexpected status');
+      route = res.status === 200 ? readRoute(res.body, from, to) : null;
     } catch {
       this.state.failures++;
       this.#failuresInARow++;
@@ -126,7 +136,7 @@ export class RoutingClient implements RouteSource {
       return { kind: 'failed' };
     }
     this.#failuresInARow = 0;
-    const route = res.status === 200 ? readRoute(res.body, from, to) : null;
+    if (this.#told === false) this.#tell(true);
     if (route === null) {
       this.state.noRoute++;
       return { kind: 'none' };
@@ -167,6 +177,7 @@ export class RoutingClient implements RouteSource {
     if (this.#stopped) return;
     if (ok) this.#failuresInARow = 0;
     this.#setAnswering(ok);
+    this.#endFirstLook();
     this.#plan();
   }
 
@@ -180,10 +191,15 @@ export class RoutingClient implements RouteSource {
   #setAnswering(ok: boolean): void {
     if (this.state.answering === ok) return;
     this.state.answering = ok;
-    if (ok) this.#log.info('routing service answers');
-    else {
-      this.#log.warn('routing service does not answer: arrival times without a plan use the straight line');
-      this.#plan();
-    }
+    // After a failure it "answers" only once a route has come: /status may answer while /route does not.
+    if (!ok && this.#told !== false) this.#tell(false);
+    else if (ok && this.#told === null) this.#tell(true);
+    if (!ok) this.#plan();
+  }
+
+  #tell(answers: boolean): void {
+    this.#told = answers;
+    if (answers) this.#log.info('routing service answers');
+    else this.#log.warn('routing service does not answer: arrival times without a plan use the straight line');
   }
 }

@@ -419,6 +419,16 @@ export class Engine {
       patterns: cache.patterns.size,
       tripInstances,
     });
+    this.#prepareRoads(this.#clock.now());
+  }
+
+  /** Asks ahead for the roads of trips that may run now (server#124), so that the first position finds them; nothing waits. */
+  #prepareRoads(now: Date): void {
+    if (this.#roads === null) return;
+    for (const tr of this.#trips.values()) {
+      const itin = tr.instance.itinerary;
+      if (itin !== null && (tr.progress.status === 'planned' || tr.progress.status === 'active') && windowOpen(tr, now, this.#t)) this.#roads.prepare(itin.stops);
+    }
   }
 
   /**
@@ -1076,6 +1086,7 @@ export class Engine {
       jobs.push(this.#enqueue(vehicleId, () => this.#clearStored(vehicleId, mustClear)));
     }
     this.#roads?.keepOnly((id) => this.#trips.get(id)?.progress.status === 'active');
+    this.#prepareRoads(now);
     this.#endShifts(now, jobs);
     for (const vehicleId of this.#held.keys()) if (!this.#shared.has(vehicleId)) jobs.push(this.#drain(vehicleId));
     for (const [shiftId, l] of this.#lateTrips) {

@@ -1551,7 +1551,7 @@
       "parameter": "route line, times, toll and ferry marks",
       "attacker_controllable": "no",
       "component": "engine-positions",
-      "caller_must_enforce": "trusted for truth; still at most 4 MB and 1 second, and a route that makes no sense counts as none",
+      "caller_must_enforce": "trusted for truth; still at most 512 KiB and 3 seconds, and a route that makes no sense counts as none",
       "provenance": "documented",
       "source": "engine/README.md \"Drive times by road\""
     },
@@ -1756,7 +1756,7 @@
   ],
   "environment": {
     "assumes": [
-      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:206`).",
+      "**Clock**: the Engine sets its database session to UTC, which the live API's access rules rely on (`current_date`). Fix times come from the phone; fixes more than 48 hours old or far in the future are dropped; \"far\" is 5 minutes in the code (`engine/src/config.ts:205`).",
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency, gtfs service**: one import runs at a time, by a lock in the database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an operator's feed are kept apart by a claim on its row \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
@@ -1831,7 +1831,7 @@
     {
       "name": "ROUTING_URL",
       "default": "unset (off)",
-      "effect": "no effect on claimed properties",
+      "effect": "narrows P-LOGS-NO-POSITIONS",
       "discouraged": false,
       "provenance": "documented",
       "source": "engine/README.md \"Running\", \"Drive times by road\""
@@ -3147,7 +3147,7 @@
     "keep the settings that live outside the repository: \"enable RLS on new tables automatically\", the email rate limit, custom SMTP, the Send Email hook, anonymous sign-ins, pg_cron running.",
     "run Supabase Auth with the custom access token hook; on a self-hosted Auth server set GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED and its URI. Without it nothing refuses a session of a driver without an email address that was not opened with a card.",
     "DATABASE_URL is the session pooler with a role that bypasses RLS; SUPABASE_URL is the project's https URL; .env is chmod 600; no port is published.",
-    "with ROUTING_URL set, name only the operator's own routing service, on a network that only the Engine shares with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and discards its access log. The Engine refuses public addresses, but cannot tell where a private name or a proxy leads.",
+    "with ROUTING_URL set, name only the operator's own routing service, on a network that only the Engine shares with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and discards its access log. The Engine refuses all but private addresses and names, but cannot tell where a private name or a proxy leads.",
     "with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_SECRET in the host's .env, shared only with Centrifugo's own settings. The deploy setup does this when followed as written: the centrifugo service publishes no port, serves the server API (with the key), health and metrics only on its internal port 9000, reachable only on the Compose network, gets only its two keys from .env, and the tunnel sends only /connection/websocket to its client port.",
     "set LIVE_CLIENT_IP_HEADER=CF-Connecting-IP only when every request comes through Cloudflare.",
     "set PUBLIC_API_HOST and restart the Engine before a tunnel or proxy sends the public API's host name to it, and keep the two names the same; otherwise the Engine's internal addresses answer there.",
