@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:819d3e9a6dd2d33bee2638b6dbfc629e0ed995a49c1cdab777816e5de533ab81
+prose_version: threat-model.md@sha256:f51ca3906dd194b5e67e7cbbffdf603e5d37c264096d14db703f50fe5704318c
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 648
+  documented: 668
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -70,6 +70,14 @@ components:
   provenance:
     kind: documented
     source: supabase/functions/add-driver/handler.ts header; supabase/migrations/20270302100000_card_only_drivers.sql header
+- name: edge-delete-checklist-photos
+  scope: in
+  reachability_precondition: reachable by anyone, without a session; reads no input and deletes only files of checklist photos
+    that have no photo in the database any more
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header; supabase/migrations/20270313100000_checklist_photos.sql
+      header
 - name: edge-sign-up-account
   scope: in
   reachability_precondition: reachable by anyone without a session; writes only while private.signup_setting.enabled is true,
@@ -176,7 +184,8 @@ host_side_effects:
   - engine-alerts
   conditions: only the database, the JWKS URL, Google's token endpoint and FCM; with CENTRIFUGO_* set, Centrifugo's server
     API (server#312); with SMTP_* and MAIL_FROM set, the SMTP server they name (engine-alerts, TLS required, server#198);
-    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173)
+    with TIMETABLES_SOURCE=s3, the gtfs service's private bucket, read only (server#173); once a day the Edge Function delete-checklist-photos
+    at SUPABASE_URL, without a key (server#32)
   provenance:
     kind: assumption
     question_id: Q4
@@ -266,6 +275,22 @@ host_side_effects:
   provenance:
     kind: documented
     source: supabase/functions/add-driver/handler.ts header
+- effect: network-outbound
+  stance: conditional
+  components:
+  - edge-delete-checklist-photos
+  conditions: only the database and Storage of the same project, with the service-role key
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- effect: logging
+  stance: present
+  components:
+  - edge-delete-checklist-photos
+  conditions: the number of files deleted, and the message of an error; never a file name
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
 - effect: network-outbound
   stance: conditional
   components:
@@ -924,6 +949,21 @@ entry_points:
       kind: documented
       source: README "Branding"
 - component: database
+  id: Storage bucket checklist-photos
+  parameters:
+  - name: uploads as <photo id>.jpg
+    attacker_controllable: true
+    control_kinds:
+    - data
+    - resource-name
+    - size
+    caller_must_enforce: 'none — P-CHECKLIST-PHOTOS: only a photo that the caller''s own check announced (or a check on the
+      caller''s bus screen), once, within 7 days; JPEG by its declared type, at most 1 MiB; private, nobody replaces or deletes
+      a file; what the picture shows or still carries is not checked (D-CHECKLIST-PHOTO-CONTENT)'
+    provenance:
+      kind: documented
+      source: README "Photos in checklists"; supabase/migrations/20270313100000_checklist_photos.sql header
+- component: database
   id: redeem_invite_code(code)
   parameters:
   - name: code
@@ -1291,6 +1331,18 @@ entry_points:
     provenance:
       kind: documented
       source: README "Drivers without an email address"; supabase/functions/add-driver/handler.ts header
+- component: edge-delete-checklist-photos
+  id: POST /functions/v1/delete-checklist-photos
+  parameters:
+  - name: none
+    attacker_controllable: true
+    control_kinds:
+    - rate
+    caller_must_enforce: none — no input is read; a call deletes at most 1,000 files, only those without a photo in the database,
+      and answers only whether there is more
+    provenance:
+      kind: documented
+      source: supabase/functions/delete-checklist-photos/handler.ts header
 - component: database
   id: may_add_card_only_driver(operator, by, name), add_card_only_driver(operator, user, by, name), lend_card_only_address(user,
     card, pin_version), return_card_only_address(user, address)
@@ -1369,8 +1421,9 @@ entry_points:
     - data
     - resource-name
     - size
-    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew and still staff, until 7
-      days after its end, 1–1,000 characters, at most 200 per shift; the time is moved into the shift''s start to now'
+    caller_must_enforce: 'none — P-SHIFT-NOTES-CREW-ONLY: whoever is or was on the shift''s crew, was not taken off by the
+      driver, and is still staff, until 7 days after its end, 1–1,000 characters, at most 200 per shift; the time is moved
+      into the shift''s start to now'
     provenance:
       kind: documented
       source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql function add_shift_note
@@ -1754,7 +1807,7 @@ entry_points:
         header: "Values are HTML-escaped in the HTML part"'
     obligation_id: ob-7a2011-trusted-once-signed-only-magic
 - component: database
-  id: start_shift, join_shift, end_shift, change_shift_vehicle, vehicle_trips_today
+  id: start_shift, end_shift, change_shift_vehicle, vehicle_trips_today
   parameters:
   - name: vehicle, phone ID, shift, takeover; for a start sent later a shift ID made on the phone and the start time
     attacker_controllable: true
@@ -1763,13 +1816,40 @@ entry_points:
     - data
     caller_must_enforce: none — staff of the vehicle's operator who may drive it; a phone ID is bound to the operator of its
       first shift and never moves; a shift ID another person used is refused (23505), the caller's own answers with the shift
-      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an end
-      time sent by the driver, an owner or an editor replaces an end the Engine set, earlier or later, but not if it is more
+      it made; the start time is kept between 7 days ago and now and otherwise believed (D-OFFLINE-START-BELIEVED); an assistant,
+      also one who is an owner or editor, only leaves with end_shift and moves no end; an end time sent by the driver, or
+      by an owner or editor who did not ride along, replaces an end the Engine set, earlier or later, but not if it is more
       than 16 hours after the start, and not past the next shift of the same phone or person
     provenance:
       kind: documented
       source: 'engine/README.md "Shifts"; supabase/migrations/20261130100000_shifts.sql header: "positions of one operator''s
         phone must never reach another''s vehicle"'
+- component: database
+  id: shifts_to_join(operator), join_shift(shift, code)
+  parameters:
+  - name: operator id, shift id, code from the driver's phone
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: none — staff of the operator, not support or a bus screen, else 42501; the list has the running shifts'
+      ids, bus names and drivers' display names only; joining makes an assistant, never a driver, and never tracks (D-SHIFT-JOIN-ANY-STAFF);
+      a code must be the shift's current one, else 22023; who the driver took off the shift needs one
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/tests/96_join_shift_by_bus_test.sql
+- component: database
+  id: shift_join_code(shift), bus_shift_join_code(shift), shift_assistants(shift), remove_shift_assistant(shift, user)
+  parameters:
+  - name: shift id, user id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — only the driver on that open shift (bus_shift_join_code: only the screen of its bus), else
+      42501, the same for an unknown id; the code has 122 random bits and is replaced when someone is taken off; only assistants
+      can be taken off'
+    provenance:
+      kind: documented
+      source: README "Joining a shift as an assistant"; supabase/migrations/20270312100000_join_shift_by_bus.sql
 - component: database
   id: resolve_shift_overlap(id)
   parameters:
@@ -1790,16 +1870,41 @@ entry_points:
     control_kinds:
     - resource-name
     - data
-    caller_must_enforce: none — staff of the operator; answers checked per item; nobody confirms their own failed blocking
-      check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken "no" of the last
-      24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another
-      person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle
-      whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the
-      shift
+    caller_must_enforce: none — staff of the operator; answers checked per item, a photo's answer being at most 3 UUIDs; nobody
+      confirms their own failed blocking check by hand (except that a passing run of the short alcohol check clears the caller's
+      own mistaken "no" of the last 24 hours, never a reading); a run ID the server already has records nothing again and
+      is refused (23505) for another person, checklist or shift, but the caller's own start check without a shift is attached
+      to a shift on that vehicle whose crew the caller is or was on, with its first answers and time, unless it is from more
+      than 75 minutes before the shift
     provenance:
       kind: documented
       source: supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql
         header
+- component: database
+  id: save_checklist(…)
+  parameters:
+  - name: a checklist with its questions and vehicles, the time last read
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    - data
+    caller_must_enforce: 'none — P-TENANT-RLS: runs as the caller, owners and editors of the operator only; a question of
+      another checklist is refused (22023), another version than the one read is BP409; all or nothing'
+    provenance:
+      kind: documented
+      source: README "Checklists"; supabase/tests/96_checklist_photos_test.sql
+- component: database
+  id: checklist_photos(record)
+  parameters:
+  - name: a record id
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-CHECKLIST-PHOTOS: 42501 for everybody but the operator''s owners, editors and the person
+      who did the check, the same for an unknown record'
+    provenance:
+      kind: documented
+      source: README "Photos in checklists"
 - component: database
   id: issue_vehicle_phone_id(vehicle, replace)
   parameters:
@@ -2727,6 +2832,67 @@ contract_dimensions:
   provenance:
     kind: documented
     source: 'supabase/functions/add-driver/handler.ts header: "50 a day per operator"'
+- component: edge-delete-checklist-photos
+  dimension: numeric-domain
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: failure-atomicity
+  status: claimed
+  conditions: files are deleted in batches; when one fails, the rest stays listed and goes with the next call
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: recursive-cyclic-topology
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: callback-execution
+  status: not-applicable
+  conditions: no client-supplied code
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: serialization-reconstruction
+  status: not-applicable
+  conditions: no input is read
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: reference-lifecycle
+  status: claimed
+  conditions: a file is deleted only when no photo in the database refers to it; an ID that a photo or a file still has is
+    not given to another check, and an upload needs its row, so a file never comes back
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/tests/96_checklist_photos_test.sql
+- component: edge-delete-checklist-photos
+  dimension: concurrency-reentrancy
+  status: claimed
+  conditions: several calls at once delete the same files; deleting one that is gone is no error
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+- component: edge-delete-checklist-photos
+  dimension: resource-complexity
+  status: claimed
+  conditions: at most 10 batches of 100 files for each call; no limit on calls, and a call with nothing due is one query
+  property_id: P-CHECKLIST-PHOTOS
+  provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
 - component: edge-sign-up-account
   dimension: numeric-domain
   status: claimed
@@ -3949,6 +4115,19 @@ outputs:
     provenance:
       kind: documented
       source: README "Drivers without an email address"
+- channel: delete-checklist-photos answer
+  component: edge-delete-checklist-photos
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: supabase/functions/delete-checklist-photos/handler.ts header
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-delete-checklist-photos-answer
+    statement: 'that every file past its time is gone: only after the next daily call that succeeds'
+    provenance:
+      kind: documented
+      source: supabase/functions/delete-checklist-photos/handler.ts header
 - channel: sign-up-account answers
   component: edge-sign-up-account
   taint: constrained
@@ -4221,8 +4400,8 @@ adversaries:
   - driving or being crew, starting a shift
   - 'being a rider of the operator: a membership of an audience, or a new follow while a grant is open'
   - the staff list with names and emails (a name in a record editors read, such as an alcohol check, is shown), staff cards,
-    keys of the public API, notices to the crew and the crew's notes, reading late messages, making a bus screen or shared
-    phone code
+    keys of the public API, notices to the crew and the crew's notes, checklist photos, reading late messages, making a bus
+    screen or shared phone code
   - the log of its own changes
   - the service role
   - the Engine's staff endpoints, which do not know support access
@@ -4251,7 +4430,7 @@ adversaries:
   scope: in
   capabilities:
   - send any request to the Engine through Cloudflare, to the Data API with the public anon key, to invite-staff, staff-card,
-    card-sign-in, add-driver, send-auth-email, bus-screen-sign-in and register-shared-phone
+    card-sign-in, add-driver, delete-checklist-photos, send-auth-email, bus-screen-sign-in and register-shared-phone
   - while sign-up is on, to sign-up-account with any email address (and solve Turnstile challenges, by hand or through a solving
     service)
   excluded_capabilities:
@@ -5861,7 +6040,23 @@ properties_claimed:
   - x-data-retained
   provenance:
     kind: documented
-    source: README "Notes from the crew to the office"; supabase/migrations/20270304150000_shift_notes.sql header
+    source: README "Notes from the crew to the office", "Joining a shift as an assistant"; supabase/migrations/20270304150000_shift_notes.sql
+      header
+- id: P-CHECKLIST-PHOTOS
+  components:
+  - database
+  - edge-delete-checklist-photos
+  kind: confidentiality
+  conditions: a checklist photo is read only by real owners and editors of the operator and by the person who took it, not
+    by support, the rest of the crew, riders or the public; a file is accepted once, within 7 days, for a photo that an accepted
+    check announced; a photo ends after 90 days (alcohol check 1 year), its file with the next daily call that succeeds
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  - x-data-retained
+  provenance:
+    kind: documented
+    source: README "Photos in checklists"; supabase/migrations/20270313100000_checklist_photos.sql header
 - id: P-LOGS-NO-POSITIONS
   components:
   - engine-positions
@@ -6417,6 +6612,19 @@ properties_disclaimed:
   provenance:
     kind: maintainer
     date: 2026-12
+- id: D-CHECKLIST-PHOTO-CONTENT
+  components:
+  - database
+  statement: 'what a checklist photo holds, and who has a link to it: the server checks the declared type and the size, not
+    the picture, so it does not know whether a client other than the crew app left the location in it, or whether it is a
+    picture at all; whoever may read a photo chooses how long their signed link works (Office: one minute) and can pass the
+    link or the picture on'
+  conditions: 'database, Storage bucket checklist-photos; limited to staff of the operator (P-CHECKLIST-PHOTOS). Basis: stated'
+  tier: correctness-only
+  false_friend: true
+  provenance:
+    kind: documented
+    source: 'README "Photos in checklists": "the clients make short-lived signed links"'
 - id: D-BUS-SCREEN-PICK-NOT-AUTHENTICATED
   components:
   - database
@@ -6851,6 +7059,25 @@ properties_disclaimed:
     kind: documented
     source: supabase/migrations/20270224110000_start_shift_offline.sql header and start_shift comment; README "Starting a
       shift without signal", "Ending a shift without signal"; engine/README.md "Two shifts on one bus"
+- id: D-SHIFT-JOIN-ANY-STAFF
+  components:
+  - database
+  statement: 'consent of the driver before a colleague joins: any owner, editor or driver of the operator can join any of
+    its running shifts as an assistant, without the code and without being set for that bus; they then read that shift with
+    its positions and checks until they leave or are taken off (or after its end, if they stayed until then), and with it
+    the tracking ID of the driver''s phone, which does not change when they leave and with which positions could be sent for
+    the bus while the shift is open (R-DEVICE-ID-SECRET), and until they leave can do what an assistant may, such as telling
+    riders about a delay from the fixed texts or ending the bus''s trip early; the driver and the office see who is on the
+    shift, and the driver can take them off, but nothing asks the driver first'
+  conditions: 'database; staff of one operator trust each other this far, another operator''s staff never join (P-TENANT-RLS);
+    others'' notes stay closed (P-SHIFT-NOTES-CREW-ONLY), the driver''s shift cannot be ended or its driver changed by joining
+    (a takeover by someone who may drive the bus, or a change by the office, works as for anybody). An owner or editor who
+    once rode along on a shift cannot end that one with end_shift. Basis: a maintainer decision'
+  tier: correctness-only
+  false_friend: false
+  provenance:
+    kind: documented
+    source: README "Joining a shift as an assistant"; maintainer, 2026-12
 - id: D-PLAN-LIMITS-NOT-ACCESS-RULES
   components:
   - database
