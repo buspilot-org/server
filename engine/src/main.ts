@@ -16,6 +16,7 @@ import { RetentionWarner } from './alerts/retention.ts';
 import type { ReplicationConfig } from './config.ts';
 import { loadConfig } from './config.ts';
 import { Engine, systemClock } from './core/engine.ts';
+import { PhotoCleaner } from './checklist-photos.ts';
 import { createApp } from './http/app.ts';
 import { ApiKeys, PgApiKeyStore } from './api/keys.ts';
 import { ApiNotices, PgApiNoticeStore } from './api/notices.ts';
@@ -109,6 +110,9 @@ const supportMails = mailDeps && new SupportMailer(mailDeps);
 const apiKeyMails = mailDeps && new ApiKeyMailer(mailDeps);
 if (config.mailOff !== null) log.warn('emails to owners are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
 else if (mailDeps === null) log.info('emails to owners are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
+// The files of checklist photos whose time is over (server#32), deleted by an Edge Function.
+const photoCleaner = config.live.supabaseUrl === null ? null : new PhotoCleaner({ supabaseUrl: config.live.supabaseUrl, clock: systemClock, log });
+if (photoCleaner === null) log.warn('SUPABASE_URL is not set: the files of old checklist photos are not deleted');
 // Imported timetables from the gtfs service's file (server#173): alerts read the
 // followed stops' timetables from it. Off without TIMETABLES_SOURCE.
 const timetableSource = config.timetables.source === null ? null
@@ -650,6 +654,7 @@ void started.then(async () => {
   }));
   if (supportMails) timers.push(every('support access mails', OWNER_MAIL_POLL_SECONDS, () => supportMails.run()));
   if (apiKeyMails) timers.push(every('API key mails', OWNER_MAIL_POLL_SECONDS, () => apiKeyMails.run()));
+  if (photoCleaner) timers.push(every('checklist photo cleanup', 3600, () => photoCleaner.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
 

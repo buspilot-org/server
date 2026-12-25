@@ -493,6 +493,14 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/send-auth-email/index.ts"
 
+# Deletes the files of checklist photos whose time is over (server#32). Called
+# by the engine once a day. No caller to check: it takes no input, does only
+# what is due anyway and tells nothing.
+[functions.delete-checklist-photos]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/delete-checklist-photos/index.ts"
+
 [analytics]
 enabled = false
 port = 55327
