@@ -23,6 +23,12 @@ const PHONE = 'PHONE-DB-TEST-0000000';
 const store = new PgStore(DATABASE_URL, { max: 3 });
 const sql = store.sql;
 
+/** Times in minutes before now. The clock is read once, so the same minutes give the same time throughout a test. */
+function minutesAgo(): (m: number) => Date {
+  const now = Date.now();
+  return (m) => new Date(now - m * 60_000);
+}
+
 async function cleanup(): Promise<void> {
   await sql`delete from public.vehicle where id = ${VEHICLE}`;
   await sql`delete from public.planned_shift where id = ${PLAN}`;
@@ -116,7 +122,7 @@ describe('PgStore: shifts', () => {
   });
 
   it('moves the end of a shift the engine ended, never past the next shift or a driver\'s own end (server#374)', async () => {
-    const ago = (m: number): Date => new Date(Math.floor(Date.now() / 1000) * 1000 - m * 60_000);
+    const ago = minutesAgo();
     const add = async (start: number, end: number, how: string, phone: string): Promise<string> => {
       const [r] = await sql<{ id: string }[]>`
         insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, ended_at, ended_how, started_by)
@@ -142,7 +148,7 @@ describe('PgStore: shifts', () => {
   });
 
   it('the end moves up to when another shift came to the bus, not by the bus it is on now (server#420)', async () => {
-    const ago = (m: number): Date => new Date(Math.floor(Date.now() / 1000) * 1000 - m * 60_000);
+    const ago = minutesAgo();
     const OTHER_PHONE = 'PHONE-DB-TEST-0000001';
     const add = async (vehicle: string, start: number, end: number | null, how: string | null, phone: string | null): Promise<string> => {
       const [r] = await sql<{ id: string }[]>`
@@ -217,7 +223,7 @@ describe('PgStore: shifts', () => {
   });
 
   it('a phone\'s positions go to the bus its shift was on at their time, as loaded (server#423)', async () => {
-    const ago = (m: number): Date => new Date(Date.now() - m * 60_000);
+    const ago = minutesAgo();
     await sql`delete from public.shift where vehicle_id = ${VEHICLE}`;
     const [r] = await sql<{ id: string }[]>`
       insert into public.shift (operator_id, vehicle_id, vehicle_name, tracking_device_id, started_at, started_by)
