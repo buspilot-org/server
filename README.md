@@ -206,7 +206,7 @@ An owner can let Buspilot support edit the operator in Office for 7 or 30 days (
 
 ### Keys of the public API
 
-An operator's own systems read trips and send notices with a key (server#451, migration `20270308110000_api_keys.sql`). The engine checks the keys (server#452, off by default; see [engine/README.md](engine/README.md#public-api)). A key reads routes and today's trips (server#453), and reads and writes notices (server#454, below). What the rest must fulfil is in [threat-model.md](threat-model.md), "The public API: requirements before it is built".
+An operator's own systems read trips and send notices with a key (server#451, migration `20270308110000_api_keys.sql`). The engine checks the keys (server#452, off by default; see [engine/README.md](engine/README.md#public-api)). A key reads routes and today's trips (server#453), and reads and writes notices (server#454, below). An operator's own AI assistant can read with a key too (server#489, off by default; [engine/README.md](engine/README.md#ai-assistants-mcp)). What the rest must fulfil is in [threat-model.md](threat-model.md), "The public API: requirements before it is built".
 
 - **Functions**, for real owners only (not editors, not drivers, not Buspilot support, also not while support access is open; `42501`):
   - `create_api_key(p_operator_id, p_name, p_all_routes, p_route_ids, p_permissions, p_expires_at)` returns `{"id", "key"}`. The key is shown only this once.

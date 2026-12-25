@@ -18,13 +18,16 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/server": "^2.6.0",
     "aws4fetch": "1.0.20",
     "hono": "^5.0.2",
     "nodemailer": "10.6.10",
-    "postgres": "^4.3.0"
+    "postgres": "^4.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^26.6.12",
     "ajv": "^8.20.0",
     "centrifuge": "5.8.0",

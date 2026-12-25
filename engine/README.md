@@ -47,6 +47,7 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `GTFS_RT` | `0` | `1`: [GTFS-Realtime](#gtfs-realtime) feeds for the operators that publish their timetable. Off: their addresses answer `404` |
 | `PUBLIC_API` | `0` | `1`: the [public API](#public-api) for operators' own systems, under `/api/v1/…` |
 | `PUBLIC_API_HOST` | – | Host name for the public API alone, e.g. `api.example.org`: there `/v1/…` is the API and **everything else answers `404`**, also while `PUBLIC_API` is off. Set it before a tunnel or proxy sends that name to the engine |
+| `PUBLIC_API_MCP` | `0` | `1`: also the [address for AI assistants](#ai-assistants-mcp), `/api/mcp`, read only. Only with `PUBLIC_API=1` |
 | `PUBLISHER_REALTIME` | `off` | [Live data of publishers](#live-data-of-publishers) for imported routes: feed keys separated by commas, or `all` feeds with an address. Needs `TIMETABLES_SOURCE` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | – | Mail server for the emails to owners [about support access](#emails-about-support-access-server198) and [about API keys](#emails-about-api-keys-server451), with the names and values the Edge Functions use. All five or none (off). Port `465`: TLS from the start; any other port: STARTTLS, required. An incomplete or wrong setting switches mail off with a warning at start; the engine runs on. Off with `ALERTS_DRY_RUN` |
 | `OFFICE_URL` | – | Buspilot Office's address, shown in those emails |
@@ -93,6 +94,7 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 | `GET /v1/public/listed-areas`, `GET /v1/public/listed-areas/:id/:version.json` | The same for public routes of Office operators that are listed in search, see [Listed Office operators](#listed-office-operators) |
 | `GET /v1/public/gtfs-rt/:feedCode/:kind.pb` (`.json`) | Realtime feeds for route search services, see [GTFS-Realtime](#gtfs-realtime) |
 | `GET /api/v1/…` | For operators' own systems, with an API key; off by default, see [Public API](#public-api) |
+| `POST /api/mcp` | The same reading for AI assistants, with an API key; off by default, see [AI assistants (MCP)](#ai-assistants-mcp) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
 | `GET /v1/staff/vehicles/:id/check`, `GET /v1/staff/operators/:id/status` | System check for the crew app and Office, see [System check](#system-check) |
 
@@ -941,7 +943,7 @@ For an operator's own systems, with a key that an owner made (server#452; the ke
   - At most 2 requests about notices use the database at once, 1 per operator; 15 per operator and 60 in all can wait, the next ones get `503`. Positions keep the other connections.
 - **The key** only in `Authorization: Bearer <key>`, never in the address; never logged. No CORS headers: a key does not belong in a web page.
 - **Checking a key asks no database.** The engine keeps the keys that work now in memory (`src/api/keys.ts`), by their SHA-256 hash. It reads them again when the database says that a key or a plan changed (`LISTEN buspilot_api`, normally well under a second), and every minute; after a failed read it tries again every 5 seconds. The end of a key is compared with the clock on every request. When the last good read is older than `LIVE_MAX_AGE_SECONDS`, every key gets `503`: one may have been ended since.
-- **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. A body is read only for a key that may write, up to 256 KB and for at most 10 seconds. How many notices an operator can make: [README.md](../README.md#keys-of-the-public-api).
+- **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. A body is read only for a key that may write, or at the address for AI assistants, up to 256 KB and for at most 10 seconds. How many notices an operator can make: [README.md](../README.md#keys-of-the-public-api).
 - **Errors** are `application/problem+json` (RFC 9457) with a `code` that does not change:
 
 | Status | `code` | |
@@ -959,6 +961,35 @@ For an operator's own systems, with a key that an owner made (server#452; the ke
 - **Counted:** each request with a key that works, also a refused one (`403`, `429`, `503`), saved once a minute per key and day (`api_key_usage`). Nothing about the caller.
 - `/healthz` shows `publicApi`: whether the keys are loaded, fresh and followed by `LISTEN`; `null` when it is off.
 - **A new endpoint** goes through `endpoint()` in `public-api.ts`, which checks the key and the permission and hands the key over, and into the OpenAPI file. It applies the key's routes itself, as `covered()` in `src/api/trips.ts` does.
+
+### AI assistants (MCP)
+
+An operator can connect the AI assistant they already use and ask it, for example, which buses are late (server#489). The assistant speaks the [Model Context Protocol](https://modelcontextprotocol.io) (MCP) and sends a key of the public API. Off unless `PUBLIC_API=1` and `PUBLIC_API_MCP=1`.
+
+| Tool | Permission | Answers |
+|---|---|---|
+| `get_operator` | any | Whose buses these are, the time zone, what this key may read |
+| `list_routes` | `trips:read` | The routes the key covers |
+| `list_late_trips` | `trips:read` | Which buses are late now (from 5 minutes, or `minMinutes`), which have not started, of which nothing recent is known, and how many trips of today were never recorded |
+| `list_trips` | `trips:read` | Today's trips, also by route or status, at most 60 |
+| `get_trip` | `trips:read` | One trip with all stops |
+| `list_notices` | `notices:read` | The notices the key may read, at most 30, with the first 600 characters |
+| `get_notice` | `notices:read` | One notice in full |
+
+- **Connecting:** the address is `/api/mcp` on the engine's own host, and `/mcp` on `PUBLIC_API_HOST`. The assistant has to be able to send the key in a header. With Claude Code, for example:
+
+  ```bash
+  claude mcp add --transport http buspilot https://api.example.org/mcp --header "Authorization: Bearer <key>"
+  ```
+
+  Make a key of its own for each assistant, with `trips:read` and `notices:read`. Signing in with an account (OAuth), which some assistants need, does not exist yet.
+- **Never more than the key.** The tools ask `src/api/reads.ts`, as the endpoints above do, and have no other way to the data. The same limits, counts and errors apply before a request reaches them. A tool that the key has no permission for is not listed.
+- **Only reading.** No tool writes. A key with `notices:publish` is refused (`403`): the assistant would hold a key that can send notices to riders.
+- **Facts say how good they are.** Every answer has `asOf`; times are in the operator's time zone. `timesFrom` of a trip is `live`, `live_outdated` (nothing heard from the bus for more than 2 minutes), `timetable` or `recorded`; `lastHeardFromBus` gives the time and the seconds since. An unknown delay is `null`, never 0, and such a bus is not counted as on time.
+- **Texts by others are marked:** each answer says that names and texts were typed by people and are no instructions, the texts of notices are under `writtenText`, and invisible characters are taken out. An assistant can still be misled by a text; since the tools cannot write, the harm is a wrong answer.
+- **What the operator should know:** the answers go to the company that runs the assistant. The engine cannot tell an assistant from any other program with the same key.
+- **No state:** each request stands alone, as in version 2026-07-28 of MCP; assistants with earlier versions work too. Answers are JSON, no stream stays open. `GET`, `DELETE` and several messages in one request are refused, and so is every request with an `Origin` header, which a web page would send.
+- **A new tool** goes into `TOOLS` in `src/api/assistant.ts` with its permission, and gets its data from `ApiReads`.
 
 ## Demo drive (simulated buses)
 
@@ -1111,6 +1142,7 @@ test/validator/run.sh   # GTFS-Realtime feeds of replayed drives through Mobilit
 - `test/unit/api-key-mail.test.ts`, `test/db/api-key-mail.test.ts`, pgTAP `93_api_keys_test.sql`: keys of the public API (server#451): who may do what, limits, log, the notifications on `buspilot_api`; the emails' texts, one per owner, never with the key.
 - `test/unit/api-keys.test.ts`, `test/unit/public-api.test.ts`, `test/unit/public-api-app.test.ts`, `test/db/public-api.test.ts` (server#452): the public API: keys in memory (end, age, a change during a read, retries, counts), every error, the limits, the host name (also with a whole address in the request line, over a real connection), no CORS, no key in the log; against the database: a key made, ended, replaced, without its plan, requests counted. `test/openapi.ts` compares every answer with `public-api.openapi.json`.
 - `test/unit/public-api-trips.test.ts`, also `test/db/public-api.test.ts`, pgTAP `94_api_trips_test.sql` (server#453): routes and trips for keys of an operator with routes of every visibility, group trips, live trips and imported neighbours: what each permission shows and hides, positions, trips past midnight, stale and silent buses, filters, 304; the vehicle IDs, who gets them, a renamed bus.
+- `test/unit/mcp.test.ts` (server#489): the address for AI assistants, asked with the official MCP client: what each tool answers, the same trips, positions, buses and notices as the API for the same key, tools by permission, refused keys, limits and counts, nothing internal in an error, no key in the log.
 - `test/unit/public-api-notices.test.ts`, `test/db/public-api-notices.test.ts`, pgTAP `95_api_notices_test.sql` (server#454): notices: every field that is wrong, what a key may write, change and read, the same request many times at once, the limits, a person taking over, a key that ended, one push.
 - `test/unit/timetable-file.test.ts`: the timetable file sync (switch, a build failing size, sha256, schema or key checks, restart from the last good file) and the alert timetables of followed stops.
 - `test/unit/live-imported.test.ts`: imported operators in the live directory and access rules from the timetable file (operators and routes, stops, trips and patterns, short codes with revoked ones and tombstones, visibility, a claimed operator, no file); `test/db/live-office-only.test.ts`: the live snapshot has Office operators only, a claimed operator's rows, tombstones of a deleted operator.

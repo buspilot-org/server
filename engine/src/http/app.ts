@@ -64,8 +64,9 @@ export interface AppDeps {
   /**
    * The public API (server#452). `host`: its public host name, where nothing
    * else is answered; null: only under /api. Without `keys` and `notices` it is off.
+   * `mcp`: with the tools for AI assistants.
    */
-  publicApi?: { host: string | null; keys?: PublicApiDeps['keys']; notices?: PublicApiDeps['notices']; limits?: PublicApiDeps['limits'] };
+  publicApi?: { host: string | null; keys?: PublicApiDeps['keys']; notices?: PublicApiDeps['notices']; mcp?: boolean; limits?: PublicApiDeps['limits'] };
   /** This process, for the outside checks: a restart and memory that stays high (server#342), and the commit it was built from (server#375; null: built by hand). */
   process?: { startedAt: string; revision: string | null; lastExit: LastExit; uncleanEnds: number; memory: () => MemoryState };
 }
@@ -89,7 +90,7 @@ export function createApp(deps: AppDeps): Hono {
   mountPublicApi(app, {
     host: deps.publicApi?.host ?? null, log,
     deps: deps.live && apiKeys && apiNotices ? {
-      keys: apiKeys, notices: apiNotices, hub: deps.live.hub, log, clientIpHeader: deps.clientIpHeader ?? null,
+      keys: apiKeys, notices: apiNotices, hub: deps.live.hub, log, clientIpHeader: deps.clientIpHeader ?? null, mcp: deps.publicApi?.mcp ?? false,
       ...(deps.publicApi?.limits ? { limits: deps.publicApi.limits } : {}), ...(deps.nowMs ? { nowMs: deps.nowMs } : {}),
     } : null,
   });
