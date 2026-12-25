@@ -6,7 +6,7 @@
   "scope_subpath": null,
   "description": "Back end of the hosted Buspilot bus tracking service: a Supabase project (schema, row-level security per operator, RPCs, retention jobs, the Edge Functions invite-staff, bus-screen-sign-in, register-shared-phone, staff-card, card-sign-in, add-driver, sign-up-account, create-operator and send-auth-email), the Engine (position intake from the crew app, trip matching, arrival alerts by FCM push, a live API for riders and public pages) and the gtfs service (daily import of open GTFS-JP feeds, timetable and area files for the Engine, publication of the operators' own feeds), deployed with Docker Compose behind a Cloudflare tunnel. Riders are anonymous devices; staff sign in with an email code.",
   "confidence": {
-    "documented": 673,
+    "documented": 686,
     "inferred": 0
   },
   "components": [
@@ -48,6 +48,12 @@
         "end_support_access(operator)",
         "my_support_operators(), is_support_account()",
         "support_access, support_change (Data API)",
+        "create_api_key(operator, name, all_routes, routes, permissions, end)",
+        "update_api_key(key, updated_at, name, all_routes, routes, permissions, end)",
+        "replace_api_key(key, end_old_now, end), end_api_key(key)",
+        "list_api_keys(operator), api_key_log(operator, key, before, limit), api_key_usage(operator, days)",
+        "private.api_keys_in_use(operator), private.add_api_key_requests(counts), private.queue_ending_api_key_mails(), private.claim_api_key_mail(), private.finish_api_key_mail(id, state, retry)",
+        "channel buspilot_api",
         "operator_entitlements(operator), operator_plan_usage(operator)",
         "plan, operator_entitlement_override, operator.plan (Data API)",
         "Data API and RPC writes under plan limits: a vehicle added or made active again, a timetabled trip added, a trip's start set, cleared or moved",
@@ -1062,6 +1068,60 @@
       "source": "README \"Support access (managed mode)\": \"nobody writes them directly\", \"Owners read it\"; supabase/tests/48_support_access_test.sql"
     },
     {
+      "entry_point": "create_api_key(operator, name, all_routes, routes, permissions, end)",
+      "parameter": "operator id, name, route ids, permissions, end",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; name 1–60 characters, known permissions, routes of the same operator (one answer for unknown and foreign ones), an end in the future, else 22023; the plan must have public_api; at most 10 active keys and 30 new ones a day; an end at most 10 years away",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
+    },
+    {
+      "entry_point": "update_api_key(key, updated_at, name, all_routes, routes, permissions, end)",
+      "parameter": "key id, the time last read, the whole form",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer for an unknown key; checked like a new one; a form older than the last change is refused (BP409); keys can be given more at most 30 times a day per operator; an ended, expired or replaced key cannot be changed",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
+    },
+    {
+      "entry_point": "replace_api_key(key, end_old_now, end), end_api_key(key)",
+      "parameter": "key id, whether the old one ends now, the new one's end",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501, with the same answer for an unknown key; the new key has the old one's name, permissions and routes, the old one ends at once or within 7 days",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
+    },
+    {
+      "entry_point": "list_api_keys(operator), api_key_log(operator, key, before, limit), api_key_usage(operator, days)",
+      "parameter": "operator id, filters",
+      "attacker_controllable": "yes",
+      "component": "database",
+      "caller_must_enforce": "none — P-API-KEY-OWNERS-ONLY: a real owner of the operator only, else 42501; never a key or its hash; at most 200 log entries and 366 days at a time",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\"; supabase/tests/93_api_keys_test.sql"
+    },
+    {
+      "entry_point": "private.api_keys_in_use(operator), private.add_api_key_requests(counts), private.queue_ending_api_key_mails(), private.claim_api_key_mail(), private.finish_api_key_mail(id, state, retry)",
+      "parameter": "operator id, key ids with counts, email id and state",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270308110000_api_keys.sql grants"
+    },
+    {
+      "entry_point": "channel buspilot_api",
+      "parameter": "key:<operator id> or plan",
+      "attacker_controllable": "no",
+      "component": "database",
+      "caller_must_enforce": "trusted; nothing listens yet",
+      "provenance": "documented",
+      "source": "supabase/migrations/20270308110000_api_keys.sql header"
+    },
+    {
       "entry_point": "operator_entitlements(operator), operator_plan_usage(operator)",
       "parameter": "operator id",
       "attacker_controllable": "yes",
@@ -1572,7 +1632,7 @@
       "**Change notification to the gtfs service**: the channel `buspilot_gtfs` names an operator whose published timetable or settings changed; after a lost connection every feed is built again \")*.",
       "**Concurrency, gtfs service**: one import runs at a time, by a lock in the database (`P-IMPORT-ONE-AT-A-TIME`); uploads and removals of an operator's feed are kept apart by a claim on its row \")*.",
       "**Concurrency**: positions of one vehicle are processed one at a time, in order; races between writers are settled in the database (an optimistic lock on `save_pattern_stops`, unique keys on alert claims).",
-      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
+      "**Outbound network, Engine**: only the database at `DATABASE_URL`, the JWKS at `<SUPABASE_URL>/auth/v1/.well-known/jwks.json` (`engine/src/live/auth.ts:45`), the Google OAuth `token_uri` from the service-account key and `fcm.googleapis.com` (`engine/src/alerts/fcm.ts:38`), and, only with `CENTRIFUGO_*` set, Centrifugo's server API at `CENTRIFUGO_API_URL` (`engine/src/live/centrifugo.ts`, server#312), and, only with `SMTP_*` and `MAIL_FROM` set, the SMTP server they name (`engine/src/mail/smtp.ts`, TLS required, server#198, server#451), and, only with `TIMETABLES_SOURCE=s3`, the gtfs service's private bucket, read only (`engine/src/timetables/source.ts:126`, server#173). Search: `grep -rn \"fetch(\\|node:net\\|node:http\\b\\|WebSocket\" engine/src` — four `fetch` calls (`auth.ts`, `fcm.ts`, `centrifugo.ts`, `timetables/source.ts`); the HTTP server comes from `@hono/node-server`.",
       "**Outbound network, `invite-staff`**: Supabase Auth's admin API (which sends the invitation email) and the database, with the service-role key; and, when the `SMTP_*` secrets are set, the SMTP server they name (TLS required, through `supabase/functions/_shared/smtp.ts`), for the notice to an address that already has an account (office#156).",
       "**Outbound network, `sign-up-account` and `create-operator`**: Cloudflare Turnstile's siteverify at `challenges.cloudflare.com` (the secret, the token and, only when `SIGNUP_CLIENT_IP_HEADER` is set, the client's address), Supabase Auth (the admin API to create or confirm an account in `sign-up-account`; the token check in `create-operator`) and the database, with the service-role key; neither sends an email. Search: `grep -rn \"fetch(\\|fetchFn(\" supabase/functions/_shared/turnstile.ts supabase/functions/sign-up-account supabase/functions/create-operator` — the one call at `supabase/functions/_shared/turnstile.ts:52`.",
       "**Child processes, gtfs service**: only the two validators, each without a shell string built from input, with only `PATH` and `LANG` in the environment, a timeout that ends in `SIGKILL`, a memory limit (for MobilityData's, the Java heap) and capped console output (`gtfs/src/validate.ts:85`), started in the validators' container. Search: `grep -rn \"child_process\" gtfs/src` — 1 hit.",
@@ -1581,7 +1641,7 @@
       "**Environment**: read only in `engine/src/config.ts`.",
       "**Logs, gtfs service**: feed ids, counts, states and errors, with the database password and the bucket keys replaced; on GitHub Actions they are public (`D-JOB-LOG-MASKING`).",
       "**Database writes by the gtfs service**: `gtfs_source` and `gtfs_source_version`, the imported operators, the public codes of their routes and stops, the end of follows whose stop, route or trip left a feed, and `gtfs_feed` \")*.",
-      "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), crew push targets (deleted when invalid) and what was pushed, late messages of the crew as posts to riders (`late_message`, `post`), automatic shift ends, `print_sheet_scan`.",
+      "**Database writes by the Engine**: trip state, stop events, ETAs, `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`, `device.push_token` (cleared on an invalid target), crew push targets (deleted when invalid) and what was pushed, late messages of the crew as posts to riders (`late_message`, `post`), automatic shift ends, `print_sheet_scan`, the state of emails to owners (`private.support_mail`, `private.api_key_mail`).",
       "**Global state**: the Engine holds a snapshot of every operator's access tables (memberships, staff roles, audiences, follows) and the latest fix per vehicle in memory."
     ],
     "does_not": [
@@ -1590,7 +1650,7 @@
       "**Runtime, database**: Supabase Postgres 17 with PostGIS, pgcrypto and pg_cron (`supabase/migrations/20261123111624_extensions.sql`), in the Tokyo region \" table)*. PostgREST exposes the `public` and `graphql_public` schemas only; the `private` schema holds helpers and private tables and is not exposed.",
       "**Network position**: the Engine publishes no port; it is reached only through the Cloudflare tunnel, whose ingress sends `engine.buspilot.org` to the Engine and everything else to a 404. Every request therefore carries `CF-Connecting-IP` set by Cloudflare, which the per-IP limits rely on (§1.6 `LIVE_CLIENT_IP_HEADER`).",
       "**Engine → database**: through the Supabase session pooler with a role that bypasses RLS (in the hosted setup the project's `postgres` role). Whether that connection is encrypted depends on the connection string on the host, which the repository does not set and the maintainer has not checked yet (`D-DB-TLS-UNVERIFIED`).",
-      "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended`; timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
+      "**Change notification**: the database tells the Engine about changes on the channels `buspilot_live`, `buspilot_shift` and `buspilot_trip_ended` (and on `buspilot_api` about keys of the public API and plans, to which nothing listens yet, server#451); timers reload everything as a safety net (the live API's schedule and trips only every `LIVE_SLOW_RELOAD_SECONDS`, 15 minutes; a LISTEN (re)connect reloads all of it, server#239). A trip instance change reloads only the instances named in the payload (server#241); a payload the Engine does not understand reloads more, never less.",
       "**Outbound network, gtfs service**: gtfs-data.jp's API and, over https, the storage host its file addresses redirect to (`gtfs/src/gtfsdatajp.ts:236`); ODPT's catalogue, file server and, over https, the storage host its redirects may name (`gtfs/src/odpt.ts:67`); the database; the private bucket and, when set, the feeds bucket. A file address from a listing is requested only on the API's own origin (`gtfs/src/gtfsdatajp.ts:229`), and no address found inside a feed is requested. Search: `grep -rn \"fetch(\\|request(\" gtfs/src`. The validators have no network (`P-VALIDATORS-CONTAINED`).",
       "**Outbound network, database**: none. No `pg_net` or `http` extension is created; the extensions are PostGIS, pgcrypto and pg_cron. Search: `grep -rn \"create extension\" supabase/migrations` — 3 hits, all in `20261123111624_extensions.sql`.",
       "**Outbound network, `send-auth-email`**: only the SMTP server the `SMTP_*` secrets name (TLS required: port 465 TLS from the start, any other port STARTTLS), through `supabase/functions/_shared/smtp.ts`, with a 3.5-second deadline for the whole send (short SMTP timeouts per step) because Auth waits about 5 seconds; no database, no Auth API, no other host. Search: `grep -rn \"fetch(\\|createTransport\\|Deno.connect\" supabase/functions/send-auth-email supabase/functions/_shared/smtp.ts` — the one transport at `supabase/functions/_shared/smtp.ts:35`.",
@@ -1603,7 +1663,7 @@
       "**Child processes**: none in the Engine (no `child_process`); the container healthcheck runs `wget` against `127.0.0.1:8080/healthz`. Search: `grep -rn \"child_process\\|spawn\\|exec(\" engine/src` — 0 hits.",
       "**Logs**: JSON lines on stdout, rotated by Docker at 5 × 10 MB. Never coordinates, request paths, tokens, push targets or client IPs; device IDs of known devices only at `LOG_LEVEL=debug`; nothing about unknown devices \", \"Logs\"; `engine/src/log.ts` header)*. cloudflared logs the full URL of a failed request.",
       "**Bucket writes by the gtfs service**: feed copies (written once, never deleted), timetable and area files, the manifest, and the operators' own feeds \")*.",
-      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
+      "**Scheduled jobs in the database**: `buspilot-purge-expired-data` (daily), `buspilot-purge-positions` (hourly), `buspilot-purge-unstarted-trips` (daily), `buspilot-purge-catalog-changes` (hourly, server#253; also deletes the run log of the next job after a day), `buspilot-purge-shared-phone-codes` (hourly, server#390: expired codes), `buspilot-purge-staff-cards` (hourly, server#391: ends card sessions past their time, deletes old session rows and log entries), `buspilot-sweep-card-only-addresses` (hourly, server#393: takes back an address left over from a broken-off sign-in), `buspilot-purge-card-only-accounts` (hourly, server#393: deletes accounts of drivers without an address once no shift, checklist record or entry of the staff card log refers to them), `buspilot-purge-api-keys` (daily, server#451: emails, log, usage and ended keys of the public API past their time), `buspilot-catalog-timed-posts` (every minute, server#256: raises catalog versions and logs post ids when a post's publish or expiry time passes), `buspilot-keep-alive` (every 6 hours)."
     ],
     "provenance": "inferred"
   },
@@ -1654,7 +1714,7 @@
       "effect": "narrows P-AUTH-EMAIL-SIGNED",
       "discouraged": false,
       "provenance": "documented",
-      "source": "engine/README.md \"Running\", \"Emails about support access\""
+      "source": "engine/README.md \"Running\", \"Emails about support access\", \"Emails about API keys\""
     },
     {
       "name": "LOG_LEVEL=debug",
@@ -2027,6 +2087,22 @@
       "conditions": "accounts listed in private.support_agent; a grant opened with grant_support_access by a real owner; private.has_role and its copies in private.route_access and private.trip_instance_access say the same",
       "provenance": "documented",
       "source": "README \"Support access (managed mode)\": \"When the grant ends or runs out, the access is gone at once\"; supabase/tests/48_support_access_test.sql, supabase/tests/92_support_not_a_rider_test.sql"
+    },
+    {
+      "property": "P-API-KEY-OWNERS-ONLY",
+      "violation_symptom": "integrity-bypass, info-leak",
+      "severity_tier": "security",
+      "conditions": "the functions create_api_key, update_api_key, replace_api_key, end_api_key, list_api_keys, api_key_log and api_key_usage check private.staff_has_role for owner; the emails (engine-alerts) need SMTP_*",
+      "provenance": "documented",
+      "source": "maintainer ruling, 2026-12"
+    },
+    {
+      "property": "P-API-KEY-HASH-ONLY",
+      "violation_symptom": "info-leak",
+      "severity_tier": "security",
+      "conditions": "private.api_key holds the hash and the first 12 characters; the key is only in the answer of create_api_key and replace_api_key; the emails quote the first 12 characters",
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\": \"The database keeps only a SHA-256 hash of the whole key\"; supabase/tests/93_api_keys_test.sql, engine/test/db/api-key-mail.test.ts"
     },
     {
       "property": "P-PUBLIC-ONLY-BY-VISIBILITY",
@@ -2579,6 +2655,13 @@
       "source": "README \"Support access (managed mode)\": \"what support created stays, like any edit\""
     },
     {
+      "property": "D-API-KEY-NO-PERSON",
+      "reason": "database; owners see who made a key and end it (P-API-KEY-OWNERS-ONLY); replace the keys of an owner who leaves and end the old ones at once. Basis: stated",
+      "false_friend": true,
+      "provenance": "documented",
+      "source": "README \"Keys of the public API\": \"A key belongs to the operator, not to a person\""
+    },
+    {
       "property": "D-STAFF-CARD-MAKER-KNOWS",
       "reason": "database, edge-staff-card; edge-card-sign-in accepts the card with its start code or PIN, on a registered phone. Basis: stated",
       "false_friend": true,
@@ -2917,7 +3000,7 @@
     {
       "reported_as": "/v1/positions accepts requests without authentication and answers 200",
       "why_safe": "Covers engine-positions; symptom 'x-authentication-bypass'. Exact-match conditions (§1.15): the report shows a `200` for an unknown or short ID, with no database row or log line written for it and no change to any trip.",
-      "cites": "properties_provided[10]",
+      "cites": "properties_provided[12]",
       "suppression": "the report shows a 200 for an unknown or short ID, with no database row or log line written for it and no change to any trip"
     },
     {
@@ -2935,13 +3018,13 @@
     {
       "reported_as": "the Engine answers Access-Control-Allow-Origin: *",
       "why_safe": "Covers engine-live; symptom 'x-csrf'. Exact-match conditions (§1.15): the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential.",
-      "cites": "properties_provided[8]",
+      "cites": "properties_provided[10]",
       "suppression": "the endpoint authenticates with a header token, not a cookie, and the report needs a cookie-borne credential"
     },
     {
       "reported_as": "the live API answers 404 instead of 403 for a route the viewer may not see",
       "why_safe": "Covers engine-live; symptom 'x-wrong-status'. Exact-match conditions (§1.15): the route exists and the viewer lacks access.",
-      "cites": "properties_provided[7]",
+      "cites": "properties_provided[9]",
       "suppression": "the route exists and the viewer lacks access"
     }
   ],
