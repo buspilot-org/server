@@ -9,13 +9,12 @@
 -- An upcoming pattern is readable like any other, with its dates, and can be
 -- followed already. One that has ended stays readable too (the day somebody
 -- looks at decides which one an app shows), but no longer counts as "stops
--- here": follows of the route there end with a notice, and a stop that only
--- it served has no public page any more.
+-- here": follows that only it served end with a notice.
 --
 -- The dates always cover the pattern's trips. The last day is one later than
 -- the last trip's: a trip past midnight belongs to the day before.
 --
--- Only a timetable draft sets dates so far (20270322100000): a new pattern
+-- A timetable draft sets the dates (20270322100000): a new pattern
 -- starts on the draft's first day, one that no trip uses from then on ends.
 -- A timetable that simply runs out ends no pattern, so nobody loses a follow
 -- because the next one was late.
@@ -26,7 +25,7 @@ alter table public.trip_pattern
   add constraint trip_pattern_dates check (valid_until >= valid_from);
 comment on column public.trip_pattern.valid_from is 'First day this pattern is used; null: always (server#485).';
 comment on column public.trip_pattern.valid_until is
-  'Last day this pattern is used, one day after its last trip''s last day (trips past midnight); null: no end (server#485).';
+  'Last day this pattern is used; at least one day after its last trip''s last day, for trips past midnight; null: no end (server#485).';
 create index trip_pattern_valid_until_idx on public.trip_pattern (valid_until) where valid_until is not null;
 
 -- In use, or will be: not archived and not over, by the operator's day.
@@ -41,8 +40,8 @@ as $$
      and (p_valid_until is null
           or p_valid_until >= (select (now() at time zone o.timezone)::date from public.operator o where o.id = p_operator_id))
 $$;
-revoke execute on function private.pattern_in_use(uuid, timestamptz, date) from public;
-grant execute on function private.pattern_in_use(uuid, timestamptz, date) to anon, authenticated;
+revoke execute on function private.pattern_in_use(uuid, timestamptz, date) from public, anon;
+grant execute on function private.pattern_in_use(uuid, timestamptz, date) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- The dates cover the trips
@@ -76,24 +75,35 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_ids uuid[];
 begin
   if tg_table_name = 'trip_pattern' then
-    perform private.widen_pattern_dates(array[new.id]);
+    v_ids := array(
+      select n.id from new_rows n join old_rows o on o.id = n.id
+       where (n.valid_from, n.valid_until) is distinct from (o.valid_from, o.valid_until)
+         and (n.valid_from is not null or n.valid_until is not null));
   elsif tg_table_name = 'trip' then
-    perform private.widen_pattern_dates(array(select distinct n.pattern_id from new_rows n));
+    v_ids := array(select distinct n.pattern_id from new_rows n);
   elsif tg_table_name = 'service_calendar' then
-    perform private.widen_pattern_dates(array(
-      select distinct t.pattern_id from new_rows n join public.trip t on t.operator_id = n.operator_id and t.service_calendar_id = n.id));
+    v_ids := array(
+      select distinct t.pattern_id from new_rows n join public.trip t on t.operator_id = n.operator_id and t.service_calendar_id = n.id);
   else
-    perform private.widen_pattern_dates(array(
+    v_ids := array(
       select distinct t.pattern_id from new_rows n join public.trip t on t.operator_id = n.operator_id and t.service_calendar_id = n.calendar_id
-       where n.type = 'added'));
+       where n.type = 'added');
+  end if;
+  -- A statement trigger also fires for no rows: without this check the update
+  -- in widen_pattern_dates would call it for ever.
+  if cardinality(v_ids) > 0 then
+    perform private.widen_pattern_dates(v_ids);
   end if;
   return null;
 end;
 $$;
-create trigger widen_pattern_dates after insert or update of valid_from, valid_until on public.trip_pattern
-  for each row when (new.valid_from is not null or new.valid_until is not null) execute function private.widen_pattern_dates_trigger();
+-- A new pattern has no trips yet.
+create trigger widen_pattern_dates_upd after update on public.trip_pattern
+  referencing old table as old_rows new table as new_rows for each statement execute function private.widen_pattern_dates_trigger();
 create trigger widen_pattern_dates_ins after insert on public.trip
   referencing new table as new_rows for each statement execute function private.widen_pattern_dates_trigger();
 create trigger widen_pattern_dates_upd after update on public.trip
@@ -402,9 +412,65 @@ begin
 end;
 $$;
 
+-- The timetable dropped the stop: only patterns that are over stop there, and
+-- no extra trip is still to come. False for a stop that never had a last day,
+-- for example while its pattern is being edited.
+create function private.stop_dropped(p_stop_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+           select 1 from public.pattern_stop ps join public.trip_pattern p on p.id = ps.pattern_id
+            where ps.stop_id = p_stop_id and p.archived_at is null and p.valid_until is not null)
+     and not exists (
+           select 1 from public.pattern_stop ps join public.trip_pattern p on p.id = ps.pattern_id
+            where ps.stop_id = p_stop_id and private.pattern_in_use(p.operator_id, p.archived_at, p.valid_until))
+     and not exists (
+           select 1 from public.trip_instance ti
+            where ti.id in (select tis.trip_instance_id from public.trip_instance_stop tis where tis.stop_id = p_stop_id)
+              and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date >= current_date - 1)))
+     and not exists (
+           select 1 from public.pattern_stop ps join public.trip_instance ti on ti.pattern_id = ps.pattern_id
+            where ps.stop_id = p_stop_id
+              and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date >= current_date - 1)))
+$$;
+
+-- As in 20261221100100; a stop that the timetable dropped can not be followed.
+create or replace function private.can_follow(
+  p_operator_id uuid, p_scope public.follow_scope, p_stop_id uuid, p_trip_id uuid, p_trip_instance_id uuid,
+  p_audience_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case p_scope
+    when 'stop' then exists (select 1 from public.stop st where st.id = p_stop_id and st.operator_id = p_operator_id)
+      and private.stop_access(p_stop_id) >= 1 and not private.stop_dropped(p_stop_id)
+    when 'routes' then exists (select 1 from public.stop st where st.id = p_stop_id and st.operator_id = p_operator_id)
+      and private.stop_access(p_stop_id) >= 1
+    when 'trip' then exists (
+      select 1
+        from public.trip t
+        join public.pattern_stop ps on ps.pattern_id = t.pattern_id and ps.stop_id = p_stop_id
+       where t.id = p_trip_id and t.operator_id = p_operator_id
+         and private.pattern_access(t.pattern_id) >= 1)
+    when 'live_trip' then private.trip_instance_access(p_trip_instance_id) >= 1
+    when 'audience' then private.audience_follow_operator(p_audience_id, p_stop_id) = p_operator_id
+    else false
+  end
+$$;
+
 -- On the day after a pattern's last day no row changes, so an hourly job ends
 -- or narrows the follows that only it served, with the usual notice. By day
--- only: nobody needs to be woken for it. Three days, in case it did not run.
+-- only: nobody needs to be woken for it. It goes by the follows that are
+-- there, so a missed run, a last day set in the past or an extra trip after
+-- the last day is made up for.
 create function private.end_follows_of_ended_patterns(p_now timestamptz default now())
 returns integer
 language plpgsql
@@ -420,25 +486,17 @@ begin
       from public.trip_pattern p
       join public.operator o on o.id = p.operator_id
       join public.pattern_stop ps on ps.pattern_id = p.id
-     where p.valid_until >= (p_now at time zone o.timezone)::date - 3
-       and p.valid_until < (p_now at time zone o.timezone)::date
+     where p.valid_until < (p_now at time zone o.timezone)::date
        and extract(hour from p_now at time zone o.timezone) between 8 and 19
+       and exists (select 1 from public.subscription s where s.stop_id = ps.stop_id and s.scope in ('stop', 'routes'))
      order by ps.stop_id
   loop
     perform private.reconcile_follows(p_stop_id => v_stop_id);
-    -- reconcile_follows keeps a stop follow while nothing stops there: it may
-    -- be an edit in progress. Here the timetable dropped the stop, so the
-    -- rider is told, unless an extra trip still comes.
-    perform private.end_follows(array(
-      select s.id from public.subscription s
-       where s.scope = 'stop' and s.stop_id = v_stop_id
-         and not exists (
-           select 1 from public.pattern_stop ps join public.trip_pattern p on p.id = ps.pattern_id
-            where ps.stop_id = v_stop_id and private.pattern_in_use(p.operator_id, p.archived_at, p.valid_until))
-         and not exists (
-           select 1 from public.trip_instance_stop tis join public.trip_instance ti on ti.id = tis.trip_instance_id
-            where tis.stop_id = v_stop_id and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date >= (p_now at time zone 'UTC')::date - 1)))
-    ), 'routes_gone');
+    -- reconcile_follows keeps a stop follow while nothing stops there.
+    if private.stop_dropped(v_stop_id) then
+      perform private.end_follows(
+        array(select s.id from public.subscription s where s.scope = 'stop' and s.stop_id = v_stop_id), 'routes_gone');
+    end if;
     v_stops := v_stops + 1;
   end loop;
   return v_stops;
@@ -640,7 +698,7 @@ begin
 end;
 $$;
 
--- As in 20270322100000; patterns it ended have no end again.
+-- As in 20270322100000; patterns it ended get their last day from before, or none.
 create or replace function private.undo_timetable_draft(p_draft public.timetable_draft)
 returns void
 language plpgsql
@@ -652,7 +710,13 @@ declare
   v_id uuid;
   v_from uuid;
 begin
-  -- Calendars that were changed themselves first: a copy goes back to its
+  -- The last days first: a calendar that gets its old days back widens them.
+  update public.trip_pattern p set valid_until = (e ->> 'before')::date
+    from jsonb_array_elements(p_draft.changes -> 'patterns_ended') e
+   where p.operator_id = p_draft.operator_id and p.id = (e ->> 'id')::uuid
+     -- Not a last day that somebody set by hand since.
+     and p.valid_until = p_draft.valid_from;
+  -- Then calendars that were changed themselves: a copy goes back to its
   -- original only if that is as it was.
   for v_change in select value from jsonb_array_elements(p_draft.changes -> 'calendar_changes')
                    order by value ->> 'copy_of' is not null, value ->> 'calendar_id' loop
@@ -667,8 +731,6 @@ begin
       perform private.set_timetable_calendar(v_id, v_change -> 'before');
     end if;
   end loop;
-  update public.trip_pattern p set valid_until = null
-   where p.operator_id = p_draft.operator_id and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns_ended') v);
   delete from public.trip t
    where t.operator_id = p_draft.operator_id and t.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'trips') v);
   -- A pattern with a line or a drive that recorded one is archived instead: a
@@ -710,7 +772,7 @@ declare
   v_calendars jsonb;
   v_patterns jsonb;
   v_trips uuid[];
-  v_ended uuid[];
+  v_ended jsonb;
   v_change jsonb;
   v_days jsonb;
   v_before jsonb;
@@ -853,18 +915,22 @@ begin
   select coalesce(array_agg(id order by id), '{}') into v_trips from made;
 
   -- Patterns of these routes that no trip uses from the first day on.
-  with ended as (
-    update public.trip_pattern p set valid_until = v_draft.valid_from
-     where p.operator_id = v_op and p.route_id = any (v_draft.route_ids) and p.archived_at is null and p.valid_until is null
+  with going as (
+    select p.id, p.valid_until as before
+      from public.trip_pattern p
+     where p.operator_id = v_op and p.route_id = any (v_draft.route_ids) and p.archived_at is null
+       and (p.valid_until is null or p.valid_until > v_draft.valid_from)
        and (p.valid_from is null or p.valid_from <= v_draft.valid_from)
        and p.id not in (select t.pattern_id from private.timetable_running_trips(v_op, v_draft.route_ids, v_draft.valid_from) t)
-    returning p.id
+  ), ended as (
+    update public.trip_pattern p set valid_until = v_draft.valid_from from going g where p.id = g.id
+    returning p.id, g.before
   )
-  select coalesce(array_agg(id order by id), '{}') into v_ended from ended;
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'before', before) order by id), '[]') into v_ended from ended;
 
   v_changes := jsonb_build_object(
     'trips', to_jsonb(v_trips),
-    'patterns_ended', to_jsonb(v_ended),
+    'patterns_ended', v_ended,
     'patterns', (select coalesce(jsonb_agg(v_patterns -> (p ->> 'n')), '[]') from jsonb_array_elements(v_plan -> 'patterns') p where p ->> 'pattern_id' is null),
     'calendars', (select coalesce(jsonb_agg(c.value), '[]') from jsonb_each(v_calendars) c),
     'calendar_changes', v_calendar_changes,
@@ -888,5 +954,5 @@ end;
 $$;
 
 revoke execute on function
-  private.widen_pattern_dates(uuid[]), private.widen_pattern_dates_trigger(), private.end_follows_of_ended_patterns(timestamptz)
+  private.widen_pattern_dates(uuid[]), private.widen_pattern_dates_trigger(), private.end_follows_of_ended_patterns(timestamptz), private.stop_dropped(uuid)
 from public, anon, authenticated;

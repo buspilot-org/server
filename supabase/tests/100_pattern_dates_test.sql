@@ -1,7 +1,7 @@
 -- Route patterns with dates (20270323100000_pattern_dates.sql, server#485).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(47);
 
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 create function pg_temp.noon(p_days integer) returns timestamptz language sql stable as $$ select (pg_temp.today() + p_days + time '12:00') at time zone 'Asia/Tokyo' $$;
@@ -29,6 +29,7 @@ set constraints all deferred;
 create function pg_temp.as_rider() returns void language sql as $$
   select set_config('role', 'authenticated', true),
          set_config('request.jwt.claims', json_build_object('sub', pg_temp.id('f1'), 'role', 'authenticated', 'is_anonymous', true)::text, true) $$;
+create function pg_temp.can_follow_stop(p text) returns boolean language sql stable as $$ select private.can_follow(pg_temp.id('1'), 'stop', pg_temp.id(p), null, null, null) $$;
 create function pg_temp.dates(p text) returns text language sql stable as $$
   select concat(valid_from - pg_temp.today(), '..', valid_until - pg_temp.today()) from public.trip_pattern where id = pg_temp.id(p) $$;
 create function pg_temp.routes_of(p text) returns bigint language sql stable as $$ select cardinality(private.public_routes_of_stop(pg_temp.id(p)))::bigint $$;
@@ -48,6 +49,14 @@ insert into public.calendar_exception (operator_id, calendar_id, start_date, end
 select is(pg_temp.dates('41'), '-100..132', 'an extra day too, a day off not');
 insert into public.trip (operator_id, pattern_id, service_calendar_id, start_time) values (pg_temp.id('1'), pg_temp.id('41'), pg_temp.id('52'), 30000);
 select is(pg_temp.dates('41'), '-100..201', 'and a trip added by hand');
+update public.trip_pattern set valid_from = pg_temp.today() + 50, valid_until = pg_temp.today() + 60 where id = pg_temp.id('43');
+savepoint moved;
+update public.trip set pattern_id = pg_temp.id('43') where pattern_id = pg_temp.id('41') and start_time = 30000;
+select is(pg_temp.dates('43'), '-100..201', 'a trip moved to another pattern widens that one');
+update public.calendar_exception set end_date = pg_temp.today() + 300 where calendar_id = pg_temp.id('51') and type = 'added';
+select is(pg_temp.dates('41'), '-100..301', 'and a longer extra time its own');
+rollback to moved;
+update public.trip_pattern set valid_from = null, valid_until = null where id = pg_temp.id('43');
 delete from public.trip where pattern_id = pg_temp.id('41') and start_time = 30000;
 delete from public.calendar_exception where calendar_id = pg_temp.id('51');
 select throws_ok($$ update public.trip_pattern set valid_from = pg_temp.today() + 5, valid_until = pg_temp.today() + 4 where id = pg_temp.id('43') $$, '23514', null, 'not backwards');
@@ -83,7 +92,27 @@ select is((select count(*) from public.trip_pattern where id = pg_temp.id('41'))
 select throws_ok($$ select public.follow_stop(pg_temp.id('23'), 'routes', array[pg_temp.id('31')]) $$, null, null, 'but its stop can''t be followed for the route');
 reset role;
 select set_config('request.jwt.claims', '', true);
-select is(private.end_follows_of_ended_patterns(pg_temp.noon(0)), 3, 'its three stops are looked at');
+-- An extra trip on the ended pattern, or one with a planned stop there.
+insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id) values (pg_temp.id('81'), pg_temp.id('1'), pg_temp.today() + 5, 'live', pg_temp.id('41'));
+select is(private.stop_dropped(pg_temp.id('23')), false, 'an extra trip on the ended pattern still comes');
+delete from public.trip_instance where id = pg_temp.id('81');
+insert into public.trip_instance (id, operator_id, service_date, kind, route_id, title, visible_until) values (pg_temp.id('82'), pg_temp.id('1'), pg_temp.today() + 5, 'live', pg_temp.id('31'), '{"ja": "臨時"}', now() + interval '9 days');
+insert into public.trip_instance_stop (operator_id, trip_instance_id, stop_sequence, stop_id) values (pg_temp.id('1'), pg_temp.id('82'), 1, pg_temp.id('23'));
+savepoint extra;
+select private.end_follows_of_ended_patterns(pg_temp.noon(0));
+select is((select count(*) from public.subscription where id = (select any_route from follow)), 1::bigint, 'while an extra trip comes, a follow of the stop stays');
+-- Long after the last day: that trip is over.
+update public.trip_pattern set valid_from = null, valid_until = pg_temp.today() - 40 where id = pg_temp.id('41');
+update public.trip_instance set status = 'cancelled' where id = pg_temp.id('82');
+select private.end_follows_of_ended_patterns(pg_temp.noon(0));
+select is((select count(*) from public.subscription where id = (select any_route from follow)), 0::bigint, 'and ends once it is over, however long after the last day');
+rollback to extra;
+delete from public.trip_instance where id = pg_temp.id('82');
+select pg_temp.as_rider();
+select is(private_can.ok, false, 'a dropped stop can''t be followed at all') from (select pg_temp.can_follow_stop('23') as ok) private_can;
+reset role;
+select set_config('request.jwt.claims', '', true);
+select is(private.end_follows_of_ended_patterns(pg_temp.noon(0)), 2, 'its stops with follows are looked at');
 select is((select array_agg(id::text order by id) from public.subscription where device_id = pg_temp.id('f1')),
   (select array(select unnest(array[narrowed, other, upcoming])::text order by 1) from follow), 'follows that nothing serves any more end');
 select is((select array_agg(route_id) from public.subscription_route where subscription_id = (select narrowed from follow)), array[pg_temp.id('32')], 'one of two routes is narrowed to the other');
@@ -131,6 +160,29 @@ reset role;
 select results_eq($$ select valid_from - pg_temp.today(), valid_until - pg_temp.today() from public.trip_pattern
                       where operator_id = pg_temp.id('1') and route_id = pg_temp.id('31') and id not in (pg_temp.id('43'), pg_temp.id('44')) order by valid_from nulls first $$,
   $$ values (null::integer, 10), (10, 20), (20, null) $$, 'a pattern that ended is not used again');
+select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', staff, 'role', 'authenticated')::text, true) from draft;
+select public.take_back_timetable_draft(id) from later;
+select public.take_back_timetable_draft(id) from draft;
+reset role;
+select is((select string_agg(pg_temp.dates(n), ' ' order by n) from unnest(array['41', '42', '43', '44']) n), '.. .. .. ..', 'both taken back, one after the other');
+rollback to s;
+update public.trip_pattern set valid_until = pg_temp.today() + 200 where id = pg_temp.id('44');
+insert into public.timetable_draft (id, operator_id, valid_from, valid_until, source, content)
+select pg_temp.id('72'), operator_id, valid_from + 10, valid_until, source, content from public.timetable_draft where id = pg_temp.id('71');
+create temp table later as select pg_temp.id('72') as id;
+grant select on later to authenticated;
+select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', staff, 'role', 'authenticated')::text, true) from draft;
+select public.apply_timetable_draft(id, public.preview_timetable_draft(id) ->> 'fingerprint') from later;
+reset role;
+select is(pg_temp.dates('44'), '..20', 'a later last day is brought forward');
+select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', staff, 'role', 'authenticated')::text, true) from draft;
+select public.take_back_timetable_draft(id) from later;
+reset role;
+select is(pg_temp.dates('44'), '..200', 'and put back');
+select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', staff, 'role', 'authenticated')::text, true) from draft;
+select public.take_back_timetable_draft(id) from draft;
+reset role;
+select is(pg_temp.dates('44') || ' ' || pg_temp.dates('41'), '..200 ..', 'a last day set by hand stays');
 rollback to s;
 select set_config('role', 'authenticated', true), set_config('request.jwt.claims', json_build_object('sub', staff, 'role', 'authenticated')::text, true) from draft;
 select lives_ok($$ select public.take_back_timetable_draft(id) from draft $$, 'taken back');
