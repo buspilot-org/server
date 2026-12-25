@@ -16,6 +16,7 @@
  */
 import type { PublisherStop, PublisherTrip } from '../publisher-rt/match.ts';
 import { runId } from '../publisher-rt/match.ts';
+import type { NoticeView } from '../publisher-rt/notices.ts';
 import type { StopArrivalView, StopRef, StopVisitView, TripView, VehicleView } from './views.ts';
 import type { I18nText } from '../alerts/types.ts';
 import type { TripStatus } from '../core/types.ts';
@@ -24,6 +25,9 @@ import type { TripStatus } from '../core/types.ts';
 export interface PublisherSource {
   ofRoute(routeId: string): readonly PublisherTrip[];
   atStop(stopId: string): readonly PublisherTrip[];
+  /** The publisher's own notices to riders (server#91). */
+  noticesOfRoute(routeId: string): NoticeView[];
+  noticesAtStop(stopId: string, routeIds: readonly string[]): NoticeView[];
 }
 
 const round = (x: number, digits: number): number => Math.round(x * 10 ** digits) / 10 ** digits;

@@ -25,6 +25,7 @@ import type { StopState, TripRuntime, TripStatus } from '../core/types.ts';
 import type { StopEventRow } from '../store/store.ts';
 import type { Directory, PlannedVisit } from './directory.ts';
 import type { PublisherSource } from './publisher-views.ts';
+import type { NoticeView } from '../publisher-rt/notices.ts';
 import { publisherArrivals, publisherTripNear, publisherTripView } from './publisher-views.ts';
 import type { Attribution, Level, LiveInstanceRow, LiveRouteRow, LiveStopRow, VehicleFix } from './types.ts';
 
@@ -217,10 +218,12 @@ export interface RouteView {
    * around now (server#298). `live`: only the trips around now.
    */
   trips: RouteTripView[];
+  /** Imported routes only: the publisher's own notices that count now (server#91); left out without one, and in the `day` part. */
+  notices?: NoticeView[];
 }
 
 /** The `day` part of a route view (server#311): every trip of the day, as DayTripView. */
-export type DayRouteView = Omit<RouteView, 'part' | 'trips'> & { part: 'day'; trips: DayTripView[] };
+export type DayRouteView = Omit<RouteView, 'part' | 'trips' | 'notices'> & { part: 'day'; trips: DayTripView[] };
 
 export interface TripOnlyView {
   v: number;
@@ -267,6 +270,8 @@ export interface StopView {
   routes: RouteRef[];
   /** Today's visits of trips the viewer may see (a loop visits twice), by time; at most MAX_STOP_VISITS. */
   arrivals: StopArrivalView[];
+  /** As RouteView.notices, about the routes at this stop that the viewer may see. */
+  notices?: NoticeView[];
 }
 
 const iso = (d: Date | null | undefined): string | null => (d ? d.toISOString() : null);
@@ -643,9 +648,9 @@ export function routeView(ctx: ViewContext, viewer: Viewer, routeId: string, par
   trips.sort((a, b) => startKey(a).localeCompare(startKey(b)) || a.id.localeCompare(b.id));
   const head = { v: FORMAT_VERSION, generatedAt: ctx.now.toISOString() };
   const rest = { operator, route: routeRef(route), access: accessName(level) };
-  if (part === 'all') return { ...head, ...rest, trips };
-  if (part === 'live') return { ...head, part, ...rest, trips };
-  return { ...head, part, ...rest, trips: trips.map(dayTrip) };
+  if (part === 'day') return { ...head, part, ...rest, trips: trips.map(dayTrip) };
+  const notices = ctx.publisher?.noticesOfRoute(routeId) ?? [];
+  return { ...head, ...(part === 'live' ? { part } : {}), ...rest, trips, ...(notices.length > 0 ? { notices } : {}) };
 }
 
 /** GET /v1/live/trips/:tripInstanceId: null = 404. */
@@ -765,6 +770,8 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
     delete out.sortAt;
     return out as StopArrivalView;
   });
+  // Only imported stops have a ref: no lookup of routes for the others.
+  const notices = stop.ref === undefined ? [] : ctx.publisher?.noticesAtStop(stopId, ctx.dir.access.visibleRoutesAt(viewer.uid, stopId)) ?? [];
   return {
     v: FORMAT_VERSION,
     generatedAt: ctx.now.toISOString(),
@@ -772,5 +779,6 @@ export function stopView(ctx: ViewContext, viewer: Viewer, stopId: string): Stop
     stop: ref,
     routes: [...routes.values()],
     arrivals: kept,
+    ...(notices.length > 0 ? { notices } : {}),
   };
 }

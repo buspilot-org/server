@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import type { Fetched, Validators } from '../../src/publisher-rt/fetch.ts';
-import { PublisherLive, WATCH_S } from '../../src/publisher-rt/poller.ts';
+import { NOTICE_INTERVAL_S, PublisherLive, WATCH_S } from '../../src/publisher-rt/poller.ts';
 import { PublisherTimetable } from '../../src/publisher-rt/timetable.ts';
 import { FEED_KEY, ROUTE, extras, rtFile, spec } from '../publisher-feed.ts';
 import { writeMergedFeeds } from '../timetable-file.ts';
@@ -239,6 +239,118 @@ describe('asking publishers for live data', () => {
     release();
     await p.idle();
     assert.deepEqual(known(), [false, true, true]);
+  });
+
+  describe('notices (server#91)', () => {
+    const AL = 'https://rt.example/alerts.pb';
+    let withAlerts: DatabaseSync;
+    let text = '止まりません';
+    let ends = 0;
+    before(() => {
+      const path = join(dir, 'alerts.sqlite');
+      writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      withAlerts = new DatabaseSync(path, { readOnly: true });
+    });
+    after(() => { withAlerts.close(); });
+    beforeEach(() => {
+      db0 = db;
+      db = withAlerts;
+      text = '止まりません';
+      ends = now.getTime() / 1000 + 86_400;
+      answer = (url) => (url === AL ? alerts() : good(url));
+    });
+    afterEach(() => { db = db0; });
+    let db0: DatabaseSync;
+    // A file with an old clock, as Nagai's: written months ago, still right.
+    const alerts = (): Fetched => ({
+      kind: 'body', validators: { etag: '"a"' }, body: rtFile(new Date('2026-10-02T18:42:00+09:00'), text === '' ? [] : [{
+        id: 'A1', alert: { activePeriod: [{ start: 1, end: ends }, { start: ends - 2 * 86_400, end: ends }], informedEntity: [{ routeId: 'R1' }], descriptionText: { translation: [{ text, language: 'ja' }] } },
+      }]),
+    });
+    const bodies = (p: PublisherLive) => p.noticesOfRoute(ROUTE).map((n) => n.body.ja);
+    /** As an open stream: builds its view again when told of a change. */
+    const stream = (p: PublisherLive) => {
+      p.ofRoute(ROUTE);
+      let seen = bodies(p);
+      let told = 0;
+      return { look: () => { if (changed.length > 0) { changed = []; told++; p.ofRoute(ROUTE); seen = bodies(p); } }, get seen() { return seen; }, get told() { return told; } };
+    };
+    const askedAlerts = () => asked.filter((a) => a.url === AL);
+
+    it('are asked for every five minutes while a view is open, and tell it when they change or are taken back', async () => {
+      const p = live();
+      const view = stream(p);
+      assert.deepEqual(view.seen, []);
+      await run(p, 30, view.look);
+      assert.deepEqual(view.seen, ['止まりません']);
+      text = '変更';
+      await run(p, 900, view.look);
+      assert.deepEqual(view.seen, ['変更']);
+      const at = askedAlerts().map((a) => a.at);
+      assert.ok(at.slice(1).every((t, i) => t - (at[i] ?? 0) === NOTICE_INTERVAL_S * 1000));
+      assert.equal(askedAlerts()[1]?.validators.etag, '"a"');
+      text = '';
+      await run(p, NOTICE_INTERVAL_S + 10, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('end by themselves, also while the publisher repeats the file', async () => {
+      ends = now.getTime() / 1000 + 60;
+      const p = live();
+      const view = stream(p);
+      await run(p, 50, view.look);
+      assert.equal(view.seen.length, 1);
+      await run(p, 20, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('are not asked for because an alert may be due', async () => {
+      const p = live();
+      waiting = [FEED_KEY];
+      await run(p, 600);
+      assert.ok(asked.length > 10);
+      assert.equal(askedAlerts().length, 0);
+    });
+
+    it('are there at once for whoever looks again before they may be asked for again', async () => {
+      const p = live();
+      p.noticesOfRoute(ROUTE);
+      await run(p, WATCH_S + 60);
+      assert.deepEqual(p.state, [], 'nobody looks');
+      assert.equal(askedAlerts().length, 1);
+      assert.deepEqual(bodies(p), ['止まりません']);
+      assert.equal(p.noticesAtStop(`${FEED_KEY}:S2`, [ROUTE]).length, 1);
+      assert.equal(p.totals.notices, 1);
+    });
+
+    it('stay while the publisher does not answer, but not for ever; an unchanged file is an answer', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      answer = (url) => (url === AL ? { kind: 'unchanged' } : good(url));
+      await run(p, 2 * 3600, view.look);
+      assert.equal(view.seen.length, 1);
+      answer = (url) => (url === AL ? { kind: 'failed', reason: 'HTTP 500' } : good(url));
+      await run(p, 3000, view.look);
+      assert.equal(view.seen.length, 1);
+      await run(p, 1200, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('never hold up the live data of the same round', async () => {
+      let release: () => void = () => undefined;
+      answer = (url) => (url === AL ? new Promise((resolve) => { release = () => { resolve(alerts()); }; }) : good(url));
+      const p = live();
+      p.ofRoute(ROUTE);
+      p.tick();
+      await new Promise(setImmediate);
+      await new Promise(setImmediate);
+      assert.equal(p.ofRoute(ROUTE).length, 1, 'the bus is there');
+      assert.equal(p.awaits(FEED_KEY), false);
+      release();
+      await p.idle();
+      assert.equal(bodies(p).length, 1);
+    });
   });
 
   it('many feeds of one host all get their turn', async () => {

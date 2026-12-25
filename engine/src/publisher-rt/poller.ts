@@ -18,10 +18,16 @@
  * - **Which feeds:** those the configuration names, and only addresses in
  *   the timetable file. Off without a configuration.
  *
+ * **Notices** (the alerts file, server#91) are asked for only while a view
+ * is open, not for an alert that may be due, and every NOTICE_INTERVAL_S.
+ * They count by their own periods (notices.ts), however old the file is,
+ * but no longer than NOTICE_KEEP_S after the publisher last answered.
+ *
  * What is not fresh is not shown: predictions and positions count for
  * `staleAfterS` from the time the publisher gives them. After that riders
  * see the timetable again, as for a route without live data.
  */
+import { createHash } from 'node:crypto';
 import type { Clock } from '../core/engine.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
@@ -30,6 +36,8 @@ import type { Fetched, Validators } from './fetch.ts';
 import { checkUrl } from './fetch.ts';
 import type { MatchCounts, PublisherTrip } from './match.ts';
 import { MAX_AHEAD_S, Matcher, PUBLISHER_STALE_S } from './match.ts';
+import type { Notice, NoticeView } from './notices.ts';
+import { activeKey, noticesAtStop, noticesOnRoute, readNotices } from './notices.ts';
 import type { RtFeed } from './read.ts';
 import { readFeed } from './read.ts';
 import type { PublisherFeed, PublisherTimetable } from './timetable.ts';
@@ -44,12 +52,31 @@ const DEFAULT_INTERVAL_S = 30;
 const MAX_BACKOFF_S = 15 * 60;
 const MAX_RETRY_AFTER_S = 24 * 3600;
 const MAX_PARALLEL = 4;
+/** How often a publisher's notices are asked for (s): they hold for days or weeks. */
+export const NOTICE_INTERVAL_S = 300;
+/** Notices are kept this long after the last good answer (s). */
+export const NOTICE_KEEP_S = 3600;
 export { PUBLISHER_STALE_S };
 /** How often `tick` is called (ms). */
 export const PUBLISHER_TICK_MS = 5000;
 
-type FileKind = 'tripUpdates' | 'vehiclePositions';
-const FILES: readonly FileKind[] = ['tripUpdates', 'vehiclePositions'];
+type LiveKind = 'tripUpdates' | 'vehiclePositions';
+type FileKind = LiveKind | 'alerts';
+const LIVE_FILES: readonly LiveKind[] = ['tripUpdates', 'vehiclePositions'];
+const FILES: readonly FileKind[] = [...LIVE_FILES, 'alerts'];
+
+/** A feed's notices, and what they were read from. */
+interface NoticeState {
+  list: Notice[];
+  /** The timetable file their routes and trips were found in. */
+  timetable: object | null;
+  /** Hash of the list: the same again changes nothing. */
+  hash: string;
+  /** The publisher's last good answer (ms), also "unchanged". */
+  answeredAt: number;
+  /** What viewers were told: the list and which of it counted. */
+  told: string;
+}
 
 interface FileState {
   feed: RtFeed | null;
@@ -65,6 +92,9 @@ interface FileState {
 
 interface FeedState {
   watchedUntil: number;
+  /** As `watchedUntil`, but only for views: an alert that may be due needs no notices. */
+  viewedUntil: number;
+  notices: NoticeState;
   askedAgain: boolean;
   /** Routes whose views were built with this feed. */
   routes: Set<string>;
@@ -94,6 +124,8 @@ export interface PollerMetrics { requests: number; unchanged: number; failures: 
 
 const newFile = (): FileState => ({ feed: null, validators: {}, failures: 0, told: null, nextAt: 0, answered: false });
 
+const newNotices = (): NoticeState => ({ list: [], timetable: null, hash: '', answeredAt: 0, told: '' });
+
 /** What a run has to show: `d` delays or a cancellation, `p` a position. */
 const partsOf = (t: PublisherTrip | undefined): string => (t ? `${t.predictedAt ? 'd' : ''}${t.position ? 'p' : ''}` : '');
 
@@ -116,14 +148,15 @@ export class PublisherLive {
   #feed(key: string): PublisherFeed | undefined {
     if (this.#o.feeds !== 'all' && !this.#o.feeds.has(key)) return undefined;
     const f = this.#o.timetable.feeds().get(key);
-    return f && (f.tripUpdates !== null || f.vehiclePositions !== null) ? f : undefined;
+    return f && FILES.some((k) => f[k] !== null) ? f : undefined;
   }
 
   #want(key: string, untilMs: number): FeedState {
     let s = this.#states.get(key);
     if (!s) {
       s = {
-        watchedUntil: 0, askedAgain: false, routes: new Set(), files: { tripUpdates: newFile(), vehiclePositions: newFile() },
+        watchedUntil: 0, viewedUntil: 0, notices: newNotices(), askedAgain: false, routes: new Set(),
+        files: { tripUpdates: newFile(), vehiclePositions: newFile(), alerts: newFile() },
         polling: false, trips: new Map(), shown: new Map(), counts: null,
       };
       this.#states.set(key, s);
@@ -167,11 +200,60 @@ export class PublisherLive {
   }
 
   #view(ref: string, wanted: (t: PublisherTrip) => boolean, routeId?: string): PublisherTrip[] {
-    const key = ref.includes(':') ? parseRef(ref)?.feedKey : undefined;
-    if (key === undefined || !this.#feed(key)) return [];
-    const s = this.#want(key, this.#o.clock.now().getTime() + WATCH_S * 1000);
+    const s = this.#viewed(ref);
+    if (!s) return [];
     if (routeId !== undefined) s.routes.add(routeId);
     return [...s.trips.values()].filter(wanted).flatMap((t) => this.#fresh(t) ?? []);
+  }
+
+  /** The state of the feed of this route or stop, which somebody looks at now; undefined: not a publisher's. */
+  #viewed(ref: string): FeedState | undefined {
+    const key = ref.includes(':') ? parseRef(ref)?.feedKey : undefined;
+    if (key === undefined || !this.#feed(key)) return undefined;
+    const until = this.#o.clock.now().getTime() + WATCH_S * 1000;
+    const s = this.#want(key, until);
+    s.viewedUntil = Math.max(s.viewedUntil, until);
+    return s;
+  }
+
+  /** The publisher's notices about the route now (server#91). Asking for them keeps the feed wanted. */
+  noticesOfRoute(routeId: string): NoticeView[] {
+    const s = this.#viewed(routeId);
+    const ref = parseRef(routeId);
+    if (!s || !ref) return [];
+    s.routes.add(routeId);
+    const now = this.#o.clock.now().getTime();
+    return noticesOnRoute(this.#kept(s, now), routeId, now, () => this.#o.timetable.tripCount(ref.feedKey, ref.gtfsId));
+  }
+
+  /** As `noticesOfRoute`, for a stop and those of its routes the viewer may see. */
+  noticesAtStop(stopId: string, routeIds: readonly string[]): NoticeView[] {
+    const s = this.#viewed(stopId);
+    const now = this.#o.clock.now().getTime();
+    return s ? noticesAtStop(this.#kept(s, now), stopId, routeIds, now) : [];
+  }
+
+  /** The feed's notices, unless its publisher has not answered for too long. */
+  #kept(s: FeedState, now: number): readonly Notice[] {
+    return now - s.notices.answeredAt <= NOTICE_KEEP_S * 1000 ? s.notices.list : [];
+  }
+
+  /** Tells the views when a notice came, changed, began, ended or was taken back. */
+  #tellNotices(s: FeedState, now: number): void {
+    const kept = this.#kept(s, now);
+    const key = kept.length === 0 ? '' : `${s.notices.hash} ${activeKey(kept, now)}`;
+    if (key === s.notices.told) return;
+    s.notices.told = key;
+    if (s.routes.size > 0) this.#o.onChange([...s.routes]);
+  }
+
+  #readNotices(feed: PublisherFeed, s: FeedState): void {
+    const file = s.files.alerts.feed;
+    const n = s.notices;
+    const { timetable } = this.#o;
+    n.list = file ? readNotices(feed.key, file, timetable) : [];
+    n.timetable = timetable.file;
+    n.hash = n.list.length === 0 ? '' : createHash('sha256').update(JSON.stringify(n.list, (_, v: unknown) => (v instanceof Set || v instanceof Map ? [...v] : v))).digest('base64url');
   }
 
   /** What still counts of a run; undefined: nothing. */
@@ -203,6 +285,7 @@ export class PublisherLive {
         this.#o.onChange(routes);
       }
       this.#expire(s);
+      this.#tellNotices(s, now);
     }
     this.#start();
   }
@@ -212,7 +295,11 @@ export class PublisherLive {
     while (this.#open.size > 0) await Promise.all(this.#open);
   }
 
-  /** Nobody wants the feed: what was read is dropped, and only how long not to ask is kept. */
+  /**
+   * Nobody wants the feed: what was read is dropped, and only how long not
+   * to ask is kept. The notices stay until they may be asked for again, so
+   * whoever looks before that sees them.
+   */
   #rest(key: string, s: FeedState, now: number): void {
     if (FILES.every((k) => s.files[k].nextAt <= now)) {
       this.#states.delete(key);
@@ -222,7 +309,7 @@ export class PublisherLive {
     s.shown = new Map();
     s.routes.clear();
     s.counts = null;
-    for (const k of FILES) {
+    for (const k of LIVE_FILES) {
       s.files[k].feed = null;
       s.files[k].validators = {};
       s.files[k].answered = false;
@@ -230,7 +317,8 @@ export class PublisherLive {
   }
 
   #due(feed: PublisherFeed, s: FeedState, now: number): FileKind[] {
-    return s.polling || now >= s.watchedUntil ? [] : FILES.filter((k) => feed[k] !== null && s.files[k].nextAt <= now);
+    if (s.polling || now >= s.watchedUntil) return [];
+    return FILES.filter((k) => feed[k] !== null && s.files[k].nextAt <= now && (k !== 'alerts' || now < s.viewedUntil));
   }
 
   /** Asks the feeds that are due and have a free host, the longest waiting first, and the next ones as hosts become free. */
@@ -281,12 +369,31 @@ export class PublisherLive {
     this.#open.add(round);
   }
 
-  /** The files' answers count together, at the end: what was read must not be known before the runs are. */
+  /** The live files first; the notices come after them and never hold them up. */
   async #round(feed: PublisherFeed, s: FeedState, files: readonly FileKind[]): Promise<void> {
-    const interval = Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, feed.intervalS ?? DEFAULT_INTERVAL_S));
+    const live = files.filter((k) => k !== 'alerts');
+    if (live.length > 0) {
+      const interval = Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, feed.intervalS ?? DEFAULT_INTERVAL_S));
+      const { read } = await this.#ask(feed, s, live, interval);
+      // The files' answers count together, at the end: what was read must not be known before the runs are.
+      for (const kind of live) Object.assign(s.files[kind], { answered: true }, read.get(kind));
+      if (read.size > 0 && !this.#closed) this.#apply(feed, s);
+    }
+    if (!files.includes('alerts')) return;
+    const { read, good } = await this.#ask(feed, s, ['alerts'], NOTICE_INTERVAL_S);
+    if (this.#closed) return;
+    Object.assign(s.files.alerts, { answered: true }, read.get('alerts'));
+    if (good) s.notices.answeredAt = this.#o.clock.now().getTime();
+    if (read.size > 0 || s.notices.timetable !== this.#o.timetable.file) this.#readNotices(feed, s);
+    this.#tellNotices(s, this.#o.clock.now().getTime());
+  }
+
+  /** Asks for these files, one after the other. `good`: all answered, if only "unchanged". */
+  async #ask(feed: PublisherFeed, s: FeedState, files: readonly FileKind[], interval: number): Promise<{ read: Map<FileKind, { feed: RtFeed; validators: Validators }>; good: boolean }> {
+    const read = new Map<FileKind, { feed: RtFeed; validators: Validators }>();
+    let good = true;
     // Set before the answers, so the interval counts from request to request.
     const startedAt = this.#o.clock.now().getTime();
-    const read = new Map<FileKind, { feed: RtFeed; validators: Validators }>();
     for (const kind of files) {
       const url = feed[kind];
       if (url === null || this.#closed) continue;
@@ -306,7 +413,8 @@ export class PublisherLive {
         try {
           const file = readFeed(got.body);
           // Such a clock would make every stop look passed, and an old file fresh for hours.
-          if ((file.header.timestamp ?? 0) * 1000 > answeredAt + MAX_AHEAD_S * 1000) reason = 'its clock is ahead';
+          // Notices count by their own periods: the file's clock says nothing about them.
+          if (kind !== 'alerts' && (file.header.timestamp ?? 0) * 1000 > answeredAt + MAX_AHEAD_S * 1000) reason = 'its clock is ahead';
           else read.set(kind, { feed: file, validators: got.validators });
         } catch (err) {
           reason = errorMessage(err);
@@ -316,15 +424,15 @@ export class PublisherLive {
         this.#works(feed, kind, f);
         continue;
       }
+      good = false;
       this.metrics.failures++;
       f.failures++;
       const backoffS = Math.min(MAX_BACKOFF_S, interval * 2 ** (f.failures - 1));
       f.nextAt = Math.max(startedAt + backoffS * 1000, answeredAt + Math.min(MAX_RETRY_AFTER_S, got.kind === 'failed' ? got.retryAfterS ?? 0 : 0) * 1000);
-      if (f.told !== reason) this.#o.log.warn('live data of a publisher not usable: riders see the timetable', { feed: feed.key, file: kind, reason });
+      if (f.told !== reason) this.#o.log.warn('live data of a publisher not usable: riders see what is known without it', { feed: feed.key, file: kind, reason });
       f.told = reason;
     }
-    for (const kind of files) Object.assign(s.files[kind], { answered: true }, read.get(kind));
-    if (read.size > 0 && !this.#closed) this.#apply(feed, s);
+    return { read, good };
   }
 
   #works(feed: PublisherFeed, file: FileKind, f: FileState): void {
@@ -345,15 +453,15 @@ export class PublisherLive {
   }
 
   /** For /healthz, which is public: totals only. Which feeds are asked now would tell where somebody is looking. */
-  get totals(): PollerMetrics & { feeds: number; trips: number; unknownTrips: number } {
+  get totals(): PollerMetrics & { feeds: number; trips: number; unknownTrips: number; notices: number } {
     const states = this.state;
-    return { ...this.metrics, feeds: states.length, trips: states.reduce((n, s) => n + s.trips, 0), unknownTrips: states.reduce((n, s) => n + (s.counts?.unknownTrips ?? 0), 0) };
+    return { ...this.metrics, feeds: states.length, trips: states.reduce((n, s) => n + s.trips, 0), unknownTrips: states.reduce((n, s) => n + (s.counts?.unknownTrips ?? 0), 0), notices: states.reduce((n, s) => n + s.notices, 0) };
   }
 
   /** For the log: the feeds asked now, and how well they match. */
-  get state(): { feed: string; trips: number; failures: number; counts: MatchCounts | null }[] {
+  get state(): { feed: string; trips: number; notices: number; failures: number; counts: MatchCounts | null }[] {
     const now = this.#o.clock.now().getTime();
-    return [...this.#states].filter(([, s]) => s.watchedUntil > now).map(([feed, s]) => ({ feed, trips: s.trips.size, failures: Math.max(...FILES.map((k) => s.files[k].failures)), counts: s.counts }));
+    return [...this.#states].filter(([, s]) => s.watchedUntil > now).map(([feed, s]) => ({ feed, trips: s.trips.size, notices: s.notices.list.length, failures: Math.max(...FILES.map((k) => s.files[k].failures)), counts: s.counts }));
   }
 
   close(): void {

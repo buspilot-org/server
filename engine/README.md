@@ -1079,9 +1079,21 @@ Some publishers of open GTFS-JP feeds also say where their buses are and how lat
 - **Too old:** delays and positions count for 3 minutes from the time the publisher gives them, each on its own. After that the run is no longer listed, and clients show the timetable again, marked as such.
 - **In memory only:** nothing is stored, no history.
 
+<a id="publishers-notices"></a>**Notices** (server#91). Some publishers also send notices as GTFS-Realtime alerts: a closed stop, a detour, no buses over New Year. Route views (not the `day` part) and stop views of imported routes carry those that count now as `notices`, at most 10, the one ending first at the top; without one the field is missing. There is no push.
+
+```json
+{ "id": "kJ3v…", "title": { "ja": "迂回運行" }, "body": { "ja": "工事により「文一松前公園前」は止まりません。" }, "url": { "ja": "https://www.example.jp/" }, "endsAt": "2027-01-16T14:59:59.000Z", "tripIds": ["…"] }
+```
+
+- **Whom it is about:** `tripIds` (route views) when it is only about some trips of the route, by ref; `routeIds` (stop views) are the routes at the stop it is about. An alert about a stop is shown at that stop and on the routes that serve it. An alert whose route, trip or stop the timetable doesn't have is left out, never shown for the whole operator instead.
+- **When:** the alert's own period counts, not the age of the file (one publisher's is months old and still right). Left out are alerts that are over, not yet valid, valid for more than a year, or without an end: those were advertising, not news. `endsAt` is what the publisher says now. Cause and effect are not passed on, because publishers often fill them in wrongly.
+- **One text, one notice:** publishers repeat a message for each trip. Alerts with the same text are joined; `id` stays when the publisher changes the text of an alert.
+- **Text:** `ja` and `en` as the publisher wrote them, nothing is translated, so `en` is mostly missing. A text without a language counts as Japanese. Tags, control characters and marks that change the direction of writing are taken out; titles are cut at 120 characters, texts at 1,000. `url` holds only `https` addresses with a host name of the internet. Show all of it as text, never as markup, and name the bus company as its source.
+- **Asking:** the alerts file is asked for every 5 minutes, only while a view is open (not for a timetable alert that may be due), and after the live files. If the publisher stops answering, its notices stay for an hour.
+
 In the live API such a run is a trip like any other. Its `id` is `<trip ref>@<service date>`, `tripId` is the trip in the timetable file, as in the area files (in a stop's arrivals only these runs have it), and `eta` is also given before departure. A stop the bus leaves out has `skipped: true`; a stop behind the bus is `passed` without a time. There is no `/v1/live/trips/:id` for them: the route view has everything. A trip the publisher says nothing about is not listed.
 
-`GET /healthz` shows under `publisherRealtime` the requests, failures and bytes since the start, and how many feeds are asked now, with their trips and those not in our timetable (`unknownTrips`: usually the publisher's timetable changed and ours is a day behind). It is public, so it doesn't say which feeds: that is in the log every 10 minutes, per feed with what did not match.
+`GET /healthz` shows under `publisherRealtime` the requests, failures and bytes since the start, and how many feeds are asked now, with their notices, their trips and those not in our timetable (`unknownTrips`: usually the publisher's timetable changed and ours is a day behind). It is public, so it doesn't say which feeds: that is in the log every 10 minutes, per feed with what did not match.
 
 ## Imported timetables and database egress
 
