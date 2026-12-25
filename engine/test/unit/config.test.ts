@@ -17,6 +17,15 @@ describe('config', () => {
     assert.equal(loadConfig({ ...base, GTFS_RT: 'on' }).gtfsRt, true);
   });
 
+  it('the public API is off by default, and its host is a plain host name (server#452)', () => {
+    assert.deepEqual(loadConfig(base).publicApi, { on: false, host: null });
+    assert.deepEqual(loadConfig({ ...base, PUBLIC_API: 'on', PUBLIC_API_HOST: ' API.Example.org ' }).publicApi, { on: true, host: 'api.example.org' });
+    assert.deepEqual(loadConfig({ ...base, PUBLIC_API_HOST: 'api.example.org' }).publicApi, { on: false, host: 'api.example.org' });
+    for (const v of ['https://api.example.org', 'api.example.org:443', 'api.example.org/v1', 'api.example.org.', '*.example.org', 'a b', '-a.example.org']) {
+      assert.throws(() => loadConfig({ ...base, PUBLIC_API_HOST: v }), /PUBLIC_API_HOST/, v);
+    }
+  });
+
   it('live data of publishers: off, all, or the feeds named (server#47)', () => {
     const of = (v?: string) => loadConfig({ ...base, ...(v === undefined ? {} : { PUBLISHER_REALTIME: v }) }).publisherRealtime;
     for (const v of [undefined, '', 'off', '0']) assert.equal(of(v), null);

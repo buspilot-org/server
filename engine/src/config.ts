@@ -263,6 +263,8 @@ export interface AppConfig {
   alertsDryRun: boolean;
   /** GTFS-Realtime feeds of the operators that publish their timetable (server#45). Off: their addresses answer 404. */
   gtfsRt: boolean;
+  /** The public API (server#452). `host`: the host name that shows only the API; null: it is only under /api of the engine's own address. */
+  publicApi: { on: boolean; host: string | null };
   /** Imported feeds whose publishers' live data is read (server#47): their feed keys, `all`, or null: off. */
   publisherRealtime: 'all' | ReadonlySet<string> | null;
   alerts: AlertConfig;
@@ -369,6 +371,14 @@ function centrifugoConfig(env: NodeJS.ProcessEnv): CentrifugoConfig | null {
     clientUrl: url('CENTRIFUGO_CLIENT_URL', ['ws:', 'wss:']),
     tokenTtlS,
   };
+}
+
+/** `PUBLIC_API_HOST`: a host name alone. A wrong one stops the engine: the internal addresses would answer there. */
+function publicApiHost(env: NodeJS.ProcessEnv): string | null {
+  const host = (env.PUBLIC_API_HOST ?? '').trim().toLowerCase();
+  if (host === '') return null;
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(host)) throw new Error('PUBLIC_API_HOST must be a host name without https://, port or path, e.g. api.example.org');
+  return host;
 }
 
 /** `PUBLISHER_REALTIME`: feed keys separated by commas, or `all`; empty or `off`: none. */
@@ -554,6 +564,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     },
     alertsDryRun: flag(env, 'ALERTS_DRY_RUN', false),
     gtfsRt: flag(env, 'GTFS_RT', false),
+    publicApi: { on: flag(env, 'PUBLIC_API', false), host: publicApiHost(env) },
     publisherRealtime: publisherRealtime(env),
     alerts: { ...defaultAlertConfig, staleAfterS: thresholds.staleAfterS, delayThresholdS: delayMinutes * 60 },
     ...mailConfig(env),

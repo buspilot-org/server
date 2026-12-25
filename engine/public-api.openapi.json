@@ -1,0 +1,182 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Buspilot public API",
+    "version": "1.0.0-preview",
+    "summary": "For an operator's own systems: what its buses do today.",
+    "description": "A preview: it may still change until the first customer uses it.\n\nFor servers, not for web pages or phone apps: everybody can read a key inside those, so the API sends no CORS headers. A website asks its own server.\n\n**Receivers must ignore fields they don't know.** New fields and new optional parameters come without a new version; removing or renaming something needs `/v2`.\n\nTimes are in UTC (ISO 8601). Texts are objects by language, for example `{\"ja\": \"…\", \"en\": \"…\"}`; a language can be missing.\n\n**Limits:** 60 requests a minute for each key. Every answer has an `ETag`: send it back as `If-None-Match` and get a short `304` while nothing changed.",
+    "license": { "name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only" }
+  },
+  "servers": [
+    {
+      "url": "https://{host}/v1",
+      "description": "The API's own host name.",
+      "variables": { "host": { "default": "api.example.org" } }
+    },
+    {
+      "url": "https://{engine}/api/v1",
+      "description": "On the engine's host, for a server of your own without a host name for the API.",
+      "variables": { "engine": { "default": "engine.example.org" } }
+    }
+  ],
+  "security": [{ "apiKey": [] }],
+  "paths": {
+    "/operator": {
+      "get": {
+        "operationId": "getOperator",
+        "summary": "The operator, and what this key may do",
+        "description": "Needs no permission: good for testing a key.",
+        "parameters": [{ "$ref": "#/components/parameters/IfNoneMatch" }],
+        "responses": {
+          "200": {
+            "description": "The operator the key belongs to.",
+            "headers": { "ETag": { "$ref": "#/components/headers/ETag" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Operator" },
+                "examples": {
+                  "allRoutes": {
+                    "summary": "A key for all routes, without an end",
+                    "value": {
+                      "name": { "ja": "みほんホテル", "en": "Mihon Hotel" },
+                      "timezone": "Asia/Tokyo",
+                      "key": { "permissions": ["trips:read", "positions:read"], "allRoutes": true, "routeIds": null, "expiresAt": null }
+                    }
+                  },
+                  "chosenRoutes": {
+                    "summary": "A key for one route, with an end",
+                    "value": {
+                      "name": { "ja": "みほん学園", "en": "Mihon School" },
+                      "timezone": "Asia/Tokyo",
+                      "key": {
+                        "permissions": ["trips:read"],
+                        "allRoutes": false,
+                        "routeIds": ["6b1f0c1e-5d0a-4c5e-9a43-0f6f5a1d2c3b"],
+                        "expiresAt": "2027-12-31T15:00:00.000Z"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": { "$ref": "#/components/responses/NotModified" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "bpk_<8 characters>_<48 characters>",
+        "description": "A key that an owner of the operator made in Buspilot Office. Only in this header, never in the address."
+      }
+    },
+    "parameters": {
+      "IfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "description": "The `ETag` of the last answer: `304` while nothing changed.",
+        "schema": { "type": "string" }
+      }
+    },
+    "headers": {
+      "ETag": { "description": "Changes with the content.", "required": true, "schema": { "type": "string" } },
+      "RetryAfter": { "description": "Wait this many seconds before the next request.", "required": true, "schema": { "type": "integer", "minimum": 1 } },
+      "WWWAuthenticate": { "required": true, "schema": { "type": "string" } }
+    },
+    "responses": {
+      "NotModified": {
+        "description": "Nothing changed since the answer with this `ETag`.",
+        "headers": { "ETag": { "$ref": "#/components/headers/ETag" } }
+      },
+      "Unauthorized": {
+        "description": "`key_missing`: no key in the `Authorization` header. `key_invalid`: the key is unknown, was ended or has expired.",
+        "headers": { "WWW-Authenticate": { "$ref": "#/components/headers/WWWAuthenticate" } },
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Forbidden": {
+        "description": "`plan_required`: the operator's plan does not include the API.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "NotFound": {
+        "description": "`not_found`: there is nothing here, or the key does not cover it. The answer does not say which.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "TooManyRequests": {
+        "description": "`rate_limited`: too many requests with this key, or too many tries with wrong keys from this address. `api_busy`: too many requests of all customers together.",
+        "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "InternalError": {
+        "description": "`internal_error`: something went wrong on the server.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "Unavailable": {
+        "description": "`unavailable`: the server has no current data, for example just after a restart.",
+        "headers": { "Retry-After": { "$ref": "#/components/headers/RetryAfter" } },
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "Text": {
+        "type": "object",
+        "description": "A text by language (`ja`, `en`, …). At least one language.",
+        "minProperties": 1,
+        "additionalProperties": { "type": "string" }
+      },
+      "Permission": {
+        "type": "string",
+        "description": "`trips:read`: routes and today's trips. `positions:read`: also the position of the bus and of stops. `vehicles:read`: also which vehicle runs a trip. `notices:read`: read notices. `notices:draft`: prepare notices that a person releases in Office. `notices:publish`: send notices to riders at once. More can come.",
+        "enum": ["trips:read", "positions:read", "vehicles:read", "notices:read", "notices:draft", "notices:publish"]
+      },
+      "Operator": {
+        "type": "object",
+        "required": ["name", "timezone", "key"],
+        "properties": {
+          "name": { "$ref": "#/components/schemas/Text" },
+          "timezone": { "type": "string", "description": "IANA time zone of the timetable, for example `Asia/Tokyo`." },
+          "key": { "$ref": "#/components/schemas/Key" }
+        }
+      },
+      "Key": {
+        "type": "object",
+        "description": "What the key of this request may do.",
+        "required": ["permissions", "allRoutes", "routeIds", "expiresAt"],
+        "properties": {
+          "permissions": { "type": "array", "items": { "$ref": "#/components/schemas/Permission" }, "minItems": 1, "uniqueItems": true },
+          "allRoutes": { "type": "boolean", "description": "The key covers all routes, also ones added later." },
+          "routeIds": {
+            "type": ["array", "null"],
+            "description": "The routes the key covers; `null` when it covers all. Can be empty: the chosen routes were deleted.",
+            "items": { "type": "string", "format": "uuid" }
+          },
+          "expiresAt": { "type": ["string", "null"], "format": "date-time", "description": "When the key stops working; `null`: no end." }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "An error (RFC 9457). Programs should look at `code`; `title` and `detail` are for people and can change.",
+        "required": ["type", "title", "status", "detail", "code"],
+        "properties": {
+          "type": { "type": "string", "const": "about:blank" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "code": {
+            "type": "string",
+            "enum": ["key_missing", "key_invalid", "plan_required", "not_found", "rate_limited", "api_busy", "internal_error", "unavailable"]
+          }
+        }
+      }
+    }
+  }
+}

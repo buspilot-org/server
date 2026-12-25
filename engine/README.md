@@ -45,6 +45,8 @@ On a server: [deploy/README.md](../deploy/README.md) (Docker Compose with a Clou
 | `FCM_TARGET` | `fid` | What `device.push_token` holds: `fid` (Firebase Installation ID, as the rider app registers it) or `token` (legacy registration token) |
 | `ALERTS_DRY_RUN` | `0` | `1`: arrival alerts are claimed and logged, **not sent**, with or without FCM; news pushes, retention warnings and emails are off. See [Dry run](#dry-run-without-push-server15). Off by default, also without FCM |
 | `GTFS_RT` | `0` | `1`: [GTFS-Realtime](#gtfs-realtime) feeds for the operators that publish their timetable. Off: their addresses answer `404` |
+| `PUBLIC_API` | `0` | `1`: the [public API](#public-api) for operators' own systems, under `/api/v1/…` |
+| `PUBLIC_API_HOST` | – | Host name for the public API alone, e.g. `api.example.org`: there `/v1/…` is the API and **everything else answers `404`**, also while `PUBLIC_API` is off. Set it before a tunnel or proxy sends that name to the engine |
 | `PUBLISHER_REALTIME` | `off` | [Live data of publishers](#live-data-of-publishers) for imported routes: feed keys separated by commas, or `all` feeds with an address. Needs `TIMETABLES_SOURCE` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | – | Mail server for the emails to owners [about support access](#emails-about-support-access-server198) and [about API keys](#emails-about-api-keys-server451), with the names and values the Edge Functions use. All five or none (off). Port `465`: TLS from the start; any other port: STARTTLS, required. An incomplete or wrong setting switches mail off with a warning at start; the engine runs on. Off with `ALERTS_DRY_RUN` |
 | `OFFICE_URL` | – | Buspilot Office's address, shown in those emails |
@@ -90,6 +92,7 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 | `GET /v1/member/areas`, `GET /v1/member/areas/:id/:version.json` | The same for feeds only for signed-in clients; Supabase access token required, see [Feeds only for signed-in clients](#feeds-only-for-signed-in-clients) |
 | `GET /v1/public/listed-areas`, `GET /v1/public/listed-areas/:id/:version.json` | The same for public routes of Office operators that are listed in search, see [Listed Office operators](#listed-office-operators) |
 | `GET /v1/public/gtfs-rt/:feedCode/:kind.pb` (`.json`) | Realtime feeds for route search services, see [GTFS-Realtime](#gtfs-realtime) |
+| `GET /api/v1/…` | For operators' own systems, with an API key; off by default, see [Public API](#public-api) |
 | `GET /v1/live/…`, `GET /v1/public/…` | Live API for the rider app and public pages, see [Live API](#live-api) |
 | `GET /v1/staff/vehicles/:id/check`, `GET /v1/staff/operators/:id/status` | System check for the crew app and Office, see [System check](#system-check) |
 
@@ -902,6 +905,35 @@ navigator.sendBeacon(`${engineUrl}/v1/public/scans`, JSON.stringify({ src }));
 
 The answer is always `204` with `Cache-Control: no-store` (unknown sheets, malformed bodies, bodies over 1 KiB, scans over the limit and scans before the live data has loaded are ignored silently), so it reveals nothing. The engine counts per sheet and local day (the operator's time zone) in memory and adds the counts to `print_sheet_scan` once a minute and at shutdown (kept and retried if the database is unreachable). Limits: 60 scans at once and one every 2 s per sheet, and, when `LIVE_CLIENT_IP_HEADER` is set, 10 at once and one every 10 s per client IP. Sheet IDs are printed in public, so counts are only trustworthy with `LIVE_CLIENT_IP_HEADER` set (behind Cloudflare); without it one client can add up to the per-sheet limit, or use it up so real scans go uncounted. If a write commits but its answer is lost, those scans are counted again (acceptable for aggregates). Nothing per visitor is stored; the per-IP limiter keeps a token count per IP in memory only until it is full again (minutes).
 
+## Public API
+
+For an operator's own systems, with a key that an owner made (server#452; the keys: [README.md](../README.md#keys-of-the-public-api)). Off unless `PUBLIC_API=1`. So far there is only the frame and one address:
+
+| Endpoint | Permission | Returns |
+|---|---|---|
+| `GET /api/v1/operator` | any | The operator's name and time zone, and what this key may do: permissions, routes, end |
+
+- **Promised is only what [public-api.openapi.json](public-api.openapi.json) describes.** The tests compare real answers with it; a field that it does not name fails them. The live API stays internal and can change.
+- **Address.** On the engine's own host below `/api`. With `PUBLIC_API_HOST`, the engine shows on that host name only the public API, without `/api` in the address (`https://api.example.org/v1/operator`), and answers `404` to everything else, whatever the request line or the `Host` header says. The code is an app of its own (`src/http/public-api.ts`), so nothing meant for the live API, such as CORS, applies to it.
+- **The key** only in `Authorization: Bearer <key>`, never in the address; never logged. No CORS headers: a key does not belong in a web page.
+- **Checking a key asks no database.** The engine keeps the keys that work now in memory (`src/api/keys.ts`), by their SHA-256 hash. It reads them again when the database says that a key or a plan changed (`LISTEN buspilot_api`, normally well under a second), and every minute; after a failed read it tries again every 5 seconds. The end of a key is compared with the clock on every request. When the last good read is older than `LIVE_MAX_AGE_SECONDS`, every key gets `503`: one may have been ended since.
+- **Limits**, in memory: 60 requests a minute per key (60 at once); 20 a minute without a key that works, per client address (IPv6: per /64), only with `LIVE_CLIENT_IP_HEADER`, and never in the way of a key that works; 50 a second for all keys together (200 at once), so that positions and alerts are not delayed. No endpoint takes a body yet, so none is read.
+- **Errors** are `application/problem+json` (RFC 9457) with a `code` that does not change:
+
+| Status | `code` | |
+|---|---|---|
+| `401` | `key_missing`, `key_invalid` | No key; unknown, ended or expired (the same answer for all three) |
+| `403` | `plan_required` | The plan has no public API; the key is kept |
+| `404` | `not_found` | Nothing there, or the key doesn't cover it: the answer doesn't say which |
+| `429` | `rate_limited`, `api_busy` | With `Retry-After`: this key or address, or all keys together |
+| `500` | `internal_error` | |
+| `503` | `unavailable` | With `Retry-After`: keys or live data not loaded, or too old to trust |
+
+- Every good answer has an `ETag`; `If-None-Match` gives `304`. `Cache-Control: private, no-cache`.
+- **Counted:** each request with a key that works, also a refused one (`403`, `429`, `503`), saved once a minute per key and day (`api_key_usage`). Nothing about the caller.
+- `/healthz` shows `publicApi`: whether the keys are loaded, fresh and followed by `LISTEN`; `null` when it is off.
+- **A new endpoint** goes through `endpoint()` in `public-api.ts`, which checks the key and hands it over, and into the OpenAPI file.
+
 ## Demo drive (simulated buses)
 
 `tools/demo-drive.ts` drives the buses of the demo operators made by [`supabase/scripts/demo-operators.sql`](../supabase/scripts/demo-operators.sql) (やまぶき自動車学校 and ホテルあさぎ神戸, #81), so a demo shows moving buses, ETAs and alerts without a real bus. It reads today's and tomorrow's scheduled trip instances (not cancelled ones) with their shapes and stop times from the database, and every 5 seconds sends each bus's position to the engine like the crew app does (`POST /v1/positions`, the bus's fixed device ID). The engine does the rest, exactly as for a real bus.
@@ -1051,6 +1083,7 @@ test/validator/run.sh   # GTFS-Realtime feeds of replayed drives through Mobilit
 - `test/unit/crew-push.test.ts`, `test/db/crew-push.test.ts`, pgTAP `89_crew_notices_test.sql`: crew pushes (server#425): the message without the notice's text, claimed once by two engines, nothing during a shift, retries, invalid targets, tokens per sign-in; shift reminders and plan changes (server#467) in the same two files and pgTAP `93_shift_pushes_test.sql`: when each is due, quiet hours, bundling, undone changes, the weekly plan; pgTAP `90_late_messages_test.sql` and `91_shift_notes_test.sql`: late messages and notes (server#426, #427).
 - `test/unit/support-mail.test.ts`, `test/unit/smtp.test.ts` (needs `openssl`), `test/db/support-mail.test.ts`, pgTAP `76_support_access_mails_test.sql`: emails about support access (server#198): the texts, what is queued for whom, sent once with two engines, retries, unknown outcomes, no addresses in logs; the SMTP sender against a stand-in server on this machine. No test sends a real email.
 - `test/unit/api-key-mail.test.ts`, `test/db/api-key-mail.test.ts`, pgTAP `93_api_keys_test.sql`: keys of the public API (server#451): who may do what, limits, log, the notifications on `buspilot_api`; the emails' texts, one per owner, never with the key.
+- `test/unit/api-keys.test.ts`, `test/unit/public-api.test.ts`, `test/db/public-api.test.ts` (server#452): the public API: keys in memory (end, age, a change during a read, retries, counts), every error, the limits, the host name (also with a whole address in the request line, over a real connection), no CORS, no key in the log; against the database: a key made, ended, replaced, without its plan, requests counted. `test/openapi.ts` compares every answer with `public-api.openapi.json`.
 - `test/unit/timetable-file.test.ts`: the timetable file sync (switch, a build failing size, sha256, schema or key checks, restart from the last good file) and the alert timetables of followed stops.
 - `test/unit/live-imported.test.ts`: imported operators in the live directory and access rules from the timetable file (operators and routes, stops, trips and patterns, short codes with revoked ones and tombstones, visibility, a claimed operator, no file); `test/db/live-office-only.test.ts`: the live snapshot has Office operators only, a claimed operator's rows, tombstones of a deleted operator.
 - `test/unit/timetable.test.ts`, `test/replay/timetable-alerts.test.ts`, `test/db/timetable-alerts.test.ts`, pgTAP `32_timetable_alerts_test.sql`: timetable alerts (server#94): service days (weekdays, added and removed dates, holidays), triggers (minutes, stops, the first stop, stops sharing a minute), schedule, scope, routes and mute, loops, a trip after midnight, sent once across evaluations, reloads, a restart and two engines, a timetable change before the send, a trip with a trip instance left to live alerts, the followed stop's trips and calendars from a timetable file written by the gtfs service's writer, and the delivery keys in the database (live alerts not repeating a timetable alert and the other way round, a deleted trip).
