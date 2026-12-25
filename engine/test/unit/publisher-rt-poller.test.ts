@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import type { Fetched, Validators } from '../../src/publisher-rt/fetch.ts';
-import { PublisherLive, WATCH_S } from '../../src/publisher-rt/poller.ts';
+import { NOTICE_INTERVAL_S, PublisherLive, WATCH_S } from '../../src/publisher-rt/poller.ts';
 import { PublisherTimetable } from '../../src/publisher-rt/timetable.ts';
 import { FEED_KEY, ROUTE, extras, rtFile, spec } from '../publisher-feed.ts';
 import { writeMergedFeeds } from '../timetable-file.ts';
@@ -17,6 +17,7 @@ const VP = 'https://rt.example/vp.pb';
 describe('asking publishers for live data', () => {
   const dir = mkdtempSync(join(tmpdir(), 'publisher-poll-'));
   let db: DatabaseSync;
+  let db0: DatabaseSync;
   let now = new Date(0);
   let asked: { url: string; at: number; validators: Validators }[] = [];
   let changed: string[] = [];
@@ -239,6 +240,326 @@ describe('asking publishers for live data', () => {
     release();
     await p.idle();
     assert.deepEqual(known(), [false, true, true]);
+  });
+
+  describe('notices (server#91)', () => {
+    const AL = 'https://rt.example/alerts.pb';
+    let withAlerts: DatabaseSync;
+    let text = '止まりません';
+    let ends = 0;
+    before(() => {
+      const path = join(dir, 'alerts.sqlite');
+      writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      withAlerts = new DatabaseSync(path, { readOnly: true });
+    });
+    after(() => { withAlerts.close(); });
+    beforeEach(() => {
+      db0 = db;
+      db = withAlerts;
+      text = '止まりません';
+      ends = now.getTime() / 1000 + 86_400;
+      answer = (url) => (url === AL ? alerts() : good(url));
+    });
+    afterEach(() => { db = db0; });
+    // A file with an old clock, as Nagai's: written months ago, still right.
+    const alerts = (): Fetched => ({
+      kind: 'body', validators: { etag: '"a"' }, body: rtFile(new Date('2026-10-02T18:42:00+09:00'), text === '' ? [] : [{
+        id: 'A1', alert: { activePeriod: [{ start: 1, end: ends }, { start: ends - 2 * 86_400, end: ends }], informedEntity: [{ routeId: 'R1' }], descriptionText: { translation: [{ text, language: 'ja' }] } },
+      }]),
+    });
+    const bodies = (p: PublisherLive) => p.noticesOfRoute(ROUTE).map((n) => n.body.ja);
+    /** As an open stream: builds its view again when told of a change. */
+    const stream = (p: PublisherLive) => {
+      p.ofRoute(ROUTE);
+      let seen = bodies(p);
+      let told = 0;
+      return { look: () => { if (changed.length > 0) { changed = []; told++; p.ofRoute(ROUTE); seen = bodies(p); } }, get seen() { return seen; }, get told() { return told; } };
+    };
+    const askedAlerts = () => asked.filter((a) => a.url === AL);
+
+    it('are asked for every five minutes while a view is open, and tell it when they change or are taken back', async () => {
+      const p = live();
+      const view = stream(p);
+      assert.deepEqual(view.seen, []);
+      await run(p, 30, view.look);
+      assert.deepEqual(view.seen, ['止まりません']);
+      text = '変更';
+      await run(p, 900, view.look);
+      assert.deepEqual(view.seen, ['変更']);
+      const at = askedAlerts().map((a) => a.at);
+      assert.ok(at.slice(1).every((t, i) => t - (at[i] ?? 0) === NOTICE_INTERVAL_S * 1000));
+      assert.equal(askedAlerts()[1]?.validators.etag, '"a"');
+      text = '';
+      await run(p, NOTICE_INTERVAL_S + 10, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('end by themselves, also while the publisher repeats the file', async () => {
+      ends = now.getTime() / 1000 + 60;
+      const p = live();
+      const view = stream(p);
+      await run(p, 50, view.look);
+      assert.equal(view.seen.length, 1);
+      await run(p, 20, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('are not asked for because an alert may be due', async () => {
+      const p = live();
+      waiting = [FEED_KEY];
+      await run(p, 600);
+      assert.ok(asked.length > 10);
+      assert.equal(askedAlerts().length, 0);
+    });
+
+    it('are there at once for whoever looks again before they may be asked for again', async () => {
+      const p = live();
+      p.noticesOfRoute(ROUTE);
+      await run(p, WATCH_S + 60);
+      assert.deepEqual(p.state, [], 'nobody looks');
+      assert.equal(askedAlerts().length, 1);
+      assert.deepEqual(bodies(p), ['止まりません']);
+      assert.equal(p.noticesAtStop(`${FEED_KEY}:S2`, [ROUTE]).length, 1);
+      assert.equal(p.totals.notices, 1);
+    });
+
+    it('stay while the publisher does not answer, but not for ever; an unchanged file is an answer', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      answer = (url) => (url === AL ? { kind: 'unchanged' } : good(url));
+      await run(p, 2 * 3600, view.look);
+      assert.equal(view.seen.length, 1);
+      answer = (url) => (url === AL ? { kind: 'failed', reason: 'HTTP 500' } : good(url));
+      await run(p, 3000, view.look);
+      assert.equal(view.seen.length, 1);
+      await run(p, 1200, view.look);
+      assert.deepEqual(view.seen, []);
+    });
+
+    it('are looked up again in a new timetable file, without asking the publisher', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      const [first] = askedAlerts();
+      const path = join(dir, 'next.sqlite');
+      writeMergedFeeds(path, [{ ...spec, route: { ...spec.route, gtfsId: 'R9' }, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      db = new DatabaseSync(path, { readOnly: true });
+      await run(p, 10, view.look);
+      assert.deepEqual(view.seen, [], 'the route is gone');
+      db.close();
+      db = withAlerts;
+      await run(p, 10, view.look);
+      assert.equal(view.seen.length, 1);
+      assert.deepEqual(askedAlerts(), [first]);
+    });
+
+    /** The timetable file again, as another build, with this alerts address. */
+    const rebuilt = (name: string, alert_url?: string): DatabaseSync => {
+      const path = join(dir, `${name}.sqlite`);
+      writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP, ...(alert_url === undefined ? {} : { alert_url }) } }], extras);
+      return new DatabaseSync(path, { readOnly: true });
+    };
+
+    it('stay when a new timetable file comes while the publisher asks to be left alone, and that is respected', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 10, view.look);
+      await run(p, WATCH_S + 10); // Nobody looks: the file is not kept.
+      answer = (url) => (url === AL ? { kind: 'failed', reason: 'HTTP 429', retryAfterS: 7200 } : good(url));
+      const again = stream(p);
+      await run(p, NOTICE_INTERVAL_S, again.look);
+      const before = askedAlerts().length;
+      assert.equal(before, 2);
+      db = rebuilt('limited', AL);
+      await run(p, 600, again.look);
+      assert.equal(again.seen.length, 1);
+      assert.equal(askedAlerts().length, before);
+      db.close();
+    });
+
+    it('a new address is asked for the whole file; without one the notices go', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      const other = 'https://other.example/alerts.pb';
+      text = '新しい';
+      answer = (url) => (url === other ? alerts() : good(url));
+      const moved = db = rebuilt('moved', other);
+      await run(p, 10, view.look);
+      assert.deepEqual(asked.filter((a) => a.url === other).map((a) => a.validators), [{}]);
+      assert.deepEqual(view.seen, ['新しい']);
+      db = rebuilt('none');
+      await run(p, 10, view.look);
+      assert.deepEqual(view.seen, []);
+      moved.close();
+      db.close();
+    });
+
+    it('a new address, or none, that comes while the old one is being asked counts all the same', async () => {
+      const other = 'https://other.example/alerts.pb';
+      for (const to of [other, undefined]) {
+        asked = [];
+        db = withAlerts;
+        text = '古い';
+        let release = (): void => undefined;
+        answer = (url) => (url === AL ? new Promise((r) => { const a = alerts(); release = () => { r(a); }; }) : url === other ? alerts() : good(url));
+        const p = live();
+        const view = stream(p);
+        p.tick();
+        await new Promise(setImmediate);
+        assert.equal(askedAlerts().length, 1);
+        const swapped = db = rebuilt(to === undefined ? 'gone-meanwhile' : 'moved-meanwhile', to);
+        text = '新しい';
+        release();
+        await p.idle();
+        view.look();
+        assert.deepEqual(view.seen, [], 'the old answer');
+        await run(p, 10, view.look);
+        assert.deepEqual(view.seen, to === undefined ? [] : ['新しい']);
+        assert.deepEqual(asked.filter((a) => a.url === other).map((a) => a.validators), to === undefined ? [] : [{}]);
+        p.close();
+        swapped.close();
+      }
+    });
+
+    it('a new address never gets the old validators, also when a live round ends before the next tick', async () => {
+      const other = 'https://other.example/alerts.pb';
+      const p = live();
+      const view = stream(p);
+      await run(p, 30, view.look);
+      let release = (): void => undefined;
+      answer = (url) => (url === TU ? new Promise((r) => { release = () => { r({ kind: 'unchanged' }); }; }) : url === other ? alerts() : good(url));
+      p.ofRoute(ROUTE);
+      now = new Date(now.getTime() + 60_000);
+      p.tick(); // The live round is open, the notices are not due yet.
+      await new Promise(setImmediate);
+      const swapped = db = rebuilt('between-ticks', other);
+      now = new Date(now.getTime() + NOTICE_INTERVAL_S * 1000);
+      p.ofRoute(ROUTE);
+      answer = (url) => (url === other ? alerts() : good(url));
+      release();
+      await p.idle();
+      await run(p, 10, view.look);
+      assert.deepEqual(asked.filter((a) => a.url === other).map((a) => a.validators), [{}]);
+      swapped.close();
+    });
+
+    it('Retry-After holds for its host only, also when the address was away for a while', async () => {
+      const p = live();
+      const view = stream(p);
+      const other = 'https://other.example/alerts.pb';
+      answer = (url) => (url === AL ? { kind: 'failed', reason: 'HTTP 429', retryAfterS: 7200 } : url === other ? alerts() : good(url));
+      await run(p, 10, view.look);
+      const dbs = [db = rebuilt('away')];
+      await run(p, 10, view.look);
+      dbs.push(db = rebuilt('back', AL));
+      await run(p, 600, view.look);
+      assert.equal(askedAlerts().length, 1);
+      dbs.push(db = rebuilt('same-host', 'https://rt.example/new.pb'));
+      await run(p, 60, view.look);
+      assert.equal(asked.filter((a) => a.url === 'https://rt.example/new.pb').length, 0);
+      dbs.push(db = rebuilt('other-host', other));
+      await run(p, 10, view.look);
+      assert.deepEqual(view.seen, ['止まりません']);
+      for (const d of dbs) d.close();
+    });
+
+    it('a server that says "unchanged" to a request for the whole file is not asked again and again', async () => {
+      const p = live();
+      const view = stream(p);
+      await run(p, 10, view.look);
+      await run(p, WATCH_S + 10); // Nobody looks: the file is not kept.
+      answer = (url) => (url === AL ? { kind: 'unchanged' } : good(url));
+      const again = stream(p);
+      db = rebuilt('unchanged', AL);
+      await run(p, NOTICE_INTERVAL_S - 20, again.look);
+      assert.equal(askedAlerts().length, 2);
+      assert.equal(again.seen.length, 1);
+      db.close();
+    });
+
+    it('are asked for again after a new timetable file when nobody looked meanwhile', async () => {
+      const p = live();
+      p.noticesOfRoute(ROUTE);
+      await run(p, WATCH_S + 10);
+      const path = join(dir, 'later.sqlite');
+      writeMergedFeeds(path, [{ ...spec, realtime: { trip_update_url: TU, vehicle_position_url: VP, alert_url: AL } }], extras);
+      db = new DatabaseSync(path, { readOnly: true });
+      p.noticesOfRoute(ROUTE);
+      await run(p, 5);
+      assert.equal(askedAlerts().length, 2);
+      assert.deepEqual(askedAlerts()[1]?.validators, {}, 'the whole file');
+      assert.equal(bodies(p).length, 1);
+      db.close();
+    });
+
+    it('do not make an alert wait for live data that is not being asked for', async () => {
+      const p = live();
+      answer = (url) => (url === TU ? { kind: 'failed', reason: 'HTTP 429', retryAfterS: 3600 } : url === AL ? { kind: 'unchanged' } : good(url));
+      p.ofRoute(ROUTE);
+      await run(p, WATCH_S + 200);
+      answer = (url) => (url === AL ? new Promise(() => undefined) : good(url));
+      p.ofRoute(ROUTE);
+      p.tick();
+      await new Promise(setImmediate);
+      assert.equal(askedAlerts().length, 2, 'under way');
+      assert.equal(p.awaits(FEED_KEY), false);
+    });
+
+    it('never hold up live data: of the same feed or of another one', async () => {
+      let release: () => void = () => undefined;
+      answer = (url) => (url === AL ? new Promise((resolve) => { release = () => { resolve(alerts()); }; }) : good(url));
+      const p = live();
+      p.ofRoute(ROUTE);
+      p.tick();
+      await new Promise(setImmediate);
+      await new Promise(setImmediate);
+      assert.equal(p.ofRoute(ROUTE).length, 1, 'the bus is there');
+      assert.equal(p.awaits(FEED_KEY), false);
+      now = new Date(now.getTime() + 60_000);
+      p.tick();
+      await new Promise(setImmediate);
+      await new Promise(setImmediate);
+      assert.deepEqual(asked.filter((a) => a.at === now.getTime()).map((a) => a.url), [TU, VP], 'the host is asked for live data all the same');
+      release();
+      await p.idle();
+      assert.equal(bodies(p).length, 1);
+    });
+  });
+
+  it('slow alerts files: one at a time per host, two in all, and live data of every feed goes on', async () => {
+    const path = join(dir, 'slow.sqlite');
+    const keys = Array.from({ length: 5 }, (_, i) => `80000202820${String(10 + i)}-x`);
+    const operator = (i: number): string => `00000000-0000-4000-8000-0000000001${String(10 + i)}`;
+    // The first three alerts files share a host.
+    writeMergedFeeds(path, keys.map((key, i) => ({
+      ...spec, key, operatorId: operator(i), realtime: { trip_update_url: `https://live${String(i)}.example/${key}.pb`, alert_url: `https://${i < 3 ? 'one' : `a${String(i)}`}.example/${key}.pb` },
+    })), { ...extras, operators: new Map(keys.map((_, i) => [operator(i), { slug: `o${String(i)}`, name: { ja: '町' }, defaultVisibility: 'public' as const }])) });
+    db0 = db;
+    db = new DatabaseSync(path, { readOnly: true });
+    const release: (() => void)[] = [];
+    answer = (url) => (url.includes('live') ? { kind: 'unchanged' } : new Promise((r) => { release.push(() => { r({ kind: 'unchanged' }); }); }));
+    const p = live();
+    const settle = async (): Promise<void> => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
+    for (const k of keys) p.ofRoute(`${k}:R1`);
+    p.tick();
+    await settle();
+    const alertHosts = () => asked.filter((a) => !a.url.includes('live')).map((a) => new URL(a.url).hostname);
+    assert.deepEqual(alertHosts(), ['one.example', 'a3.example']);
+    assert.equal(asked.filter((a) => a.url.includes('live')).length, 5);
+    now = new Date(now.getTime() + 60_000);
+    p.tick();
+    await settle();
+    assert.equal(asked.filter((a) => a.url.includes('live')).length, 10);
+    while (release.length > 0) {
+      release.shift()?.();
+      await settle();
+    }
+    assert.equal(alertHosts().length, 5);
+    await p.idle();
+    db.close();
+    db = db0;
   });
 
   it('many feeds of one host all get their turn', async () => {

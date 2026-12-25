@@ -31,11 +31,15 @@ export interface FileTrip { ref: string; startTimeS: number; pattern: FilePatter
 interface OpenFile {
   feeds: Map<string, PublisherFeed>;
   trip: StatementSync;
+  route: StatementSync;
+  stopRoutes: StatementSync;
   patternStops: StatementSync;
   calendar: StatementSync;
   exceptions: StatementSync;
   patterns: Map<number, FilePattern | null>;
   calendars: Map<number, CalendarRow | null>;
+  /** Trips by route ref; 0 without the route. */
+  tripCounts: Map<string, number>;
 }
 
 const NO_HOLIDAYS: ReadonlySet<string> = new Set();
@@ -87,12 +91,20 @@ export class PublisherTimetable {
           select t.start_time, t.calendar, p.id as pattern, p.key as pattern_key, r.gtfs_id as route
             from trip t join feed f on f.id = t.feed join pattern p on p.id = t.pattern join route r on r.id = p.route
            where f.key = ? and t.gtfs_id = ?`),
+        route: db.prepare(`
+          select r.id, (select count(*) from pattern p join trip t on t.pattern = p.id where p.route = r.id) as trips
+            from route r join feed f on f.id = r.feed where f.key = ? and r.gtfs_id = ?`),
+        stopRoutes: db.prepare(`
+          select distinct r.gtfs_id from stop s join feed f on f.id = s.feed join pattern_stop ps on ps.stop = s.id
+                 join pattern p on p.id = ps.pattern join route r on r.id = p.route
+           where f.key = ? and s.gtfs_id = ?`),
         patternStops: db.prepare(`
           select ps.seq, ps.arrival, ps.departure, s.gtfs_id from pattern_stop ps join stop s on s.id = ps.stop where ps.pattern = ? order by ps.seq`),
         calendar: db.prepare('select weekdays, start_date, end_date from calendar where id = ?'),
         exceptions: db.prepare('select start_date, end_date, type from calendar_exception where calendar = ?'),
         patterns: new Map(),
         calendars: new Map(),
+        tripCounts: new Map(),
       };
       this.#open.set(db, f);
     }
@@ -102,6 +114,35 @@ export class PublisherTimetable {
   /** Feeds of the file with a live data address, by feed key. */
   feeds(): ReadonlyMap<string, PublisherFeed> {
     return this.#file()?.feeds ?? new Map<string, PublisherFeed>();
+  }
+
+  /** The file open now, only to be compared: refs found in one file may be gone in the next. */
+  get file(): object | null {
+    return this.#db();
+  }
+
+  hasRoute(feedKey: string, gtfsId: string): boolean {
+    return this.tripCount(feedKey, gtfsId) > 0;
+  }
+
+  /** How many trips the route has; 0: no such route. */
+  tripCount(feedKey: string, gtfsId: string): number {
+    const f = this.#file();
+    const ref = stableRef(feedKey, gtfsId);
+    if (!f || ref === undefined) return 0;
+    let n = f.tripCounts.get(ref);
+    if (n === undefined) {
+      n = (f.route.get(feedKey, gtfsId) as { trips: number } | undefined)?.trips ?? 0;
+      // Not remembered for unknown ids: a feed can name any number of them.
+      if (n > 0) f.tripCounts.set(ref, n);
+    }
+    return n;
+  }
+
+  /** Refs of the routes that serve the stop. */
+  routesAt(feedKey: string, stopGtfsId: string): string[] {
+    const rows = (this.#file()?.stopRoutes.all(feedKey, stopGtfsId) ?? []) as { gtfs_id: string }[];
+    return rows.flatMap((r) => stableRef(feedKey, r.gtfs_id) ?? []);
   }
 
   trip(feedKey: string, gtfsId: string): FileTrip | undefined {

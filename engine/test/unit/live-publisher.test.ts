@@ -10,6 +10,7 @@ import type { LiveSnapshot } from '../../src/live/types.ts';
 import type { RouteTripView, ViewContext } from '../../src/live/views.ts';
 import { routeView, stopView } from '../../src/live/views.ts';
 import { Matcher } from '../../src/publisher-rt/match.ts';
+import { noticesAtStop, noticesOnRoute, readNotices } from '../../src/publisher-rt/notices.ts';
 import { readFeed } from '../../src/publisher-rt/read.ts';
 import { PublisherTimetable } from '../../src/publisher-rt/timetable.ts';
 import { ImportedLookup } from '../../src/timetables/directory.ts';
@@ -35,7 +36,7 @@ describe('publishers\' live data in the live API', () => {
   before(() => { db = open('public'); });
   after(() => { for (const d of dbs) d.close(); rmSync(dir, { recursive: true, force: true }); });
 
-  const context = (now: Date, tu: Record<string, unknown>[], vp: Record<string, unknown>[] = [], file = db): ViewContext => {
+  const context = (now: Date, tu: Record<string, unknown>[], vp: Record<string, unknown>[] = [], file = db, alerts: Record<string, unknown>[] = []): ViewContext => {
     const snapshot: LiveSnapshot = {
       loadedAt: now, operators: [], routes: [], stops: [], patterns: [], patternStops: [], trips: [], instances: [],
       staffRoles: [], driverVehicles: [], memberships: [], audienceRoutes: [], tripAudiences: [], subscriptions: [], followedStops: [],
@@ -44,9 +45,15 @@ describe('publishers\' live data in the live API', () => {
     const trips = [...new Matcher(new PublisherTimetable(() => file)).match(FEED_KEY, 'Asia/Tokyo', {
       tripUpdates: readFeed(rtFile(now, tu.map((tripUpdate) => ({ tripUpdate })))), vehiclePositions: readFeed(rtFile(now, vp.map((vehicle) => ({ vehicle })))),
     }, now).trips.values()];
+    const timetable = new PublisherTimetable(() => file);
+    const notices = readNotices(FEED_KEY, readFeed(rtFile(now, alerts.map((alert) => ({ alert })))), timetable);
     return {
       dir: new Directory(snapshot, new ImportedLookup(() => file)), runtime: () => undefined, fix: () => undefined, atStartStop: () => undefined,
-      publisher: { ofRoute: (id) => trips.filter((t) => t.pattern.routeId === id), atStop: (id) => trips.filter((t) => t.pattern.stops.some((s) => s.stopId === id)) },
+      publisher: {
+        ofRoute: (id) => trips.filter((t) => t.pattern.routeId === id), atStop: (id) => trips.filter((t) => t.pattern.stops.some((s) => s.stopId === id)),
+        noticesOfRoute: (id) => noticesOnRoute(notices, id, now.getTime(), () => timetable.tripCount(FEED_KEY, 'R1')),
+        noticesAtStop: (id, routes) => noticesAtStop(notices, id, routes, now.getTime()),
+      },
       now, staleAfterS: 120, routeWindowS: 3600,
     };
   };
@@ -103,10 +110,36 @@ describe('publishers\' live data in the live API', () => {
     assert.deepEqual(v.routes.map((r) => r.id), [ROUTE]);
   });
 
+  const closed = (informedEntity: Record<string, unknown>[]) => ({
+    activePeriod: [{ start: jst('00:00:00').getTime() / 1000, end: jst('23:00:00').getTime() / 1000 }], informedEntity, descriptionText: { translation: [{ text: '病院は止まりません', language: 'ja' }] },
+  });
+
+  it('gives the publisher\'s notices on the route and at its stops, but not in the day part', () => {
+    const ctx = context(jst('08:12:00'), [], [], db, [closed([{ routeId: 'R1' }])]);
+    const [n] = routeView(ctx, VISITOR, ROUTE)?.notices ?? [];
+    assert.deepEqual([n?.title, n?.body, n?.url, n?.endsAt], [{}, { ja: '病院は止まりません' }, {}, jst('23:00:00').toISOString()]);
+    assert.equal(routeView(ctx, VISITOR, ROUTE, 'live')?.notices?.length, 1);
+    assert.ok(!('notices' in (routeView(ctx, VISITOR, ROUTE, 'day') ?? {})));
+    assert.deepEqual(stopView(ctx, VISITOR, `${FEED_KEY}:S1`)?.notices?.map((x) => x.routeIds), [[ROUTE]]);
+    assert.ok(!('notices' in (routeView(context(jst('08:12:00'), []), VISITOR, ROUTE) ?? {})), 'no empty list');
+  });
+
+  it('names the trips, or only the stop, a notice is about', () => {
+    const some = context(jst('08:12:00'), [], [], db, [closed([{ trip: { tripId: 'T1' } }, { trip: { tripId: 'T2' } }])]);
+    assert.deepEqual(routeView(some, VISITOR, ROUTE)?.notices?.[0]?.tripIds, [`${FEED_KEY}:T1`, `${FEED_KEY}:T2`]);
+    const all = context(jst('08:12:00'), [], [], db, [closed(['T1', 'T2', 'N1'].map((tripId) => ({ trip: { tripId } })))]);
+    assert.equal(routeView(all, VISITOR, ROUTE)?.notices?.[0]?.tripIds, undefined);
+    const stop = context(jst('08:12:00'), [], [], db, [closed([{ stopId: 'S3' }])]);
+    assert.equal(stopView(stop, VISITOR, `${FEED_KEY}:S3`)?.notices?.length, 1);
+    assert.equal(stopView(stop, VISITOR, `${FEED_KEY}:S1`)?.notices, undefined);
+    assert.equal(routeView(stop, VISITOR, ROUTE)?.notices?.length, 1);
+  });
+
   it('shows nothing of a route the viewer may not see', () => {
     const now = jst('08:12:00');
     const hidden = open('invited_eta');
-    const ctx = context(now, [late], [bus(now)], hidden);
+    const ctx = context(now, [late], [bus(now)], hidden, [closed([{ agencyId: '1' }])]);
+    assert.deepEqual(ctx.dir.access.visibleRoutesAt(null, `${FEED_KEY}:S1`), []);
     assert.equal(routeView(ctx, VISITOR, ROUTE), null);
     assert.equal(stopView(ctx, VISITOR, `${FEED_KEY}:S1`), null);
   });

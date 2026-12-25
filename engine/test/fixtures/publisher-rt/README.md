@@ -10,3 +10,5 @@ Four publishers' files as fetched on Friday 2026-12-25 at about 07:30 JST, cut t
 | `nagai` | 永井バス | one delay at the next stop, no `start_date` | CC BY 4.0 |
 
 All from the [GTFS data repository](https://gtfs-data.jp/); changed only by leaving out the other trips, the shapes and the names in other languages. Licence texts: [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+The `*.alerts.pb` files (server#91) are the same day's alerts, fetched at about 15:25 JST and read by `test/unit/publisher-rt-notices.test.ts`: `nagai` (永井バス, cut to three alerts of each of its two messages), `mie-chusei` (三重交通 中勢営業所), `kuma` (熊本バス) and `chita` (知多市コミュニティバス「あいあいバス」), all CC BY 4.0, otherwise unchanged.
