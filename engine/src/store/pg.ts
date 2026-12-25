@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, DeviceTarget, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -691,7 +691,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
       previous = run.catch(() => undefined);
       return run;
     };
-    const [ofStops, ofTrips, ofAudiences, byRef, routes, following] = await Promise.all([
+    // Before the follows: a push target that comes meanwhile then differs from this one, and the follows are read again (server#502).
+    const following = await sql<DeviceTarget[]>`
+      select d.id as "deviceId", ${this.#deviceTarget()} as target from public.device d
+       where exists (select 1 from public.subscription s where s.device_id = d.id)`;
+    const [ofStops, ofTrips, ofAudiences, byRef, routes] = await Promise.all([
       inBatches(sql<Row[]>`
         -- A device's visible routes, worked out once per device (materialized,
         -- grouped), not once per follow: inlined, it ran per subscription,
@@ -833,12 +837,11 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
         select r.id, r.name, r.short_name
           from public.route r
          where exists (select 1 from public.subscription s where s.operator_id = r.operator_id)`,
-      sql<{ device_id: string }[]>`select distinct device_id from public.subscription`,
     ]);
     return {
       subscriptions: [...ofStops, ...ofTrips, ...ofAudiences, ...byRef],
       routes: routes.map((r) => ({ id: r.id, name: r.name, shortName: r.short_name })),
-      followingDevices: following.map((r) => r.device_id),
+      followingDevices: following.map((r) => ({ deviceId: i(r.deviceId), target: r.target })),
     };
   }
 
@@ -876,6 +879,17 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
   async claimNotice(id: string): Promise<boolean> {
     const rows = await this.sql`update public.follow_notice set pushed_at = now() where id = ${id} and pushed_at is null returning id`;
     return rows.length > 0;
+  }
+
+  /** A digest, not the push target itself: it is held for every device with a follow. */
+  #deviceTarget(): postgres.PendingQuery<postgres.Row[]> {
+    return this.sql`md5(coalesce(d.push_token, '') || '|' || coalesce(d.language, ''))`;
+  }
+
+  async loadDeviceTargets(deviceIds: readonly string[]): Promise<DeviceTarget[]> {
+    const rows = await this.sql<DeviceTarget[]>`
+      select d.id as "deviceId", ${this.#deviceTarget()} as target from public.device d where d.id = any(${[...deviceIds]}::uuid[])`;
+    return [...rows];
   }
 
   async loadPausePushes(): Promise<PausePush[]> {

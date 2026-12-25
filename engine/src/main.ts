@@ -162,6 +162,7 @@ else if (config.publisherRealtime !== null) log.warn('PUBLISHER_REALTIME has no 
 const subscriptionChanges = alerts === null ? null : new SubscriptionChanges({
   reload: () => alerts.reloadSubscriptions(),
   followed: () => alerts.followedNow(),
+  targetsChanged: (deviceIds) => alerts.targetsChanged(deviceIds),
   sendNotices: () => { alerts.sendNotices(); },
   log,
 });
