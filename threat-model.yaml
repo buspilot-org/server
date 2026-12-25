@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:93b8d0a5e18a4187cdea1725584f286da6588aeea0039212493f050122c9297c
+prose_version: threat-model.md@sha256:d935fd93a6fc678755ddac6991f431a8950efef41180de1bc815a16e36f1abab
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 638
+  documented: 639
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -1825,6 +1825,19 @@ entry_points:
       kind: documented
       source: README "Live trips"
 - component: database
+  id: start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)
+  parameters:
+  - name: pattern, vehicle, day, recording id, version of the line looked at
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — starting: caller''s rights, as save_live_trip; line and decision: owners and editors of the
+      operator; a line is used only in the version that was looked at; the drive has no route and no audience, so riders do
+      not see it; status and decision are not writable through the Data API'
+    provenance:
+      kind: documented
+      source: README "Recording a pattern's line"
+- component: database
   id: save_weekly_shift(…), delete_weekly_shift(id, updated_at)
   parameters:
   - name: weekdays, times, person, vehicle, trips, dates, note
@@ -2979,7 +2992,7 @@ contract_dimensions:
   dimension: resource-complexity
   status: claimed
   conditions: 'per-device and per-IP rate limits; body 8 KiB in the code (engine/src/http/positions.ts:81); positions that
-    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:794)'
+    wait while two shifts share a bus: at most 20,000 per bus in memory, then the oldest go (engine/src/core/engine.ts:795)'
   property_id: P-POSITION-SENDER-BOUND
   provenance:
     kind: documented

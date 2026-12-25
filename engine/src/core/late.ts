@@ -9,6 +9,7 @@
  * nothing here reaches the trip itself, the live API or alerts.
  */
 import type { Thresholds } from '../config.ts';
+import type { XY } from '../geo/plane.ts';
 import { windowOpen } from './assigner.ts';
 import { allStopsFinal } from './stops.ts';
 import { secondsBetween } from './time.ts';
@@ -34,6 +35,7 @@ export interface LateTrip {
   finished: boolean;
   /** The last position kept. */
   keptAt: Date | null;
+  keptXY: XY | null;
   /** The shift's end as the positions show it, and as written. */
   endAt: Date | null;
   endWritten: Date | null;
@@ -62,7 +64,7 @@ export function lateTripOf(trips: Iterable<TripRuntime>, vehicleId: string, at: 
 export function startLateTrip(shiftId: string, vehicleId: string, tr: TripRuntime): LateTrip {
   return {
     shiftId, vehicleId, tripInstanceId: tr.instance.id, progress: { ...tr.progress, status: 'active' },
-    movedM: tr.progress.progressM, movedAt: tr.progress.progressAt, finished: false, keptAt: null, endAt: null, endWritten: null,
+    movedM: tr.progress.progressM, movedAt: tr.progress.progressAt, finished: false, keptAt: null, keptXY: null, endAt: null, endWritten: null,
   };
 }
 
