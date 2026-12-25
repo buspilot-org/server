@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:8779a347d2b567100a06a7a1c1c4502c9b167e1f9d4a782d9274a1808575439b
+prose_version: threat-model.md@sha256:deb18846e04c48e32c312df0785c1eb49e552d59086fb52e6690c0b2bf2f3634
 model_status: accepted
 triage_policy: strict
 confidence:

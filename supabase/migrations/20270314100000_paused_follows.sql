@@ -21,9 +21,10 @@
 --   push, in the daytime of the operator's time zone. The change log tells
 --   the engine at once. private.claim_pause_push refuses an old request and
 --   the night, and says until when the push may still arrive.
--- * subscription.pause_told_at: the engine claimed the push. One push per
+-- * private.pause_told: when the engine claimed the push. One push per
 --   device and operator for a pause, even when its follows pause at different
---   hours. Kept when the routes run again: if they pause again within 30
+--   hours, or the rider changes or makes a follow after it. Kept when the
+--   routes run again: if they pause again within 30
 --   days, there is the note but no second push.
 --
 -- Nothing is stopped here: trips, routes, stops and follows stay as they are.
@@ -42,17 +43,25 @@ create table private.route_pause (
 comment on table private.route_pause is
   'Operators whose scheduled routes are paused because their plan has none, and since when (server#260). Kept by private.sync_route_pauses().';
 
+create table private.pause_told (
+  device_id uuid not null references public.device (id) on delete cascade,
+  operator_id uuid not null references public.operator (id) on delete cascade,
+  told_at timestamptz not null,
+  primary key (device_id, operator_id)
+);
+create index pause_told_operator_idx on private.pause_told (operator_id);
+
+comment on table private.pause_told is
+  'When a device was last pushed that its follows with an operator are paused (server#260). Written by private.claim_pause_push.';
+
 alter table public.subscription
   add column live_paused_at timestamptz,
-  add column pause_push_requested_at timestamptz,
-  add column pause_told_at timestamptz;
+  add column pause_push_requested_at timestamptz;
 
 comment on column public.subscription.live_paused_at is
   'Live times and alerts of this follow are paused since the last bus shown live was over (server#260); null: not paused. The rider app says so. Written only by the database.';
 comment on column public.subscription.pause_push_requested_at is
   'The engine is to push the pause to this device now (server#260). Written only by the database and the engine.';
-comment on column public.subscription.pause_told_at is
-  'When the rider was last pushed a pause of this follow (server#260). Written only by the database and the engine.';
 
 create index subscription_live_paused_idx on public.subscription (operator_id) where live_paused_at is not null;
 create index subscription_pause_push_idx on public.subscription (pause_push_requested_at) where pause_push_requested_at is not null;
@@ -67,7 +76,6 @@ as $$
 begin
   new.live_paused_at := null;
   new.pause_push_requested_at := null;
-  new.pause_told_at := null;
   return new;
 end;
 $$;
@@ -317,9 +325,9 @@ begin
            and (s.pause_push_requested_at is null or s.pause_push_requested_at < p_now - interval '3 hours')
            and (s.muted_until is null or s.muted_until <= p_now)
            and not exists (
-             select 1 from public.subscription x
+             select 1 from private.pause_told x
               where x.device_id = s.device_id and x.operator_id = s.operator_id
-                and x.pause_told_at >= v_since - interval '30 days');
+                and x.told_at >= v_since - interval '30 days');
       end if;
     exception when others then
       -- One operator never holds up the others.
@@ -348,14 +356,18 @@ as $$
      where op.id = p_operator_id
   ), claimed as (
     update public.subscription s
-       set pause_told_at = p_now, pause_push_requested_at = null
+       set pause_push_requested_at = null
       from o
      where s.device_id = p_device_id
        and s.operator_id = o.id
        and s.live_paused_at is not null
        and s.pause_push_requested_at > p_now - interval '30 minutes'
        and o.local_now::time >= '07:00' and o.local_now::time < '20:59'
-    returning extract(epoch from o.local_now::date + time '21:00' - o.local_now)::integer as seconds
+    returning s.device_id, s.operator_id, extract(epoch from o.local_now::date + time '21:00' - o.local_now)::integer as seconds
+  ), told as (
+    insert into private.pause_told (device_id, operator_id, told_at)
+    select distinct c.device_id, c.operator_id, p_now from claimed c
+    on conflict (device_id, operator_id) do update set told_at = excluded.told_at
   )
   select min(seconds) from claimed;
 $$;

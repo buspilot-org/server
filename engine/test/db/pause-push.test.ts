@@ -39,7 +39,8 @@ describe('paused follows', () => {
               values (${id('a1')}, ${OP}, ${DEVICE}, 'stop', ${id('21')}), (${id('a2')}, ${OP}, ${DEVICE}, 'stop', ${id('22')})`;
   });
   beforeEach(async () => {
-    await sql`update public.subscription set live_paused_at = null, pause_push_requested_at = null, pause_told_at = null where operator_id = ${OP}`;
+    await sql`update public.subscription set live_paused_at = null, pause_push_requested_at = null where operator_id = ${OP}`;
+    await sql`delete from private.pause_told where operator_id = ${OP}`;
   });
   after(async () => {
     await cleanup();
@@ -57,8 +58,8 @@ describe('paused follows', () => {
     assert.equal(got.length, 1, 'one of two engines');
     assert.ok(got[0] !== undefined && got[0] > 7 * 3600 && got[0] <= 9 * 3600, `seconds until 21:00: ${got[0]}`);
     assert.deepEqual(await mine(), []);
-    const [row] = await sql<{ told: number }[]>`select count(*)::int as told from public.subscription where operator_id = ${OP} and pause_told_at is not null`;
-    assert.equal(row?.told, 2);
+    const [row] = await sql<{ told: number }[]>`select count(*)::int as told from private.pause_told where operator_id = ${OP} and device_id = ${DEVICE}`;
+    assert.equal(row?.told, 1);
   });
 
   it('names the stop when there is only one; no push for an old request or once the routes run again', async () => {
