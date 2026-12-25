@@ -63,12 +63,14 @@ describe('publishers\' notices: whom they are about', () => {
     const old = [{ agencyId: '1', routeId: 'OLD' }, { agencyId: '1', trip: { tripId: 'OLD' } }, { agencyId: '1', stopId: 'OLD' }];
     assert.deepEqual(read({ informedEntity: old }, { informedEntity: [] }), []);
     assert.deepEqual(read({ informedEntity: [{ agencyId: '1', trip: { startDate: '20261225' } }] }), [], 'a trip it does not name');
+    assert.deepEqual(read({ informedEntity: [{ trip: { routeId: 'R1', startTime: '08:00:00' } }, { stopId: 'S1', trip: { startTime: '08:00:00' } }] }), [], 'one bus, but not which');
+    assert.equal(onRoute(read({ informedEntity: [{ trip: { routeId: 'R1' } }] })).length, 1);
   });
 
   it('buses only: a notice for all trains is not for these riders', () => {
     assert.deepEqual(read({ informedEntity: [{ agencyId: '1', routeType: 1 }] }), []);
     assert.equal(onRoute(read({ informedEntity: [{ routeType: 3 }] })).length, 1);
-    assert.equal(onRoute(read({ informedEntity: [{ routeType: 702 }] })).length, 1);
+    for (const routeType of [11, 200, 702, 800]) assert.equal(onRoute(read({ informedEntity: [{ routeType }] })).length, 1);
   });
 
   it('at a stop only the routes the viewer may see', () => {
@@ -110,7 +112,9 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(plainText('<b>運休</b><br/>1月<script>alert(1)</script>', 100), '運休\n1月alert(1)');
     assert.equal(plainText('<<b>script>x', 100), 'x', 'also when taking out one makes another');
     assert.equal(plainText('A\u202Eevil\u202C\u200B\u0000\u0007B', 100), 'AevilB');
-    assert.equal(plainText('<<<<<<b>b>b>b>b>img src=x onerror=alert(1)>hi', 100), 'img src=x onerror=alert(1)hi', 'nested deeper than it looks');
+    assert.equal(plainText('<<<<<<b>b>b>b>b>img src=x onerror=alert(1)>hi', 100), 'img src=x onerror=alert(1)>hi', 'nested deeper than it looks');
+    assert.equal(plainText('運休<img src=x onerror=alert(1) ', 100), '運休img src=x onerror=alert(1)', 'never closed');
+    assert.equal(plainText('<<!-- a', 100), '!-- a');
     assert.equal(plainText(' a \r\n\r\n\r\n\r\n  b\t c ', 100), 'a\n\nb c');
     assert.equal(plainText('a\r\nb', 100, true), 'a b');
     assert.equal(plainText('5 < 6 と ＜重要＞', 100), '5 < 6 と ＜重要＞');
@@ -145,6 +149,8 @@ describe('publishers\' notices: text from outside', () => {
     assert.deepEqual(asked, { stops: 1, trips: 0 }, 'the stop alone used up the limit');
     look(...times(3000, (i) => ({ stopId: `S${String(i)}` })));
     assert.equal(asked.stops, MAX_STOPS);
+    look(...times(50, () => ({ trip: { tripId: 'T1' } })));
+    assert.equal(asked.trips, 1);
     look(...times(MAX_NAMED + 500, (i) => ({ trip: { tripId: `X${String(i)}` } })));
     assert.equal(asked.trips, MAX_NAMED);
     assert.equal(read(...times(MAX_ALERTS + 5, (i) => ({ descriptionText: ja(String(i)) }))).length, MAX_ALERTS);
@@ -153,6 +159,8 @@ describe('publishers\' notices: text from outside', () => {
   it('in Japanese and English only, without readings; no language is Japanese', () => {
     const headerText = { translation: [{ text: 'よみ', language: 'ja-Hrkt' }, { text: '題' }, { text: 'Title', language: 'en-US' }, { text: '제목', language: 'ko' }, { text: '題2', language: 'ja' }] };
     assert.deepEqual(onRoute(read({ headerText }))[0]?.title, { ja: '題', en: 'Title' });
+    const late = { translation: [...Array.from({ length: 2 }, () => ({ text: '<b></b>', language: 'ja' })), { text: '題', language: 'ja' }] };
+    assert.deepEqual(onRoute(read({ headerText: late }))[0]?.title, {}, 'two tries, no more');
     assert.deepEqual(read({ headerText: ja('<b></b>'), descriptionText: ja(' ') }), [], 'nothing to say');
   });
 
@@ -171,7 +179,9 @@ describe('publishers\' notices: text from outside', () => {
     assert.equal(shown.length, MAX_NOTICES);
     assert.equal(shown[0]?.body.ja, '29');
     const twice = readFeed(rtFile(new Date(now), [{ id: 'A', alert: alert({}) }, { id: 'A', alert: alert({ descriptionText: ja('他') }) }]));
-    assert.equal(new Set(readNotices(KEY, twice, timetable).map((n) => n.id)).size, 2);
+    const ids = readNotices(KEY, twice, timetable).map((n) => n.id);
+    assert.equal(new Set(ids).size, 2);
+    assert.notEqual(read({ descriptionText: ja('他') })[0]?.id, ids[0]);
   });
 
   it('keeps its id when the publisher changes the text', () => {

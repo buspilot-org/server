@@ -13,8 +13,9 @@
  *   MAX_BACKOFF_S, each file on its own, and `Retry-After` is respected (up
  *   to MAX_RETRY_AFTER_S). The wait also holds when the interest ended and
  *   comes back.
- * - **How many at once:** one feed per host, MAX_PARALLEL in all; the one
- *   waiting longest comes first, as soon as its host is free.
+ * - **How many at once:** one feed per host, MAX_PARALLEL in all, counted for
+ *   live files and for notices apart; the one waiting longest comes first,
+ *   as soon as its host is free.
  * - **Which feeds:** those the configuration names, and only addresses in
  *   the timetable file. Off without a configuration.
  *
@@ -83,6 +84,8 @@ interface NoticeState {
   answeredAt: number;
   /** What viewers were told: the list and which of it counted. */
   told: string;
+  /** The address they were read from. */
+  url: string | null;
 }
 
 interface FileState {
@@ -132,7 +135,7 @@ export interface PollerMetrics { requests: number; unchanged: number; failures: 
 
 const newFile = (): FileState => ({ feed: null, validators: {}, failures: 0, told: null, nextAt: 0, answered: false });
 
-const newNotices = (): NoticeState => ({ list: [], timetable: null, hash: '', answeredAt: 0, told: '' });
+const newNotices = (): NoticeState => ({ list: [], timetable: null, hash: '', answeredAt: 0, told: '', url: null });
 
 /** What a run has to show: `d` delays or a cancellation, `p` a position. */
 const partsOf = (t: PublisherTrip | undefined): string => (t ? `${t.predictedAt ? 'd' : ''}${t.position ? 'p' : ''}` : '');
@@ -261,6 +264,7 @@ export class PublisherLive {
     const { timetable } = this.#o;
     n.list = file ? readNotices(feed.key, file, timetable) : [];
     n.timetable = timetable.file;
+    n.url = feed.alerts;
     n.hash = n.list.length === 0 ? '' : createHash('sha256').update(JSON.stringify(n.list, (_, v: unknown) => (v instanceof Set || v instanceof Map ? [...v] : v))).digest('base64url');
   }
 
@@ -333,15 +337,24 @@ export class PublisherLive {
 
   /** A new timetable file: the routes and trips of the notices are looked up again. */
   #newTimetable(feed: PublisherFeed, s: FeedState, now: number): void {
-    const { timetable } = s.notices;
-    if (timetable === null || timetable === this.#o.timetable.file || s.polling.notices) return;
+    const n = s.notices;
+    if (n.timetable === null || n.timetable === this.#o.timetable.file || s.polling.notices) return;
     const f = s.files.alerts;
-    if (f.feed === null) {
-      // Not kept (`#rest`): asked for again, whole, unless the publisher is to be left alone.
-      f.validators = {};
-      if (f.failures === 0) f.nextAt = now;
+    if (feed.alerts === null) {
+      s.notices = { ...newNotices(), told: n.told };
+      s.files.alerts = newFile();
+      return;
     }
-    this.#readNotices(feed, s);
+    if (f.feed !== null && n.url === feed.alerts) {
+      this.#readNotices(feed, s);
+      return;
+    }
+    // Not kept (`#rest`), or from another address: asked for again, whole, unless the publisher is to be left alone.
+    // Until then those found stay: they name routes and trips by their GTFS ids, and what is gone matches nothing.
+    n.timetable = this.#o.timetable.file;
+    f.feed = null;
+    f.validators = {};
+    if (f.failures === 0) f.nextAt = now;
   }
 
   #due(lane: Lane, feed: PublisherFeed, s: FeedState, now: number): FileKind[] {

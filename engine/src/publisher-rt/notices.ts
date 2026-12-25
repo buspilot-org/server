@@ -96,8 +96,8 @@ export function plainText(s: string, max: number, oneLine = false): string {
     if (less === t) break;
     t = less;
   }
-  // Nested deeper than any text is: no brackets at all then.
-  if (t.search(TAG) >= 0) t = t.replace(/[<>]/g, '');
+  // Nested deeper than any text is, or never closed: at least no bracket that could begin a tag.
+  t = t.replace(/<+(?=[a-z/!?])/gi, '');
   t = t.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\S\n\u3000]+/g, ' ');
   t = (oneLine ? t.split('\n').map((l) => l.trim()).filter((l) => l !== '').join(' ') : t.replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n')).trim();
   const chars = Array.from(t); // whole characters, not halves of an emoji
@@ -192,6 +192,8 @@ function resolve(target: Target, feedKey: string, e: Entity, timetable: NoticeTi
   if (e.trip?.tripId) {
     const trip = timetable.trip(feedKey, e.trip.tripId);
     if (trip) widen(target, trip.pattern.routeId, trip.ref, stop);
+  } else if (e.trip?.startTime) {
+    // One bus, but not which: shown for the whole route, it would mislead.
   } else if (routeGtfsId) {
     const route = timetable.hasRoute(feedKey, routeGtfsId) ? stableRef(feedKey, routeGtfsId) : undefined;
     if (route !== undefined) widen(target, route, null, stop);
@@ -210,7 +212,10 @@ export function readNotices(feedKey: string, feed: RtFeed, timetable: NoticeTime
   const byText = new Map<string, Notice>();
   const found = remembering(timetable, feedKey);
   let left = MAX_NAMED;
-  const names = new Set<string>();
+  // Some give every alert the same id: then the text names the notice.
+  const ids = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id } of feed.entity) if (id !== undefined) (ids.has(id) ? repeated : ids).add(id);
   for (const { id, alert } of feed.entity.filter((e) => e.alert !== undefined).slice(0, MAX_ALERTS)) {
     if (!alert) continue;
     const title = texts(alert.headerText, (s) => plainText(s, MAX_TITLE, true));
@@ -226,11 +231,7 @@ export function readNotices(feedKey: string, feed: RtFeed, timetable: NoticeTime
     const key = JSON.stringify([title, body, url]);
     let notice = byText.get(key);
     if (!notice) {
-      const nameOf = (what: string): string => createHash('sha256').update(`${feedKey}\n${what}`).digest('base64url').slice(0, 16);
-      let name = nameOf(id ?? key);
-      // Some give every alert the same id: the text tells them apart.
-      if (names.has(name)) name = nameOf(`${id ?? ''}\n${key}`);
-      names.add(name);
+      const name = createHash('sha256').update(`${feedKey}\n${id === undefined || repeated.has(id) ? key : id}`).digest('base64url').slice(0, 16);
       byText.set(key, notice = { id: name, title, body, url, parts: [] });
     }
     notice.parts.push({ periods: periodsOf(alert), target });
