@@ -11,11 +11,12 @@
 --          I3 TA +2 days active, final stop arrived; I4 TB today planned;
 --          I5 TC today planned; I6 TA +3 days completed; I7 TA +4 days
 --          planned (Office cancels it); I8 TA +5 days planned, I9 TA +6 days
---          active, I10 TA +7 days planned (only while not started, server#512)
+--          active, I10 TA +7 days planned (only while not started, server#512);
+--          I11 TD (12:00, usual vehicle B1) today planned
 --   rider R (anonymous account)
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(44);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b5400000-0000-4000-8000-0000000000a1', 'owner-x@example.test', false, '{}'),
@@ -57,7 +58,8 @@ insert into public.service_calendar (id, operator_id, name, weekdays, start_date
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time, vehicle_id) values
   ('a5460000-0000-4000-8000-0000000000a1', 'a5400000-0000-4000-8000-000000000001', 'a5440000-0000-4000-8000-000000000001', 'a5450000-0000-4000-8000-000000000001', 9 * 3600, 'a5410000-0000-4000-8000-000000000001'),
   ('a5460000-0000-4000-8000-0000000000b1', 'a5400000-0000-4000-8000-000000000001', 'a5440000-0000-4000-8000-000000000001', 'a5450000-0000-4000-8000-000000000001', 10 * 3600, null),
-  ('a5460000-0000-4000-8000-0000000000c1', 'a5400000-0000-4000-8000-000000000001', 'a5440000-0000-4000-8000-000000000001', 'a5450000-0000-4000-8000-000000000001', 11 * 3600, 'a5410000-0000-4000-8000-000000000002');
+  ('a5460000-0000-4000-8000-0000000000c1', 'a5400000-0000-4000-8000-000000000001', 'a5440000-0000-4000-8000-000000000001', 'a5450000-0000-4000-8000-000000000001', 11 * 3600, 'a5410000-0000-4000-8000-000000000002'),
+  ('a5460000-0000-4000-8000-0000000000d1', 'a5400000-0000-4000-8000-000000000001', 'a5440000-0000-4000-8000-000000000001', 'a5450000-0000-4000-8000-000000000001', 12 * 3600, 'a5410000-0000-4000-8000-000000000001');
 
 insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, vehicle_id, status, started_by, started_at) values
   ('a5470000-0000-4000-8000-000000000001', 'a5400000-0000-4000-8000-000000000001', current_date, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', null, 'planned', 'schedule', null),
@@ -69,7 +71,8 @@ insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, 
   ('a5470000-0000-4000-8000-000000000007', 'a5400000-0000-4000-8000-000000000001', current_date + 4, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', null, 'planned', 'schedule', null),
   ('a5470000-0000-4000-8000-000000000008', 'a5400000-0000-4000-8000-000000000001', current_date + 5, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', null, 'planned', 'schedule', null),
   ('a5470000-0000-4000-8000-000000000009', 'a5400000-0000-4000-8000-000000000001', current_date + 6, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', 'a5410000-0000-4000-8000-000000000001', 'active', 'schedule', now()),
-  ('a5470000-0000-4000-8000-000000000010', 'a5400000-0000-4000-8000-000000000001', current_date + 7, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', null, 'planned', 'schedule', null);
+  ('a5470000-0000-4000-8000-000000000010', 'a5400000-0000-4000-8000-000000000001', current_date + 7, 'scheduled', 'a5460000-0000-4000-8000-0000000000a1', null, 'planned', 'schedule', null),
+  ('a5470000-0000-4000-8000-000000000011', 'a5400000-0000-4000-8000-000000000001', current_date, 'scheduled', 'a5460000-0000-4000-8000-0000000000d1', null, 'planned', 'schedule', null);
 insert into public.stop_event (operator_id, trip_instance_id, stop_sequence)
 select 'a5400000-0000-4000-8000-000000000001', i.id, q.n
   from public.trip_instance i cross join (values (1), (2)) q (n)
@@ -237,6 +240,19 @@ select is(
   public.end_trip_early('a5470000-0000-4000-8000-000000000006', p_only_planned => true),
   '{"status": "already_ended", "trip_status": "completed"}'::jsonb, 'only planned, completed: already ended'
 );
+
+-- The crew may use it too, for the trips they may end.
+select set_config('request.jwt.claims', '{"sub": "b5400000-0000-4000-8000-0000000000d1", "role": "authenticated"}', true);
+select is(
+  public.end_trip_early('a5470000-0000-4000-8000-000000000011', 'breakdown', true),
+  '{"status": "cancelled"}'::jsonb, 'only planned, the crew, today''s trip: cancelled'
+);
+select is(pg_temp.st('a5470000-0000-4000-8000-000000000011'), 'cancelled/breakdown/b5400000-0000-4000-8000-0000000000d1/true', 'the driver, why and when are kept');
+select is(
+  public.end_trip_early('a5470000-0000-4000-8000-000000000009', 'breakdown', true),
+  '{"status": "already_started", "trip_status": "active"}'::jsonb, 'only planned, the crew, running: already started'
+);
+select set_config('request.jwt.claims', '{"sub": "b5400000-0000-4000-8000-0000000000a1", "role": "authenticated"}', true);
 
 -- The bus has left meanwhile: it keeps running.
 select is(
