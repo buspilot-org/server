@@ -5,7 +5,6 @@ import { start } from './run.mjs';
 import { random, signTicket } from './shared/lib.mjs';
 
 const kind = process.argv[2];
-process.env.TRIAL_GRACE ??= '2'; // seconds, for the Node service; read when it starts
 const part = process.argv[3] ?? 'flow';
 const base = { node: 4930, worker: 4950 }[kind] + (part === 'lives' ? 10 : 0) + (process.env.TRIAL_PUBLIC ? 40 : 0);
 const CLAUDE_CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
@@ -123,11 +122,24 @@ async function flow(t, { meta, check, is, mcpUrl, otherUrl, begin, follow, signI
     }
   });
   if (kind === 'worker') console.log('worker  --    a registration address inside our own network: cannot be checked here, Cloudflare\'s network stops it');
-  else await check('a registration address inside our own network is not fetched', async () => {
-    let hits = 0; const s = createServer((c) => { hits += 1; c.destroy(); }); await new Promise((ok) => { s.listen(0, 'localhost', ok); });
-    const { port } = s.address();
-    for (const h of ['localhost', '127.0.0.1']) { const r = await follow(new Browser(), begin({ client: `https://${h}:${port}/client.json` }).url); if (r.url.startsWith(t.officeUrl)) throw new Error('accepted'); }
-    s.close(); if (hits) throw new Error(`${hits} connections were made`);
+  else {
+    await check('addresses inside our own network are recognised, also behind a name', async () => {
+      const { isOutside } = await import('./node/service.mjs');
+      for (const h of ['localhost', '127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '[::1]', '[fd00::1]', '[::ffff:10.1.2.3]', 'does-not-exist.invalid', 'claude.ai:8443']) if (await isOutside(`https://${h}/client.json`)) throw new Error(`taken as outside: ${h}`);
+      is(await isOutside(CLAUDE_CODE), true, 'claude.ai');
+    });
+    await check('no address that a registration names is fetched inside', async () => {
+      let hits = 0; const s = createServer((c) => { hits += 1; c.destroy(); }); await new Promise((ok) => { s.listen(0, 'localhost', ok); });
+      const inside = `https://localhost:${s.address().port}/x.json`;
+      const r = await follow(new Browser(), begin({ client: inside }).url); if (r.url.startsWith(t.officeUrl)) throw new Error('accepted');
+      for (const more of [{ sector_identifier_uri: inside, subject_type: 'pairwise' }, { sector_identifier_uri: inside }, { jwks_uri: inside }, { logo_uri: inside }]) await register({ redirect_uris: ['http://localhost:51234/callback'], token_endpoint_auth_method: 'none', ...more });
+      s.close(); if (hits) throw new Error(`${hits} connections were made`);
+    });
+  }
+  if (kind === 'node') await check('an ID token, if asked for, is signed with our own key and names only the connection', async () => {
+    const x = await connect({ params: { scope: 'openid trips:read notices:read' } }); const [head, body] = x.tokens.id_token.split('.').map((p) => { try { return JSON.parse(Buffer.from(p, 'base64url')); } catch { return null; } });
+    if (/CHANGE-ME/.test(head.kid ?? '')) throw new Error('signed with the key from the package');
+    is(body.sub, [...t.office.connections.keys()].at(-1), 'sub'); if (JSON.stringify(body).includes('tanaka')) throw new Error('names the person'); is((await call(x.tokens.id_token)).status, 401, 'as access token');
   });
   await check('older registration: works, with the port that was registered', async () => {
     const c = await register({ client_name: 'Claude', redirect_uris: ['http://localhost:51234/callback'], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' });
@@ -201,6 +213,9 @@ async function flow(t, { meta, check, is, mcpUrl, otherUrl, begin, follow, signI
     const b = new Browser(); await signIn(b, 'tanaka');
     const fake = signTicket({ request: 'x', name: 'Claude', address: 'claude.ai', permissions: [], exp: Date.now() + 9e5 }, 'guess');
     is((await b.go(`${t.officeUrl}/connect?ticket=${fake}`)).status, 400);
+    const [body, mac] = new URL((await follow(b, begin().url)).url).searchParams.get('ticket').split('.');
+    const changed = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url')), address: 'evil.example' })).toString('base64url');
+    is((await b.go(`${t.officeUrl}/connect?ticket=${body}.${mac}`)).status, 200, 'unchanged'); is((await b.go(`${t.officeUrl}/connect?ticket=${changed}.${mac}`)).status, 400, 'changed');
   });
   await check('cancel in Office: the assistant is told, no token', async () => {
     const b = new Browser(); await signIn(b, 'tanaka'); const a = begin(); const p = await follow(b, a.url);
@@ -224,7 +239,13 @@ async function flow(t, { meta, check, is, mcpUrl, otherUrl, begin, follow, signI
     const other = await connect(); const x = await connect(); is((await call(x.tokens.access_token)).status, 200);
     const t0 = performance.now(); await t.office.end(lastConnection()); const status = (await call(x.tokens.access_token)).status; const ms = Math.round(performance.now() - t0);
     is(status, 401); is((await renew(x, x.tokens.refresh_token)).error, 'invalid_grant'); is((await call(other.tokens.access_token)).status, 200, 'the other');
+    const d = await t.dump(); if (d.includes(lastConnection())) throw new Error('something of it is still stored');
     return `${ms} ms, also counting the call`;
+  });
+  await check('a connection that was ended before the browser came back stays ended', async () => {
+    const b = new Browser(); await signIn(b, 'tanaka'); const a = begin(); const yes = await answer(b, await follow(b, a.url));
+    await t.office.end(lastConnection()); if ((await follow(b, yes.to, a.redirect)).back?.get('code')) throw new Error('it came back');
+    is(t.office.connections.get(lastConnection()).state, 'ended');
   });
   await check('a person who becomes a driver: access and renewal stop', async () => {
     const { PEOPLE } = await import('./shared/office.mjs'); const x = await connect({ as: 'suzuki' });
@@ -238,10 +259,11 @@ async function flow(t, { meta, check, is, mcpUrl, otherUrl, begin, follow, signI
   await check('renewal gives a new token, and a lost answer can be asked for again', async () => {
     const x = await connect(); const r1 = await renew(x, x.tokens.refresh_token); is(r1.status, 200); if (r1.refresh_token === x.tokens.refresh_token) throw new Error('same token');
     const r2 = await renew(x, x.tokens.refresh_token); is(r2.status, 200, 'second time'); is((await call(r2.access_token)).status, 200);
+    const line1 = await renew(x, r1.refresh_token); const line2 = await renew(x, r2.refresh_token);
+    if (!line1.error === !line2.error) throw new Error(`lines that go on: ${line1.error ? 0 : 2}`);
   });
   await check('a used renewal token, tried again after the new one was used', async () => {
     const x = await connect(); const r1 = await renew(x, x.tokens.refresh_token);
-    if (kind === 'node') await sleep(1000 * (Number(process.env.TRIAL_GRACE) + 1));
     const r2 = await renew(x, r1.refresh_token); is(r2.status, 200, 'the new one'); is((await renew(x, x.tokens.refresh_token)).error, 'invalid_grant', 'the used one');
     return `the connection afterwards: ${(await renew(x, r2.refresh_token)).error ? 'ended' : 'goes on'}`;
   });
@@ -255,7 +277,9 @@ async function flow(t, { meta, check, is, mcpUrl, otherUrl, begin, follow, signI
 /** Access token, idle time, and the longest life of a connection. */
 async function lives(h) {
   const t0 = Date.now(); const at = (s) => sleep(Math.max(0, t0 + s * 1000 - Date.now()));
-  const [idle, used] = await Promise.all([h.connect(), h.connect()]);
+  // In the Node trial a registration lives 5 s here unless it is used: the connection must keep it.
+  const client = kind === 'node' ? (await h.register({ client_name: 'x', redirect_uris: ['http://localhost:51234/callback'], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' })).client_id : undefined;
+  const [idle, used] = await Promise.all([h.connect(), h.connect({ client })]);
   await Promise.all([
     (async () => { await at(short.access + 1.5); await h.check(`an access token ends after its time (${short.access} s here)`, async () => { h.is((await h.call(used.tokens.access_token)).status, 401); }); })(),
     (async () => { await at(short.idle + 1.5); await h.check(`not used for longer than the idle time (${short.idle} s here): refused`, async () => { h.is((await h.renew(idle, idle.tokens.refresh_token)).error, 'invalid_grant'); }); })(),
@@ -273,6 +297,7 @@ const metaOf = async (t) => (await fetch(`${t.issuer}/.well-known/oauth-authoriz
 const short = kind === 'node'
   ? { access: 3, idle: 5, longest: 9, renewAt: [2, 4, 6, 8], refusedAt: 10 }
   : { access: 60, idle: 66, longest: 130, renewAt: Array.from({ length: 17 }, (_, i) => 4 * (i + 1)), refusedAt: 72 };
+if (part === 'lives') process.env.TRIAL_CLIENT_TTL = '5';
 const t = await start(kind, base, part === 'lives' ? short : undefined);
 try { const h = helpers(t, await metaOf(t)); await (part === 'lives' ? lives(h) : flow(t, h)); } finally { await t.stop(); }
 console.log(`${kind} ${part}: ${results.filter(Boolean).length} of ${results.length} checks hold`);

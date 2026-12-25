@@ -1,4 +1,5 @@
 /** Trial 1: the sign-in service with oidc-provider, as a Node process. */
+import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { lookup } from 'node:dns/promises';
 import { BlockList } from 'node:net';
@@ -13,21 +14,27 @@ export function createStore(file) {
   db.exec(`PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS t (model TEXT, hash TEXT, payload TEXT, grant_id TEXT, account TEXT, uid TEXT, exp INTEGER, consumed INTEGER, PRIMARY KEY (model, hash))`);
   const now = () => Math.floor(Date.now() / 1000);
-  const get = db.prepare('SELECT * FROM t WHERE model = ? AND hash = ? AND exp > ?');
+  const get = db.prepare('SELECT rowid, * FROM t WHERE model = ? AND hash = ? AND exp > ?');
   // The id of a request is also part of an address inside its record; there it is replaced.
   const row = (r, id) => r && { ...JSON.parse(id ? r.payload.replaceAll('{own id}', id) : r.payload), ...(id ? { jti: id } : {}), ...(r.consumed ? { consumed: r.consumed } : {}) };
-  /** A renewed token is lost when the answer does not arrive. For this long the old one may be used again. */
+  /** A renewed token is lost when the answer does not arrive. For this long the old one may be used again, until the new one was used. */
   const GRACE = Number(process.env.TRIAL_GRACE ?? 30);
+  /** A registration that nobody uses any more goes away; one that is used stays. */
+  const CLIENT_TTL = Number(process.env.TRIAL_CLIENT_TTL ?? 90 * 86400);
+  const laterUsed = db.prepare("SELECT 1 FROM t WHERE model = 'RefreshToken' AND grant_id = ? AND consumed IS NOT NULL AND rowid > ?");
 
   class Adapter {
     constructor(model) { this.model = model; }
-    async upsert(id, { jti, ...payload }, ttl) { // `jti` is the token itself: never stored
+    async upsert(id, { jti, ...payload }, ttl = CLIENT_TTL) { // `jti` is the token itself: never stored
+      // Only one line of renewal tokens goes on: a second renewal with the old one replaces the first.
+      if (this.model === 'RefreshToken') db.prepare('DELETE FROM t WHERE model = ? AND grant_id = ? AND consumed IS NULL').run(this.model, payload.grantId);
       db.prepare('INSERT OR REPLACE INTO t VALUES (?, ?, ?, ?, ?, ?, ?, NULL)').run(
-        this.model, sha256(id), JSON.stringify(payload).replaceAll(id, '{own id}'), payload.grantId ?? null, payload.accountId ?? null, payload.uid ? sha256(payload.uid) : null, now() + (ttl ?? 90 * 86400));
+        this.model, sha256(id), JSON.stringify(payload).replaceAll(id, '{own id}'), payload.grantId ?? null, payload.accountId ?? null, payload.uid ? sha256(payload.uid) : null, now() + ttl);
     }
     async find(id) {
       const r = get.get(this.model, sha256(id), now());
-      if (r?.consumed && this.model === 'RefreshToken' && r.consumed + GRACE > now()) r.consumed = null;
+      if (r?.consumed && this.model === 'RefreshToken' && r.consumed + GRACE > now() && !laterUsed.get(r.grant_id, r.rowid)) r.consumed = null;
+      if (r && this.model === 'Client' && r.exp - now() < CLIENT_TTL * 0.9) db.prepare('UPDATE t SET exp = ? WHERE rowid = ?').run(now() + CLIENT_TTL, r.rowid);
       return row(r, id);
     }
     // Sessions are kept under a hash too; the library compares `uid`, and never needs the cookie's value from here.
@@ -61,7 +68,7 @@ export function createStore(file) {
 const inner = new BlockList();
 for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]]) inner.addSubnet(net, bits, 'ipv4');
 for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10]]) inner.addSubnet(net, bits, 'ipv6');
-async function isOutside(clientId) {
+export async function isOutside(clientId) {
   const { hostname, port } = new URL(clientId);
   if (port) return false;
   const found = await lookup(hostname.replace(/^\[|\]$/g, ''), { all: true }).catch(() => []);
@@ -77,12 +84,16 @@ export function createService({ issuer, office, officeInside, secret, resources,
   const cookie = { httpOnly: true, sameSite: 'lax', secure: issuer.startsWith('https:') };
   const provider = new Provider(issuer, {
     adapter: store.Adapter,
+    // By default it signs with keys that everybody can read in its package. We need no ID token, but an assistant may ask for one.
+    jwks: { keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }), alg: 'ES256', use: 'sig' }] },
+    // Another address that a registration can name, and that would be fetched without asking `allowFetch`.
+    sectorIdentifierUriValidate: () => false,
     cookies: { keys: [secret], short: cookie, long: cookie },
     scopes: ['openid', 'offline_access', ...SCOPES], // with ours too: the MCP Inspector names them when it registers
     responseTypes: ['code'],
     clientAuthMethods: ['none'], // no assistant gets a secret
     // By default another port on the person's own computer is refused.
-    clientDefaults: { application_type: 'native', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'] },
+    clientDefaults: { application_type: 'native', id_token_signed_response_alg: 'ES256', token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'] },
     pkce: { required: () => true },
     // An "account" is a connection: person, assistant and operator. Gone or ended: no renewal.
     async findAccount(_ctx, id) {

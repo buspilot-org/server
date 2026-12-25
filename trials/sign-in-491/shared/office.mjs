@@ -70,7 +70,7 @@ export function createOffice({ origin, secret, serviceReturn, onEnd }) {
         if (!may(person, operator)) return page('Only owners and editors can connect an assistant.', 403);
         const id = random().slice(0, 16);
         const code = random();
-        connections.set(id, { person, operator, assistant: `${t.name} (${t.address})`, permissions: t.permissions, state: 'agreed' });
+        connections.set(id, { person, operator, assistant: `${t.name} (${t.address})${t.local ? ', a program on a computer' : ''}`, permissions: t.permissions, state: 'agreed' });
         codes.set(sha256(code), { connection: id, request: t.request, exp: Date.now() + 120_000 });
         back.searchParams.set('code', code);
       }
@@ -86,6 +86,8 @@ export function createOffice({ origin, secret, serviceReturn, onEnd }) {
         codes.delete(key);
         if (!c || c.request !== request || c.exp < Date.now()) return Response.json({ error: 'refused' }, { status: 403 });
         const connection = connections.get(c.connection);
+        // Ended in the meantime, or no longer an owner or editor: it stays ended.
+        if (connection.state !== 'agreed' || !may(connection.person, connection.operator)) return Response.json({ error: 'refused' }, { status: 403 });
         connection.state = 'active';
         return Response.json({ connection: c.connection, permissions: connection.permissions });
       }

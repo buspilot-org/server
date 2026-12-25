@@ -17,6 +17,8 @@ pnpm start:node   # or start:worker: leaves it running, to connect an assistant 
 
 The checks fetch the documents with which Claude Code, Claude and ChatGPT register, so they need the internet. ChatGPT's server answers the local Workers runtime with 403: that one check fails for the Worker.
 
+By hand, on 2026-12-25: Claude Code 2.1.332 and the MCP Inspector 2.20.0 (in a browser) connected to both.
+
 ## How it works
 
 1. The assistant asks the MCP address, gets 401 and the address of the service, and opens the service in the person's browser.
