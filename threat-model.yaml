@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:e231b6992130314c3c934191950f9e92188a046ea2936f0a037ec218677f2777
+prose_version: threat-model.md@sha256:3d38ac6b045a63297eca12acf14699da4c0f7e12dcd8dd33124761aff0a693cd
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1065,8 +1065,8 @@ entry_points:
     control_kinds:
     - data
     - size
-    caller_must_enforce: none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars
-      by RLS
+    caller_must_enforce: none — at most 400 days (supabase/migrations/20270315100000_run_on_holidays.sql:151); calendars by
+      RLS
     provenance:
       kind: documented
       source: 'README "National holidays": "service_days(from, to, operator_id) returns the dates each visible calendar runs"'
