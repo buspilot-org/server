@@ -207,9 +207,14 @@ export class PublisherLive {
     return at !== undefined && at * 1000 >= this.#o.clock.now().getTime() - this.#o.staleAfterS * 1000;
   }
 
+  /** It gives trip updates, and they may be used. */
+  tellsDelays(key: string): boolean {
+    return typeof this.#feed(key)?.tripUpdates === 'string';
+  }
+
   /** Its trip updates are asked for, or will be at the next tick, and no answer has come yet. */
   awaits(key: string): boolean {
-    if (typeof this.#feed(key)?.tripUpdates !== 'string') return false;
+    if (!this.tellsDelays(key)) return false;
     const s = this.#states.get(key);
     const f = s?.files.tripUpdates;
     return !s || !f || (!f.answered && (s.polling.live || f.nextAt <= this.#o.clock.now().getTime()));

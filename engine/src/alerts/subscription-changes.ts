@@ -10,9 +10,10 @@
  * read; a failed read is tried again after a short backoff. Changes that
  * cannot matter are left out: a device nobody follows with, the stops of a
  * live trip nobody follows. A device row changes on every app start (its
- * last-seen time), and only its id is in the change log, so a device change
- * waits up to `deviceDelayMs`: a new push target or language counts within
- * minutes, and app starts cost at most one read per that time. Route, stop
+ * last-seen time), and only its id is in the change log: the push targets and
+ * languages of the changed devices are looked up, and the follows read again
+ * only if one is not as loaded (server#502). So a phone that has just allowed
+ * notifications counts within seconds. Route, stop
  * and operator changes come through the timetable and catalog-version
  * notifications instead (main.ts). New follow notices are pushed at once.
  *
@@ -30,7 +31,7 @@ const RETRY_MS = [5_000, 15_000, 60_000];
 
 export interface FollowedNow {
   /** Devices with any follow (also those not loaded yet: no push target until now). */
-  devices: ReadonlySet<string>;
+  devices: Pick<ReadonlySet<string>, 'has'>;
   /** Live trips a `live_trip` follow points at. */
   liveTrips: ReadonlySet<string>;
 }
@@ -38,12 +39,12 @@ export interface FollowedNow {
 export interface SubscriptionChangesOptions {
   reload: () => Promise<void>;
   followed: () => FollowedNow;
+  /** Whether one of the devices has another push target or language than loaded. */
+  targetsChanged: (deviceIds: readonly string[]) => Promise<boolean>;
   sendNotices: () => void;
   log: Logger;
   /** Changes within this time after the first one are read together. */
   debounceMs?: number;
-  /** A device change (push target, language; also every app start) waits at most this long. */
-  deviceDelayMs?: number;
   /** Backoff after failed reads (default 5 s, 15 s, then every minute). */
   retryMs?: readonly number[];
 }
@@ -51,10 +52,13 @@ export interface SubscriptionChangesOptions {
 export class SubscriptionChanges {
   readonly #o: SubscriptionChangesOptions;
   readonly #debounceMs: number;
-  readonly #deviceDelayMs: number;
   readonly #retryMs: readonly number[];
   #timer: NodeJS.Timeout | null = null;
   #deviceTimer: NodeJS.Timeout | null = null;
+  /** Changed devices not looked up yet. */
+  readonly #devices = new Set<string>();
+  /** Changed devices without a loaded follow, while a read is due or under way: it may bring their first one. */
+  readonly #newDevices = new Set<string>();
   #failures = 0;
   #running = false;
   #again = false;
@@ -64,14 +68,14 @@ export class SubscriptionChanges {
   constructor(o: SubscriptionChangesOptions) {
     this.#o = o;
     this.#debounceMs = o.debounceMs ?? 2000;
-    this.#deviceDelayMs = o.deviceDelayMs ?? 300_000;
     this.#retryMs = o.retryMs ?? RETRY_MS;
   }
 
   /** A batch from the change log: asks for a reload if it may matter, pushes new follow notices. */
   apply(changes: readonly RowChange[]): void {
     let reload = false;
-    let device = false;
+    const devices: string[] = [];
+    const others: string[] = [];
     let notices = false;
     let followed: FollowedNow | null = null;
     for (const c of changes) {
@@ -90,24 +94,31 @@ export class SubscriptionChanges {
       }
       followed ??= this.#o.followed();
       if (c.table === 'device') {
-        if (followed.devices.has(String(c.row.id))) device = true;
+        (followed.devices.has(String(c.row.id)) ? devices : others).push(String(c.row.id));
       } else if (followed.liveTrips.has(String(c.row.trip_instance_id))) {
         reload = true;
       }
     }
     if (notices) this.#o.sendNotices();
     if (reload) this.request();
-    else if (device) this.#requestLater();
+    if (this.#timer !== null || this.#running) for (const id of others) this.#newDevices.add(id);
+    // Also when the follows are read anyway: that read may already be under way.
+    this.#checkDevices(devices);
   }
 
-  /** A reload within `deviceDelayMs`; any reload before then serves it too. */
-  #requestLater(): void {
-    if (this.#closed || this.#deviceTimer) return;
-    this.#deviceTimer = setTimeout(() => {
+  /** Looks soon (debounced) whether one of the changed devices has another push target or language. */
+  #checkDevices(ids: readonly string[]): void {
+    if (this.#closed || ids.length === 0) return;
+    for (const id of ids) this.#devices.add(id);
+    this.#deviceTimer ??= setTimeout(() => {
       this.#deviceTimer = null;
-      this.request();
-    }, this.#deviceDelayMs);
-    this.#deviceTimer.unref();
+      const changed = [...this.#devices];
+      this.#devices.clear();
+      void this.#o.targetsChanged(changed).catch((err: unknown) => {
+        this.#o.log.warn('changed devices not looked up; reading all follows', { error: errorMessage(err) });
+        return true;
+      }).then((other) => { if (other) this.request(); });
+    }, this.#debounceMs).unref();
   }
 
   /** Reads the follows again soon (debounced); a request during a reload runs one more after it. */
@@ -128,14 +139,15 @@ export class SubscriptionChanges {
       return;
     }
     this.#running = true;
-    // This read serves a waiting device change too.
-    if (this.#deviceTimer) clearTimeout(this.#deviceTimer);
-    this.#deviceTimer = null;
     let failed = false;
     try {
       this.metrics.reloads++;
       await this.#o.reload();
       this.#failures = 0;
+      const followed = this.#o.followed();
+      this.#checkDevices([...this.#newDevices].filter((id) => followed.devices.has(id)));
+      // Else kept: the next read may bring their follow.
+      if (!this.#again && this.#timer === null) this.#newDevices.clear();
     } catch (err) {
       failed = true;
       this.metrics.failures++;

@@ -12,6 +12,10 @@
  *   (route_removed), or ends if none is left (routes_gone);
  * - a joined public route that left is left.
  *
+ * First, riders move on to a route's or trip's next edition where a feed
+ * gives each timetable edition ids of its own (moves.ts, server#498); that
+ * also runs on days without a new build (continueRefFollows).
+ *
  * Names and trip times come from the previous build (the new one lacks what
  * left); the stop nearby (same feed, within 400 m, served by a route) from
  * the new one. Postgres applies it (private.end_ref_follows). A feed missing
@@ -23,8 +27,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
 import type postgres from 'postgres';
+import type { HeldLock } from './lock.ts';
+import { ImportLockLost } from './lock.ts';
 import type { Logger } from './log.ts';
+import { FeedEditions, editionAfterLeaving } from './editions.ts';
 import { errorMessage } from './log.ts';
+import type { FeedState, FollowMove, JoinedMove } from './moves.ts';
+import { planMoves } from './moves.ts';
 import { gtfsIdOf, refOf } from './refs.ts';
 import type { Storage } from './storage.ts';
 
@@ -44,6 +53,8 @@ export interface RefFollow {
   stopRef: string;
   tripRef: string | null;
   routeRefs: string[];
+  /** A follow for one day only. */
+  onDate?: string | null;
 }
 
 /** One follow to end or narrow, as private.end_ref_follows takes it. */
@@ -222,6 +233,9 @@ export interface EndFollowsDeps {
   sql: postgres.Sql;
   storage: Storage;
   log: Logger;
+  now?: () => Date;
+  /** The run's import lock (server#400), asked for before follows move on a day without a new build. */
+  lock?: HeldLock;
 }
 
 /**
@@ -245,43 +259,135 @@ export async function endRefFollows(deps: EndFollowsDeps, newPath: string, feedK
   }
 }
 
-async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: string, oldFile: string | null, work: string): Promise<void> {
-  const { sql } = deps;
-  const follows = (await sql<{ id: string; scope: RefFollow['scope']; stop_ref: string; trip_ref: string | null; route_refs: string[] }[]>`
-    select s.id, s.scope, s.stop_ref, s.trip_ref,
+/**
+ * Moves the follows by ref of each feed (`feeds`: key and the bucket key of
+ * its file) to the next editions, on a day without a new build: an edition
+ * can end, and a follow can be made, long after the build that has the next
+ * one. Ends nothing. A feed that fails is logged and tried again next time.
+ */
+export async function continueRefFollows(deps: EndFollowsDeps, feeds: readonly { key: string; file: string }[], work: string): Promise<void> {
+  for (const { key, file } of feeds) {
+    let db: DatabaseSync | null = null;
+    try {
+      const { follows, joined } = await followsOfFeed(deps.sql, key);
+      if (joined.length === 0 && !follows.some((f) => f.scope !== 'stop')) continue;
+      const path = join(work, `current-${key}.sqlite`);
+      if (!(await deps.storage.getToFile(file, path))) throw new Error(`${file} is missing`);
+      db = new DatabaseSync(path, { readOnly: true });
+      const now = stateOf(db, key);
+      if (now === null || holdReason(follows, now.view)) continue;
+      const plan = planMoves(follows, joined, key, now, null, (deps.now ?? (() => new Date()))());
+      if (plan.moves.length === 0 && plan.joinedMoves.length === 0) continue;
+      await deps.lock?.confirm();
+      await applyChanges(deps, key, plan, { changes: [], goneRouteRefs: [] });
+    } catch (err) {
+      if (err instanceof ImportLockLost) throw err;
+      deps.log.warn('follows by ref not moved to the next edition', { feed_key: key, error: errorMessage(err) });
+    } finally {
+      db?.close();
+    }
+  }
+}
+
+async function followsOfFeed(sql: postgres.Sql, key: string): Promise<{ follows: RefFollow[]; joined: string[] }> {
+  const follows = (await sql<{ id: string; scope: RefFollow['scope']; stop_ref: string; trip_ref: string | null; on_date: string | null; route_refs: string[] }[]>`
+    select s.id, s.scope, s.stop_ref, s.trip_ref, s.on_date::text as on_date,
            coalesce(array_agg(sr.route_ref order by sr.route_ref) filter (where sr.route_ref is not null), '{}') as route_refs
       from public.subscription s
       left join public.subscription_route sr on sr.subscription_id = s.id
      where s.feed_key = ${key} and s.stop_id is null and s.trip_instance_id is null
      group by s.id
-     order by s.id`).map((r) => ({ id: r.id, scope: r.scope, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs }));
+     order by s.id`).map((r) => ({ id: r.id, scope: r.scope, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs, onDate: r.on_date }));
   const joined = (await sql<{ route_ref: string }[]>`
     select distinct route_ref from public.public_route_member
      where feed_key = ${key} and route_id is null and route_ref is not null order by route_ref`).map((r) => r.route_ref);
+  return { follows, joined };
+}
+
+function stateOf(db: DatabaseSync, key: string): FeedState | null {
+  const view = new FeedView(db, key);
+  return view.feed === null ? null : { view, editions: new FeedEditions(db, view.feed) };
+}
+
+async function endFollowsOfFeed(deps: EndFollowsDeps, db: DatabaseSync, key: string, oldFile: string | null, work: string): Promise<void> {
+  const { follows, joined } = await followsOfFeed(deps.sql, key);
   if (follows.length === 0 && joined.length === 0) return;
 
-  const now = new FeedView(db, key);
-  if (now.feed === null) return;
-  let found = followChanges(follows, joined, now, null);
-  if (found.changes.length === 0 && found.goneRouteRefs.length === 0) return;
-  const held = holdReason(follows, now);
+  const now = stateOf(db, key);
+  if (now === null) return;
+  const at = (deps.now ?? (() => new Date()))();
+  const check = (old: FeedState | null) => {
+    const plan = planMoves(follows, joined, key, now, old, at);
+    return { plan, found: followChanges(plan.follows, plan.joined, now.view, old?.view ?? null) };
+  };
+  let { plan, found } = check(null);
+  const nothingLeft = found.changes.length === 0 && found.goneRouteRefs.length === 0;
+  if (nothingLeft && plan.moves.length === 0 && plan.joinedMoves.length === 0) return;
+  const held = holdReason(follows, now.view);
   if (held) {
     deps.log.warn('follows by ref held: most followed stops left the feed at once', { feed_key: key, ...held });
     return;
   }
-  // The previous file only for the names of what left.
+  if (nothingLeft) {
+    await applyChanges(deps, key, plan, found);
+    return;
+  }
+  // The previous file for what left: its names, and where it goes on.
   const path = join(work, `previous-${key}.sqlite`);
   const got = oldFile === null ? null : await deps.storage.getToFile(oldFile, path);
   let old: DatabaseSync | null = null;
   try {
     if (got) {
       old = new DatabaseSync(path, { readOnly: true });
-      found = followChanges(follows, joined, now, new FeedView(old, key));
+      ({ plan, found } = check(stateOf(old, key)));
     }
-    const [r] = await sql<{ ended: number; narrowed: number; left_routes: number }[]>`
-      select * from private.end_ref_follows(${key}, ${sql.json(found.changes)}, ${found.goneRouteRefs}::text[])`;
-    deps.log.info('follows by ref ended at publish', { feed_key: key, ...r });
+    await applyChanges(deps, key, plan, found);
   } finally {
     old?.close();
+  }
+}
+
+/** Moves first, then ends: a follow that moved is judged by what it follows now. */
+async function applyChanges(
+  deps: EndFollowsDeps, key: string,
+  plan: { moves: FollowMove[]; joinedMoves: JoinedMove[] },
+  found: { changes: FollowChange[]; goneRouteRefs: string[] },
+): Promise<void> {
+  const moves = plan.moves.length > 0 || plan.joinedMoves.length > 0;
+  const ends = found.changes.length > 0 || found.goneRouteRefs.length > 0;
+  if (!moves && !ends) return;
+  const [moved, ended] = await deps.sql.begin(async (sql) => [
+    moves ? (await sql<{ moved: number; joined: number; failed: number }[]>`
+      select * from private.move_ref_follows(${key}, ${sql.json(plan.moves)}, ${sql.json(plan.joinedMoves)})`)[0] : undefined,
+    ends ? (await sql<{ ended: number; narrowed: number; left_routes: number }[]>`
+      select * from private.end_ref_follows(${key}, ${sql.json(found.changes)}, ${found.goneRouteRefs}::text[])`)[0] : undefined,
+  ] as const);
+  if (moved && moved.moved + moved.joined > 0) deps.log.info('follows by ref moved to the next edition', { feed_key: key, moved: moved.moved, joined: moved.joined });
+  if (moved && moved.failed > 0) deps.log.warn('some follows by ref not moved to the next edition', { feed_key: key, failed: moved.failed });
+  if (ended) deps.log.info('follows by ref ended at publish', { feed_key: key, ...ended });
+}
+
+/**
+ * Leads the codes of routes that left the feed with its new file to their
+ * next editions (server#498), so a shared link or printed code goes on.
+ */
+export async function forwardRouteCodes(sql: postgres.Sql, key: string, newPath: string, oldPath: string): Promise<number> {
+  const db = new DatabaseSync(newPath, { readOnly: true });
+  let old: DatabaseSync | null = null;
+  try {
+    old = new DatabaseSync(oldPath, { readOnly: true });
+    const now = stateOf(db, key);
+    const before = stateOf(old, key);
+    if (now === null || before === null) return 0;
+    const moves = before.editions.ids().filter((id) => !now.editions.has(id)).flatMap((id) => {
+      const n = editionAfterLeaving(id, before.editions, now.editions);
+      return n ? [{ from: refOf(key, id), to: refOf(key, n.gtfsId) }] : [];
+    });
+    if (moves.length === 0) return 0;
+    const [r] = await sql<{ n: number }[]>`select private.forward_route_codes(${key}, ${sql.json(moves)}) as n`;
+    return r?.n ?? 0;
+  } finally {
+    old?.close();
+    db.close();
   }
 }

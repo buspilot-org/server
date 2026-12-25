@@ -129,7 +129,7 @@ function fillExtras(db: DatabaseSync, x: PgExtras): void {
         : gtfsId !== null ? ((byGtfsId[c.kind].get(feed, gtfsId) as { id: number } | undefined)?.id ?? null)
         : null;
       addCode.run(c.code, c.kind, feed, target, c.revoked ? 1 : 0);
-      if (target !== null && !c.revoked) setCode[c.kind].run(c.code, target);
+      if (target !== null && !c.revoked && !c.forwarded) setCode[c.kind].run(c.code, target);
     }
     db.exec('commit');
   } catch (err) {

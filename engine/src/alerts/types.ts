@@ -105,6 +105,9 @@ export interface RouteInfo {
   shortName: string | null;
 }
 
+/** A digest of what the alerts need of a device row: its push target and language. */
+export interface DeviceTarget { deviceId: string; target: string }
+
 export interface FollowSet {
   subscriptions: Subscription[];
   /** Routes of the trips that may alert (names for the text). */
@@ -112,9 +115,10 @@ export interface FollowSet {
   /**
    * Every device with a follow, also those not in `subscriptions` (no push
    * target yet): a change of one of these devices may add its follows
-   * (server#243). Omitted: only the loaded ones count.
+   * (server#243). Omitted: only the loaded ones count. `target` changes with
+   * the push target and the language (server#502).
    */
-  followingDevices?: string[];
+  followingDevices?: DeviceTarget[];
 }
 
 /** A follow ended or lost routes (`follow_notice`), not pushed yet. */
@@ -313,6 +317,8 @@ export interface AlertStore {
   loadSubscriptions(opts?: { withoutPushTarget?: boolean }): Promise<FollowSet>;
   /** Notices not pushed yet, recent ones of devices with a push target. */
   loadNotices(): Promise<FollowNotice[]>;
+  /** These devices' targets now, as `FollowSet.followingDevices` has them. */
+  loadDeviceTargets(deviceIds: readonly string[]): Promise<DeviceTarget[]>;
   /** Sets `follow_notice.pushed_at` if still null. Only a caller that got true may push. */
   claimNotice(id: string): Promise<boolean>;
   /** Pauses to push now (server#260): asked for at most 30 minutes ago, devices with a push target. */

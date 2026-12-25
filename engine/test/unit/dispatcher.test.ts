@@ -151,11 +151,31 @@ describe('alert dispatcher: what the change log watches (server#243)', () => {
     const { s, d } = await setup();
     const sub = s.store.subscriptions[0];
     assert.ok(sub);
-    assert.deepEqual([...d.followedNow().devices], [sub.deviceId]);
+    assert.equal(d.followedNow().devices.has(sub.deviceId), true);
+    assert.equal(d.followedNow().devices.has('other'), false);
     assert.deepEqual([...d.followedNow().liveTrips], [], 'no live_trip follow');
     s.store.subscriptions = [...s.store.subscriptions, { ...sub, id: 'live-follow', scope: 'live_trip', tripInstanceId: 'LT1', stopSequence: 2 }];
     await d.reloadSubscriptions();
     assert.deepEqual([...d.followedNow().liveTrips], ['LT1']);
+  });
+
+  it('knows whether a device has another push target or language than loaded (server#502)', async () => {
+    const { s, d } = await setup();
+    const sub = s.store.subscriptions[0];
+    assert.ok(sub);
+    // As a rider who has not allowed notifications yet: the follow is not loaded, the device is known.
+    s.store.subscriptions = [{ ...sub, pushToken: '' }];
+    await d.reloadSubscriptions();
+    assert.equal(d.metrics.subscriptions, 0);
+    assert.equal(await d.targetsChanged([sub.deviceId]), false, 'only the app started');
+    s.store.subscriptions = [{ ...sub, pushToken: 'allowed-now' }];
+    assert.equal(await d.targetsChanged(['other']), false);
+    assert.equal(await d.targetsChanged([sub.deviceId]), true);
+    await d.reloadSubscriptions();
+    assert.equal(d.metrics.subscriptions, 1);
+    assert.equal(await d.targetsChanged([sub.deviceId]), false);
+    s.store.subscriptions = [{ ...sub, pushToken: 'allowed-now', language: 'xx' }];
+    assert.equal(await d.targetsChanged([sub.deviceId]), true, 'another language');
   });
 });
 

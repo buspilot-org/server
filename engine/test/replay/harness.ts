@@ -4,7 +4,7 @@
  * fed through Engine.handlePosition exactly as the HTTP endpoint does.
  */
 import { AlertDispatcher, defaultAlertConfig, type AlertConfig } from '../../src/alerts/dispatcher.ts';
-import type { AlertStore, DeliveryClaim, FollowNotice, FollowSet, PausePush, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
+import type { AlertStore, DeliveryClaim, DeviceTarget, FollowNotice, FollowSet, PausePush, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
@@ -238,7 +238,16 @@ export class MemoryStore implements Store, AlertStore {
       // As in the database: devices without a push target only in a dry run.
       subscriptions: structuredClone(this.subscriptions.filter((x) => opts.withoutPushTarget === true || x.pushToken !== '')),
       routes: [{ id: ROUTE, name: { ja: '朝便A', en: 'Morning route A' }, shortName: null }],
+      followingDevices: this.#deviceTargets(),
     });
+  }
+
+  #deviceTargets(): DeviceTarget[] {
+    return [...new Map(this.subscriptions.map((x) => [x.deviceId, { deviceId: x.deviceId, target: `${x.pushToken}|${x.language ?? ''}` }])).values()];
+  }
+
+  loadDeviceTargets(deviceIds: readonly string[]): Promise<DeviceTarget[]> {
+    return Promise.resolve(this.#deviceTargets().filter((d) => deviceIds.includes(d.deviceId)));
   }
 
   loadNotices(): Promise<FollowNotice[]> {
