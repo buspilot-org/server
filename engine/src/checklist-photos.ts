@@ -36,9 +36,9 @@ export class PhotoCleaner {
     const now = this.#deps.clock.now().getTime();
     if (this.#doneAt !== null && now - this.#doneAt < DAY_MS) return;
     try {
-      for (let i = 0; i < MAX_CALLS; i++) {
-        if (await this.#call()) break;
-      }
+      let done = false;
+      for (let i = 0; i < MAX_CALLS && !done; i++) done = await this.#call();
+      if (!done) this.#deps.log.warn('more old checklist photos to delete than fit in a day; the rest tomorrow');
       this.#doneAt = now;
     } catch (err) {
       this.#deps.log.warn('deleting old checklist photos failed; tried again in an hour', { error: errorMessage(err) });

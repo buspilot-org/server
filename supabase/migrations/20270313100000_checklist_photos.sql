@@ -5,9 +5,10 @@
 -- as the answer to the photo item. The files follow on their own, so a weak
 -- connection never holds up a check. They go to a private bucket as
 -- <photo ID>.jpg, which only the person who did the check can add, once and
--- within 7 days. Owners, editors and that person read them through
--- short-lived links; Buspilot support does not. A photo is kept 90 days, in
--- the alcohol check as long as its record (1 year).
+-- within 7 days after the check arrived. Owners, editors and that person read them through
+-- short-lived links; Buspilot support does not. A photo is kept 90 days (less
+-- if its record goes earlier), in the alcohol check as long as its record
+-- (1 year).
 --
 -- Files can only be deleted through the Storage API. So the database deletes
 -- the photo's row, and the Edge Function delete-checklist-photos, called once
@@ -55,7 +56,26 @@ as $$
   else false end
 $$;
 
--- How long after the check a photo is still taken, like queued checks.
+-- p_value without the IDs that are taken: by a photo, by a file that still
+-- waits to be deleted (whoever got its ID would get to read it), or earlier
+-- in the same check (p_answers). Crew makes new IDs for every run, so this
+-- leaves out nothing of its own; a check is not refused over it.
+create function private.free_photo_ids(p_value jsonb, p_answers jsonb)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(e.val order by e.ord), '[]'::jsonb)
+    from jsonb_array_elements(p_value) with ordinality e(val, ord)
+   where not exists (select 1 from private.checklist_photo p where p.id = (e.val #>> '{}')::uuid)
+     and not exists (select 1 from storage.objects o
+                      where o.bucket_id = 'checklist-photos' and o.name = (e.val #>> '{}') || '.jpg')
+     and not exists (select 1 from jsonb_array_elements(p_answers) a where a ->> 'kind' = 'photo' and a -> 'value' @> e.val)
+$$;
+
+-- How long after the check arrived a photo is still taken, like queued checks.
 create function private.checklist_photo_send_window()
 returns interval
 language sql
@@ -129,6 +149,7 @@ $$;
 
 revoke execute on function
   private.are_photo_ids(jsonb),
+  private.free_photo_ids(jsonb, jsonb),
   private.checklist_photo_send_window(),
   private.checklist_photo_id(text),
   private.may_send_checklist_photo(text),
@@ -364,6 +385,7 @@ begin
       if not private.are_photo_ids(v_value) then
         raise exception 'invalid answer for item %', v_item.id using errcode = 'invalid_parameter_value';
       end if;
+      v_value := private.free_photo_ids(v_value, v_answers);
       v_ok := true;
     elsif v_value is null then
       if v_item.required then
@@ -437,7 +459,9 @@ begin
   select p.id::uuid, v_list.operator_id, v_id, (a ->> 'item_id')::uuid
     from jsonb_array_elements(v_answers) a
     cross join lateral jsonb_array_elements_text(a -> 'value') p(id)
-   where a ->> 'kind' = 'photo';
+   where a ->> 'kind' = 'photo'
+  -- Taken by another check at this very moment.
+  on conflict (id) do nothing;
 
   -- Short alcohol check (self-declaration): a passing run clears the
   -- caller's earlier failed short runs of the last 24 hours that failed on
@@ -475,7 +499,9 @@ end;
 $$;
 
 -- Records from before: the labels as the checklists have them now, which is
--- what Office showed for them until today.
+-- what Office showed for them until today. A record from before the limit on
+-- long answers may be over it: not checked here.
+alter table public.checklist_record disable trigger checklist_record_answers_size;
 update public.checklist_record r
    set answers = (
      select jsonb_agg(
@@ -495,6 +521,7 @@ update public.checklist_record r
           limit 1
        ) l on true)
  where r.answers @> '[{"kind": "choice"}]';
+alter table public.checklist_record enable trigger checklist_record_answers_size;
 
 -- -----------------------------------------------------------------------------
 -- save_checklist
@@ -504,15 +531,18 @@ update public.checklist_record r
 -- nobody loads a half-changed list and two editors cannot overwrite each
 -- other. Runs as the caller: row-level security and support's change log
 -- apply as for single writes.
---   p_id          made by the caller, also for a new checklist: sent again
---                 after a lost reply it does not make a second one.
+--   p_id          made by the caller, also for a new checklist. The same save
+--                 sent again after a lost reply changes nothing and answers as
+--                 if it were the first.
 --   p_updated_at  what the caller loaded; null for a new checklist.
 --   p_items       in order: [{"id", "key", "label", "help", "kind",
 --                 "required", "expected", "options", "blocks_start"}, …].
 --                 Questions not listed are deleted; "prefill" stays.
 --   p_vehicle_ids none = all vehicles.
--- A template's moment stays. Returns {"id", "updated_at"}.
--- Errors: 42501 not allowed; BP409 changed or deleted meanwhile.
+-- A template's moment stays. Returns {"id", "updated_at"}. A question written
+-- on its own (without this function) does not count as a change of the list.
+-- Errors: 42501 not allowed; 22023 invalid; BP409 changed or deleted meanwhile,
+-- or a new checklist whose ID exists.
 create function public.save_checklist(
   p_operator_id uuid,
   p_id uuid,
@@ -533,6 +563,7 @@ declare
   v_updated_at timestamptz;
   v_vehicles uuid[] := coalesce(p_vehicle_ids, '{}');
   v_ids uuid[];
+  v_new boolean := false;
   v_written integer;
 begin
   if not coalesce(private.can_edit(p_operator_id), false) then
@@ -545,25 +576,51 @@ begin
   if array_position(v_ids, null) is not null then
     raise exception 'every question needs an ID' using errcode = 'invalid_parameter_value';
   end if;
+  if (select count(*) <> count(distinct i ->> 'id') or count(i ->> 'key') <> count(distinct i ->> 'key')
+        from jsonb_array_elements(p_items) i) then
+    raise exception 'two questions have the same ID or key' using errcode = 'invalid_parameter_value';
+  end if;
 
   if p_updated_at is null then
     insert into public.checklist (id, operator_id, name, moment, active)
     values (p_id, p_operator_id, p_name, p_moment, coalesce(p_active, true))
     on conflict (id) do nothing;
+    v_new := found;
   end if;
-  -- Also after the insert: a new checklist sent again is written as it is now.
   update public.checklist c
      set name = p_name,
          moment = case when c.template is null then p_moment else c.moment end,
          active = coalesce(p_active, true)
    where c.id = p_id and c.operator_id = p_operator_id
-     and (p_updated_at is null or c.updated_at = p_updated_at)
+     and (v_new or c.updated_at = p_updated_at)
   returning c.updated_at into v_updated_at;
   if v_updated_at is null then
-    raise exception 'the checklist was changed meanwhile' using errcode = 'BP409';
+    -- Not a conflict when everything is as asked: this save sent again.
+    select c.updated_at into v_updated_at from public.checklist c
+     where c.id = p_id and c.operator_id = p_operator_id and c.name = p_name
+       and (c.template is not null or c.moment = p_moment) and c.active = coalesce(p_active, true)
+       and (select coalesce(jsonb_agg(jsonb_build_array(i.id, i.key, i.label, i.help, i.kind, i.required, i.expected, i.options, i.blocks_start)
+                                      order by i.position, i.id), '[]')
+              from public.checklist_item i where i.checklist_id = p_id)
+         = (select coalesce(jsonb_agg(jsonb_build_array((i.val ->> 'id')::uuid, i.val ->> 'key', i.val -> 'label', i.val -> 'help',
+                                                        i.val ->> 'kind', coalesce((i.val ->> 'required')::boolean, true), i.val -> 'expected',
+                                                        i.val -> 'options', coalesce((i.val ->> 'blocks_start')::boolean, false))
+                                      order by i.ord), '[]')
+              from jsonb_array_elements(p_items) with ordinality i(val, ord))
+       and (select coalesce(array_agg(cv.vehicle_id order by cv.vehicle_id), '{}') from public.checklist_vehicle cv where cv.checklist_id = p_id)
+         = (select coalesce(array_agg(distinct x order by x), '{}') from unnest(v_vehicles) x);
+    if v_updated_at is null then
+      raise exception 'the checklist was changed meanwhile' using errcode = 'BP409';
+    end if;
+    return jsonb_build_object('id', p_id, 'updated_at', v_updated_at);
   end if;
 
   delete from public.checklist_item i where i.checklist_id = p_id and i.id <> all (v_ids);
+  -- Keys are unique in a checklist, checked row by row: two that swap theirs
+  -- would collide.
+  update public.checklist_item i set key = null
+    from jsonb_array_elements(p_items) n
+   where i.checklist_id = p_id and i.id = (n ->> 'id')::uuid and i.key is distinct from n ->> 'key' and i.key is not null;
   insert into public.checklist_item as ci
          (id, operator_id, checklist_id, position, key, label, help, kind, required, expected, options, blocks_start)
   select (i.val ->> 'id')::uuid, p_operator_id, p_id, (i.ord * 10)::integer, i.val ->> 'key', i.val -> 'label',

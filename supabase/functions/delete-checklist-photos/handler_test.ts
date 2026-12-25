@@ -4,14 +4,15 @@ import { assert, assertEquals } from "@std/assert";
 import { BATCH, type Deps, handleDelete, MAX_BATCHES } from "./handler.ts";
 
 /** A bucket with [files] to delete; remove() fails from the given call on. */
-function fakeDeps(files: number, failAt = Infinity) {
+function fakeDeps(files: number, failAt = Infinity, stuck = false) {
   const calls = { left: Array.from({ length: files }, (_, i) => `${i}.jpg`), removes: 0, logs: "" };
   const deps: Deps = {
     due: (limit) => Promise.resolve(calls.left.slice(0, limit)),
     remove: (paths) => {
       if (++calls.removes >= failAt) return Promise.reject(new Error("storage is down"));
-      calls.left = calls.left.filter((f) => !paths.includes(f));
-      return Promise.resolve();
+      const before = calls.left.length;
+      if (!stuck) calls.left = calls.left.filter((f) => !paths.includes(f));
+      return Promise.resolve(before - calls.left.length);
     },
     log: (m, d) => {
       calls.logs += `${m} ${JSON.stringify(d)}\n`;
@@ -51,6 +52,13 @@ Deno.test("Storage fails: failed; the rest stays for the next call", async () =>
   assertEquals(res.status, 500);
   assertEquals(await res.json(), { error: "failed" });
   assertEquals(calls.left.length, 5);
+});
+
+Deno.test("Storage leaves the files without an error: failed, and not logged as deleted", async () => {
+  const { deps, calls } = fakeDeps(3, Infinity, true);
+  assertEquals((await handleDelete(post(), deps)).status, 500);
+  assertEquals(calls.removes, 1);
+  assert(calls.logs.includes('"files":0'));
 });
 
 Deno.test("only POST", async () => {

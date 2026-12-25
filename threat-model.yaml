@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:7af5fbc45373a309707af06ca74ba4d89dd48cd49cf920e1ac4297cfdf8a8917
+prose_version: threat-model.md@sha256:d1dc1a954c1140717444fa24fb394b178b227d911c53afda7660af52cd8a5066
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2817,8 +2817,8 @@ contract_dimensions:
 - component: edge-delete-checklist-photos
   dimension: reference-lifecycle
   status: claimed
-  conditions: a file is deleted only when no photo in the database refers to it; a photo's ID is taken once and an upload
-    needs its row, so a file never comes back
+  conditions: a file is deleted only when no photo in the database refers to it; an ID that a photo or a file still has is
+    not given to another check, and an upload needs its row, so a file never comes back
   property_id: P-CHECKLIST-PHOTOS
   provenance:
     kind: documented

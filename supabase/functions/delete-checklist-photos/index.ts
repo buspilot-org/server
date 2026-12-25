@@ -18,8 +18,9 @@ const deps: Deps = {
   },
 
   async remove(paths) {
-    const { error } = await admin.storage.from("checklist-photos").remove(paths);
+    const { data, error } = await admin.storage.from("checklist-photos").remove(paths);
     if (error) throw new Error(error.message);
+    return data.length;
   },
 
   log(message, details) {

@@ -9,7 +9,7 @@
 --   the alcohol check of A
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(65);
+select plan(80);
 
 insert into auth.users (id, email, is_anonymous, raw_user_meta_data) values
   ('b9600000-0000-4000-8000-0000000000a1', 'ow-cp@example.test', false, '{}'),
@@ -108,8 +108,23 @@ select throws_ok($$ select pg_temp.run(4, jsonb_build_array(pg_temp.p(11), pg_te
 select throws_ok($$ select pg_temp.run(4, '["../x"]') $$, '22023', null, 'not an ID');
 select throws_ok($$ select pg_temp.run(4, '"x"') $$, '22023', null, 'not a list');
 select throws_ok($$ select pg_temp.run(4, '[1]') $$, '22023', null, 'not text');
-select throws_ok($$ select pg_temp.run(4, jsonb_build_array(pg_temp.p(1))) $$, '23505', null, 'a photo of another check');
 select is(pg_temp.rec(4), null, 'none of them left a record');
+select is(pg_temp.run(6, jsonb_build_array(pg_temp.p(1), pg_temp.p(31))) -> 'passed', 'true', 'the ID of another check''s photo does not hold up a check');
+select is(pg_temp.answer(6, 0) -> 'value', jsonb_build_array(pg_temp.p(31)), 'it is left out');
+select is((select count(*) from public.checklist_photos(pg_temp.rec(1))), 2::bigint, 'and stays with the first');
+reset role;
+insert into public.checklist_item (id, operator_id, checklist_id, position, label, kind, required) values
+  ('a9630000-0000-4000-8000-000000000019', 'a9600000-0000-4000-8000-000000000001', 'a9620000-0000-4000-8000-000000000001', 90, '{"en": "More"}', 'photo', false);
+set local role authenticated;
+select is(public.submit_checklist('a9620000-0000-4000-8000-000000000001', 'a9610000-0000-4000-8000-000000000001',
+  jsonb_build_object('a9630000-0000-4000-8000-000000000001', jsonb_build_array(pg_temp.p(32)), 'a9630000-0000-4000-8000-000000000019',
+    jsonb_build_array(pg_temp.p(32), pg_temp.p(33)), 'a9630000-0000-4000-8000-000000000002', 'o2'), null, null, null, pg_temp.r(7)) -> 'passed',
+  'true', 'one photo in two questions');
+select is((select string_agg(path, ',' order by path) from public.checklist_photos(pg_temp.rec(7))), pg_temp.p(32) || '.jpg,' || pg_temp.p(33) || '.jpg', 'counts for the first');
+reset role;
+delete from public.checklist_record where client_id in (pg_temp.r(6), pg_temp.r(7));
+delete from public.checklist_item where id = 'a9630000-0000-4000-8000-000000000019';
+set local role authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Sending the files
@@ -160,7 +175,18 @@ select isnt((select count(*) from public.checklist_record where id = pg_temp.rec
 select is((select count(*) from storage.objects where bucket_id = 'checklist-photos'), 0::bigint, 'but not its photos');
 select throws_ok($$ select * from public.checklist_photos(pg_temp.rec(1)) $$, '42501', null, 'nor the list of them');
 select throws_ok($$ select public.checklist_photos_to_delete() $$, '42501', null, 'only the function reads what to delete');
+-- A rider's anonymous session has the same database role as staff.
+select set_config('request.jwt.claims', json_build_object('sub', gen_random_uuid(), 'role', 'authenticated', 'is_anonymous', true)::text, true);
+select is((select count(*) from storage.objects where bucket_id = 'checklist-photos'), 0::bigint, 'a rider sees nothing');
+select throws_ok($$ select * from public.checklist_photos(pg_temp.rec(1)) $$, '42501', null, 'nor the list');
 reset role;
+delete from public.staff_role where user_id = 'b9600000-0000-4000-8000-0000000000d1';
+set local role authenticated;
+select pg_temp.as_user('d1');
+select is((select count(*) from storage.objects where bucket_id = 'checklist-photos'), 0::bigint, 'who left sees their photos no more');
+select throws_ok($$ select pg_temp.upload(pg_temp.p(2) || '.jpg') $$, '42501', null, 'and adds none');
+reset role;
+insert into public.staff_role (operator_id, user_id, role) values ('a9600000-0000-4000-8000-000000000001', 'b9600000-0000-4000-8000-0000000000d1', 'driver');
 set local role anon;
 select set_config('request.jwt.claims', '{"role": "anon"}', true);
 select is((select count(*) from storage.objects where bucket_id = 'checklist-photos'), 0::bigint, 'visitors see nothing');
@@ -189,6 +215,13 @@ set local role service_role;
 select results_eq($$ select public.checklist_photos_to_delete() $$, $$ select pg_temp.p(1) || '.jpg' $$, 'its file is to be deleted');
 reset role;
 select is(pg_temp.answer(1, 0) -> 'value', jsonb_build_array(pg_temp.p(1), pg_temp.p(2)), 'the record still says there were photos');
+-- Its file is still there: nobody gets it by naming its ID in a new check.
+set local role authenticated;
+select pg_temp.as_user('d2');
+select is(pg_temp.run(8, jsonb_build_array(pg_temp.p(1))) -> 'passed', 'true', 'a check that names a deleted photo');
+select is(pg_temp.answer(8, 0) -> 'value', '[]', 'does not get it');
+select is((select count(*) from storage.objects where bucket_id = 'checklist-photos'), 0::bigint, 'nor its file');
+reset role;
 delete from public.checklist_record where client_id = pg_temp.r(5);
 select is((select count(*) from public.checklist_photos_to_delete()), 2::bigint, 'a deleted record takes its photos along');
 
@@ -216,7 +249,10 @@ insert into t select 'new', pg_temp.save(null, jsonb_build_array(pg_temp.q(91), 
 select results_eq(
   $$ select label ->> 'en', position, expected from public.checklist_item where checklist_id = 'a9620000-0000-4000-8000-000000000009' order by position $$,
   $$ values ('Q91', 10, 'true'::jsonb), ('Q92', 20, 'true'::jsonb) $$, 'a new checklist with its questions in order');
-select lives_ok($$ select pg_temp.save(null, jsonb_build_array(pg_temp.q(91), pg_temp.q(92))) $$, 'sent again after a lost reply: no second one');
+select is(pg_temp.save(null, jsonb_build_array(pg_temp.q(91), pg_temp.q(92)), array['a9610000-0000-4000-8000-000000000001'::uuid]),
+  (select val from t), 'sent again after a lost reply: the same answer');
+select throws_ok($$ select pg_temp.save(null, jsonb_build_array(pg_temp.q(91))) $$, 'BP409', null, 'a new checklist never replaces another');
+select throws_ok($$ select pg_temp.save(now()::text, jsonb_build_array(pg_temp.q(91), pg_temp.q(91))) $$, '22023', null, 'the same question twice');
 reset role;
 -- now() stands still in a test: someone else's save, a moment later.
 alter table public.checklist disable trigger user;
@@ -233,8 +269,10 @@ select results_eq(
 select results_eq(
   $$ select vehicle_id from public.checklist_vehicle where checklist_id = 'a9620000-0000-4000-8000-000000000009' $$,
   $$ values ('a9610000-0000-4000-8000-000000000002'::uuid) $$, 'and its vehicles');
-select throws_ok($$ select pg_temp.save(null, jsonb_build_array(pg_temp.q(3))) $$, '22023', null, 'a question of another checklist is refused');
+select throws_ok($$ select pg_temp.save(now()::text, jsonb_build_array(pg_temp.q(3))) $$, '22023', null, 'a question of another checklist is refused');
 select is((select count(*) from public.checklist_item where checklist_id = 'a9620000-0000-4000-8000-000000000009'), 2::bigint, 'and nothing changed');
+select lives_ok($$ select pg_temp.save(now()::text, jsonb_build_array(pg_temp.q(92) || '{"key": "a"}', pg_temp.q(93) || '{"key": "b"}')) $$, 'questions with keys');
+select lives_ok($$ select pg_temp.save(now()::text, jsonb_build_array(pg_temp.q(92) || '{"key": "b"}', pg_temp.q(93) || '{"key": "a"}')) $$, 'that swap them');
 select pg_temp.as_user('b1');
 select throws_ok($$ select pg_temp.save(null, '[]') $$, '42501', null, 'not for another operator');
 

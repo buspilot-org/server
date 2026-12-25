@@ -20,8 +20,8 @@
 export interface Deps {
   /** public.checklist_photos_to_delete with the service role. */
   due(limit: number): Promise<string[]>;
-  /** Storage API; a file that is gone already is no error. */
-  remove(paths: string[]): Promise<void>;
+  /** Storage API: how many it deleted; one that is gone already is no error. */
+  remove(paths: string[]): Promise<number>;
   log(message: string, details?: Record<string, unknown>): void;
 }
 
@@ -42,8 +42,12 @@ export async function handleDelete(req: Request, deps: Deps): Promise<Response> 
   try {
     for (let i = 0; i < MAX_BATCHES; i++) {
       const paths = await deps.due(BATCH);
-      if (paths.length > 0) await deps.remove(paths);
-      deleted += paths.length;
+      if (paths.length > 0) {
+        const removed = await deps.remove(paths);
+        // Else the same files would be tried for ever, and look deleted.
+        if (removed === 0) throw new Error("Storage deleted none of the files");
+        deleted += removed;
+      }
       if (paths.length < BATCH) {
         if (deleted > 0) deps.log("checklist photos deleted", { files: deleted });
         return json(200, { done: true });
