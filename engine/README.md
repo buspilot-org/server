@@ -88,6 +88,7 @@ Matching thresholds (distances, windows, speeds) are in `src/config.ts` (`defaul
 | | |
 |---|---|
 | `POST /v1/positions` (also `GET`) | Positions from the crew app and other OsmAnd senders, see [Positions](#positions-osmand). `200 {"result":"ok"}` taken or dropped on purpose (the same answer for unknown devices), `400` no device ID, `429` rate limit (`Retry-After`), `503` not ready or the database write failed (the phone resends) |
+| `POST /v1/vehicle-events` | The health of the driver's phone during a shift; Supabase access token required, see [Phone health](#phone-health) |
 | `GET /healthz` | `200 {"status": "ok", …}` or `503 {"status": "degraded", …}` with database reachability, stale trips and counters about Buspilot vehicles (nothing about other devices that send to `/v1/positions`), alert counters (`alerts`: `mode` `push` or `dry_run`, sent, dry run, failed, expired, push tokens cleared; `null` when push is off and no dry run) and the live API (`live`: loaded, fresh, age of the access and follows data in seconds, LISTEN active, members enabled, last reload, reload failures, open streams, streams opened and refused by limit since the start), the area files (`areas`: loaded, catalogue, areas, downloads, failures, last switch; `null` without `TIMETABLES_SOURCE`; `restrictedAreas` the same for [feeds only for signed-in clients](#feeds-only-for-signed-in-clients); `listedAreas` for [listed Office operators](#listed-office-operators): loaded, catalogue, areas, operators, failures, last switch), and the process (`process`: `startedAt`; `revision`, the commit the image was built from, `null` when built by hand (server#375); `lastExit`, how the process before it ended: `clean`, `unclean` or `unknown`; `uncleanEnds`, how many processes ended uncleanly since the file was created; and `memory`, `ok` or `high`; no figures; server#342) |
 | `GET /v1/public/areas`, `GET /v1/public/areas/:id/:version.json` | Area files for the rider app's offline search, see [Area files](#area-files) |
 | `GET /v1/member/areas`, `GET /v1/member/areas/:id/:version.json` | The same for feeds only for signed-in clients; Supabase access token required, see [Feeds only for signed-in clients](#feeds-only-for-signed-in-clients) |
@@ -210,6 +211,37 @@ A driver without signal starts at once; the crew app sends the start later (`sta
 - As soon as **one shift is left**, its held positions are processed in order, those of the other phone are dropped, and the bus is live again. The driver who is not on the bus ends their shift, Office does, or the engine ends it once its phone has been silent for `shift_idle_end_minutes` while the other one sends, also if trips are left (a phone that sends old positions is not silent). If both end, what each phone sent is processed as late positions of an ended shift.
 - The driver without signal may have been on the bus while the other phone was left on in the depot. Their positions are then older than the newest one processed. They count for the history if no trip ran on the bus since their shift started; else the other phone was on the bus, and they are duplicates.
 - Known limits: held positions are lost when the engine restarts, and so are positions of the driver without signal that are older than the other phone's newest one and not processed yet; the trip track then has a gap. If the trip's window closes while they are held, the trip ends with the stops known then; the track still gets the positions. An ended shift's positions at a time that another tracking shift covered are not used.
+
+## Phone health
+
+The crew app on the driver's phone reports the phone's health during a shift (server#35), so that later the office can notice a phone that is running out before the bus disappears from the map. Code: `src/http/vehicle-events.ts`, `PgStore.keepPhoneHealth`.
+
+`POST /v1/vehicle-events` with a Supabase access token of a staff account in `Authorization: Bearer …` (JSON, at most 64 KiB and 100 events):
+
+```jsonc
+{
+  "deviceId": "bpv-…",                      // the phone's device ID, as in /v1/positions
+  "events": [{
+    "id": "3b241101-…",                     // UUID made by the phone: an event sent twice is stored once
+    "type": "device_health",
+    "time": "2026-12-25T10:30:01Z",
+    "battery": { "level": 18, "charging": false, "source": "none", "temperatureC": 31.5, "health": "good" },
+    "warnings": ["batteryHot"]              // codes only
+  }]
+}
+```
+
+**What is stored.** A row in `vehicle_event` (kept 30 days; owners and editors read it) if the caller is the driver of a shift that tracks (or last tracked) with this device, and the event lies within the shift: from 2 minutes before its start, because the first reading comes with the start and by the phone's clock. The shift is open, or it ended within a day (`ENDED_SHIFT_LATE_S`), and the caller is still on the operator's staff. The bus is the one the shift was on at that time, also after "Change bus". If the shift has changed to another phone, or to a bus without sign-in, events of the earlier phone that arrive later are ignored. The database is asked for each request. `level` and `temperatureC` may be missing; other fields are dropped.
+
+**What is ignored.** Tag events (`tag_seen`, `tag_gone`, `tags_on_board`): they are about passengers and nothing uses them, so they are neither stored nor logged. Also events from assistants, from other phones, from bus screens, from outside a shift, more than 5 minutes in the future or 3 days old, or not in this form. An ignored event is gone for the phone too, so the phone sends a start or end that waited without signal **before** its events; the crew app does.
+
+| Answer | |
+|---|---|
+| `200 {"result":"ok","received":n}` | Done with the whole batch, stored or ignored. It does not say which, so nobody can probe shifts or devices with it. |
+| `400`, `413` | Not a batch; too large |
+| `401`, `404` | No valid token; an anonymous rider account |
+| `429` with `Retry-After` | More than 1 request every 5 s per user (burst 20) |
+| `503` | `SUPABASE_URL` is not set, or the database write failed: the phone keeps the events and sends them again |
 
 ## System check
 
@@ -1187,4 +1219,4 @@ test/validator/run.sh   # GTFS-Realtime feeds of replayed drives through Mobilit
 Shifts: shifts without a person for vehicles without sign-in (the engine does not create them), staff notifications when a shift-start check blocks the start, using a planned shift's trips (instead of all the vehicle's trips that day) for the automatic end.
 
 
-Ending a live trip from the admin console or driver app (only cancel exists; the engine completes it at the last stop or when its window closes), alerts to staff, departure reminders, per-operator alert thresholds, the vehicle events endpoint, Realtime broadcast, the Supabase outage journal, driver overrides (`trip_start` / `trip_end`), national holidays in calendars (`skip_national_holidays`), per-operator thresholds.
+Ending a live trip from the admin console or driver app (only cancel exists; the engine completes it at the last stop or when its window closes), alerts to staff, departure reminders, per-operator alert thresholds, tag events of the crew app (the [phone health](#phone-health) endpoint ignores them), showing phone health in Office, Realtime broadcast, the Supabase outage journal, driver overrides (`trip_start` / `trip_end`), national holidays in calendars (`skip_national_holidays`), per-operator thresholds.
