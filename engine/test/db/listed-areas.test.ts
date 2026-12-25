@@ -67,7 +67,7 @@ async function published(): Promise<{ all: string; files: { url: string; json: s
   return { all: [catalogue, ...files.map((f) => f.json)].join('\n'), files };
 }
 
-interface File { routes: { id: string }[]; calendars: { removed?: string[][] }[] }
+interface File { routes: { id: string }[]; calendars: { added?: string[][]; removed?: string[][] }[] }
 const parse = (f: { json: string }): File => JSON.parse(f.json) as File;
 const shownRoutes = (p: { files: { json: string }[] }): number[] => {
   const ids = new Set(p.files.flatMap((f) => parse(f).routes.map((r) => r.id)));
@@ -187,6 +187,16 @@ describe('listed area files against the local database', () => {
     } finally {
       await sql`delete from public.national_holiday where date = '2027-02-26'`;
     }
+  });
+
+  it('a calendar that runs on national holidays has them as added days', async () => {
+    const calendar = (await loadListedOperators(sql, null)).flatMap((o) => o.calendars).find((c) => c.id === id(4, 7));
+    assert.equal(calendar?.runsOnHolidays, false);
+    await sql`update public.service_calendar set weekdays = 96, skip_national_holidays = false, run_on_national_holidays = true where id = ${id(4, 7)}`;
+    const added = async (): Promise<string[]> =>
+      (await published()).files.map(parse).filter((f) => f.routes.some((r) => r.id === id(1, 7))).flatMap((f) => f.calendars.flatMap((c) => (c.added ?? []).map((r) => r[0] ?? '')));
+    for (let i = 0; i < 100 && !(await added()).includes('2027-01-11'); i++) await new Promise((r) => setTimeout(r, 30));
+    assert.ok((await added()).includes('2027-01-11'), 'Coming of Age Day');
   });
 
   it('a deleted operator is gone', async () => {

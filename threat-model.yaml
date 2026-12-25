@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:bef9112b681f66b1d81f889dd25bd788de6868a3d66bcf7b5bedfd7031e147ec
+prose_version: threat-model.md@sha256:5b57519b238f12d958c2b0a23fc7aee1ba21e3c7a4eb925a1a546421f384aeae
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -1091,8 +1091,8 @@ entry_points:
     control_kinds:
     - data
     - size
-    caller_must_enforce: none — at most 400 days (supabase/migrations/20261126100000_national_holidays.sql:153); calendars
-      by RLS
+    caller_must_enforce: none — at most 400 days (supabase/migrations/20270315100000_run_on_holidays.sql:151); calendars by
+      RLS
     provenance:
       kind: documented
       source: 'README "National holidays": "service_days(from, to, operator_id) returns the dates each visible calendar runs"'
@@ -3897,14 +3897,14 @@ outputs:
   taint: constrained
   taint_provenance:
     kind: documented
-    source: engine/README.md "Follow notices"
+    source: engine/README.md "Follow notices", "Paused routes"
   invariants: []
   downstream_must_not_assume:
   - id: nma-follow-notice-pushes
     statement: as above
     provenance:
       kind: documented
-      source: engine/README.md "Follow notices"
+      source: engine/README.md "Follow notices", "Paused routes"
 - channel: crew pushes
   component: engine-alerts
   taint: constrained
