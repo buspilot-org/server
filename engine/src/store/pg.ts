@@ -16,7 +16,7 @@
  *   link (another vehicle runs it, it was cancelled) is written as off_duty.
  */
 import postgres from 'postgres';
-import type { AlertStore, CrewNoticePush, CrewPushStore, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import type { SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -971,6 +971,26 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
 
   async finishCrewNoticePush(noticeId: string, sessionId: string, result: string, retryInS: number | null): Promise<void> {
     await this.sql`select private.finish_crew_notice_push(${noticeId}, ${sessionId}, ${result}, make_interval(secs => ${retryInS ?? 0}::double precision))`;
+  }
+
+  /** Reminders and plan changes (server#467, migration 20270307100000_shift_pushes.sql). */
+  async queueCrewShiftPushes(): Promise<void> {
+    await this.sql`select private.queue_crew_shift_pushes()`;
+  }
+
+  async claimCrewShiftPushes(limit: number): Promise<CrewShiftPush[]> {
+    const rows = await this.sql<{
+      push_id: string; kind: CrewShiftPush['kind']; session_id: string; operator_id: string; token: string; language: string | null; attempts: number; ttl_s: number;
+    }[]>`
+      select push_id, kind, session_id, operator_id, token, language, attempts, ttl_s from private.claim_crew_shift_pushes(${limit})`;
+    return rows.map((r) => ({
+      pushId: r.push_id, kind: r.kind, sessionId: r.session_id, operatorId: r.operator_id, pushToken: r.token, language: r.language,
+      attempts: r.attempts, ttlS: r.ttl_s,
+    }));
+  }
+
+  async finishCrewShiftPush(pushId: string, sessionId: string, result: string, retryInS: number | null): Promise<void> {
+    await this.sql`select private.finish_crew_shift_push(${pushId}, ${sessionId}, ${result}, make_interval(secs => ${retryInS ?? 0}::double precision))`;
   }
 
   async clearCrewPushToken(sessionId: string, token: string): Promise<void> {

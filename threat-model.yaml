@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:88517f9de519792ad538a8720e802678d5c9daf4d71939135b91aa81a59fa30d
+prose_version: threat-model.md@sha256:62c9816b712736d4a0607445023bc0f3faad445b3d762a350463f55f42a36c42
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 591
+  documented: 593
   maintainer: 83
   inferred: 0
   assumption: 0
@@ -1202,6 +1202,20 @@ entry_points:
       kind: documented
       source: README "Notices from the office to the crew"; supabase/migrations/20270304130000_crew_notices.sql policies
 - component: database
+  id: my_planned_shifts(operator), mark_plan_seen(operator, change ids), set_crew_push_kinds(operator, reminder, plan changes),
+    crew_push_setting (Data API, read only)
+  parameters:
+  - name: operator id, ids of changes, two switches
+    attacker_controllable: true
+    control_kinds:
+    - resource-name
+    caller_must_enforce: 'none — P-OWN-PLAN-ONLY: always the caller''s own shifts, changes and switches; staff of the operator
+      only (42501), and other people''s change ids do nothing'
+    provenance:
+      kind: documented
+      source: README "Shift reminder and plan changes"; supabase/migrations/20270307100000_shift_pushes.sql functions my_planned_shifts,
+        mark_plan_seen, set_crew_push_kinds
+- component: database
   id: send_late_message(id, trip_instance, minutes, reason), withdraw_late_message(id)
   parameters:
   - name: client-made id, trip id, minutes, reason
@@ -1547,16 +1561,21 @@ entry_points:
 - component: database
   id: submit_checklist, confirm_checklist_record, create_alcohol_check_template, checklist_prefill, record_shift_check
   parameters:
-  - name: answers, readings, record id
+  - name: answers, readings, record id, a run ID made on the phone, shift
     attacker_controllable: true
     control_kinds:
+    - resource-name
     - data
     caller_must_enforce: none — staff of the operator; answers checked per item; nobody confirms their own failed blocking
       check by hand (except that a passing run of the short alcohol check clears the caller's own mistaken "no" of the last
-      24 hours, never a reading)
+      24 hours, never a reading); a run ID the server already has records nothing again and is refused (23505) for another
+      person, checklist or shift, but the caller's own start check without a shift is attached to a shift on that vehicle
+      whose crew the caller is or was on, with its first answers and time, unless it is from more than 75 minutes before the
+      shift
     provenance:
       kind: documented
-      source: supabase/migrations/20261130100000_shifts.sql header
+      source: supabase/migrations/20261130100000_shifts.sql header; supabase/migrations/20270306130000_attach_start_check.sql
+        header
 - component: database
   id: issue_vehicle_phone_id(vehicle, replace)
   parameters:
@@ -3394,7 +3413,7 @@ outputs:
   invariants: []
   downstream_must_not_assume:
   - id: nma-crew-pushes
-    statement: that the person has read the notice; that every push arrives
+    statement: that the person has read the notice or seen the change; that every push arrives, or arrives in time
     provenance:
       kind: documented
       source: engine/README.md "Crew pushes"
@@ -5235,15 +5254,28 @@ properties_claimed:
   - database
   - engine-alerts
   kind: confidentiality
-  conditions: a push about a notice says only that one came, never its text; only to push targets of sign-ins that still exist,
-    of staff of the operator who may read the notice, never to someone on an open shift; a push target belongs to one Auth
-    session, and the next registration of the same target takes it over
+  conditions: a crew push says only what kind of news there is, never a notice's text, a time, a name, a bus or a route; only
+    to push targets of sign-ins that still exist, of staff of the operator whom the news is for, never to someone on an open
+    shift; a push target belongs to one Auth session, and the next registration of the same target takes it over
   tier: security-critical
   violation_symptoms:
   - info-leak
   provenance:
     kind: documented
     source: 'engine/README.md "Crew pushes": "never what it says"; README "Notices from the office to the crew"'
+- id: P-OWN-PLAN-ONLY
+  components:
+  - database
+  kind: confidentiality
+  conditions: my_planned_shifts returns only the caller's own planned shifts and their changes; a shift given to somebody
+    else is shown as gone, without who has it; mark_plan_seen and set_crew_push_kinds reach only the caller's own rows, and
+    only the caller reads crew_push_setting
+  tier: security-critical
+  violation_symptoms:
+  - info-leak
+  provenance:
+    kind: documented
+    source: README "Shift reminder and plan changes"; supabase/tests/93_shift_pushes_test.sql
 - id: P-LATE-MESSAGE-TEMPLATE
   components:
   - database
@@ -6149,9 +6181,10 @@ properties_disclaimed:
     (within the last 7 days) and the reason, and records the shift without asking for a takeover, for start checks or about
     a failed alcohol check (it returns missing and failed checks to the app); the end time the driver, an owner or an editor
     sends is believed too, between the start and now (limits when it replaces an automatic end: the end_shift row); start
-    checks sent later keep the phone''s time, from an hour before the start; an earlier shift of the same phone ends at the
-    reported time, also one another person started on a bus the caller may drive; if another tracking shift is open on the
-    bus, riders see only the timetable until one is left, so a driver of the operator can hide a bus''s live data this way'
+    checks sent later keep the phone''s time, from an hour before the start (one the server already had keeps the server''s);
+    an earlier shift of the same phone ends at the reported time, also one another person started on a bus the caller may
+    drive; if another tracking shift is open on the bus, riders see only the timetable until one is left, so a driver of the
+    operator can hide a bus''s live data this way'
   conditions: 'database (start_shift, bus_start_shift, end_shift, bus_end_shift), engine-live; starts only by people who may
     drive that bus; owners and editors get a note (shift_overlap_note) only if different people started the two shifts, they
     were on one bus together for more than 5 minutes at a time and the one on it first was not ended there by the Engine.
