@@ -40,13 +40,14 @@ export interface RoadFactors {
 }
 
 /**
- * Measured on 165 drives of town and country buses (server#124): with their
- * boarding time they took 1.9 times Valhalla's time, without it about 1.5
- * times. 1.4 is the most that makes alerts late no more often than the
- * straight line did; the pace adds the rest for a slow bus. Expressways: no
+ * Measured on recorded drives of town and country buses (server#124): with
+ * their boarding time they took about 1.9 times Valhalla's time, without it
+ * about 1.5 times. 1.4 is the most that makes alerts late no more often than
+ * the straight line did; the pace adds the rest for a slow bus, slowly: a
+ * bus late in one place is often faster in the next. Expressways: no
  * recorded drive yet, so close to Valhalla's own time.
  */
-export const roadFactors: RoadFactors = { ordinary: 1.4, expressway: 1.1, paceWindowS: 600, paceWeightS: 200, paceAheadS: 1200, maxStandS: 120 };
+export const roadFactors: RoadFactors = { ordinary: 1.4, expressway: 1.1, paceWindowS: 600, paceWeightS: 900, paceAheadS: 1200, maxStandS: 120 };
 
 /** The bus is on a line within this distance of it (m)… */
 const ON_LINE_M = 75;
