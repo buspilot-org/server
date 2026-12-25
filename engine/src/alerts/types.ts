@@ -317,8 +317,12 @@ export interface AlertStore {
   claimNotice(id: string): Promise<boolean>;
   /** Pauses to push now (server#260): asked for at most 30 minutes ago, devices with a push target. */
   loadPausePushes(): Promise<PausePush[]>;
-  /** Claims the push for all of the device's paused follows with the operator. Only a caller that got true may push. */
-  claimPausePush(deviceId: string, operatorId: string): Promise<boolean>;
+  /**
+   * Claims the push for all of the device's paused follows with the operator:
+   * for how many seconds it may still arrive (until 21:00 there), or null.
+   * Only a caller that got seconds may push.
+   */
+  claimPausePush(deviceId: string, operatorId: string): Promise<number | null>;
   /**
    * `INSERT … ON CONFLICT DO NOTHING` into alert_delivery. Returns the new
    * row's ID, or null if the key exists already (or the subscription or trip

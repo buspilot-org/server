@@ -7,7 +7,7 @@
 -- day 1 is tomorrow in Tokyo, when X drops to Free at 07:30.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(62);
 
 create function pg_temp.id(p text) returns uuid language sql immutable as $$ select ('a2600000-0000-4000-8000-0000000000' || p)::uuid $$;
 create function pg_temp.at(p_days int, p_time time) returns timestamptz language sql stable as $$
@@ -111,14 +111,17 @@ select is((select live_paused_at from public.subscription where id = pg_temp.id(
 select is(pg_temp.asked(), 'a1 a2', 'the push is asked for, not without a push target nor while alerts are off');
 select results_eq($$ select count(*)::int from public.follow_notice where operator_id = pg_temp.id('01') $$, array[0], 'no follow ended');
 
--- The engine takes it once for the device.
-update public.subscription set pause_push_requested_at = now() - interval '31 minutes' where pause_push_requested_at is not null;
-select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01')), 0, 'a request older than 30 minutes is not pushed (it may be night by now)');
-update public.subscription set pause_push_requested_at = now() where pause_push_requested_at is not null;
-select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('02')), 0, 'nothing for another operator');
-select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01')), 2, 'one push for both follows');
-select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01')), 0, 'only once');
-update public.subscription set pause_told_at = pg_temp.at(2, '08:36') where pause_told_at is not null;
+-- The engine takes it once for the device, in the daytime.
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01'), pg_temp.at(2, '09:06')), null, 'a request older than 30 minutes is not pushed');
+savepoint claim;
+update public.subscription set pause_push_requested_at = pg_temp.at(2, '20:55') where pause_push_requested_at is not null;
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01'), pg_temp.at(2, '21:05')), null, 'nor one the engine gets to after 21:00');
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01'), pg_temp.at(2, '20:56')), 240, 'a late one may arrive until 21:00');
+rollback to savepoint claim;
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('02'), pg_temp.at(2, '08:36')), null, 'nothing for another operator');
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01'), pg_temp.at(2, '08:36')), 12 * 3600 + 24 * 60, 'the push may arrive until 21:00');
+select is((select count(*)::int from public.subscription where pause_told_at = pg_temp.at(2, '08:36')), 2, 'one push for both follows');
+select is(private.claim_pause_push(pg_temp.id('a0'), pg_temp.id('01'), pg_temp.at(2, '08:36')), null, 'only once');
 select pg_temp.job(2, '12:00');
 select pg_temp.job(3, '12:00');
 select is(pg_temp.asked(), '-', 'never asked for again during the pause');
@@ -132,22 +135,60 @@ select pg_temp.job(40, '12:00');
 select is(pg_temp.asked(), 'c2', 'a long pause is not told again after 30 days');
 savepoint told;
 
--- A single trip along the route on Free: no note for those who do not have it yet.
-update public.subscription set live_paused_at = null where id = pg_temp.id('b1');
-insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id, title) values
-  (pg_temp.id('61'), pg_temp.id('01'), pg_temp.day(41), 'live', pg_temp.id('31'), '{"en": "Extra"}');
+-- A single trip along the route on Free: shown live, so no note meanwhile.
+insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id, title, planned_start) values
+  (pg_temp.id('61'), pg_temp.id('01'), pg_temp.day(41), 'live', pg_temp.id('31'), '{"en": "Extra"}', pg_temp.at(41, '15:00'));
 select pg_temp.job(40, '13:00');
-select is((select live_paused_at from public.subscription where id = pg_temp.id('b1')), null, 'a single trip tomorrow along the route: no note yet');
+select is(pg_temp.noted() || ' / ' || pg_temp.asked(), 'a2 / -', 'a single trip tomorrow along the route: no note and no push, but for the follow of a departure');
+select pg_temp.job(41, '16:25');
+select is(pg_temp.noted(), 'a2', 'it may start late');
+select pg_temp.job(41, '16:35');
+select is(pg_temp.noted() || ' / ' || pg_temp.asked(), 'a1 a2 b1 c2 / c2', 'an hour after its planned end the note is back, and no second push');
+insert into public.audience (id, operator_id, name) values (pg_temp.id('71'), pg_temp.id('01'), '{"en": "Team"}');
+insert into public.trip_instance (id, operator_id, service_date, kind, pattern_id, title) values
+  (pg_temp.id('62'), pg_temp.id('01'), pg_temp.day(42), 'live', pg_temp.id('31'), '{"en": "For a team"}');
+insert into public.trip_instance_audience (operator_id, trip_instance_id, audience_id) values (pg_temp.id('01'), pg_temp.id('62'), pg_temp.id('71'));
+select pg_temp.job(42, '09:00');
+select is(pg_temp.noted(), 'a1 a2 b1 c2', 'a trip for a group changes nothing');
+rollback to savepoint told;
+
+-- A bus past midnight belongs to the day before.
+update public.trip set start_time = 24 * 3600 + 1800 where id = pg_temp.id('51');
+insert into public.trip_instance (id, operator_id, service_date, kind, trip_id, pattern_id) values
+  (pg_temp.id('63'), pg_temp.id('01'), pg_temp.day(41), 'scheduled', pg_temp.id('51'), pg_temp.id('31'));
+select pg_temp.job(42, '01:55');
+select is(pg_temp.noted(), '-', 'a bus at 24:30: no note until an hour after its end at 25:00');
+select pg_temp.job(42, '02:05');
+select is(pg_temp.noted(), 'a1 a2 b1 c2', 'then the note, in the night');
+rollback to savepoint told;
+
+-- A route the rider may not see is nothing to tell about.
+insert into public.audience (id, operator_id, name) values (pg_temp.id('71'), pg_temp.id('01'), '{"en": "Team"}');
+insert into public.audience_route (operator_id, audience_id, route_id) values (pg_temp.id('01'), pg_temp.id('71'), pg_temp.id('11'));
+insert into public.membership (operator_id, audience_id, device_id, revoked_at) values
+  (pg_temp.id('01'), pg_temp.id('71'), pg_temp.id('a0'), null), (pg_temp.id('01'), pg_temp.id('71'), pg_temp.id('b0'), now());
+update public.route set visibility = 'invited_map' where id = pg_temp.id('11');
+select pg_temp.job(40, '13:00');
+select is(pg_temp.noted(), 'a1 a2', 'a route for members: only for a device that is one now');
+rollback to savepoint told;
+
+-- Follows of one device that pause at different hours: one push.
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
+  (pg_temp.id('42'), pg_temp.id('01'), 'Later', 127, pg_temp.day(-10), pg_temp.day(200));
+insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time) values
+  (pg_temp.id('52'), pg_temp.id('01'), pg_temp.id('32'), pg_temp.id('42'), 17 * 3600);
+update public.subscription set pause_told_at = pg_temp.at(4, '15:06'), pause_push_requested_at = null where id = pg_temp.id('c2');
+select pg_temp.job(4, '18:35');
+select is(pg_temp.noted() || ' / ' || pg_temp.asked(), 'a1 a2 b1 c1 c2 / -', 'another stop of a device that was told: the note, no second push');
 rollback to savepoint told;
 
 -- A follow made during the pause.
 insert into public.subscription (id, operator_id, device_id, scope, stop_id) values
   (pg_temp.id('a3'), pg_temp.id('01'), pg_temp.id('a0'), 'stop', pg_temp.id('23'));
-update public.subscription set created_at = pg_temp.at(4, '15:58') where id = pg_temp.id('a3');
 select pg_temp.job(4, '16:00');
 select pg_temp.job(4, '16:30');
 select is(pg_temp.noted(), 'a1 a2 a3 b1 c2', 'a follow made during the pause has the note');
-select is(pg_temp.asked(), 'c2', 'and no push');
+select is(pg_temp.asked(), 'c2', 'and no push to a device that was told');
 
 -- The rider sees it and cannot write it.
 set local role authenticated;
@@ -180,12 +221,20 @@ select pg_temp.job(7, '10:05');
 select is(pg_temp.noted(), 'a1 a2 a3 b1 c2', 'then the note is back');
 select is(pg_temp.asked(), 'c2', 'no second push within 30 days; c2 was never told');
 
+-- Told long ago: once more.
+savepoint long_ago;
+update public.subscription set pause_told_at = pg_temp.at(6, '10:00') - interval '31 days' where pause_told_at is not null;
+select pg_temp.job(7, '10:10');
+select is(pg_temp.asked(), 'a1 a2 a3 c2', 'a push again when the last one was more than 30 days before this pause');
+rollback to savepoint long_ago;
+
 -- Night: the note, and the push in the morning.
 select pg_temp.set_plan('small', 8, '10:00');
 update public.subscription set pause_told_at = null, muted_until = null where operator_id = pg_temp.id('01');
 select pg_temp.set_plan('free', 8, '21:00');
 select pg_temp.job(9, '21:00');
 select is(pg_temp.noted() || ' / ' || pg_temp.asked(), 'a1 a2 a3 b1 c2 / -', '21:00: the note, no push');
+select pg_temp.job(9, '22:00');
 select pg_temp.job(10, '06:55');
 select is(pg_temp.asked(), '-', '06:55: still none');
 select pg_temp.job(10, '07:00');
@@ -200,6 +249,20 @@ select pg_temp.job(12, '10:00');
 select isnt_empty('select 1 from private.route_pause', 'the job sees an override that has run out');
 update private.billing_setting set enforce_limits = false;
 select is_empty('select 1 from private.route_pause', 'limits off again: nothing is paused');
+
+
+-- An operator's own import has no plan to pause.
+update private.billing_setting set enforce_limits = true;
+select isnt_empty('select 1 from private.route_pause', 'limits on: X is paused again');
+update public.operator set source = 'import' where id = pg_temp.id('01');
+select is_empty('select * from private.operators_without_scheduled_routes()', 'an imported operator is never paused');
+update public.operator set source = 'office' where id = pg_temp.id('01');
+
+-- What fails here never stops a change of the plan.
+create or replace function private.sync_route_pauses(p_now timestamptz default now()) returns void language plpgsql as $$
+begin raise exception 'broken'; end $$;
+select lives_ok($$ update public.operator set plan = 'small' where id = pg_temp.id('01') $$, 'a failing sync does not stop the change of the plan');
+select is((select plan from public.operator where id = pg_temp.id('01')), 'small', 'the plan is changed');
 
 select * from finish();
 rollback;

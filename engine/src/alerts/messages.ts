@@ -317,16 +317,19 @@ export function pauseText(p: PausePush): { title: string; body: string } {
     },
     en: {
       title: 'Live times and alerts are paused',
-      body: `Live times and alerts for ${stop ?? 'the stops you follow'} are paused for now. You keep following, and they come back by themselves. To check whether your bus runs, please ask ${operator}.`,
+      body: `Live times and alerts for ${stop ?? 'the stops you follow'} are paused for now. You keep following, and when they start again you don't need to do anything. To check whether your bus runs, please ask ${operator}.`,
     },
   }[lang];
 }
 
-/** As a follow notice (`data.type`), which every rider app opens at the followed stops; `kind` is `paused`. */
-export function buildPausePayload(p: PausePush, now: Date): PushPayload {
+/**
+ * As a follow notice (`data.type`), which every rider app opens at the
+ * followed stops; `kind` is `paused`. A phone that is off or asleep gets it
+ * for at most 6 hours, and never after `untilNightS` seconds.
+ */
+export function buildPausePayload(p: PausePush, untilNightS: number, now: Date): PushPayload {
   const tag = `pause:${p.operatorId}`;
-  // It says "now": of no use the next day.
-  const ttlS = 6 * 3600;
+  const ttlS = Math.min(6 * 3600, untilNightS);
   return {
     data: { v: '1', type: 'follow_notice', notice_id: '', kind: 'paused', reason: 'live_paused', operator_id: p.operatorId },
     notification: pauseText(p),

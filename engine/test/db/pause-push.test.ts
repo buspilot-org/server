@@ -26,7 +26,10 @@ async function cleanup(): Promise<void> {
 describe('paused follows', () => {
   before(async () => {
     await cleanup();
-    await sql`insert into public.operator (id, slug, name, timezone) values (${OP}, 'pause-push', ${sql.json({ ja: '園', en: 'School' })}, 'Asia/Tokyo')`;
+    // Where it is about noon now: the push is claimed in the daytime only.
+    const east = 12 - new Date().getUTCHours();
+    const timezone = `Etc/GMT${east > 0 ? '-' : '+'}${Math.abs(east)}`;
+    await sql`insert into public.operator (id, slug, name, timezone) values (${OP}, 'pause-push', ${sql.json({ ja: '園', en: 'School' })}, ${timezone})`;
     for (const [stop, name] of [['21', 'S1'], ['22', 'S2']] as const) {
       await sql`insert into public.stop (id, operator_id, name, location) values (${id(stop)}, ${OP}, ${sql.json({ en: name })}, 'SRID=4326;POINT(135.19 34.69)')`;
     }
@@ -50,7 +53,9 @@ describe('paused follows', () => {
       deviceId: DEVICE, operatorId: OP, operatorName: { ja: '園', en: 'School' }, stopName: null, pushToken: 'fid-pause', language: 'ja',
     }]);
     const claims = await Promise.all([store.claimPausePush(DEVICE, OP), store.claimPausePush(DEVICE, OP)]);
-    assert.deepEqual(claims.sort(), [false, true], 'one of two engines');
+    const got = claims.filter((c) => c !== null);
+    assert.equal(got.length, 1, 'one of two engines');
+    assert.ok(got[0] !== undefined && got[0] > 7 * 3600 && got[0] <= 9 * 3600, `seconds until 21:00: ${got[0]}`);
     assert.deepEqual(await mine(), []);
     const [row] = await sql<{ told: number }[]>`select count(*)::int as told from public.subscription where operator_id = ${OP} and pause_told_at is not null`;
     assert.equal(row?.told, 2);
@@ -61,10 +66,10 @@ describe('paused follows', () => {
     assert.deepEqual((await mine()).map((p) => p.stopName), [{ en: 'S1' }]);
     await sql`update public.subscription set pause_push_requested_at = now() - interval '31 minutes' where id = ${id('a1')}`;
     assert.deepEqual(await mine(), []);
-    assert.equal(await store.claimPausePush(DEVICE, OP), false);
+    assert.equal(await store.claimPausePush(DEVICE, OP), null);
     await sql`update public.subscription set live_paused_at = null, pause_push_requested_at = now() where id = ${id('a1')}`;
     assert.deepEqual(await mine(), []);
-    assert.equal(await store.claimPausePush(DEVICE, OP), false);
+    assert.equal(await store.claimPausePush(DEVICE, OP), null);
   });
 
   it('the live directory knows the paused follows, whole and per device', async () => {

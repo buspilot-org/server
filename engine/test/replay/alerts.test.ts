@@ -387,11 +387,24 @@ describe('alerts: follows (server#73)', () => {
     assert.equal(ja.payload.data.type, 'follow_notice', 'every rider app opens it at the followed stops');
     assert.equal(ja.payload.data.kind, 'paused');
     assert.equal(ja.payload.android.priority, 'NORMAL');
+    assert.equal(ja.payload.android.ttl, '21600s');
     assert.equal(ja.payload.notification.title, 'バスの現在地とお知らせをお休みしています');
     assert.equal(ja.payload.notification.body, '「元町」のバスの現在地と到着のお知らせは、いまお休みしています。フォローはそのまま残り、再開すると自動で元に戻ります。バスの運行についてはみなと幼稚園にご確認ください。');
     assert.equal(en.payload.notification.title, 'Live times and alerts are paused');
-    assert.equal(en.payload.notification.body, 'Live times and alerts for the stops you follow are paused for now. You keep following, and they come back by themselves. To check whether your bus runs, please ask Minato Kindergarten.');
+    assert.equal(en.payload.notification.body, "Live times and alerts for the stops you follow are paused for now. You keep following, and when they start again you don't need to do anything. To check whether your bus runs, please ask Minato Kindergarten.");
     for (const m of sent) assert.doesNotMatch(JSON.stringify(m.payload.notification), /プラン|料金|支払|無料|plan\b|pay|free/iu);
+  });
+
+  it('a push about paused follows never arrives after 21:00 (server#260)', async () => {
+    const s = await Scenario.create(exampleRoute(T1));
+    s.store.pauseUntilNightS = 240;
+    s.store.pausePushes.push({ deviceId: 'dev', operatorId: 'op', operatorName: { ja: '園' }, stopName: null, pushToken: 'fid-dev', language: 'ja' });
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.idle();
+    const [m] = s.sender.sent;
+    assert.ok(m);
+    assert.equal(m.payload.android.ttl, '240s');
+    assert.equal(m.payload.apns.headers['apns-expiration'], String(Math.floor(s.clock.now().getTime() / 1000) + 240));
   });
 });
 

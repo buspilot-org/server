@@ -60,6 +60,8 @@ export class MemoryStore implements Store, AlertStore {
   notices: (FollowNotice & { pushedAt: Date | null })[] = [];
   /** Pauses the database asks to push (server#260). */
   pausePushes: PausePush[] = [];
+  /** Seconds until 21:00, which a claim returns. */
+  pauseUntilNightS = 12 * 3600;
   deliveries: DeliveryRow[] = [];
   clearedTokens: string[] = [];
   failClaims = 0;
@@ -253,11 +255,11 @@ export class MemoryStore implements Store, AlertStore {
     return Promise.resolve(structuredClone(this.pausePushes));
   }
 
-  claimPausePush(deviceId: string, operatorId: string): Promise<boolean> {
+  claimPausePush(deviceId: string, operatorId: string): Promise<number | null> {
     const i = this.pausePushes.findIndex((p) => p.deviceId === deviceId && p.operatorId === operatorId);
-    if (i === -1) return Promise.resolve(false);
+    if (i === -1) return Promise.resolve(null);
     this.pausePushes.splice(i, 1);
-    return Promise.resolve(true);
+    return Promise.resolve(this.pauseUntilNightS);
   }
 
   claimDelivery(c: DeliveryClaim): Promise<string | null> {

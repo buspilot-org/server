@@ -13,17 +13,18 @@
 --   job below also sees an override that ran out by date.
 -- * subscription.live_paused_at: the follow is paused, and the app says so.
 --   Set by the job, cleared in the transaction that lets the routes run
---   again. A state of the follow and not a follow_notice row: the follow
---   goes on, the note must go away by itself, and older apps read every
---   follow_notice as a follow that ended.
+--   again, and by the job while a single trip along the route is shown live.
+--   A state of the follow and not a follow_notice row: the follow goes on,
+--   the note must go away by itself, and older apps read every follow_notice
+--   as a follow that ended.
 -- * subscription.pause_push_requested_at: the job asks the engine for the
 --   push, in the daytime of the operator's time zone. The change log tells
---   the engine at once. The engine sends only a request that is at most 30
---   minutes old, so an engine that was down does not push at night.
--- * subscription.pause_told_at: the engine claimed the push. Kept when the
---   routes run again: if they pause again within 30 days, there is the note
---   but no second push. Also set, without a push, for a follow made while
---   its routes are paused: the rider has the app open and sees the note.
+--   the engine at once. private.claim_pause_push refuses an old request and
+--   the night, and says until when the push may still arrive.
+-- * subscription.pause_told_at: the engine claimed the push. One push per
+--   device and operator for a pause, even when its follows pause at different
+--   hours. Kept when the routes run again: if they pause again within 30
+--   days, there is the note but no second push.
 --
 -- Nothing is stopped here: trips, routes, stops and follows stay as they are.
 -- Self-hosted installations have no limits, so nothing ever pauses.
@@ -47,11 +48,11 @@ alter table public.subscription
   add column pause_told_at timestamptz;
 
 comment on column public.subscription.live_paused_at is
-  'Live times and alerts of this follow are paused since the last bus still shown live (server#260); null: not paused. The rider app says so. Written only by the database.';
+  'Live times and alerts of this follow are paused since the last bus shown live was over (server#260); null: not paused. The rider app says so. Written only by the database.';
 comment on column public.subscription.pause_push_requested_at is
   'The engine is to push the pause to this device now (server#260). Written only by the database and the engine.';
 comment on column public.subscription.pause_told_at is
-  'When the rider was last pushed a pause of this follow, or needed no push (server#260). Written only by the database and the engine.';
+  'When the rider was last pushed a pause of this follow (server#260). Written only by the database and the engine.';
 
 create index subscription_live_paused_idx on public.subscription (operator_id) where live_paused_at is not null;
 create index subscription_pause_push_idx on public.subscription (pause_push_requested_at) where pause_push_requested_at is not null;
@@ -124,13 +125,14 @@ $$;
 comment on function private.sync_route_pauses(timestamptz) is
   'Brings private.route_pause in step with the plans, and takes the paused note off follows whose routes run again (server#260).';
 
--- After a change of plans. Never in the way of it: what fails here is done by
--- the job a few minutes later.
+-- After a change of plans. Never in the way of it: what fails here, or would
+-- wait long for the job, is done by the job a few minutes later.
 create function private.route_pauses_changed()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
+set lock_timeout = '2s'
 as $$
 begin
   perform private.sync_route_pauses();
@@ -157,70 +159,105 @@ create trigger route_pause_enforced after update on private.billing_setting
 -- Which follows are paused
 -- -----------------------------------------------------------------------------
 
--- The routes with a timetable that a follow of a stop gets its alerts from:
--- in use, stopping there, seen by the device, with a trip whose calendar is
--- not over. None for a follow of a live trip or a group (no timetable), or a
--- one-day follow whose day is over.
-create function private.follow_timetable_routes(p_subscription_id uuid, p_today date)
-returns setof uuid
+-- The follows of an operator that have a timetable to pause, and whether a bus
+-- of it is still shown live to the follower. For the whole operator at once:
+-- the job runs every 5 minutes.
+--
+-- A timetable: a route in use that stops there, seen by the device, with a
+-- trip whose calendar is not over. Follows of a live trip or a group have
+-- none, nor has a one-day follow whose day is over.
+--
+-- A bus still shown live, today or tomorrow: running (not one left open for
+-- more than 12 hours), or planned and not over, with an hour to spare for a
+-- late start. Also a single trip along the route, which every plan can have,
+-- unless it is for a group.
+create function private.timetable_follows(p_operator_id uuid, p_timezone text, p_now timestamptz)
+returns table (id uuid, has_bus boolean)
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-  select distinct r.id
-    from public.subscription s
-    join public.pattern_stop ps on ps.stop_id = s.stop_id
-    join public.trip_pattern p on p.id = ps.pattern_id and p.archived_at is null
-    join public.route r on r.id = p.route_id and r.active
-    join public.trip t on t.pattern_id = p.id
-    join public.service_calendar c on c.id = t.service_calendar_id
-   where s.id = p_subscription_id
-     and s.scope in ('stop', 'routes', 'trip')
-     and (s.scope <> 'trip' or t.id = s.trip_id)
-     and (s.scope <> 'routes' or exists (
-           select 1 from public.subscription_route sr where sr.subscription_id = s.id and sr.route_id = r.id))
-     and (s.on_date is null or s.on_date >= p_today)
-     and (c.end_date is null or c.end_date >= p_today)
-     and private.device_can_see_route(s.device_id, r.id)
-$$;
-
--- A bus of one of these routes that the follower still sees live today or
--- tomorrow: running (not one left open for more than 12 hours), or planned
--- and not over, with an hour to spare for a late start. Also a single trip
--- along the route, which every plan can have, unless it is for a group.
-create function private.follow_has_bus(p_subscription_id uuid, p_route_ids uuid[], p_timezone text, p_now timestamptz)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select exists (
-    select 1
+  with day as (
+    select (p_now at time zone p_timezone)::date as today
+  ), patterns as materialized (
+    select p.id, p.route_id
+      from public.trip_pattern p
+      join public.route r on r.id = p.route_id and r.active
+     where p.operator_id = p_operator_id
+       and p.archived_at is null
+       and exists (
+         select 1
+           from public.trip t
+           join public.service_calendar c on c.id = t.service_calendar_id
+          where t.pattern_id = p.id
+            and (c.end_date is null or c.end_date >= (select today from day)))
+  ), served as materialized (
+    select distinct ps.stop_id, p.route_id
+      from patterns p
+      join public.pattern_stop ps on ps.pattern_id = p.id
+  ), follows as (
+    select s.id, s.device_id, s.scope, s.stop_id, s.trip_id
       from public.subscription s
-      join public.trip_instance ti on ti.operator_id = s.operator_id
+     where s.operator_id = p_operator_id
+       and s.stop_id is not null
+       and (s.on_date is null or s.on_date >= (select today from day))
+  ), wanted as (
+    select f.id, f.device_id, f.stop_id, null::uuid as trip_id, v.route_id
+      from follows f
+      join served v on v.stop_id = f.stop_id
+     where f.scope = 'stop'
+    union all
+    select f.id, f.device_id, f.stop_id, null, v.route_id
+      from follows f
+      join public.subscription_route sr on sr.subscription_id = f.id
+      join served v on v.stop_id = f.stop_id and v.route_id = sr.route_id
+     where f.scope = 'routes'
+    union all
+    select f.id, f.device_id, f.stop_id, t.id, p.route_id
+      from follows f
+      join public.trip t on t.id = f.trip_id
+      join public.service_calendar c on c.id = t.service_calendar_id
+      join patterns p on p.id = t.pattern_id
+     where f.scope = 'trip'
+       and (c.end_date is null or c.end_date >= (select today from day))
+       and exists (select 1 from public.pattern_stop ps where ps.pattern_id = p.id and ps.stop_id = f.stop_id)
+  ), seen as materialized (
+    select d.device_id, d.route_id
+      from (select distinct w.device_id, w.route_id from wanted w) d
+     where private.device_can_see_route(d.device_id, d.route_id)
+  ), buses as materialized (
+    select ti.id, ti.trip_id, ti.pattern_id, coalesce(p.route_id, ti.route_id) as route_id
+      from public.trip_instance ti
       left join public.trip_pattern p on p.id = ti.pattern_id
       left join public.trip t on t.id = ti.trip_id
-     where s.id = p_subscription_id
-       and ti.service_date between (p_now at time zone p_timezone)::date - 1 and (p_now at time zone p_timezone)::date + 1
-       and coalesce(p.route_id, ti.route_id) = any (p_route_ids)
-       and (s.scope <> 'trip' or ti.trip_id = s.trip_id)
-       and (exists (select 1 from public.pattern_stop ps where ps.pattern_id = ti.pattern_id and ps.stop_id = s.stop_id)
-            or exists (select 1 from public.trip_instance_stop tis where tis.trip_instance_id = ti.id and tis.stop_id = s.stop_id))
+     where ti.operator_id = p_operator_id
+       and ti.service_date between (select today from day) - 1 and (select today from day) + 1
        and (ti.kind = 'scheduled'
             or not exists (select 1 from public.trip_instance_audience a where a.trip_instance_id = ti.id))
        and case ti.status
              when 'active' then coalesce(ti.started_at, ti.updated_at) > p_now - interval '12 hours'
-             when 'planned' then
-               case when t.id is not null then
-                 (ti.service_date::timestamp + make_interval(secs => t.start_time + 3600 + coalesce(
-                    (select max(ps.arrival_offset) from public.pattern_stop ps where ps.pattern_id = t.pattern_id), 0)))
-                   at time zone p_timezone > p_now
-               else ti.service_date >= (p_now at time zone p_timezone)::date
-               end
+             when 'planned' then coalesce(
+               coalesce(ti.planned_start, (ti.service_date::timestamp + make_interval(secs => t.start_time)) at time zone p_timezone)
+                 + make_interval(secs => 3600 + coalesce(
+                     (select max(ps.arrival_offset) from public.pattern_stop ps where ps.pattern_id = ti.pattern_id), 0)) > p_now,
+               -- A single trip without a time.
+               ti.service_date >= (select today from day))
              else false
-           end)
+           end
+  ), bus_stops as materialized (
+    select b.trip_id, b.route_id, ps.stop_id from buses b join public.pattern_stop ps on ps.pattern_id = b.pattern_id
+    union
+    select b.trip_id, b.route_id, tis.stop_id from buses b join public.trip_instance_stop tis on tis.trip_instance_id = b.id
+  )
+  select w.id, bool_or(any_bus.stop_id is not null or same_bus.stop_id is not null)
+    from wanted w
+    join seen v on v.device_id = w.device_id and v.route_id = w.route_id
+    left join (select distinct b.stop_id, b.route_id from bus_stops b) any_bus
+      on w.trip_id is null and any_bus.stop_id = w.stop_id and any_bus.route_id = w.route_id
+    left join bus_stops same_bus
+      on same_bus.trip_id = w.trip_id and same_bus.stop_id = w.stop_id and same_bus.route_id = w.route_id
+   group by w.id
 $$;
 
 -- The job. p_now: tests only.
@@ -232,7 +269,7 @@ set search_path = ''
 as $$
 declare
   o record;
-  v_today date;
+  v_since timestamptz;
 begin
   perform private.sync_route_pauses(p_now);
 
@@ -243,35 +280,33 @@ begin
      where r.since <= p_now - interval '24 hours'
   loop
     begin
-      v_today := (p_now at time zone o.timezone)::date;
+      -- A plan chosen meanwhile: skipped. One chosen from now on waits for
+      -- this job, then takes off what it marks here.
+      select r.since into v_since
+        from private.route_pause r
+       where r.operator_id = o.id and r.since <= p_now - interval '24 hours'
+         for update;
+      continue when not found;
 
-      -- The timetable no longer has a bus for the follow: nothing is paused.
+      -- The note while the timetable has no bus shown live; off again when a
+      -- single trip runs along the route, or the timetable is over.
       update public.subscription s
-         set live_paused_at = null, pause_push_requested_at = null
-       where s.operator_id = o.id
-         and s.live_paused_at is not null
-         and not exists (select 1 from private.follow_timetable_routes(s.id, v_today));
-
-      update public.subscription s
-         set live_paused_at = p_now,
-             pause_told_at = case when s.created_at > p_now - interval '10 minutes' then p_now else s.pause_told_at end
+         set live_paused_at = case when f.paused then p_now end, pause_push_requested_at = null
         from (
-          select x.id, array(select private.follow_timetable_routes(x.id, v_today)) as route_ids
+          select x.id, coalesce(not t.has_bus, false) as paused
             from public.subscription x
+            left join private.timetable_follows(o.id, o.timezone, p_now) t on t.id = x.id
            where x.operator_id = o.id
-             and x.live_paused_at is null
-             and x.stop_id is not null
-             and x.scope in ('stop', 'routes', 'trip')
         ) f
        where s.id = f.id
-         and s.live_paused_at is null
-         and cardinality(f.route_ids) > 0
-         and not private.follow_has_bus(s.id, f.route_ids, o.timezone, p_now);
+         and (s.live_paused_at is not null) is distinct from f.paused;
 
-      -- The push, in the daytime. Alerts the rider has paused stay quiet
-      -- until they are on again. Without a push target there is nothing to
-      -- ask for. Asked again when the engine did not take it.
-      if extract(hour from p_now at time zone o.timezone) between 7 and 20 then
+      -- The push, in the daytime, with time left for it to arrive before
+      -- 21:00. Alerts the rider has paused stay quiet until they are on again.
+      -- Without a push target there is nothing to ask for. Not when the device
+      -- was told of this pause, or of one that ended less than 30 days before
+      -- it. Asked again when the engine did not take it.
+      if extract(hour from p_now at time zone o.timezone) between 7 and 19 then
         update public.subscription s
            set pause_push_requested_at = p_now
           from public.device d
@@ -279,9 +314,12 @@ begin
            and d.id = s.device_id
            and d.push_token is not null and d.push_token <> ''
            and s.live_paused_at is not null
-           and (s.pause_told_at is null or s.pause_told_at < s.live_paused_at - interval '30 days')
            and (s.pause_push_requested_at is null or s.pause_push_requested_at < p_now - interval '3 hours')
-           and (s.muted_until is null or s.muted_until <= p_now);
+           and (s.muted_until is null or s.muted_until <= p_now)
+           and not exists (
+             select 1 from public.subscription x
+              where x.device_id = s.device_id and x.operator_id = s.operator_id
+                and x.pause_told_at >= v_since - interval '30 days');
       end if;
     exception when others then
       -- One operator never holds up the others.
@@ -292,41 +330,48 @@ end;
 $$;
 
 comment on function private.tell_paused_follows(timestamptz) is
-  'Every 5 minutes (pg_cron): marks the follows whose routes are paused (subscription.live_paused_at) once the last bus still shown live is over, 24 hours after the change at the earliest, and asks the engine for one push between 07:00 and 21:00 (server#260).';
+  'Every 5 minutes (pg_cron): marks the follows whose routes are paused (subscription.live_paused_at) once the last bus shown live is over, 24 hours after the change at the earliest, and asks the engine for one push between 07:00 and 21:00 (server#260).';
 
 -- For the engine: one push for all paused follows of a device with an
--- operator. Returns the claimed follows; only a caller that got some pushes.
-create function private.claim_pause_push(p_device_id uuid, p_operator_id uuid)
+-- operator. Returns for how many seconds it may still arrive: until 21:00 in
+-- the operator's time zone. Null: nothing to push. Only one caller gets the
+-- seconds. p_now: tests only.
+create function private.claim_pause_push(p_device_id uuid, p_operator_id uuid, p_now timestamptz default now())
 returns integer
 language sql
 security definer
 set search_path = ''
 as $$
-  with claimed as (
+  with o as (
+    select op.id, p_now at time zone op.timezone as local_now
+      from public.operator op
+     where op.id = p_operator_id
+  ), claimed as (
     update public.subscription s
-       set pause_told_at = now(), pause_push_requested_at = null
+       set pause_told_at = p_now, pause_push_requested_at = null
+      from o
      where s.device_id = p_device_id
-       and s.operator_id = p_operator_id
+       and s.operator_id = o.id
        and s.live_paused_at is not null
-       and s.pause_push_requested_at > now() - interval '30 minutes'
-    returning 1
+       and s.pause_push_requested_at > p_now - interval '30 minutes'
+       and o.local_now::time >= '07:00' and o.local_now::time < '20:59'
+    returning extract(epoch from o.local_now::date + time '21:00' - o.local_now)::integer as seconds
   )
-  select count(*)::integer from claimed;
+  select min(seconds) from claimed;
 $$;
 
-comment on function private.claim_pause_push(uuid, uuid) is
-  'For the engine (server#260): claims the push about a device''s paused follows with an operator, once. 0: nothing to send (claimed already, too old, or the routes run again).';
+comment on function private.claim_pause_push(uuid, uuid, timestamptz) is
+  'For the engine (server#260): claims the push about a device''s paused follows with an operator, once, and returns for how many seconds it may still arrive (until 21:00 there). Null: nothing to push (claimed already, asked for too long ago, night, or the routes run again).';
 
 revoke execute on function
   private.subscription_pause_columns(),
   private.operators_without_scheduled_routes(),
   private.sync_route_pauses(timestamptz),
   private.route_pauses_changed(),
-  private.follow_timetable_routes(uuid, date),
-  private.follow_has_bus(uuid, uuid[], text, timestamptz),
+  private.timetable_follows(uuid, text, timestamptz),
   private.tell_paused_follows(timestamptz),
-  private.claim_pause_push(uuid, uuid)
+  private.claim_pause_push(uuid, uuid, timestamptz)
   from public, anon, authenticated;
-grant execute on function private.claim_pause_push(uuid, uuid) to service_role;
+grant execute on function private.claim_pause_push(uuid, uuid, timestamptz) to service_role;
 
 select cron.schedule('buspilot-tell-paused-follows', '*/5 * * * *', 'select private.tell_paused_follows()');

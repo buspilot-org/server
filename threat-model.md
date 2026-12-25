@@ -841,7 +841,8 @@ modeled tree.
   feeds *(documented, gtfs/README.md "The bucket (Cloudflare R2)")*.
 - **Database writes by the Engine**: trip state, stop events, ETAs,
   `vehicle_state`, `recent_position`, `alert_delivery`, `follow_notice.pushed_at`,
-  `subscription.pause_told_at` (`private.claim_pause_push`),
+  `subscription.pause_told_at` and `pause_push_requested_at`
+  (`private.claim_pause_push`),
   `device.push_token` (cleared on an invalid target), crew push targets
   (deleted when invalid) and what was pushed, late messages of the crew as
   posts to riders (`late_message`, `post`), notices of operators' own systems

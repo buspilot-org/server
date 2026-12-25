@@ -871,9 +871,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
     }));
   }
 
-  async claimPausePush(deviceId: string, operatorId: string): Promise<boolean> {
-    const [row] = await this.sql<{ n: number }[]>`select private.claim_pause_push(${deviceId}, ${operatorId}) as n`;
-    return (row?.n ?? 0) > 0;
+  async claimPausePush(deviceId: string, operatorId: string): Promise<number | null> {
+    const [row] = await this.sql<{ seconds: number | null }[]>`select private.claim_pause_push(${deviceId}, ${operatorId}) as seconds`;
+    return row?.seconds ?? null;
   }
 
   async claimDelivery(c: DeliveryClaim): Promise<string | null> {

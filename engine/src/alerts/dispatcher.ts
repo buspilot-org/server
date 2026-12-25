@@ -342,8 +342,9 @@ export class AlertDispatcher implements TripObserver {
     this.#track((async () => {
       for (const p of await this.#store.loadPausePushes()) {
         this.#track((async () => {
-          if (!(await this.#store.claimPausePush(p.deviceId, p.operatorId))) return;
-          const payload = buildPausePayload(p, this.#clock.now());
+          const untilNightS = await this.#store.claimPausePush(p.deviceId, p.operatorId);
+          if (untilNightS === null) return;
+          const payload = buildPausePayload(p, untilNightS, this.#clock.now());
           const sender = this.#sender;
           if (sender === null) {
             this.metrics.noticesDryRun++;
