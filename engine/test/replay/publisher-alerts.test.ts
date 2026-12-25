@@ -179,6 +179,8 @@ describe('timetable alerts and the poller together (server#47)', () => {
   it('a feed that is silent for a while around the planned time does not lose a late bus (server#501)', async () => {
     const silent = (from: string, to: string) => (now: Date): Entry[] | null => (now >= at(from) && now < at(to) ? null : [late(1200)]);
     assert.deepEqual(await sim({ tu: silent('08:06:00', '08:13:00') }), ['08:20 approaching live']);
+    // It got later meanwhile.
+    assert.deepEqual(await sim({ tu: (now) => (now >= at('08:09:00') && now < at('08:16:15') ? null : [late(now < at('08:09:00') ? 600 : 2100)]) }), ['08:35 approaching live']);
     // Two follow the same bus, and one of them stops meanwhile.
     const follows = [subscription('A', 2, { feedKey: FEED }), subscription('B', 2, { feedKey: FEED })];
     assert.deepEqual(await sim({ tu: silent('08:06:00', '08:13:00'), follows, edits: { '08:10:00': (f) => f.slice(1) } }), ['08:20 approaching live']);
@@ -188,6 +190,9 @@ describe('timetable alerts and the poller together (server#47)', () => {
     const A = subscription('A', 2, { feedKey: FEED });
     const tu = (): Entry[] => [late(1200)];
     assert.deepEqual(await sim({ tu, edits: { '07:50:00': (f) => f.map((x) => ({ ...x, mutedUntil: at('08:10:00') })) } }), ['08:20 approaching live'], 'muted');
+    // Muted while its feed was asked for an earlier bus, for longer than a feed is asked.
+    const edits = { '07:30:05': (f: Subscription[]) => f.map((x) => ({ ...x, mutedUntil: at('08:10:00') })) };
+    assert.deepEqual(await sim({ trips: ['T0700', 'T0800'], tu: (now) => (now < at('07:31:00') ? null : tu()), edits }), ['08:20 approaching live'], 'muted while asked');
     const weekend = { ...A, schedule: 'weekdays' as const, weekdays: 0b1100000 };
     assert.deepEqual(await sim({ tu, follows: [weekend], edits: { '08:10:00': () => [A] } }), ['08:20 approaching live'], 'today added');
     const other = { ...A, scope: 'routes' as const, routeIds: new Set(['route-other']) };

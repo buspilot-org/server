@@ -48,6 +48,12 @@ export class LateChecks {
     return atMs <= (this.#states.get(sub)?.settledTo ?? -Infinity);
   }
 
+  /** Not looked at now (muted, or no feed to ask): that time doesn't count as asking. */
+  paused(sub: Subscription): void {
+    const state = this.#states.get(sub);
+    if (state) state.askedSince = null;
+  }
+
   /**
    * After an evaluation: `open`: a pass before now is neither settled nor
    * alerted; `heard`: the feed's trip updates are fresh. Returns whether to

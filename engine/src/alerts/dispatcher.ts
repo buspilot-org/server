@@ -73,7 +73,7 @@ export type AlertTimetables = (stopIds: readonly string[]) => Iterable<ImportedT
 /** After a failed timetable load, the same followed stops are tried again at most this often (ms), unless forced. */
 export const TIMETABLE_RETRY_MS = 10 * 60_000;
 import type { DueConfig } from './due.ts';
-import { LateChecks } from './late-checks.ts';
+import { LATE_CHECK_S, LateChecks } from './late-checks.ts';
 import { dueAlert, firstStopLeadS, isFirstStop, isMuted } from './due.ts';
 import type { FollowIndex, Target } from './follows.ts';
 import { indexFollows, stillApplies, targetsOf } from './follows.ts';
@@ -629,12 +629,14 @@ export class AlertDispatcher implements TripObserver {
         // Buses past their planned time that nothing is known of now (server#501).
         const found = { open: false, coming: false };
         const passes = duePasses(sub, idx, now, this.#instanceTrips, publisher, publisher ? PUBLISHER_AHEAD_S : 0, feeds === null ? undefined : (tripId, serviceDate, sequence, atMs) => {
-          const expected = atMs + wasLateS * 1000 > now.getTime();
+          // It may have become later still since.
+          const expected = wasLateS > 0 && atMs + (wasLateS + LATE_CHECK_S) * 1000 > now.getTime();
           if ((!expected && this.#lateChecks.settled(sub, atMs)) || this.#timetableClaimed.has(passKey(sub, { tripId, serviceDate }, sequence, 'approaching'))) return;
           if (expected) found.coming = true;
           else found.open = true;
         });
-        if (feeds !== null && sub.feedKey !== undefined) {
+        if (feeds === null) this.#lateChecks.paused(sub);
+        else if (sub.feedKey !== undefined) {
           const ask = this.#lateChecks.evaluated(sub, found.open, feeds.speaks(sub.feedKey), now);
           if (ask || found.coming) maybeLate.add(sub.feedKey);
         }
