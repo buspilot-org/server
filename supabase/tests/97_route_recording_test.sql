@@ -9,7 +9,7 @@
 -- Pattern LOOP: A, B, C, A. Pattern BACK: D, A, driven depot, past D, B, D, A.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(68);
+select plan(76);
 
 insert into auth.users (id, email, is_anonymous) values
   ('ea000000-0000-4000-8000-0000000000e1', 'editor-rec@example.test', false),
@@ -87,7 +87,7 @@ select ok(not has_function_privilege('anon', f, 'execute'), 'anon may not run ' 
                     'public.accept_route_recording(uuid, text)', 'public.discard_route_recording(uuid)']) f;
 select ok(not has_table_privilege('authenticated', 'public.route_recording', 'update'), 'no direct update');
 select ok(not has_table_privilege('authenticated', 'public.route_recording', 'delete'), 'no direct delete');
-select ok(not has_column_privilege('authenticated', 'public.route_recording', 'status', 'insert'), 'the status is not the client''s to set');
+select ok(not has_any_column_privilege('authenticated', 'public.route_recording', 'insert'), 'no direct insert: a trip that was not made for it cannot be tied to a pattern');
 
 -- Start ------------------------------------------------------------------------
 select pg_temp.act_as('d1');
@@ -218,6 +218,23 @@ select pg_temp.act_as('e1');
 select set_config('test.back', public.route_recording_line(pg_temp.r('test.c'))::text, true);
 select is(round((current_setting('test.back')::jsonb ->> 'length_m')::numeric, -1), 460::numeric, 'the first stop is where the bus stood on the way back, not the first pass');
 
+-- The same drive with ten minutes' wait where the bus turns, and a wait before
+-- the first stop: the track keeps no point for the end of a wait.
+select set_config('test.w', public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002')::text, true);
+reset role;
+select pg_temp.saw(pg_temp.t('test.w'), 1, 900, 930, 8);
+select pg_temp.saw(pg_temp.t('test.w'), 2, 1000, 1020, 8);
+select pg_temp.drive(pg_temp.t('test.w'), array[[-10,0,0],[5,0,150],[10,0,200],[10.01,0,500],[10,0.01,800],[10,0.3,830],[5,0.3,910],[0,0.3,1010],[-3,0.3,1040]]::double precision[][], 'completed', 8);
+select pg_temp.act_as('e1');
+select set_config('test.wait', public.route_recording_line(pg_temp.r('test.w'))::text, true);
+select is(round((current_setting('test.wait')::jsonb ->> 'length_m')::numeric, -1), 460::numeric, 'also after a long wait where the bus turned');
+-- The other way round: the bus served the stop on the way out, and waited after it.
+reset role;
+select pg_temp.saw(pg_temp.t('test.w'), 1, 140, 160, 8);
+select private.archive_trip_track(pg_temp.t('test.w'));
+select pg_temp.act_as('e1');
+select is(round((public.route_recording_line(pg_temp.r('test.w')) ->> 'length_m')::numeric, -1), 1400::numeric, 'and the first pass, if the bus stood there then');
+
 -- Late positions ----------------------------------------------------------------
 reset role;
 insert into public.recent_position (operator_id, vehicle_id, fix_time, received_at, device_id, phase, trip_instance_id, location)
@@ -237,6 +254,27 @@ select set_config('test.d', public.start_route_recording('e3000000-0000-4000-800
 select isnt(pg_temp.r('test.d'), pg_temp.r('test.c'), 'after a drive has ended, a new one is started');
 select public.end_trip_early(pg_temp.t('test.d'));
 select is((select status::text from public.route_recording where id = pg_temp.r('test.d')), 'discarded', 'cancelled before it began: nothing to look at');
+-- A planned drive follows the pattern; a running one stays as it is ------------------
+select set_config('test.p', public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002')::text, true);
+reset role;
+insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset)
+values ('e0000000-0000-4000-8000-000000000001', 'e3000000-0000-4000-8000-000000000007', 3, 'e2000000-0000-4000-8000-00000000000c', 180, 180);
+select pg_temp.act_as('e1');
+select is(public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002'),
+  jsonb_set(current_setting('test.p')::jsonb, '{status}', '"already_started"'), 'a planned drive is found again after the pattern got a stop');
+select is((select count(*)::integer from public.trip_instance_stop where trip_instance_id = pg_temp.t('test.p')), 3, 'and has the new stop');
+reset role;
+update public.trip_instance set status = 'active', started_at = now(), service_date = service_date - 1 where id = pg_temp.t('test.p');
+delete from public.pattern_stop where pattern_id = 'e3000000-0000-4000-8000-000000000007' and stop_sequence = 3;
+select pg_temp.act_as('e1');
+select is(public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000002') ->> 'trip_instance_id',
+  pg_temp.t('test.p')::text, 'a drive that runs past midnight is found again');
+select is((select count(*)::integer from public.trip_instance_stop where trip_instance_id = pg_temp.t('test.p')), 3, 'and keeps its stops');
+select throws_ok($$ select private.add_route_recording('e3000000-0000-4000-8000-000000000007', pg_temp.t('test.p')) $$, 'P0002', null, 'a running trip is not tied to a pattern');
+select pg_temp.act_as('e2');
+select throws_ok($$ select private.add_route_recording('e3000000-0000-4000-8000-000000000007', pg_temp.t('test.p')) $$, '42501', null, 'nor another operator''s');
+select pg_temp.act_as('e1');
+
 select set_config('test.e', public.start_route_recording('e3000000-0000-4000-8000-000000000007', 'e5000000-0000-4000-8000-000000000001')::text, true);
 reset role;
 select pg_temp.drive(pg_temp.t('test.e'), array[[5,0,0],[5.01,0,60],[5,0.01,120]]::double precision[][], 'cancelled', 5);

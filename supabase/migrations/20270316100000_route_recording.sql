@@ -61,25 +61,42 @@ create index route_recording_shape_id_idx on public.route_recording (shape_id) w
 comment on table public.route_recording is
   'A drive that records the line of a pattern (server#488). status: recording (the trip is planned or runs), review (it has ended; somebody decides), converted (its line is in use: shape_id), discarded.';
 
--- Written by the functions below only, except that start_route_recording
--- inserts as the caller: staff who may write the trip.
+-- Written by the functions below only: a recording belongs to a drive that
+-- was made for it, never to a trip with riders or one that is over.
 revoke insert, update, delete, truncate on public.route_recording from anon, authenticated;
-grant insert (operator_id, pattern_id, trip_instance_id) on public.route_recording to authenticated;
-
-create policy "staff start route recordings" on public.route_recording
-  for insert to authenticated
-  with check (
-    status = 'recording' and created_by = (select auth.uid())
-    and private.trip_instance_access(trip_instance_id) = 3
-  );
 
 -- -----------------------------------------------------------------------------
 -- 1. Start
 -- -----------------------------------------------------------------------------
 
+-- Ties a new live trip to the pattern; for start_route_recording, which runs
+-- with the caller's rights. Not in the API's schema.
+create function private.add_route_recording(p_pattern_id uuid, p_trip_instance_id uuid)
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_id uuid;
+begin
+  if private.trip_instance_access(p_trip_instance_id) is distinct from 3 then
+    raise exception 'trip not found or not allowed' using errcode = 'insufficient_privilege';
+  end if;
+  insert into public.route_recording (operator_id, pattern_id, trip_instance_id)
+  select ti.operator_id, p_pattern_id, ti.id
+    from public.trip_instance ti
+   where ti.id = p_trip_instance_id and ti.kind = 'live' and ti.status = 'planned' and ti.pattern_id is null
+  returning id into strict v_id;
+  return v_id;
+end;
+$$;
+
 -- Caller's rights: save_live_trip and the policies decide (editors; drivers
--- for their vehicles). Asked again for the same pattern, vehicle and day
--- while the drive is planned or runs, it answers with that one.
+-- for their vehicles). Asked again for the same pattern and vehicle while the
+-- drive runs, or is planned for that day, it answers with that one; a planned
+-- one gets the pattern's stops as they are now.
 --
 -- Errors: P0002 pattern not found; 22023 no vehicle, fewer than two stops;
 -- 55000 pattern archived; 42501 not allowed; 54000 more stops than a live
@@ -98,8 +115,9 @@ as $$
 declare
   v_pattern record;
   v_date date;
+  v_stops jsonb;
+  v_drive record;
   v_trip uuid;
-  v_id uuid;
 begin
   if (select auth.uid()) is null then
     raise exception 'not signed in' using errcode = 'insufficient_privilege';
@@ -108,10 +126,9 @@ begin
   if p_vehicle_id is null then
     raise exception 'a recording needs a vehicle' using errcode = 'invalid_parameter_value';
   end if;
-  select p.operator_id, p.archived_at, r.name as route_name, (now() at time zone o.timezone)::date as today
+  select p.operator_id, p.archived_at, (now() at time zone o.timezone)::date as today
     into v_pattern
     from public.trip_pattern p
-    join public.route r on r.id = p.route_id
     join public.operator o on o.id = p.operator_id
    where p.id = p_pattern_id;
   if not found then
@@ -126,17 +143,37 @@ begin
   end if;
   v_date := coalesce(p_service_date, v_pattern.today);
 
-  -- A second tap, or the same request sent again.
+  select jsonb_agg(jsonb_build_object('stop_sequence', ps.stop_sequence, 'stop_id', ps.stop_id) order by ps.stop_sequence)
+    into v_stops
+    from public.pattern_stop ps where ps.pattern_id = p_pattern_id;
+
+  -- A second tap, or the same request sent again. A drive that runs past
+  -- midnight is still the same one.
   perform pg_advisory_xact_lock(hashtextextended('route_recording:' || p_pattern_id || ':' || p_vehicle_id, 0));
-  select rr.id, rr.trip_instance_id into v_id, v_trip
+  select rr.id, ti.id as trip_id, ti.status, ti.title, ti.route_id, ti.visible_until into v_drive
     from public.route_recording rr
     join public.staff_trip_instance ti on ti.id = rr.trip_instance_id
    where rr.pattern_id = p_pattern_id and rr.status = 'recording'
-     and ti.vehicle_id = p_vehicle_id and ti.service_date = v_date and ti.status in ('planned', 'active')
-   order by rr.created_at
+     and ti.vehicle_id = p_vehicle_id
+     and (ti.status = 'active' or (ti.status = 'planned' and ti.service_date = v_date))
+   order by ti.status = 'active' desc, rr.created_at
    limit 1;
   if found then
-    return jsonb_build_object('id', v_id, 'trip_instance_id', v_trip, 'status', 'already_started');
+    if v_drive.status = 'planned' and v_stops is distinct from (
+      select jsonb_agg(jsonb_build_object('stop_sequence', tis.stop_sequence, 'stop_id', tis.stop_id) order by tis.stop_sequence)
+        from public.trip_instance_stop tis where tis.trip_instance_id = v_drive.trip_id
+    ) then
+      -- The pattern was edited since the drive was planned.
+      perform public.save_live_trip(
+        p_trip_id => v_drive.trip_id,
+        p_title => v_drive.title,
+        p_vehicle_id => p_vehicle_id,
+        p_route_id => v_drive.route_id,
+        p_visible_until => v_drive.visible_until,
+        p_stops => v_stops
+      );
+    end if;
+    return jsonb_build_object('id', v_drive.id, 'trip_instance_id', v_drive.trip_id, 'status', 'already_started');
   end if;
 
   v_trip := (public.save_live_trip(
@@ -145,13 +182,10 @@ begin
     p_title => jsonb_build_object('ja', '経路の記録', 'en', 'Route recording'),
     p_vehicle_id => p_vehicle_id,
     p_service_date => v_date,
-    p_stops => (select jsonb_agg(jsonb_build_object('stop_sequence', ps.stop_sequence, 'stop_id', ps.stop_id) order by ps.stop_sequence)
-                  from public.pattern_stop ps where ps.pattern_id = p_pattern_id)
+    p_stops => v_stops
   ) ->> 'id')::uuid;
-  insert into public.route_recording (operator_id, pattern_id, trip_instance_id)
-  values (v_pattern.operator_id, p_pattern_id, v_trip);
-  select rr.id into v_id from public.route_recording rr where rr.trip_instance_id = v_trip;
-  return jsonb_build_object('id', v_id, 'trip_instance_id', v_trip, 'status', 'started');
+  return jsonb_build_object(
+    'id', private.add_route_recording(p_pattern_id, v_trip), 'trip_instance_id', v_trip, 'status', 'started');
 end;
 $$;
 
@@ -211,7 +245,8 @@ declare
   -- A stop belongs to the line within this distance (m).
   c_stop_radius constant double precision := 100;
   -- Costs next to the distance (m): a pass at another time than the engine
-  -- saw the bus at the stop, and a stop left out (more than any pass).
+  -- saw the bus at the stop (all of it from a minute on, less below), and a
+  -- stop left out (more than any pass).
   c_other_time constant double precision := 50;
   c_missed constant double precision := 200;
   c_inf constant double precision := 'infinity';
@@ -302,13 +337,16 @@ begin
         from point p where p.next_geom is not null
     ), place as (
       select stop.k, x.start_m + f.share * x.len as m, extensions.st_distance(stop.geom, x.seg) as off,
-             x.at + f.share * (x.next_at - x.at) as at, stop.seen_from, stop.seen_to
+             -- Seconds between the time the bus was on this stretch and at the
+             -- stop. Not the time at the place itself: the track has no point
+             -- for a bus that waited on the way, only the stretch is sure.
+             greatest(stop.seen_from - x.next_at, x.at - stop.seen_to, 0) as apart
         from stop
         join stretch x on extensions.st_dwithin(stop.geom, x.seg, c_stop_radius)
        cross join lateral (select extensions.st_linelocatepoint(x.seg, stop.geom) as share) f
     )
     select array_agg(p.k order by p.m, p.k), array_agg(p.m order by p.m, p.k), array_agg(p.off order by p.m, p.k),
-           array_agg(p.off + case when p.at < p.seen_from - 60 or p.at > p.seen_to + 60 then c_other_time else 0 end order by p.m, p.k)
+           array_agg(p.off + c_other_time * least(coalesce(p.apart, 0) / 60, 1) order by p.m, p.k)
       into c_stop, c_m, c_off, c_cost
       from place p;
     v_n := coalesce(cardinality(c_m), 0);
@@ -560,6 +598,9 @@ comment on function public.discard_route_recording(uuid) is
 -- -----------------------------------------------------------------------------
 -- Grants
 -- -----------------------------------------------------------------------------
+
+revoke execute on function private.add_route_recording(uuid, uuid) from public, anon;
+grant execute on function private.add_route_recording(uuid, uuid) to authenticated;
 
 revoke execute on function
   private.route_recording_trip_ended(),
