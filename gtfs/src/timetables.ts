@@ -17,7 +17,8 @@
  *    Feeds for signed-in clients only (`gtfs_source.access`, server#217)
  *    get files of their own.
  * 4. Follows by ref whose stop, route or trip left are ended (follows.ts,
- *    server#174), before riders see the build.
+ *    server#174), before riders see the build. Those of a route with a next
+ *    edition move on to it, also in a run without a new build (server#498).
  * 5. `timetables/manifest.json` names the build and its area files. Replaced
  *    builds and their area files stay for KEEP_BUILDS_MS, so a reader that
  *    has just read the manifest still finds them, then they are deleted.
@@ -36,7 +37,7 @@ import type { ManifestAreas } from './areas/publish.ts';
 import { areaKeys, publishAreas } from './areas/publish.ts';
 import type { FeedAccess } from './access.ts';
 import { extrasKey } from './extras.ts';
-import { endRefFollows } from './follows.ts';
+import { continueRefFollows, endRefFollows, forwardRouteCodes } from './follows.ts';
 import { readPgExtras } from './extras-pg.ts';
 import type { HeldLock } from './lock.ts';
 import type { Logger } from './log.ts';
@@ -90,7 +91,7 @@ export interface TimetableDeps {
   /** Where files are written while they are built (GTFS_WORK_DIR). */
   workDir: string;
   now?: () => Date;
-  /** The run's import lock (server#400): asked for before each feed file, before the build is uploaded, before follows end, before old builds are deleted and before the manifest is written. */
+  /** The run's import lock (server#400): asked for before each feed file, before the build is uploaded, before follows end or move, before old builds are deleted and before the manifest is written. */
   lock?: HeldLock;
   /** Only these feeds (gtfs_source ids), for tests against a shared database. */
   onlySources?: string[];
@@ -157,6 +158,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
   /** The merged build in the bucket until a manifest names it. */
   let unnamed: string | null = null;
   try {
+    const manifest = await readManifest(deps.storage);
     const ready: (ActiveFeed & { timetable_file: FeedFileRecord; feed_key: string })[] = [];
     for (const f of feeds) {
       const name = `${f.organization_id}/${f.feed_id}`;
@@ -170,7 +172,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       if (record?.schema !== SCHEMA_VERSION) {
         await deps.lock?.confirm();
         try {
-          record = await buildFeedFile(deps, f, f.feed_key, work, now());
+          record = await buildFeedFile(deps, f, f.feed_key, work, now(), publishedFile(manifest, f.feed_key));
           summary.feedFilesBuilt++;
         } catch (err) {
           summary.feedFilesFailed++;
@@ -191,8 +193,8 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
       extrasKey(extras),
       AREA_FORMAT, AREA_BUILD,
     ]));
-    const manifest = await readManifest(deps.storage);
     if (manifest?.build === buildId()) {
+      await continueRefFollows(deps, manifest.feeds, work);
       await dropOldBuilds(deps, manifest, now());
       return summary;
     }
@@ -208,7 +210,7 @@ export async function buildTimetables(deps: TimetableDeps): Promise<TimetableSum
           { feed: `${f.organization_id}/${f.feed_id}`, file: f.timetable_file.key });
         await deps.lock?.confirm();
         try {
-          f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now());
+          f.timetable_file = await buildFeedFile(deps, f, f.feed_key, work, now(), publishedFile(manifest, f.feed_key));
           summary.feedFilesBuilt++;
           got = await deps.storage.getToFile(f.timetable_file.key, path);
           if (got?.sha256 !== f.timetable_file.sha256) throw new Error(`${f.timetable_file.key} not readable as written`);
@@ -312,7 +314,11 @@ export function replacedBuilds(manifest: Manifest | null, file: string, at: stri
   return out;
 }
 
-async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string, work: string, now: Date): Promise<FeedFileRecord> {
+const publishedFile = (manifest: Manifest | null, feedKey: string): string | null =>
+  manifest?.feeds.find((f) => f.key === feedKey)?.file ?? null;
+
+/** `published`: the feed's file in the build riders have now, for what left since. */
+async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string, work: string, now: Date, published: string | null): Promise<FeedFileRecord> {
   if (!f.storage_key) throw new Error('the active version has no copy');
   const zip = await deps.storage.get(f.storage_key);
   if (!zip) throw new Error(`our copy ${f.storage_key} is missing`);
@@ -330,7 +336,6 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
   const bytes = (await stat(path)).size;
   const key = checkKey(`timetables/feeds/${feedKey}/${sha256.slice(0, 16)}.sqlite`);
   await deps.storage.putFile(key, path, sha256);
-  await rm(path, { force: true });
   // Codes by ref of its routes and of the stops on them; codes whose target left are marked gone (server#174).
   const routeRefs = model.routes.map((r) => refOf(feedKey, r.gtfsId));
   const stopRefs = [...new Set(model.patterns.flatMap((p) => p.stops.map((s) => s.stopGtfsId)))].map((id) => refOf(feedKey, id));
@@ -339,9 +344,16 @@ async function buildFeedFile(deps: TimetableDeps, f: ActiveFeed, feedKey: string
     const [codes] = await deps.sql<{ issued: number; revived: number; gone: number }[]>`
       select * from private.sync_public_codes_of_feed(${feedKey}, ${routeRefs}::text[], ${stopRefs}::text[])`;
     if (codes && codes.issued + codes.revived + codes.gone > 0) deps.log.info('public codes by ref', { feed: name, ...codes });
+    const oldPath = join(work, `${f.version_id}-published.sqlite`);
+    if (published !== null && published !== key && await deps.storage.getToFile(published, oldPath)) {
+      const forwarded = await forwardRouteCodes(deps.sql, feedKey, path, oldPath);
+      if (forwarded > 0) deps.log.info('public codes lead to the next edition', { feed: name, forwarded });
+      await rm(oldPath, { force: true });
+    }
   } catch (err) {
     deps.log.error('public codes by ref not synced', { feed: name, error: errorMessage(err) });
   }
+  await rm(path, { force: true });
   const record: FeedFileRecord = { key, sha256, bytes, schema: SCHEMA_VERSION, builtAt: now.toISOString() };
   // Only if the version is still active: a run that applied a newer one meanwhile builds its own.
   await deps.sql`

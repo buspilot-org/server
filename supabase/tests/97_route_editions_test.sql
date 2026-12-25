@@ -1,0 +1,122 @@
+-- Riders move on to a route's next edition (server#498):
+-- 20270317100000_route_editions.sql.
+begin;
+create extension if not exists pgtap with schema extensions;
+select plan(24);
+
+insert into public.operator (id, slug, name, source, default_visibility) values
+  ('a9700000-0000-4000-8000-00000000000a', 'editions-a', '{"ja": "甲バス"}', 'import', 'public');
+insert into public.gtfs_source (id, organization_id, feed_id, operator_id, feed_key) values
+  ('a9700000-0000-4000-8000-0000000000fa', 'editions', 'a', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed');
+insert into auth.users (id, is_anonymous) values
+  ('f9700000-0000-4000-8000-00000000000a', true), ('f9700000-0000-4000-8000-00000000000b', true);
+insert into public.device (id) values ('f9700000-0000-4000-8000-00000000000a'), ('f9700000-0000-4000-8000-00000000000b');
+
+insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref, trip_ref) values
+  ('a9730000-0000-4000-8000-000000000001', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000a', 'routes', '1234567890123-ed', '1234567890123-ed:S1', null),
+  ('a9730000-0000-4000-8000-000000000002', 'a9700000-0000-4000-8000-00000000000a', 'f9700000-0000-4000-8000-00000000000a', 'trip', '1234567890123-ed', '1234567890123-ed:S1', '1234567890123-ed:T_old');
+insert into public.subscription_route (operator_id, subscription_id, route_ref) values
+  ('a9700000-0000-4000-8000-00000000000a', 'a9730000-0000-4000-8000-000000000001', '1234567890123-ed:R_old');
+insert into public.public_route_member (device_id, operator_id, feed_key, route_ref, joined_at) values
+  ('f9700000-0000-4000-8000-00000000000a', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed', '1234567890123-ed:R_old', '2026-12-01'),
+  ('f9700000-0000-4000-8000-00000000000b', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed', '1234567890123-ed:R_old', '2026-12-02'),
+  ('f9700000-0000-4000-8000-00000000000b', 'a9700000-0000-4000-8000-00000000000a', '1234567890123-ed', '1234567890123-ed:R_new', '2026-12-03');
+
+-- =============================================================================
+-- Follows of chosen routes, and joined routes
+-- =============================================================================
+
+create function pg_temp.routes() returns text[] language sql as $$
+  select array_agg(split_part(route_ref, ':', 2) order by route_ref) from public.subscription_route
+   where subscription_id = 'a9730000-0000-4000-8000-000000000001' $$;
+create function pg_temp.joined(p_device text) returns text[] language sql as $$
+  select array_agg(split_part(route_ref, ':', 2) order by route_ref) from public.public_route_member
+   where device_id = p_device::uuid $$;
+
+select is(
+  (select array[moved, joined] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-ed:R_new"], "drop_routes": []}]',
+     '[{"route_ref": "1234567890123-ed:R_old", "add_routes": ["1234567890123-ed:R_new"], "drop": false}]')),
+  array[1, 1], 'the next edition is added to the follow, and for the device that has not joined it');
+select is(pg_temp.routes(), array['R_new', 'R_old'], 'beside the old one');
+select is(pg_temp.joined('f9700000-0000-4000-8000-00000000000a'), array['R_new', 'R_old'], 'joined as well');
+select is((select joined_at from public.public_route_member where device_id = 'f9700000-0000-4000-8000-00000000000a' and route_ref = '1234567890123-ed:R_new'),
+  '2026-12-01'::timestamptz, 'since the same day');
+select is(
+  (select array[moved, joined] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-ed:R_new"], "drop_routes": []}]',
+     '[{"route_ref": "1234567890123-ed:R_old", "add_routes": ["1234567890123-ed:R_new"], "drop": false}]')),
+  array[0, 0], 'again: nothing changes');
+select is(
+  (select array[moved, joined] from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": [], "drop_routes": ["1234567890123-ed:R_old"]}]',
+     '[{"route_ref": "1234567890123-ed:R_old", "add_routes": ["1234567890123-ed:R_new"], "drop": true}]')),
+  array[1, 0], 'the old edition is over');
+select is(pg_temp.routes(), array['R_new'], 'the follow has the new one');
+select is(pg_temp.joined('f9700000-0000-4000-8000-00000000000a'), array['R_new'], 'the device too');
+select is(pg_temp.joined('f9700000-0000-4000-8000-00000000000b'), array['R_new'], 'and the other device');
+select is((select count(*)::int from public.follow_notice where feed_key = '1234567890123-ed'), 0, 'nobody gets a notice');
+
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": [], "drop_routes": ["1234567890123-ed:R_new"]}]')),
+  0, 'the last route of a follow is never taken off');
+select is(
+  (select moved from private.move_ref_follows('1234567890123-xx',
+     '[{"id": "a9730000-0000-4000-8000-000000000001", "add_routes": ["1234567890123-xx:R"], "drop_routes": []}]')),
+  0, 'a follow of another feed is not touched');
+
+-- =============================================================================
+-- Follows of one departure
+-- =============================================================================
+
+create function pg_temp.trip() returns text language sql as $$
+  select split_part(trip_ref, ':', 2) from public.subscription where id = 'a9730000-0000-4000-8000-000000000002' $$;
+
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_other", "to_trip": "1234567890123-ed:T_new"}]')),
+  0, 'not from another trip than it follows');
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-xx:T_new"}]')),
+  0, 'nor to one of another feed');
+select is(
+  (select moved from private.move_ref_follows('1234567890123-ed',
+     '[{"id": "a9730000-0000-4000-8000-000000000002", "from_trip": "1234567890123-ed:T_old", "to_trip": "1234567890123-ed:T_new"}]')),
+  1, 'the departure of the next edition');
+select is(pg_temp.trip(), 'T_new', 'is followed now');
+select throws_ok($$ update public.subscription set trip_ref = '1234567890123-ed:T_x' where id = 'a9730000-0000-4000-8000-000000000002' $$,
+  '23514', null, 'otherwise what a follow targets still cannot change');
+
+-- =============================================================================
+-- Codes
+-- =============================================================================
+
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_old'], '{}');
+create temp table old_code as select code from public.public_code where ref = '1234567890123-ed:R_old';
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_new'], '{}');
+create function pg_temp.opens() returns text language sql as $$
+  select split_part(ref, ':', 2) from public.resolve_public_code_ref((select code from old_code)) $$;
+
+select is(pg_temp.opens(), null, 'the code of a route that left opens nothing');
+select is(private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_old", "to": "1234567890123-ed:R_new"}]'), 1,
+  'it is led to the next edition');
+select is(pg_temp.opens(), 'R_new', 'and opens that');
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_newer'], '{}');
+select private.forward_route_codes('1234567890123-ed', '[{"from": "1234567890123-ed:R_new", "to": "1234567890123-ed:R_newer"}]');
+select is(pg_temp.opens(), 'R_newer', 'and the one after');
+select private.sync_public_codes_of_feed('1234567890123-ed', array['1234567890123-ed:R_old'], '{}');
+select is(pg_temp.opens(), 'R_old', 'a route that is back has its own code again');
+
+-- =============================================================================
+-- Not for riders
+-- =============================================================================
+
+set local role authenticated;
+select throws_ok($$ select private.move_ref_follows('1234567890123-ed', '[]') $$, '42501', null, 'riders cannot move follows');
+select throws_ok($$ select private.forward_route_codes('1234567890123-ed', '[]') $$, '42501', null, 'nor codes');
+reset role;
+
+select * from finish();
+rollback;

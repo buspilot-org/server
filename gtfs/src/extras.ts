@@ -30,6 +30,8 @@ export interface PgExtras {
    * Every code of the operators, by code order. `ref` (with `feedKey`): the
    * target by stable ref, found in the file by GTFS id (server#174); else by
    * `targetId`. `gone`: its target left (a tombstone).
+   * `forwarded`: its route left, and `ref` is that route's next edition
+   * (server#498), which has a code of its own.
    */
   codes: readonly {
     code: string;
@@ -40,6 +42,7 @@ export interface PgExtras {
     feedKey?: string | null;
     ref?: string | null;
     gone?: boolean;
+    forwarded?: boolean;
   }[];
 }
 

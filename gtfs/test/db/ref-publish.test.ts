@@ -144,4 +144,67 @@ describe('codes and follows by ref at publish (database)', { skip: databaseUrl ?
     assert.deepEqual((await sql<{ id: string }[]>`select id from public.subscription where device_id = ${DEVICE}`).map((s) => s.id),
       ['a5130000-0000-4000-8000-000000000002'], 'the trip follow stays: its trip still stops there');
   });
+
+  it('moves riders to the next edition of a route, also without a new build (server#498)', async () => {
+    const DEVICE_ROUTE = 'a5130000-0000-4000-8000-000000000011';
+    const DEVICE_TRIP = 'a5130000-0000-4000-8000-000000000012';
+    const files = (editions: [id: string, from: string, to: string][]) => minimalFeed({
+      'routes.txt': `route_id,agency_id,route_long_name,route_type\n${editions.map(([id]) => `R_${id},A,循環線,3\n`).join('')}`,
+      'calendar.txt': `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n${
+        editions.map(([id, from, to]) => `C_${id},1,1,1,1,1,1,1,${from},${to}\n`).join('')}`,
+      'trips.txt': `route_id,service_id,trip_id\n${editions.map(([id]) => `R_${id},C_${id},T_${id}\n`).join('')}`,
+      'stop_times.txt': `trip_id,arrival_time,departure_time,stop_id,stop_sequence\n${
+        editions.map(([id]) => `T_${id},08:00:00,08:00:00,S1,1\nT_${id},08:10:00,08:10:00,S2,2\n`).join('')}`,
+    });
+    const dec: [string, string, string] = ['20261202', '20261202', '20261228'];
+    const jan: [string, string, string] = ['20261229', '20261229', '20270401'];
+    const at = (time: string) => buildTimetables({ sql, storage, log: silentLogger, workDir: dir, onlySources: [source], now: () => new Date(time) });
+    const state = async () => {
+      const [r] = await sql<{ routes: string[]; trip: string; joined: string[]; notices: number }[]>`
+        select (select array_agg(split_part(route_ref, ':', 2) order by route_ref) from public.subscription_route where subscription_id = ${DEVICE_ROUTE}) as routes,
+               (select split_part(trip_ref, ':', 2) from public.subscription where id = ${DEVICE_TRIP}) as trip,
+               (select array_agg(split_part(route_ref, ':', 2) order by route_ref) from public.public_route_member where device_id = ${DEVICE}) as joined,
+               (select count(*)::int from public.follow_notice where device_id = ${DEVICE}) as notices`;
+      return { ...r };
+    };
+
+    await sql`delete from public.subscription where device_id = ${DEVICE}`;
+    await sql`delete from public.follow_notice where device_id = ${DEVICE}`;
+    await receiveAndApply(files([dec, jan]));
+    assert.ok((await at('2026-12-19T19:00:00Z')).build);
+
+    // Followed after the build that has both editions.
+    await sql.begin(async (tx) => {
+      await tx`
+        insert into public.subscription (id, operator_id, device_id, scope, feed_key, stop_ref, trip_ref) values
+          (${DEVICE_ROUTE}, ${operator}, ${DEVICE}, 'routes', ${KEY}, ${`${KEY}:S1`}, null),
+          (${DEVICE_TRIP}, ${operator}, ${DEVICE}, 'trip', ${KEY}, ${`${KEY}:S1`}, ${`${KEY}:T_20261202`})`;
+      await tx`insert into public.subscription_route (operator_id, subscription_id, route_ref) values (${operator}, ${DEVICE_ROUTE}, ${`${KEY}:R_20261202`})`;
+    });
+    await sql`insert into public.public_route_member (device_id, operator_id, feed_key, route_ref) values (${DEVICE}, ${operator}, ${KEY}, ${`${KEY}:R_20261202`})`;
+
+    assert.equal((await at('2026-12-20T19:00:00Z')).build, null, 'no new build');
+    const both = ['R_20261202', 'R_20261229'];
+    assert.deepEqual(await state(), { routes: both, trip: 'T_20261202', joined: both, notices: 0 });
+    assert.equal((await at('2026-12-28T19:00:00Z')).build, null, '04:00 on the first day of the new edition');
+    assert.deepEqual(await state(), { routes: both, trip: 'T_20261229', joined: both, notices: 0 });
+    assert.equal((await at('2026-12-29T19:00:00Z')).build, null);
+    assert.deepEqual(await state(), { routes: ['R_20261229'], trip: 'T_20261229', joined: ['R_20261229'], notices: 0 });
+
+    // The next file has only a later edition: riders and the code of the route that left go on.
+    const [code] = await sql<{ code: string }[]>`select code from public.public_code where ref = ${`${KEY}:R_20261229`} and gone_at is null`;
+    await receiveAndApply(files([['20270115', '20270115', '20270401']]));
+    assert.ok((await at('2027-01-14T19:00:00Z')).build);
+    assert.deepEqual(await state(), { routes: ['R_20270115'], trip: 'T_20270115', joined: ['R_20270115'], notices: 0 });
+    const [opens] = await sql<{ ref: string }[]>`select ref from public.resolve_public_code_ref(${code?.code ?? ''})`;
+    assert.equal(opens?.ref, `${KEY}:R_20270115`);
+    const db = await openBuild();
+    try {
+      const target = db.prepare('select r.gtfs_id, r.code from public_code c join route r on r.id = c.target where c.code = ?').get(code?.code ?? '') as { gtfs_id: string; code: string };
+      assert.equal(target.gtfs_id, 'R_20270115', 'also in the build the live API reads');
+      assert.notEqual(target.code, code?.code, 'the route keeps its own code');
+    } finally {
+      db.close();
+    }
+  });
 });
