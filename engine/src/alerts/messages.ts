@@ -260,8 +260,35 @@ export function buildPayload(m: MessageInput): PushPayload {
   };
 }
 
+/** Seconds after midnight of the service day as a clock time: 87000 is 00:10. */
+function clockTime(s: number): string {
+  const min = Math.floor(s / 60) % 1440;
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+}
+
+/** The follow goes on with the trip of the new timetable (server#487). */
+function movedText(at: string, lang: 'ja' | 'en', from: number | null, to: number | null): string {
+  if (from === null || to === null) {
+    return {
+      ja: `時刻表が新しくなりました。${at}のお知らせは、新しい時刻のバスで続きます。`,
+      en: `There is a new timetable. Your alerts for ${at} continue with the bus at the new time.`,
+    }[lang];
+  }
+  const [old, now] = [clockTime(from), clockTime(to)];
+  if (old === now) {
+    return {
+      ja: `時刻表が新しくなりました。${at}の${now}のバスのお知らせは、これまでどおり届きます。`,
+      en: `There is a new timetable. Your alerts for the ${now} bus at ${at} continue as before.`,
+    }[lang];
+  }
+  return {
+    ja: `時刻表が新しくなりました。${at}の${old}のバスは${now}になりました。お知らせは${now}のバスで続きます。`,
+    en: `There is a new timetable. Your ${old} bus at ${at} now comes at ${now}. Your alerts continue for the ${now} bus.`,
+  }[lang];
+}
+
 /**
- * A follow ended or lost routes (`follow_notice`, server#73): one push,
+ * A follow ended, lost routes or moved (`follow_notice`, server#73): one push,
  * plain words, ja or en. `data.type` is `follow_notice`; the app shows the
  * notice (it also reads `follow_notice` itself).
  */
@@ -278,6 +305,8 @@ export function noticeText(n: FollowNotice): { title: string; body: string } {
       ja: `${at}に止まらなくなった路線があります。残りの路線のお知らせは続きます。`,
       en: `Some routes you chose no longer stop at ${at}. Alerts for your other routes continue.`,
     }[lang];
+  } else if (n.kind === 'moved') {
+    body = movedText(at, lang, n.moved?.oldStopTime ?? null, n.moved?.newStopTime ?? null);
   } else {
     const why = {
       stop_removed: { ja: 'この停留所はなくなりました。', en: 'This stop was removed.' },
@@ -517,6 +546,9 @@ function noticeData(n: FollowNotice): Record<string, string> {
       trip_instance_id: n.tripInstanceId ?? '',
       route_ids: n.routeIds.join(','),
       nearby_stop_id: n.nearbyStopId ?? '',
+      // Kind moved (server#487): the follow and the trip that take over; else "".
+      new_subscription_id: n.moved?.subscriptionId ?? '',
+      new_trip_id: n.moved?.tripId ?? '',
       // Imported operators (server#174): refs as written with the notice; "" for Office operators.
       // route_refs lists the routes in the order of route_ids ("" for a route without a ref).
       feed_key: n.refs?.feedKey ?? '',

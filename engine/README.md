@@ -517,13 +517,14 @@ One FCM HTTP v1 message per alert, addressed with `message.fid` (`FCM_TARGET=tok
 
 ### Follow notices
 
-When a follow can no longer apply, the database ends it (or removes some of its routes) and writes a `follow_notice` row (migration `20261211100000_stop_follows.sql`): the stop was deleted (`stop_removed`), the followed trip was deleted (`trip_removed`) or no longer stops there (`trip_skips_stop`), none of the chosen routes stops there any more (`routes_gone`) or only some (`route_removed`, kind `narrowed`), a `stop` follow's stop is served only by routes the device cannot see (`routes_gone`, or `no_access` after an access change), or the device can no longer see the routes, the trip's route or the live trip (`no_access`). Changes the rider makes themself leave no notice. On each subscription reload the engine pushes notices of the last day that were not pushed (or read) yet, each once (it claims them by setting `pushed_at`, also across processes; no retries, the app shows the notice anyway):
+When a follow can no longer apply, the database ends it (or removes some of its routes) and writes a `follow_notice` row (migration `20261211100000_stop_follows.sql`): the stop was deleted (`stop_removed`), the followed trip was deleted (`trip_removed`) or no longer stops there (`trip_skips_stop`), none of the chosen routes stops there any more (`routes_gone`) or only some (`route_removed`, kind `narrowed`), a `stop` follow's stop is served only by routes the device cannot see (`routes_gone`, or `no_access` after an access change), or the device can no longer see the routes, the trip's route or the live trip (`no_access`). Changes the rider makes themself leave no notice. With a new timetable a trip's follow goes on with the trip that takes over (kind `moved`, server#487; `reason` is `trip_removed`): the text has both times at the stop, `new_subscription_id` and `new_trip_id` the follow and trip that go on; both are `""` otherwise. On each subscription reload the engine pushes notices of the last day that were not pushed (or read) yet, each once (it claims them by setting `pushed_at`, also across processes; no retries, the app shows the notice anyway):
 
 ```json
 {
   "data": {
     "v": "1", "type": "follow_notice", "notice_id": "<follow_notice.id>", "kind": "ended", "reason": "stop_removed",
     "scope": "stop", "operator_id": "…", "subscription_id": "…", "stop_id": "…", "trip_id": "", "trip_instance_id": "", "route_ids": "<id>,<id>", "nearby_stop_id": "",
+    "new_subscription_id": "", "new_trip_id": "",
     "feed_key": "", "stop_ref": "", "trip_ref": "", "route_refs": "", "nearby_stop_ref": ""
   },
   "notification": { "title": "About a stop you follow", "body": "You no longer get alerts for Sannomiya. This stop was removed. Open the app to see more." },

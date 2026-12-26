@@ -1,7 +1,7 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:e9072568279cead765df2ecf8afc152cf2b4006bcbfea0e452136cde8ac73413
+prose_version: threat-model.md@sha256:566b9391bd2d50daa37c0ef3ea478fe07f3345da7f3cda3b9fed56e0fec9f8ae
 model_status: accepted
 triage_policy: strict
 confidence:
@@ -2001,7 +2001,9 @@ entry_points:
     caller_must_enforce: 'none — drafts: owners, editors and support with an open grant (RLS); apply and take back: owners
       and editors only; the functions run with the database owner''s rights and check the draft''s operator first (P0002 for
       an unknown or somebody else''s draft); routes and stops named in the document count only if they are the operator''s;
-      form checked on write, at most 1 MB, 2000 trips, 20 open drafts and 100 new ones a day'
+      form checked on write, at most 1 MB, 2000 trips, 20 open drafts and 100 new ones a day; applying changes weekly and
+      planned shifts of the operator and, on the first day, moves riders'' follows to the trips the draft names, with a notice;
+      the preview says nothing about followers (P-STAFF-NO-FOLLOWS)'
     provenance:
       kind: documented
       source: README "Timetable drafts"

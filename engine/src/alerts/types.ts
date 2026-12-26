@@ -121,13 +121,13 @@ export interface FollowSet {
   followingDevices?: DeviceTarget[];
 }
 
-/** A follow ended or lost routes (`follow_notice`), not pushed yet. */
+/** A follow ended, lost routes or moved to another trip (`follow_notice`), not pushed yet. */
 export interface FollowNotice {
   id: string;
   operatorId: string;
   deviceId: string;
   subscriptionId: string;
-  kind: 'ended' | 'narrowed';
+  kind: 'ended' | 'narrowed' | 'moved';
   reason: 'stop_removed' | 'trip_removed' | 'trip_skips_stop' | 'routes_gone' | 'route_removed' | 'no_access';
   scope: FollowScope;
   /** Null for a follow by ref (server#174): its stop is in `refs`. */
@@ -140,6 +140,8 @@ export interface FollowNotice {
   nearbyStopId: string | null;
   /** Imported operators: refs as written with the notice (server#174); absent for Office operators. */
   refs?: { feedKey: string; stopRef: string | null; tripRef: string | null; routeRefs: (string | null)[]; nearbyStopRef: string | null };
+  /** Kind moved (server#487): the follow and trip that take over, both trips' times at the stop (seconds after midnight of the service day). */
+  moved?: { subscriptionId: string; tripId: string; oldStopTime: number | null; newStopTime: number | null };
   /** Scope audience: the audience's name when the notice was written, or null. */
   audienceName: I18nText | null;
   createdAt: Date;

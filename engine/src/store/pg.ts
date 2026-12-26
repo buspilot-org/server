@@ -854,10 +854,12 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
       trip_instance_id: string | null; route_ids: string[]; nearby_stop_id: string | null; created_at: Date;
       push_token: string; language: string | null;
       feed_key: string | null; stop_ref: string | null; trip_ref: string | null; route_refs: (string | null)[] | null; nearby_stop_ref: string | null;
+      new_subscription_id: string | null; new_trip_id: string | null; trip_stop_time: number | null; new_trip_stop_time: number | null;
     }[]>`
       select n.id, n.operator_id, n.device_id, n.subscription_id, n.kind::text as kind, n.reason::text as reason,
              n.scope::text as scope, n.stop_id, n.stop_name, n.trip_id, n.trip_instance_id, n.route_ids, n.nearby_stop_id, n.audience_name, n.created_at,
-             d.push_token, d.language, n.feed_key, n.stop_ref, n.trip_ref, n.route_refs, n.nearby_stop_ref
+             d.push_token, d.language, n.feed_key, n.stop_ref, n.trip_ref, n.route_refs, n.nearby_stop_ref,
+             n.new_subscription_id, n.new_trip_id, n.trip_stop_time, n.new_trip_stop_time
         from public.follow_notice n
         join public.device d on d.id = n.device_id
        where n.pushed_at is null
@@ -870,6 +872,9 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
       id: r.id, operatorId: r.operator_id, deviceId: r.device_id, subscriptionId: r.subscription_id, kind: r.kind, reason: r.reason,
       scope: r.scope, stopId: r.stop_id, stopName: r.stop_name, tripId: r.trip_id, tripInstanceId: r.trip_instance_id,
       routeIds: r.route_ids, nearbyStopId: r.nearby_stop_id, audienceName: r.audience_name, createdAt: r.created_at, pushToken: r.push_token, language: r.language,
+      ...(r.new_subscription_id === null || r.new_trip_id === null ? {} : {
+        moved: { subscriptionId: r.new_subscription_id, tripId: r.new_trip_id, oldStopTime: r.trip_stop_time, newStopTime: r.new_trip_stop_time },
+      }),
       ...(r.feed_key === null ? {} : {
         refs: { feedKey: r.feed_key, stopRef: r.stop_ref, tripRef: r.trip_ref, routeRefs: r.route_refs ?? [], nearbyStopRef: r.nearby_stop_ref },
       }),
