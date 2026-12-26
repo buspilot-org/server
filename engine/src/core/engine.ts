@@ -311,13 +311,13 @@ export class Engine {
     // snapshot never overwrites a newer one.
     this.#reloadRequests++;
     if (this.#reloading) return this.#reloading;
-    this.#reloading = this.#reloadAll();
+    const hooks = this.reloadHooks;
+    hooks?.started();
+    this.#reloading = this.#reloadAll(hooks);
     return this.#reloading;
   }
 
-  async #reloadAll(): Promise<void> {
-    const hooks = this.reloadHooks;
-    hooks?.started();
+  async #reloadAll(hooks: Engine['reloadHooks']): Promise<void> {
     let ok = false;
     try {
       for (;;) {
