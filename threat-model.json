@@ -81,7 +81,7 @@
         "start_route_recording(…), route_recording_line(id), accept_route_recording(id, version), discard_route_recording(id)",
         "timetable_draft (insert, update), preview_timetable_draft(id), apply_timetable_draft(id, fingerprint), take_back_timetable_draft(id), discard_timetable_draft(id)",
         "save_weekly_shift(…), delete_weekly_shift(id, updated_at)",
-        "save_pattern_stops(…), trip_pattern.archived_at",
+        "save_pattern_stops(…), trip_pattern.archived_at, valid_from, valid_until",
         "publish_post_now(post)",
         "publish_post_now(post, updated_at)",
         "revoke_public_code(code)",
@@ -1592,13 +1592,13 @@
       "source": "README \"Weekly plan\"; supabase/migrations/20270305100000_weekly_shifts.sql header"
     },
     {
-      "entry_point": "save_pattern_stops(…), trip_pattern.archived_at",
-      "parameter": "pattern, route, stop list",
+      "entry_point": "save_pattern_stops(…), trip_pattern.archived_at, valid_from, valid_until",
+      "parameter": "pattern, route, stop list, first and last day",
       "attacker_controllable": "yes",
       "component": "database",
       "caller_must_enforce": "none — owners and editors (caller's rights, RLS)",
       "provenance": "documented",
-      "source": "README \"Editing a pattern's stops\", \"Archiving a pattern\""
+      "source": "README \"Editing a pattern's stops\", \"Archiving a pattern\", \"Patterns with dates\""
     },
     {
       "entry_point": "publish_post_now(post)",
