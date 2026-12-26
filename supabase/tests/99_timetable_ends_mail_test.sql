@@ -5,7 +5,7 @@
 -- engine/test/db/timetable-end-mail.test.ts.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(54);
 
 -- Nothing else may be told or claimed below.
 delete from private.timetable_end_mail;
@@ -208,6 +208,10 @@ select results_eq($$ select attempts, email, operator_name ->> 'en', ends from p
   'the claim has all that the email says: a route once, also with two calendars');
 select is((select email from private.claim_timetable_end_mail()), 'a2@example.org', 'then the next owner');
 select is((select count(*) from private.claim_timetable_end_mail()), 0::bigint, 'each only once');
+select pg_temp.calendar('d4', -100, 22, 3, 'c1');
+select private.queue_timetable_end_mails();
+select is(pg_temp.queued(), '', 'no other one while they are being sent');
+delete from public.trip where service_calendar_id = pg_temp.id('d4');
 select private.finish_timetable_end_mail(id, 'queued', interval '5 minutes') from private.timetable_end_mail;
 select is((select count(*) from private.claim_timetable_end_mail()), 0::bigint, 'a retry waits');
 update private.timetable_end_mail set not_before = now();

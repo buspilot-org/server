@@ -154,10 +154,12 @@ begin
      and not exists (
        select 1 from private.timetable_end_told t
         where t.calendar_id = e.calendar_id and t.user_id = sr.user_id and t.end_date = e.end_date)
-     -- One that still waits will name these too.
+     -- One that still waits will name these too, also one that is being sent
+     -- and may have to wait again.
      and not exists (
        select 1 from private.timetable_end_mail m
-        where m.operator_id = sr.operator_id and m.user_id = sr.user_id and m.state = 'queued' and m.event_at > now() - interval '3 days');
+        where m.operator_id = sr.operator_id and m.user_id = sr.user_id and m.event_at > now() - interval '3 days'
+          and (m.state = 'queued' or (m.state = 'sending' and m.claimed_at > now() - interval '10 minutes')));
 end;
 $$;
 
@@ -203,6 +205,8 @@ as $$
     insert into private.timetable_end_told as d (calendar_id, user_id, end_date)
     select distinct e.calendar_id, t.user_id, e.end_date
       from taken t cross join lateral private.timetable_ends(t.operator_id) e
+     -- In the order in which apply_timetable_draft locks them.
+     order by e.calendar_id
     on conflict (calendar_id, user_id) do update set end_date = excluded.end_date where d.end_date <> excluded.end_date
   )
   select t.id, t.attempts, u.email::text, o.name,
