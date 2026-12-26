@@ -358,6 +358,33 @@ describe('ListedAreas', () => {
     w.listed.stop();
   });
 
+  it('a withdrawal that comes while an ended timetable is read counts from then', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator({ shownUntil: 1_000 }));
+    await w.set('op-2', 1, operator({ id: 'op-2', slug: 'city' }));
+    w.now = 1_000;
+    w.hang = true;
+    const read = w.listed.changed();
+    w.now = 2_000;
+    void w.set('op-1', 1, operator(), 9);
+    w.now = 62_001;
+    assert.equal(w.listed.loaded, true, 'a post is no reason to stop');
+    w.now = 2_000;
+    void w.set('op-2', 2, null);
+    w.now = 62_000;
+    assert.equal(w.listed.loaded, true);
+    w.now = 62_001;
+    assert.equal(w.listed.loaded, false, 'during the first read');
+    await read;
+    await new Promise((r) => setTimeout(r, 15)); // the next read hangs, too
+    assert.equal(w.listed.loaded, false, 'and the next');
+    w.hang = false;
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(w.listed.loaded, true);
+    assert.equal((JSON.parse(w.listed.catalogue()?.json ?? '') as { areas: { counts: { operators: number } }[] }).areas[0]?.counts.operators, 1);
+    w.listed.stop();
+  });
+
   it('a change of an operator that is not listed builds nothing', async () => {
     const w = new World();
     let built = 0;

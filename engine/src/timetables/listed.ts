@@ -63,6 +63,10 @@ export interface ListedAreasMetrics {
 }
 
 const keyOf = (v: CatalogVersions): string => `${String(v.timetable)}/${String(v.places)}`;
+const keysOf = (versions: ReadonlyMap<string, CatalogVersions>): Map<string, string> => new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
+/** The operators whose counters differ. */
+const differing = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): string[] =>
+  [...new Set([...a.keys(), ...b.keys()])].filter((id) => a.get(id) !== b.get(id));
 
 export class ListedAreas {
   readonly #deps: ListedAreasDeps;
@@ -81,6 +85,10 @@ export class ListedAreas {
   #stopped = false;
   /** Since when an operator's change is known and not in the files. */
   #behindSince: number | null = null;
+  /** The counters that the running read is for. */
+  #reading: Map<string, string> | null = null;
+  /** Since when a change is known that came during a read, so that read may not have it. */
+  #queuedSince: number | null = null;
   /** The last time the files were brought up to date (or were). */
   #currentAt = -Infinity;
   readonly #now: () => number;
@@ -94,7 +102,7 @@ export class ListedAreas {
 
   get loaded(): boolean {
     const now = this.#now();
-    const since = Math.min(this.#behindSince ?? Infinity, this.#deps.versionsBehindSince?.()?.getTime() ?? Infinity);
+    const since = Math.min(this.#behindSince ?? Infinity, this.#queuedSince ?? Infinity, this.#deps.versionsBehindSince?.()?.getTime() ?? Infinity);
     return this.#catalogue !== null && now - since <= MAX_BEHIND_MS && now - this.#currentAt <= (this.#deps.maxAgeMs ?? Infinity) && this.#deps.versions() !== null;
   }
 
@@ -116,6 +124,10 @@ export class ListedAreas {
   /** The catalog versions were loaded: reads what moved. Never rejects; a failure is tried again. Concurrent calls share the run, which then looks once more. */
   changed(): Promise<void> {
     this.#again = true;
+    if (this.#running && this.#reading) {
+      const versions = this.#deps.versions();
+      if (versions && differing(keysOf(versions), this.#reading).length > 0) this.#queuedSince ??= this.#now();
+    }
     this.#running ??= (async () => {
       while (this.#again && !this.#stopped) {
         this.#again = false;
@@ -145,15 +157,16 @@ export class ListedAreas {
     if (versions === null) return;
     const lookedAt = this.#now();
     // Taken before the read: a change that comes during it is read again.
-    const now = new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
+    const now = keysOf(versions);
+    this.#reading = now;
     const seen = this.#seen;
-    const changed = seen === null ? null
-      : [...new Set([...now.keys(), ...seen.keys()])].filter((id) => now.get(id) !== seen.get(id));
+    const changed = seen === null ? null : differing(now, seen);
     const ended = [...this.#operators.values()].filter((o) => o.shownUntil <= lookedAt).map((o) => o.id);
     const moved = changed && [...new Set([...changed, ...ended])];
     if (moved?.length !== 0) {
-      // Not for an ended timetable alone: that withdraws nothing, so the files may stay while it can't be read.
-      if (changed?.length !== 0) this.#behindSince ??= lookedAt;
+      // Not for an ended timetable alone: that withdraws nothing, so the files stay for up to maxAgeMs while it can't be read.
+      if (changed?.length !== 0) this.#behindSince ??= this.#queuedSince ?? lookedAt;
+      this.#queuedSince = null;
       const read = await this.#load(moved);
       // Most changes are of operators that are not listed: nothing to build.
       if (moved === null || read.length > 0 || moved.some((id) => this.#operators.has(id)) || this.#unbuilt) {
@@ -165,6 +178,8 @@ export class ListedAreas {
       }
       // Last: if building failed, they are read and built again.
       this.#seen = now;
+    } else {
+      this.#queuedSince = null;
     }
     this.#behindSince = null;
     this.#currentAt = lookedAt;
