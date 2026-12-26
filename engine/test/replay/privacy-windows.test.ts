@@ -148,6 +148,46 @@ describe('a trip nobody drove (server#533)', () => {
     assert.equal(s.engine.atStartStop(next)?.since.getTime(), local('07:44').getTime());
     assert.equal(checked(s), next);
   });
+
+  it('a phone that paused at the first stop does not keep the crew app on the missed trip', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' },
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    for (const m of ['07:38', '07:40', '07:43']) await at(s, local(m), NEAR_FIRST_STOP);
+    assert.equal(checked(s), missed);
+    await s.tickAt(local('07:50')); // no position since: the bus still counts as waiting there
+    assert.ok(s.engine.atStartStop(missed));
+    assert.equal(checked(s), next);
+  });
+
+  it('out and back: the crew app keeps the trip from the stop where the late bus waits', async () => {
+    const [out, back] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: out, serviceDate: DATE, start: '07:30' },
+      { id: back, serviceDate: DATE, start: '07:40' },
+    ]));
+    // The way back: the same line from its other end.
+    const { shapes, patterns, patternStops, instances } = s.store.rows;
+    const [shape, pattern] = [shapes[0], patterns[0]];
+    assert.ok(shape && pattern);
+    const last = Math.max(...patternStops.map((p) => p.sequence));
+    s.store.rows.shapes = [...shapes, { ...shape, id: 'shape-back', coordinates: [...shape.coordinates].reverse() }];
+    s.store.rows.patterns = [...patterns, { ...pattern, id: 'pattern-back', shapeId: 'shape-back' }];
+    s.store.rows.patternStops = [...patternStops, ...patternStops.map((p) => ({
+      ...p, patternId: 'pattern-back', sequence: last + 1 - p.sequence, distAlongShape: null,
+      arrivalOffsetS: (last - p.sequence) * 120, departureOffsetS: (last - p.sequence) * 120,
+    }))];
+    s.store.rows.instances = instances.map((i) => (i.id === back ? { ...i, patternId: 'pattern-back' } : i));
+    await s.restart();
+
+    await at(s, local('07:36'), DEPOT);
+    assert.equal(checked(s), back, 'elsewhere: the nearest start');
+    await at(s, local('07:37'), NEAR_FIRST_STOP);
+    assert.equal(stored(s).tripInstanceId, out);
+    assert.equal(checked(s), out);
+  });
 });
 
 describe('privacy windows: a scheduled trip, phase by phase', () => {

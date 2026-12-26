@@ -68,15 +68,25 @@ describe('system check: trip', () => {
     assert.equal('trip' in r ? r.trip.instance.id : null, 'OWN');
   });
 
-  it('due: the trip at whose first stop the vehicle waits goes first (out and back, late for the way out)', () => {
-    const trips = [trip('OUT', { startAt: min(0), endAt: min(8) }), trip('BACK', { startAt: min(10), endAt: min(18) })];
-    const at = (waitingFor: string | null): string | null => {
-      const r = tripCheck(trips, vehicle, min(6), TZ, t, waitingFor);
+  it('due: trips from the first stop where the vehicle waits go first (out and back, late for the way out)', () => {
+    const from = (stopId: string): Partial<TripInstance> => ({
+      pattern: {
+        id: stopId, operatorId: 'op', routeId: 'r', shape: new Polyline([{ x: 0, y: 0 }, { x: 1000, y: 0 }]),
+        stops: [{ sequence: 1, stopId, distM: 0, arrivalOffsetS: 0, departureOffsetS: 0, point: { x: 0, y: 0 } }],
+      },
+    });
+    const trips = [
+      trip('OUT', { ...from('station'), startAt: min(0), endAt: min(8) }), trip('BACK', { ...from('hotel'), startAt: min(10), endAt: min(18) }),
+      trip('OUT 2', { ...from('station'), startAt: min(20), endAt: min(28) }),
+    ];
+    const at = (waitingAt: string | undefined, m = 6): string | null => {
+      const r = tripCheck(trips, vehicle, min(m), TZ, t, waitingAt);
       return 'trip' in r ? r.trip.instance.id : null;
     };
-    assert.equal(at('OUT'), 'OUT');
-    assert.equal(at(null), 'BACK');
-    assert.equal(at('GONE'), 'BACK', 'a trip that is not due does not count');
+    assert.equal(at('station'), 'OUT');
+    assert.equal(at(undefined), 'BACK');
+    assert.equal(at('elsewhere'), 'BACK', 'no due trip starts there');
+    assert.equal(at('station', 11), 'OUT 2', 'of those from there, the nearest');
   });
 
   it('due: live trips without a timetable stay earliest first', () => {
