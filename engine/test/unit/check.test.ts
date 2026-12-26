@@ -68,6 +68,17 @@ describe('system check: trip', () => {
     assert.equal('trip' in r ? r.trip.instance.id : null, 'OWN');
   });
 
+  it('due: the trip at whose first stop the vehicle waits goes first (out and back, late for the way out)', () => {
+    const trips = [trip('OUT', { startAt: min(0), endAt: min(8) }), trip('BACK', { startAt: min(10), endAt: min(18) })];
+    const at = (waitingFor: string | null): string | null => {
+      const r = tripCheck(trips, vehicle, min(6), TZ, t, waitingFor);
+      return 'trip' in r ? r.trip.instance.id : null;
+    };
+    assert.equal(at('OUT'), 'OUT');
+    assert.equal(at(null), 'BACK');
+    assert.equal(at('GONE'), 'BACK', 'a trip that is not due does not count');
+  });
+
   it('due: live trips without a timetable stay earliest first', () => {
     const live = (id: string, start: number): TripRuntime => trip(
       id, { kind: 'live', tripId: null, startAt: min(start), endAt: min(start + 60) }, { vehicleId: 'v1' }, 'v1');

@@ -159,8 +159,9 @@ export interface DueTrip {
 
 /**
  * Which due trip to name while none runs: by kind, then the one whose planned
- * start is nearest to `at` (the earlier one if equally near), as chooseStart
- * takes it when the bus leaves. So a trip nobody drove does not hide the next
+ * start is nearest to `at` (the earlier one if equally near). For trips of one
+ * kind from the same first stop that is the one chooseStart takes when the bus
+ * leaves. So a trip nobody drove does not hide the next
  * one until its window closes (server#533). Live trips without a timetable
  * start earliest first, and are named so.
  */

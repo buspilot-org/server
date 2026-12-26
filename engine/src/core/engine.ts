@@ -114,6 +114,8 @@ export interface AtStartStop {
 
 /** A vehicle at a first stop, with what decides how long its silence may count as a paused phone (#stillAtStart). */
 interface WaitingVehicle extends AtStartStop {
+  /** Where that first stop is: a loop's next trip starts at the same one. */
+  point: XY;
   /** The device that sent the latest fix. */
   deviceId: string;
   /** At the latest fix it had stood long enough for the phone to pause (atStartStopStayS). */
@@ -134,6 +136,8 @@ interface PhaseOf {
   phase: VehiclePhase;
   tripInstanceId: string | null;
   atStopSequence: number | null;
+  /** at_start_stop: where that stop is. */
+  point?: XY;
 }
 
 /** A position kept back while two shifts share the bus. */
@@ -915,9 +919,11 @@ export class Engine {
     const timezone = this.operatorTimezone(vehicle.operatorId);
     if (timezone === undefined) return null;
     const now = this.#clock.now();
+    const waiting = this.#atStart.get(vehicle.id);
+    const waitingFor = waiting && this.#stillAtStart(waiting, now) ? waiting.tripInstanceId : null;
     return {
       position: positionCheck((openShiftId === null ? undefined : this.#receivedByShift.get(openShiftId)) ?? this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
-      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t),
+      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t, waitingFor),
     };
   }
 
@@ -1321,10 +1327,11 @@ export class Engine {
     const waiting = this.#atStart.get(vehicle.id);
     for (const tr of due) {
       const first = firstStop(tr);
+      if (!first) continue;
       // Leaving takes AT_START_EXIT_MARGIN_M more (GPS jitter at the edge of the radius).
-      const radius = this.#t.atStartStopM + (waiting?.tripInstanceId === tr.instance.id ? AT_START_EXIT_MARGIN_M : 0);
-      if (first && distance(xy, first.point) <= radius) {
-        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence };
+      const radius = this.#t.atStartStopM + (waiting && samePlace(waiting.point, first.point) ? AT_START_EXIT_MARGIN_M : 0);
+      if (distance(xy, first.point) <= radius) {
+        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence, point: first.point };
       }
     }
     const ended = this.#endedTrip(vehicle.id, at, updates);
@@ -1777,7 +1784,7 @@ export class Engine {
   /** Keeps the "at the first stop" state of a vehicle; tells observers when it starts, ends or moves to another trip. */
   #updateAtStart(vehicleId: string, ph: PhaseOf, at: Date, deviceId: string, mayPause: boolean): void {
     const prev = this.#atStart.get(vehicleId);
-    if (ph.phase !== 'at_start_stop' || ph.tripInstanceId === null || ph.atStopSequence === null) {
+    if (ph.phase !== 'at_start_stop' || ph.tripInstanceId === null || ph.atStopSequence === null || !ph.point) {
       if (!prev) return;
       this.#atStart.delete(vehicleId);
       this.#notifyAtStart(prev.tripInstanceId);
@@ -1787,7 +1794,8 @@ export class Engine {
     const now = this.#clock.now();
     const counted = prev !== undefined && this.#stillAtStart(prev, now);
     const next: WaitingVehicle = {
-      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, point: ph.point,
+      since: prev && samePlace(prev.point, ph.point) ? prev.since : at, at, deviceId, mayPause,
     };
     this.#atStart.set(vehicleId, next);
     // A fix after a gap in which it no longer counted (or late fixes that show a long stay) shows it again: tell listeners then too.
@@ -2018,6 +2026,11 @@ const STAY_KEPT_S = 3600;
 function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
   const s = tr.instance.pattern?.stops[0] ?? tr.instance.itinerary?.stops[0];
   return s ? { sequence: s.sequence, point: s.point } : undefined;
+}
+
+/** The same stop, also when two patterns name it. */
+function samePlace(a: XY, b: XY): boolean {
+  return distance(a, b) < 1;
 }
 
 function complete(progress: TripProgress, at: Date): TripProgress {

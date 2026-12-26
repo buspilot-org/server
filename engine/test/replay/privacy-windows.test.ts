@@ -7,7 +7,6 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { tripCheck } from '../../src/core/check.ts';
 import { serviceTime } from '../../src/core/time.ts';
 import type { VehicleStateWrite } from '../../src/core/types.ts';
 import type { XY } from '../../src/geo/plane.ts';
@@ -101,6 +100,14 @@ function run(s: Scenario, from: Date): Track {
   return t;
 }
 
+/** The trip the system check names, which the crew app follows. */
+function checked(s: Scenario): string | null {
+  const vehicle = s.engine.vehiclesOf(OPERATOR).find((v) => v.id === VEHICLE);
+  assert.ok(vehicle);
+  const r = s.engine.vehicleCheck(vehicle, null);
+  return r && 'trip' in r.trip ? r.trip.trip.instance.id : null;
+}
+
 describe('a trip nobody drove (server#533)', () => {
   it('does not hide the next one: the trip shown before departure is the one that starts', async () => {
     const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
@@ -112,9 +119,7 @@ describe('a trip nobody drove (server#533)', () => {
     const shown = (phase: string, id: string, message: string): void => {
       assert.equal(stored(s).phase, phase, message);
       assert.equal(stored(s).tripInstanceId, id, message);
-      const vehicle = { id: VEHICLE, operatorId: OPERATOR, deviceId: null, signInRequired: false };
-      const check = tripCheck(s.engine.trips.values(), vehicle, s.clock.now(), TZ, s.thresholds);
-      assert.equal('trip' in check ? check.trip.instance.id : null, id, `${message} (check)`);
+      assert.equal(checked(s), id, `${message} (check)`);
     };
     await at(s, local('07:44'), DEPOT, 20);
     shown('before_start', missed, 'late for the first trip');
@@ -127,6 +132,21 @@ describe('a trip nobody drove (server#533)', () => {
     t.drive(STOP_M[2] - 5, 30);
     await s.feed(t.fixes);
     shown('on_trip', next, 'and that one starts');
+  });
+
+  it('a bus that waits at the first stop meanwhile moves on to the next trip and stays "there since" its arrival', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' },
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    await at(s, local('07:44'), NEAR_FIRST_STOP);
+    assert.ok(s.engine.atStartStop(missed));
+    // 90 m away: outside the 75 m, inside the margin for leaving.
+    await at(s, local('07:46'), { x: 0, y: 90 });
+    assert.equal(s.engine.atStartStop(missed), undefined);
+    assert.equal(s.engine.atStartStop(next)?.since.getTime(), local('07:44').getTime());
+    assert.equal(checked(s), next);
   });
 });
 
