@@ -2,7 +2,7 @@
 -- shifts changed between two drafts, errors with one operator's data.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(49);
 
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 create function pg_temp.at(p_days integer, p_time interval) returns timestamptz language sql stable as $$ select (pg_temp.today() + p_days + p_time) at time zone 'Asia/Tokyo' $$;
@@ -121,6 +121,15 @@ select isnt(pg_temp.apply('84'), null, 'corrected after a trip was given to anot
 select pg_temp.as_job();
 select is(pg_temp.weekly((select id from made)), '07:42', 'the other shift has the corrected trip');
 select is((select count(*) from public.weekly_shift_trip wt join public.trip t on t.id = wt.trip_id where t.operator_id = pg_temp.id('1') and t.start_time = 27720), 1::bigint, 'and only that one');
+savepoint corrected;
+-- Given back to the first shift: a further correction keeps it there.
+insert into public.weekly_shift_trip (operator_id, weekly_shift_id, trip_id)
+select w.operator_id, w.id, t.id from public.weekly_shift w join public.trip t on t.operator_id = w.operator_id and t.start_time = 27720 where w.operator_id = pg_temp.id('1') and w.id <> (select id from made);
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('85'), null, 'corrected after it was given back');
+select pg_temp.as_job();
+select is((select count(*) from public.weekly_shift_trip wt join public.trip t on t.id = wt.trip_id where t.operator_id = pg_temp.id('1') and t.start_time = 27780), 2::bigint, 'the first shift has it again');
+rollback to corrected;
 select pg_temp.as_staff();
 select isnt(pg_temp.apply('85'), null, 'corrected once more');
 select pg_temp.as_job();

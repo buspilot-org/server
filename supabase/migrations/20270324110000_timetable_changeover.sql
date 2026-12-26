@@ -487,8 +487,11 @@ begin
                        join public.weekly_shift_trip o on o.weekly_shift_id = wt.weekly_shift_id and o.trip_id = (y ->> 'from')::uuid
                       where (y ->> 'to')::uuid = wt.trip_id);
   -- And those that somebody took the new trip from again: it doesn't come back
-  -- there with a draft that takes over.
-  select coalesce(p_draft.changes -> 'not_again', '[]') || coalesce(jsonb_agg(jsonb_build_object('shift', x -> 'shift', 'from', y -> 'from')), '[]') into v_not_again
+  -- there with a draft that takes over, unless somebody gave it back.
+  select coalesce((select jsonb_agg(k) from jsonb_array_elements(p_draft.changes -> 'not_again') k
+                    where not exists (select 1 from jsonb_array_elements(p_draft.changes -> 'pairs') y
+                                        join public.weekly_shift_trip wt on wt.trip_id = (y ->> 'to')::uuid and wt.weekly_shift_id = (k ->> 'shift')::uuid
+                                       where y -> 'from' = k -> 'from')), '[]') || coalesce(jsonb_agg(jsonb_build_object('shift', x -> 'shift', 'from', y -> 'from')), '[]') into v_not_again
     from jsonb_array_elements(p_draft.changes -> 'weekly_shifts') x
     join jsonb_array_elements(p_draft.changes -> 'pairs') y on y -> 'to' = x -> 'trip'
    where not exists (select 1 from public.weekly_shift_trip wt where wt.weekly_shift_id = (x ->> 'shift')::uuid and wt.trip_id = (x ->> 'trip')::uuid);
