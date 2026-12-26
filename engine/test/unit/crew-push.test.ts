@@ -4,6 +4,7 @@ import { buildCrewNoticePayload, buildCrewShiftPayload, CrewPusher } from '../..
 import type { CrewNoticePush, CrewPushStore, CrewShiftPush, SendResult } from '../../src/alerts/types.ts';
 import { silentLogger } from '../../src/log.ts';
 import { FakeClock, FakeSender } from '../replay/harness.ts';
+import { atEveryStep } from '../replay/steps.ts';
 
 const push = (n: number, over: Partial<CrewNoticePush> = {}): CrewNoticePush => ({
   noticeId: `n${String(n)}`, sessionId: `s${String(n)}`, operatorId: 'op', pushToken: `t${String(n)}`, language: 'ja', attempts: 1, ...over,
@@ -123,5 +124,20 @@ describe('pushes to the crew (server#425)', () => {
     const { pusher } = setup(store);
     await assert.rejects(pusher.run(), /no database/);
     assert.deepEqual(store.done, ['n1/s1 sent']);
+  });
+});
+
+describe('a run of the crew pushes that is asked for during another', () => {
+  it('is never lost, at whatever moment it comes', async () => {
+    const store = new Store();
+    const { pusher, sender } = setup(store);
+    await atEveryStep({
+      start: () => pusher.run(),
+      ask: async (steps) => {
+        store.batches.push([push(steps)]);
+        await pusher.run();
+        assert.equal(sender.sent.at(-1)?.target, `t${String(steps)}`);
+      },
+    });
   });
 });

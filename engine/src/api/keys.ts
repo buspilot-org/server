@@ -156,7 +156,12 @@ export class ApiKeys {
   /** Reads all keys; the names follow by themselves. A call during a read makes it read once more after it. */
   reload(): Promise<void> {
     if (this.#loading) { this.#again = true; return this.#loading; }
-    this.#loading = (async () => {
+    this.#loading = this.#load();
+    return this.#loading;
+  }
+
+  async #load(): Promise<void> {
+    try {
       do {
         this.#again = false;
         const startedAt = this.#o.now();
@@ -165,8 +170,10 @@ export class ApiKeys {
         this.#loadedAt = startedAt;
         void this.#readNames();
       } while (this.#again as boolean);
-    })().finally(() => { this.#loading = null; });
-    return this.#loading;
+    } finally {
+      // In the same step as the last look at #again: a call right after it must start a new run, not join this one.
+      this.#loading = null;
+    }
   }
 
   /** Never in the way of the keys: a read of names that fails or hangs must not keep an ended key working. Until it is done the last names stay. */
