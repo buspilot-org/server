@@ -169,6 +169,11 @@ export function hasTimetable(i: Pick<TripInstance, 'pattern' | 'timedStart'>): b
   return i.pattern !== null && i.timedStart;
 }
 
+/** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
+export function firstStop(i: Pick<TripInstance, 'pattern' | 'itinerary'>): PatternStop | ItineraryStop | undefined {
+  return i.pattern?.stops[0] ?? i.itinerary?.stops[0];
+}
+
 export interface StopProgress {
   sequence: number;
   state: StopState;

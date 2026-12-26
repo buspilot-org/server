@@ -20,10 +20,10 @@ import type { RoadTimes } from '../routing/road-times.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
-import type { StartStreak } from './assigner.ts';
+import type { DueTrip, StartStreak } from './assigner.ts';
 import {
-  activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance, startCandidates,
-  takeoverEligible, tripWindow, windowOpen,
+  activeTrip, chooseStart, compareDue, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance,
+  startCandidates, takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
@@ -53,7 +53,7 @@ import type {
   VehicleStateWrite,
   Writes,
 } from './types.ts';
-import { hasTimetable, isEmpty, phaseHasPosition } from './types.ts';
+import { firstStop, hasTimetable, isEmpty, phaseHasPosition } from './types.ts';
 import { MIN_DEVICE_ID_LENGTH } from '../osmand.ts';
 
 export interface Clock {
@@ -114,6 +114,8 @@ export interface AtStartStop {
 
 /** A vehicle at a first stop, with what decides how long its silence may count as a paused phone (#stillAtStart). */
 interface WaitingVehicle extends AtStartStop {
+  /** That first stop: a loop's next trip starts at the same one. */
+  stopId: string | undefined;
   /** The device that sent the latest fix. */
   deviceId: string;
   /** At the latest fix it had stood long enough for the phone to pause (atStartStopStayS). */
@@ -134,6 +136,8 @@ interface PhaseOf {
   phase: VehiclePhase;
   tripInstanceId: string | null;
   atStopSequence: number | null;
+  /** at_start_stop: that stop. */
+  stopId?: string;
 }
 
 /** A position kept back while two shifts share the bus. */
@@ -915,9 +919,11 @@ export class Engine {
     const timezone = this.operatorTimezone(vehicle.operatorId);
     if (timezone === undefined) return null;
     const now = this.#clock.now();
+    const waiting = this.#atStart.get(vehicle.id);
+    const waitingAt = waiting && this.#stillAtStart(waiting, now) ? waiting.stopId : undefined;
     return {
       position: positionCheck((openShiftId === null ? undefined : this.#receivedByShift.get(openShiftId)) ?? this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
-      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t),
+      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t, waitingAt),
     };
   }
 
@@ -1268,11 +1274,11 @@ export class Engine {
   /**
    * Planned trips this vehicle may start now (window open): its own live
    * trips, then scheduled trips set for it (and its live trips with a planned
-   * start on a pattern), then scheduled trips any vehicle may run; earliest
-   * first within each.
+   * start on a pattern), then scheduled trips any vehicle may run; within
+   * each in the order of compareDue.
    */
   #dueTrips(vehicle: Vehicle, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime[] {
-    const ranked: { tr: TripRuntime; rank: number }[] = [];
+    const ranked: DueTrip[] = [];
     for (const tr of this.#trips.values()) {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
@@ -1289,7 +1295,7 @@ export class Engine {
       if (!windowOpen(p === tr.progress ? tr : { ...tr, progress: p }, at, this.#t)) continue;
       ranked.push({ tr, rank });
     }
-    ranked.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
+    ranked.sort(compareDue(at));
     return ranked.map((x) => x.tr);
   }
 
@@ -1320,11 +1326,12 @@ export class Engine {
     const due = this.#dueTrips(vehicle, at, updates);
     const waiting = this.#atStart.get(vehicle.id);
     for (const tr of due) {
-      const first = firstStop(tr);
+      const first = firstStop(tr.instance);
+      if (!first) continue;
       // Leaving takes AT_START_EXIT_MARGIN_M more (GPS jitter at the edge of the radius).
-      const radius = this.#t.atStartStopM + (waiting?.tripInstanceId === tr.instance.id ? AT_START_EXIT_MARGIN_M : 0);
-      if (first && distance(xy, first.point) <= radius) {
-        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence };
+      const radius = this.#t.atStartStopM + (waiting !== undefined && waiting.stopId === first.stopId ? AT_START_EXIT_MARGIN_M : 0);
+      if (distance(xy, first.point) <= radius) {
+        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence, stopId: first.stopId };
       }
     }
     const ended = this.#endedTrip(vehicle.id, at, updates);
@@ -1787,7 +1794,8 @@ export class Engine {
     const now = this.#clock.now();
     const counted = prev !== undefined && this.#stillAtStart(prev, now);
     const next: WaitingVehicle = {
-      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, stopId: ph.stopId,
+      since: prev !== undefined && prev.stopId === ph.stopId ? prev.since : at, at, deviceId, mayPause,
     };
     this.#atStart.set(vehicleId, next);
     // A fix after a gap in which it no longer counted (or late fixes that show a long stay) shows it again: tell listeners then too.
@@ -2013,12 +2021,6 @@ const STAY_RADIUS_M = 100;
 
 /** A stay is forgotten this long after its last fix (s): a paused phone's next position may come late, a later visit is a new stay. */
 const STAY_KEPT_S = 3600;
-
-/** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
-function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
-  const s = tr.instance.pattern?.stops[0] ?? tr.instance.itinerary?.stops[0];
-  return s ? { sequence: s.sequence, point: s.point } : undefined;
-}
 
 function complete(progress: TripProgress, at: Date): TripProgress {
   return { ...progress, status: 'completed', endedAt: at, pendingJump: null };
