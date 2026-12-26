@@ -7,10 +7,11 @@
  * engine never sends text for people.
  */
 import type { Thresholds } from '../config.ts';
-import { activeTrip, tripWindow, windowOpen } from './assigner.ts';
+import type { DueTrip } from './assigner.ts';
+import { activeTrip, compareDue, tripWindow, windowOpen } from './assigner.ts';
 import { localDate } from './time.ts';
 import type { TripRuntime, Vehicle } from './types.ts';
-import { hasTimetable } from './types.ts';
+import { firstStop, hasTimetable } from './types.ts';
 
 /** The last position the engine received for a vehicle (since it started). */
 export interface Received {
@@ -51,19 +52,22 @@ function mayRun(tr: TripRuntime, vehicle: Vehicle): boolean {
  * The trip the engine follows now or will match next for this vehicle:
  * the running trip; else a due one (window open, whatever its service day: the vehicle's own live
  * trips first, then scheduled trips set for it and its live trips with a planned start, then trips any vehicle may
- * run, earliest first, as the engine ranks them); else the next one today
+ * run; within each the nearest planned start, as the engine ranks them; but those from the first stop
+ * where the vehicle waits go before them all); else the next one today
  * (operator's local date) whose window has not opened yet; else none, with
  * a reason.
  */
 export function tripCheck(
   trips: Iterable<TripRuntime>, vehicle: Vehicle, now: Date, timezone: string, t: Thresholds,
+  /** The first stop at which the vehicle waits, if it does: due trips from there go before the others. */
+  waitingAt?: string,
 ): TripCheck {
   const list = [...trips];
   const running = activeTrip(list, vehicle.id);
   if (running) return { status: 'running', trip: running };
 
   const today = localDate(now, timezone);
-  const due: { tr: TripRuntime; rank: number }[] = [];
+  const due: DueTrip[] = [];
   let later: TripRuntime | undefined;
   let ownToday = false;
   let othersToday = false;
@@ -94,8 +98,8 @@ export function tripCheck(
   // A live trip without a first planned time yields to a due timed one (assigner.ts rule 6).
   const timedLiveDue = due.some((d) => d.tr.instance.kind === 'live' && d.tr.instance.timedStart);
   const candidates = timedLiveDue ? due.filter((d) => d.tr.instance.kind !== 'live' || d.tr.instance.timedStart) : due;
-  candidates.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
-  const first = candidates[0];
+  candidates.sort(compareDue(now));
+  const first = (waitingAt === undefined ? undefined : candidates.find((d) => firstStop(d.tr.instance)?.stopId === waitingAt)) ?? candidates[0];
   if (first) return { status: 'due', trip: first.tr };
   if (later) return { status: 'later', trip: later };
   if (ownToday) return { status: 'none', reason: 'no_trip_left_today' };
