@@ -460,6 +460,20 @@ describe('alerts: dry run (ALERTS_DRY_RUN, server#15)', () => {
     assert.equal(s.alerts.metrics.noticesDryRun, 1);
     assert.equal(s.alerts.metrics.noticesSent, 0);
   });
+
+  it('more notices than one load returns all go out at once (server#487)', async () => {
+    const s = await Scenario.create(exampleRoute(T1), {}, { dryRun: true });
+    for (let i = 0; i < 1201; i++) {
+      s.store.notices.push({
+        id: `n${String(i)}`, operatorId: 'op', deviceId: 'dev', subscriptionId: 'A', kind: 'ended', reason: 'trip_removed', scope: 'trip',
+        stopId: 'stop-4', stopName: { ja: '元町' }, tripId: 't', tripInstanceId: null, routeIds: [], nearbyStopId: null, audienceName: null,
+        createdAt: new Date(0), pushToken: 'fid-dev', language: 'ja', pushedAt: null,
+      });
+    }
+    await s.alerts.reloadSubscriptions();
+    await s.alerts.idle();
+    assert.equal(s.alerts.metrics.noticesDryRun, 1201);
+  });
 });
 
 describe('alerts: exactly once', () => {

@@ -234,6 +234,23 @@ describe('push messages', () => {
     assert.equal(byRef.stop_id, '', 'a follow by ref has no stop id: all data values are strings');
   });
 
+  it('a follow that moved to a new timetable says both times (server#487)', () => {
+    const n: FollowNotice = {
+      id: 'n1', operatorId: 'op', deviceId: 'd', subscriptionId: 'old', kind: 'moved', reason: 'trip_removed', scope: 'trip',
+      stopId: 'stop-4', stopName: { ja: '病院前', en: 'Hospital' }, tripId: 'trip-1', tripInstanceId: null, routeIds: [],
+      moved: { subscriptionId: 'new', tripId: 'trip-2', oldStopTime: 27120, newStopTime: 27300 },
+      nearbyStopId: null, audienceName: null, createdAt: new Date('2026-12-26T00:00:00Z'), pushToken: 'tok', language: 'ja',
+    };
+    const p = buildNoticePayload(n);
+    assert.equal(p.notification.body, '時刻表が新しくなりました。「病院前」の07:32のバスは07:35になりました。お知らせは07:35のバスで続きます。');
+    assert.deepEqual([p.data.kind, p.data.reason, p.data.new_subscription_id, p.data.new_trip_id], ['moved', 'trip_removed', 'new', 'trip-2']);
+    const en = (oldStopTime: number | null, newStopTime: number | null): string => buildNoticePayload({
+      ...n, language: 'en', moved: { subscriptionId: 'new', tripId: 'trip-2', oldStopTime, newStopTime } }).notification.body;
+    assert.equal(en(86100, 87000), 'There is a new timetable. Your 23:55 bus at Hospital now comes at 00:10. Your alerts continue for the 00:10 bus.');
+    assert.equal(en(27120, 27120), 'There is a new timetable. Your alerts for the 07:32 bus at Hospital continue as before.');
+    assert.equal(en(null, 27120), 'There is a new timetable. Your alerts for Hospital continue with the bus at the new time.');
+  });
+
   it('keeps the APNs collapse id within 64 bytes for a long trip ref (server#174)', () => {
     const tripRef = `9000020282031-t:${encodeURIComponent('平日朝の急行便'.repeat(3))}`;
     const p = buildPayload({ ...base, variant: 'approaching', tripInstanceId: null, tripId: tripRef, fromTimetable: true });

@@ -5,6 +5,7 @@
  */
 import { AlertDispatcher, defaultAlertConfig, type AlertConfig } from '../../src/alerts/dispatcher.ts';
 import type { AlertStore, DeliveryClaim, DeviceTarget, FollowNotice, FollowSet, PausePush, PushMessage, PushSender, SendResult, Subscription, TripObserver } from '../../src/alerts/types.ts';
+import { NOTICE_PAGE } from '../../src/alerts/types.ts';
 import { defaultThresholds, type Thresholds } from '../../src/config.ts';
 import { Engine, type Clock, type PositionOutcome } from '../../src/core/engine.ts';
 import { serviceTime } from '../../src/core/time.ts';
@@ -251,7 +252,7 @@ export class MemoryStore implements Store, AlertStore {
   }
 
   loadNotices(): Promise<FollowNotice[]> {
-    return Promise.resolve(structuredClone(this.notices.filter((n) => n.pushedAt === null && n.pushToken !== '')));
+    return Promise.resolve(structuredClone(this.notices.filter((n) => n.pushedAt === null && n.pushToken !== '').slice(0, NOTICE_PAGE)));
   }
 
   claimNotice(id: string): Promise<boolean> {

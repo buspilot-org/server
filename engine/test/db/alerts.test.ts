@@ -274,4 +274,18 @@ describe('alerts against the seeded database', () => {
     assert.equal(row?.pushed, true);
     assert.equal(await store.claimNotice(n.id), false, 'claimed already');
   });
+
+  it('a notice of a follow that moved is loaded with the trip that takes over (server#487)', async () => {
+    const [n] = await sql<{ id: string; new_subscription_id: string; new_trip_id: string }[]>`
+      insert into public.follow_notice (device_id, operator_id, subscription_id, kind, reason, scope, stop_id, stop_name, trip_id, trip_stop_time,
+                                        new_subscription_id, new_trip_id, new_trip_stop_time)
+      values (${DEV.member}, ${OPERATOR}, gen_random_uuid(), 'moved', 'trip_removed', 'trip', gen_random_uuid(), '{"en": "Stop"}', gen_random_uuid(), 27120,
+              gen_random_uuid(), gen_random_uuid(), 27300)
+      returning id, new_subscription_id, new_trip_id`;
+    assert.ok(n);
+    const loaded = (await store.loadNotices()).find((x) => x.id === n.id);
+    assert.equal(loaded?.kind, 'moved');
+    assert.deepEqual(loaded.moved, { subscriptionId: n.new_subscription_id, tripId: n.new_trip_id, oldStopTime: 27120, newStopTime: 27300 });
+    await store.claimNotice(n.id);
+  });
 });
