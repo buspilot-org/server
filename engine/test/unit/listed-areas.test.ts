@@ -386,18 +386,22 @@ describe('ListedAreas', () => {
   });
 
   it('a change is never lost, at whatever moment of a running read it comes', async () => {
-    // A read that builds nothing takes a fixed number of steps, fewer than 50; the last one is the narrow one.
+    // A read that builds nothing takes a fixed number of steps. The moment just after its last look for changes was once missed.
+    let reachedEnd = false;
     for (let steps = 0; steps < 50; steps++) {
       const w = new World();
       await w.set('op-1', 1, operator());
-      void w.set('op-9', 1, null);
+      let ended = false;
+      void w.set('op-9', 1, null).then(() => { ended = true; });
       for (let i = 0; i < steps; i++) await Promise.resolve();
+      reachedEnd = ended;
       await w.set('op-1', 2, null);
       assert.deepEqual(w.areas(), [], `withdrawn after ${String(steps)} steps`);
       w.now = 60_001;
       assert.equal(w.listed.loaded, true, `nothing left to read after ${String(steps)} steps`);
       w.listed.stop();
     }
+    assert.ok(reachedEnd, 'the steps reach the end of the read');
   });
 
   it('a change of an operator that is not listed builds nothing', async () => {
