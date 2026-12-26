@@ -7,6 +7,8 @@
  * - Follows the catalog versions (live/hub.ts): `changed()` reads the
  *   operators whose timetable or places counter moved, and nothing else.
  *   The hub's regular reload covers a lost notification.
+ * - A timetable that is over leaves the files although no row changes then:
+ *   a timer reads its operator again at that moment (server#525).
  * - Only the current files are served: no replaced version, no copy on disk.
  *   A phone that asks for one just replaced gets a 404 and fetches the
  *   catalogue again.
@@ -30,6 +32,10 @@ const RETRY_MS = 5000;
 const MAX_BEHIND_MS = 60_000;
 /** A read that never answers (a dead connection); the database ends a slow one before that (store/listed.ts). */
 const LOAD_TIMEOUT_MS = 45_000;
+/** A timetable that is over by our clock and not yet by the database's: looked at again after this time. */
+const MIN_END_WAIT_MS = 60_000;
+/** Longer waits are cut in pieces: a timer holds at most 24.8 days. */
+const MAX_END_WAIT_MS = 86_400_000;
 
 export interface ListedAreasDeps {
   /** Listed operators among these ids (null: all). */
@@ -43,6 +49,7 @@ export interface ListedAreasDeps {
   log: Logger;
   retryMs?: number;
   loadTimeoutMs?: number;
+  minEndWaitMs?: number;
   now?: () => number;
 }
 
@@ -69,6 +76,8 @@ export class ListedAreas {
   #running: Promise<void> | null = null;
   #again = false;
   #retry: NodeJS.Timeout | undefined;
+  /** Runs when the next timetable is over. */
+  #end: NodeJS.Timeout | undefined;
   #stopped = false;
   /** Since when an operator's change is known and not in the files. */
   #behindSince: number | null = null;
@@ -128,6 +137,7 @@ export class ListedAreas {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#retry);
+    clearTimeout(this.#end);
   }
 
   async #update(): Promise<void> {
@@ -137,10 +147,13 @@ export class ListedAreas {
     // Taken before the read: a change that comes during it is read again.
     const now = new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
     const seen = this.#seen;
-    const moved = seen === null ? null
+    const changed = seen === null ? null
       : [...new Set([...now.keys(), ...seen.keys()])].filter((id) => now.get(id) !== seen.get(id));
+    const ended = [...this.#operators.values()].filter((o) => o.shownUntil <= lookedAt).map((o) => o.id);
+    const moved = changed && [...new Set([...changed, ...ended])];
     if (moved?.length !== 0) {
-      this.#behindSince ??= lookedAt;
+      // Not for an ended timetable alone: that withdraws nothing, so the files may stay while it can't be read.
+      if (changed?.length !== 0) this.#behindSince ??= lookedAt;
       const read = await this.#load(moved);
       // Most changes are of operators that are not listed: nothing to build.
       if (moved === null || read.length > 0 || moved.some((id) => this.#operators.has(id)) || this.#unbuilt) {
@@ -155,6 +168,18 @@ export class ListedAreas {
     }
     this.#behindSince = null;
     this.#currentAt = lookedAt;
+    this.#waitForEnd();
+  }
+
+  /** Looks again when the first timetable in the files is over. */
+  #waitForEnd(): void {
+    clearTimeout(this.#end);
+    let first = Infinity;
+    for (const o of this.#operators.values()) first = Math.min(first, o.shownUntil);
+    if (first === Infinity || this.#stopped) return;
+    const wait = Math.min(Math.max(first - this.#now(), this.#deps.minEndWaitMs ?? MIN_END_WAIT_MS), MAX_END_WAIT_MS);
+    this.#end = setTimeout(() => { void this.changed(); }, wait);
+    this.#end.unref();
   }
 
   async #load(ids: readonly string[] | null): Promise<ListedOperator[]> {

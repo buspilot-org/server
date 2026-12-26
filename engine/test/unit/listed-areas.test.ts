@@ -20,7 +20,7 @@ const TOYAMA = { lon: 137.2137, lat: 36.7013 };
 
 function operator(over: Partial<ListedOperator> = {}): ListedOperator {
   return {
-    id: 'op-1', slug: 'town', name: { ja: '町', en: 'Town' }, timezone: 'Asia/Tokyo',
+    id: 'op-1', slug: 'town', name: { ja: '町', en: 'Town' }, timezone: 'Asia/Tokyo', shownUntil: Infinity,
     routes: [{ id: 'r1', name: { ja: '本線' }, shortName: '本', color: '1b6ec2', textColor: null, type: 3, sortOrder: 0, fareKind: 'flat', fareYen: 200 }],
     stops: [
       { id: 's1', name: { ja: '駅前', 'ja-hrkt': 'えきまえ', en: 'Station', fr: 'Gare' }, ...KOBE, platform: '1' },
@@ -190,7 +190,7 @@ class World {
       return Promise.resolve([...this.operators.values()].filter((o) => ids === null || ids.includes(o.id)));
     },
     versions: () => this.versions, versionsBehindSince: () => this.behindSince, maxAgeMs: 1_200_000,
-    log: silentLogger, retryMs: 10, loadTimeoutMs: 20, now: () => this.now,
+    log: silentLogger, retryMs: 10, loadTimeoutMs: 20, minEndWaitMs: 10, now: () => this.now,
   });
   set(id: string, places: number, o: ListedOperator | null, posts = 0): Promise<void> {
     this.versions = new Map([...(this.versions ?? []), [id, { timetable: 1, places, posts }]]);
@@ -307,6 +307,53 @@ describe('ListedAreas', () => {
     w.fail = false;
     await w.listed.changed();
     assert.equal(w.listed.loaded, true);
+    assert.deepEqual(w.areas(), []);
+    w.listed.stop();
+  });
+
+  it('an ended timetable leaves the files when its time comes, although nothing changed', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator({ shownUntil: 40 }));
+    await w.set('op-2', 1, operator({ id: 'op-2', slug: 'city', shownUntil: 5_000 }));
+    const before = w.areas()[0]?.version;
+    w.operators.delete('op-1');
+    await w.listed.changed();
+    assert.deepEqual(w.reads, [null, ['op-2']], 'not read before that');
+    w.now = 40;
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(w.reads, [null, ['op-2'], ['op-1']], 'read once, and only this operator');
+    assert.notEqual(w.areas()[0]?.version, before);
+    assert.equal(w.areas().length, 1);
+    w.listed.stop();
+  });
+
+  it('looks again after a while when the database still has the timetable', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator({ shownUntil: 5 }));
+    w.now = 5;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(w.reads.length >= 2 && w.reads.length <= 7, `${String(w.reads.length)} reads`);
+    assert.equal(w.areas().length, 1);
+    w.operators.delete('op-1');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(w.areas(), []);
+    const { length } = w.reads;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(w.reads.length, length, 'nothing left to wait for');
+    w.listed.stop();
+  });
+
+  it('an ended timetable that cannot be read does not take the files away', async () => {
+    const w = new World();
+    await w.set('op-1', 1, operator({ shownUntil: 5 }));
+    w.now = 5;
+    w.fail = true;
+    await w.listed.changed();
+    w.now = 100_000;
+    assert.equal(w.listed.loaded, true);
+    w.operators.clear();
+    w.fail = false;
+    await new Promise((r) => setTimeout(r, 60));
     assert.deepEqual(w.areas(), []);
     w.listed.stop();
   });
