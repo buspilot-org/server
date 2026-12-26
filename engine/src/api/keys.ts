@@ -172,6 +172,7 @@ export class ApiKeys {
       } while (this.#again as boolean);
     } finally {
       // In the same step as the last look at #again: a call right after it must start a new run, not join this one.
+      // The run always waits at least once before it ends, so `reload` has stored it by now.
       this.#loading = null;
     }
   }
