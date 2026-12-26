@@ -84,7 +84,7 @@ import { MAX_DELAY_S } from '../publisher-rt/match.ts';
 import type { LivePass, PassLookup, PublisherFeeds, PublisherLookup, TimetableIndex, TimetablePass } from './timetable.ts';
 import { duePasses, expectedAt, indexTimetable, livePass, stillDue, tripDateKey, vehicleBefore } from './timetable.ts';
 import type { AlertStore, AlertVariant, PushSender, RouteInfo, SendResult, Subscription, TripObserver, TripUpdate } from './types.ts';
-import { kindOf } from './types.ts';
+import { NOTICE_PAGE, kindOf } from './types.ts';
 
 export interface AlertConfig extends DueConfig {
   /** `cancelled` alerts for trips starting within this time (s). */
@@ -387,12 +387,15 @@ export class AlertDispatcher implements TripObserver {
   #sendNotices(): void {
     const work = (async () => {
       const notices = await this.#store.loadNotices();
+      let claimed = 0;
+      const page: Promise<void>[] = [];
       for (const n of notices) {
         if (this.#noticesInflight.has(n.id)) continue;
         this.#noticesInflight.add(n.id);
-        this.#track((async () => {
+        const one = (async () => {
           try {
             if (!(await this.#store.claimNotice(n.id))) return;
+            claimed++;
             const sender = this.#sender;
             if (sender === null) {
               this.metrics.noticesDryRun++;
@@ -412,7 +415,14 @@ export class AlertDispatcher implements TripObserver {
           } finally {
             this.#noticesInflight.delete(n.id);
           }
-        })());
+        })();
+        page.push(one);
+        this.#track(one);
+      }
+      // A new timetable can write more at once than one load returns.
+      if (notices.length >= NOTICE_PAGE) {
+        await Promise.allSettled(page);
+        if (claimed > 0) this.#sendNotices();
       }
     })();
     this.#track(work);

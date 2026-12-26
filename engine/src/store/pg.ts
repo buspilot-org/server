@@ -17,6 +17,7 @@
  */
 import postgres from 'postgres';
 import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, DeviceTarget, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
+import { NOTICE_PAGE } from '../alerts/types.ts';
 import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
@@ -867,7 +868,7 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
          and n.created_at > now() - interval '1 day'
          and d.push_token is not null and d.push_token <> ''
        order by n.created_at
-       limit 500`;
+       limit ${NOTICE_PAGE}`;
     return rows.map((r) => ({
       id: r.id, operatorId: r.operator_id, deviceId: r.device_id, subscriptionId: r.subscription_id, kind: r.kind, reason: r.reason,
       scope: r.scope, stopId: r.stop_id, stopName: r.stop_name, tripId: r.trip_id, tripInstanceId: r.trip_instance_id,

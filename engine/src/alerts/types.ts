@@ -314,10 +314,13 @@ export interface CrewPushStore {
   clearCrewPushToken(sessionId: string, token: string): Promise<void>;
 }
 
+/** Most notices one load returns; the dispatcher loads again after a full page. */
+export const NOTICE_PAGE = 500;
+
 export interface AlertStore {
   /** Follows of devices with a push target; `withoutPushTarget`: also those without (dry run, push target ''). */
   loadSubscriptions(opts?: { withoutPushTarget?: boolean }): Promise<FollowSet>;
-  /** Notices not pushed yet, recent ones of devices with a push target. */
+  /** Notices not pushed yet, recent ones of devices with a push target: at most NOTICE_PAGE. */
   loadNotices(): Promise<FollowNotice[]>;
   /** These devices' targets now, as `FollowSet.followingDevices` has them. */
   loadDeviceTargets(deviceIds: readonly string[]): Promise<DeviceTarget[]>;

@@ -1,7 +1,7 @@
 -- A new timetable takes follows and shifts along (20270324110000_timetable_changeover.sql, server#487).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(54);
 
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 -- A moment: days from today and a clock time there.
@@ -178,6 +178,11 @@ select is(pg_temp.weekly(), '07:35', 'and the weekly shift lets go of the old tr
 rollback to night;
 
 -- A rider of an early bus hears before the first alert; a bus still on its way holds up its follows only until the new one is near.
+savepoint early;
+select private.move_timetable_follows(pg_temp.at(5, '1:55'));
+select is((select count(*) from private.follow_notice_later where send_at <> pg_temp.at(5, '7:00')), 0::bigint, 'nobody is told earlier than the first alert of that day needs');
+rollback to early;
+update public.subscription set schedule = 'service_days', weekdays = null where stop_id = pg_temp.id('22') and device_id = pg_temp.id('f1');
 update public.trip_instance set status = 'active', started_at = pg_temp.at(5, '0:01') where id = pg_temp.id('82');
 update public.trip set start_time = 15000 where operator_id = pg_temp.id('1') and start_time = 27300 and id <> pg_temp.id('65');
 select private.move_timetable_follows(pg_temp.at(5, '1:20'));
