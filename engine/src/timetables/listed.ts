@@ -128,7 +128,12 @@ export class ListedAreas {
       const versions = this.#deps.versions();
       if (versions && differing(keysOf(versions), this.#reading).length > 0) this.#queuedSince ??= this.#now();
     }
-    this.#running ??= (async () => {
+    this.#running ??= this.#run();
+    return this.#running;
+  }
+
+  async #run(): Promise<void> {
+    try {
       while (this.#again && !this.#stopped) {
         this.#again = false;
         try {
@@ -142,8 +147,10 @@ export class ListedAreas {
           return;
         }
       }
-    })().finally(() => { this.#running = null; });
-    return this.#running;
+    } finally {
+      // In the same step as the last look at #again: a call right after it must start a new run, not join this one.
+      this.#running = null;
+    }
   }
 
   stop(): void {
