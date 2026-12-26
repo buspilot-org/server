@@ -313,8 +313,13 @@ export class Engine {
     if (this.#reloading) return this.#reloading;
     const hooks = this.reloadHooks;
     hooks?.started();
+    this.#reloading = this.#reloadAll(hooks);
+    return this.#reloading;
+  }
+
+  async #reloadAll(hooks: Engine['reloadHooks']): Promise<void> {
     let ok = false;
-    this.#reloading = (async () => {
+    try {
       for (;;) {
         const seen = this.#reloadRequests;
         await this.#gate.run(() => this.#reloadOnce());
@@ -322,11 +327,11 @@ export class Engine {
         ok = true;
         if (this.#reloadRequests === seen) break;
       }
-    })().finally(() => {
+    } finally {
+      // In the same step as the last look at the requests: a call right after it must start a new reload, not join this one.
       this.#reloading = null;
       hooks?.finished(ok);
-    });
-    return this.#reloading;
+    }
   }
 
   async #reloadOnce(): Promise<void> {
