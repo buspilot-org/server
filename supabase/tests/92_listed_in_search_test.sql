@@ -3,7 +3,7 @@
 -- are ever in the scope.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(31);
+select plan(43);
 
 insert into auth.users (id, email, is_anonymous) values
   ('fd000000-0000-4000-8000-0000000000a1', 'owner-listed@example.test', false),
@@ -27,8 +27,8 @@ select ('fd100000-0000-4000-8000-00000000000' || n)::uuid, ('fd000000-0000-4000-
 insert into public.trip_pattern (id, operator_id, route_id, name)
 select ('fd300000-0000-4000-8000-00000000000' || right(id::text, 1))::uuid, operator_id, id, 'P' from public.route where id::text like 'fd100000-%';
 insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
-  ('fd400000-0000-4000-8000-000000000001', 'fd000000-0000-4000-8000-000000000001', '毎日', 127, '2026-04-01', '2027-03-31'),
-  ('fd400000-0000-4000-8000-000000000002', 'fd000000-0000-4000-8000-000000000002', '毎日', 127, '2026-04-01', '2027-03-31');
+  ('fd400000-0000-4000-8000-000000000001', 'fd000000-0000-4000-8000-000000000001', '毎日', 127, '2026-04-01', '2099-12-31'),
+  ('fd400000-0000-4000-8000-000000000002', 'fd000000-0000-4000-8000-000000000002', '毎日', 127, '2026-04-01', '2099-12-31');
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time)
 select ('fd500000-0000-4000-8000-00000000000' || right(p.id::text, 1))::uuid, p.operator_id, p.id,
        ('fd400000-0000-4000-8000-00000000000' || right(p.operator_id::text, 1))::uuid, 28800
@@ -113,9 +113,51 @@ update public.route set hide_from_search = true where id = 'fd100000-0000-4000-8
 reset role;
 select ok(not (select hide_from_search from public.route where id = 'fd100000-0000-4000-8000-000000000004'), 'staff of another operator may not');
 
+-- Ended timetables (server#525). Route 1 of the town, by its calendar 1;
+-- the other routes keep a calendar of their own.
+update public.route set hide_from_search = false where operator_id = 'fd000000-0000-4000-8000-000000000001';
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
+  ('fd400000-0000-4000-8000-000000000003', 'fd000000-0000-4000-8000-000000000001', '続く', 127, '2026-04-01', '2099-12-31');
+update public.trip set service_calendar_id = 'fd400000-0000-4000-8000-000000000003' where id = 'fd500000-0000-4000-8000-000000000004';
+set constraints all immediate;
+create function pg_temp.today(tz text) returns date language sql as $$ select (now() at time zone tz)::date $$;
+create function pg_temp.runs(p_from date, p_to date) returns void language sql as $$
+  update public.service_calendar set start_date = p_from, end_date = p_to where id = 'fd400000-0000-4000-8000-000000000001'
+$$;
+create function pg_temp.until() returns timestamptz language sql as $$
+  select shown_until from private.search_scope('fd000000-0000-4000-8000-000000000001') where trip_id = 'fd500000-0000-4000-8000-000000000001'
+$$;
+select pg_temp.runs(pg_temp.today('Asia/Tokyo') - 30, pg_temp.today('Asia/Tokyo'));
+select is(pg_temp.scope(1), '{1,4}', 'on its last day a timetable is in search');
+select is(pg_temp.until(), (pg_temp.today('Asia/Tokyo') + 2)::timestamp at time zone 'Asia/Tokyo', 'until the end of the next day there');
+select pg_temp.runs(pg_temp.today('Asia/Tokyo') - 30, pg_temp.today('Asia/Tokyo') - 1);
+select is(pg_temp.scope(1), '{1,4}', 'also the day after: its trips can run past midnight');
+select pg_temp.runs(pg_temp.today('Asia/Tokyo') - 30, pg_temp.today('Asia/Tokyo') - 2);
+select is(pg_temp.scope(1), '{4}', 'then it is gone, and only it');
+select ok(exists (select 1 from private.gtfs_export_scope('fd000000-0000-4000-8000-000000000001') where route_id = 'fd100000-0000-4000-8000-000000000001'),
+  'the export chooses its days itself');
+insert into public.calendar_exception (operator_id, calendar_id, start_date, end_date, type) values
+  ('fd000000-0000-4000-8000-000000000001', 'fd400000-0000-4000-8000-000000000001', pg_temp.today('Asia/Tokyo') + 5, pg_temp.today('Asia/Tokyo') + 5, 'removed');
+select is(pg_temp.scope(1), '{4}', 'a closed day later does not bring it back');
+update public.calendar_exception set type = 'added' where calendar_id = 'fd400000-0000-4000-8000-000000000001';
+select is(pg_temp.until(), (pg_temp.today('Asia/Tokyo') + 7)::timestamp at time zone 'Asia/Tokyo', 'an extra day after the end counts as its last day');
+delete from public.calendar_exception where calendar_id = 'fd400000-0000-4000-8000-000000000001';
+select pg_temp.runs(pg_temp.today('Asia/Tokyo') + 30, pg_temp.today('Asia/Tokyo') + 60);
+select is(pg_temp.scope(1), '{1,4}', 'a timetable that starts later is in search already');
+
+-- By the operator's day: these two zones are 25 hours apart, so never on the same one.
+select pg_temp.runs(pg_temp.today('Pacific/Kiritimati') - 30, pg_temp.today('Pacific/Kiritimati') - 2);
+update public.operator set timezone = 'Pacific/Kiritimati' where id = 'fd000000-0000-4000-8000-000000000001';
+select is(pg_temp.scope(1), '{4}', 'over by the day of an operator far in the east');
+update public.operator set timezone = 'Pacific/Pago_Pago' where id = 'fd000000-0000-4000-8000-000000000001';
+select is(pg_temp.scope(1), '{1,4}', 'and not yet for one far in the west');
+update public.operator set timezone = 'Nowhere/Town' where id = 'fd000000-0000-4000-8000-000000000001';
+select lives_ok($$select pg_temp.scope(1)$$, 'an unknown time zone is no error');
+
 -- Only the engine reads the scope.
 select ok(not has_function_privilege('anon', 'private.search_scope(uuid)', 'execute'), 'anon may not run search_scope');
 select ok(not has_function_privilege('authenticated', 'private.search_scope(uuid)', 'execute'), 'nor signed-in users');
+select ok(not has_function_privilege('authenticated', 'private.timezone_or_default(text)', 'execute'), 'nor the time zone helper');
 select ok(not has_function_privilege('authenticated', 'private.list_imported_operator()', 'execute'), 'nor the trigger function');
 select ok(not has_column_privilege('anon', 'public.operator', 'listed_in_search', 'update'), 'anon may not list an operator');
 select ok(not has_column_privilege('authenticated', 'public.operator', 'source', 'update'), 'nobody signed in can make an operator an imported one');

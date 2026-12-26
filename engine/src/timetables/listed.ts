@@ -7,6 +7,8 @@
  * - Follows the catalog versions (live/hub.ts): `changed()` reads the
  *   operators whose timetable or places counter moved, and nothing else.
  *   The hub's regular reload covers a lost notification.
+ * - A timetable that is over leaves the files although no row changes then:
+ *   a timer reads its operator again at that moment (server#525).
  * - Only the current files are served: no replaced version, no copy on disk.
  *   A phone that asks for one just replaced gets a 404 and fetches the
  *   catalogue again.
@@ -30,6 +32,10 @@ const RETRY_MS = 5000;
 const MAX_BEHIND_MS = 60_000;
 /** A read that never answers (a dead connection); the database ends a slow one before that (store/listed.ts). */
 const LOAD_TIMEOUT_MS = 45_000;
+/** A timetable that is over by our clock and not yet by the database's: looked at again after this time. */
+const MIN_END_WAIT_MS = 60_000;
+/** Longer waits are cut in pieces: a timer holds at most 24.8 days. */
+const MAX_END_WAIT_MS = 86_400_000;
 
 export interface ListedAreasDeps {
   /** Listed operators among these ids (null: all). */
@@ -43,6 +49,7 @@ export interface ListedAreasDeps {
   log: Logger;
   retryMs?: number;
   loadTimeoutMs?: number;
+  minEndWaitMs?: number;
   now?: () => number;
 }
 
@@ -56,6 +63,10 @@ export interface ListedAreasMetrics {
 }
 
 const keyOf = (v: CatalogVersions): string => `${String(v.timetable)}/${String(v.places)}`;
+const keysOf = (versions: ReadonlyMap<string, CatalogVersions>): Map<string, string> => new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
+/** The operators whose counters differ. */
+const differing = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): string[] =>
+  [...new Set([...a.keys(), ...b.keys()])].filter((id) => a.get(id) !== b.get(id));
 
 export class ListedAreas {
   readonly #deps: ListedAreasDeps;
@@ -69,9 +80,15 @@ export class ListedAreas {
   #running: Promise<void> | null = null;
   #again = false;
   #retry: NodeJS.Timeout | undefined;
+  /** Runs when the next timetable is over. */
+  #end: NodeJS.Timeout | undefined;
   #stopped = false;
   /** Since when an operator's change is known and not in the files. */
   #behindSince: number | null = null;
+  /** The counters that the running read is for. */
+  #reading: Map<string, string> | null = null;
+  /** Since when a change is known that came during a read, so that read may not have it. */
+  #queuedSince: number | null = null;
   /** The last time the files were brought up to date (or were). */
   #currentAt = -Infinity;
   readonly #now: () => number;
@@ -85,7 +102,7 @@ export class ListedAreas {
 
   get loaded(): boolean {
     const now = this.#now();
-    const since = Math.min(this.#behindSince ?? Infinity, this.#deps.versionsBehindSince?.()?.getTime() ?? Infinity);
+    const since = Math.min(this.#behindSince ?? Infinity, this.#queuedSince ?? Infinity, this.#deps.versionsBehindSince?.()?.getTime() ?? Infinity);
     return this.#catalogue !== null && now - since <= MAX_BEHIND_MS && now - this.#currentAt <= (this.#deps.maxAgeMs ?? Infinity) && this.#deps.versions() !== null;
   }
 
@@ -107,6 +124,10 @@ export class ListedAreas {
   /** The catalog versions were loaded: reads what moved. Never rejects; a failure is tried again. Concurrent calls share the run, which then looks once more. */
   changed(): Promise<void> {
     this.#again = true;
+    if (this.#running && this.#reading) {
+      const versions = this.#deps.versions();
+      if (versions && differing(keysOf(versions), this.#reading).length > 0) this.#queuedSince ??= this.#now();
+    }
     this.#running ??= (async () => {
       while (this.#again && !this.#stopped) {
         this.#again = false;
@@ -128,6 +149,7 @@ export class ListedAreas {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#retry);
+    clearTimeout(this.#end);
   }
 
   async #update(): Promise<void> {
@@ -135,12 +157,16 @@ export class ListedAreas {
     if (versions === null) return;
     const lookedAt = this.#now();
     // Taken before the read: a change that comes during it is read again.
-    const now = new Map([...versions].map(([id, v]) => [id, keyOf(v)]));
+    const now = keysOf(versions);
+    this.#reading = now;
     const seen = this.#seen;
-    const moved = seen === null ? null
-      : [...new Set([...now.keys(), ...seen.keys()])].filter((id) => now.get(id) !== seen.get(id));
+    const changed = seen === null ? null : differing(now, seen);
+    const ended = [...this.#operators.values()].filter((o) => o.shownUntil <= lookedAt).map((o) => o.id);
+    const moved = changed && [...new Set([...changed, ...ended])];
     if (moved?.length !== 0) {
-      this.#behindSince ??= lookedAt;
+      // Not for an ended timetable alone: that withdraws nothing, so the files stay for up to maxAgeMs while it can't be read.
+      if (changed?.length !== 0) this.#behindSince ??= this.#queuedSince ?? lookedAt;
+      this.#queuedSince = null;
       const read = await this.#load(moved);
       // Most changes are of operators that are not listed: nothing to build.
       if (moved === null || read.length > 0 || moved.some((id) => this.#operators.has(id)) || this.#unbuilt) {
@@ -152,9 +178,23 @@ export class ListedAreas {
       }
       // Last: if building failed, they are read and built again.
       this.#seen = now;
+    } else {
+      this.#queuedSince = null;
     }
     this.#behindSince = null;
     this.#currentAt = lookedAt;
+    this.#waitForEnd();
+  }
+
+  /** Looks again when the first timetable in the files is over. */
+  #waitForEnd(): void {
+    clearTimeout(this.#end);
+    let first = Infinity;
+    for (const o of this.#operators.values()) first = Math.min(first, o.shownUntil);
+    if (first === Infinity || this.#stopped) return;
+    const wait = Math.min(Math.max(first - this.#now(), this.#deps.minEndWaitMs ?? MIN_END_WAIT_MS), MAX_END_WAIT_MS);
+    this.#end = setTimeout(() => { void this.changed(); }, wait);
+    this.#end.unref();
   }
 
   async #load(ids: readonly string[] | null): Promise<ListedOperator[]> {
