@@ -4,8 +4,8 @@
 --
 -- Merge this only once the rider app that knows the dates of patterns and the
 -- notice "moved" (1.4.0) is in the store: older versions show the old and the
--- new timetable side by side, and tell a rider whose follow moved that the
--- trip was removed.
+-- new timetable side by side, and tell a rider whose follow moved that its
+-- alerts have stopped, although they go on.
 --
 -- The switch stays a function: a later migration can turn it off again, and
 -- then only routes without a running timetable can get a new one. A changeover
