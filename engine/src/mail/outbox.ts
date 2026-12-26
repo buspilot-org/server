@@ -1,8 +1,9 @@
 /**
  * Sends emails that the database has queued in an outbox table: about support
- * access (support.ts) and about keys of the public API (api-key.ts).
+ * access (support.ts), about keys of the public API (api-key.ts) and about
+ * timetables that end soon (timetable-end.ts).
  *
- * Every OWNER_MAIL_POLL_SECONDS the engine queues what is due by date and
+ * Every OWNER_MAIL_POLL_SECONDS (TIMETABLE_MAIL_POLL_SECONDS) the engine queues what is due by date and
  * sends what is due, one after another. Each mail is claimed before its send,
  * so several engines and restarts send it once. It is tried again only when
  * the mail server certainly did not take it, with growing waits; the database

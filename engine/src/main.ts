@@ -50,6 +50,7 @@ import { FsSource, S3Source } from './timetables/source.ts';
 import { ApiKeyMailer } from './mail/api-key.ts';
 import { SmtpSender } from './mail/smtp.ts';
 import { SupportMailer } from './mail/support.ts';
+import { TimetableEndMailer } from './mail/timetable-end.ts';
 import { MemoryWatch } from './memory.ts';
 import { Lifecycle } from './lifecycle.ts';
 
@@ -69,6 +70,8 @@ const LATE_MESSAGE_HOLD_MS = 20_500;
 const CREW_POLL_SECONDS = 60;
 /** How often emails to owners (support access, API keys) are looked for and sent (s). */
 const OWNER_MAIL_POLL_SECONDS = 30;
+/** Emails 30 days ahead: minutes don't matter, and the check reads timetables. */
+const TIMETABLE_MAIL_POLL_SECONDS = 600;
 /** How often the keys of the public API are read again, besides the notifications, and their requests saved (s). */
 const API_KEYS_SECONDS = 60;
 /** How often the published GTFS files are looked up again, besides the notifications (s). */
@@ -105,11 +108,12 @@ const retention = pushSender === null ? null : new RetentionWarner({ store, send
 const news = pushSender === null ? null : new NewsPusher({ store, sender: pushSender, clock: systemClock, log });
 // Notices from the office to the crew (server#425), shift reminders and plan changes (server#467).
 const crewPushes = pushSender === null ? null : new CrewPusher({ store, sender: pushSender, log });
-// Emails to owners about support access (server#198) and keys of the public API (server#451); like every other send, not in a dry run.
+// Emails to owners about support access (server#198), keys of the public API (server#451) and timetables that end soon (server#521); like every other send, not in a dry run.
 const mailDeps = config.mail === null || config.alertsDryRun ? null
   : { store, sender: new SmtpSender(config.mail), clock: systemClock, log, officeUrl: config.officeUrl };
 const supportMails = mailDeps && new SupportMailer(mailDeps);
 const apiKeyMails = mailDeps && new ApiKeyMailer(mailDeps);
+const timetableEndMails = mailDeps && new TimetableEndMailer(mailDeps);
 if (config.mailOff !== null) log.warn('emails to owners are off: SMTP settings incomplete or wrong', { reason: config.mailOff });
 else if (mailDeps === null) log.info('emails to owners are off', { reason: config.mail === null ? 'no SMTP settings' : 'ALERTS_DRY_RUN' });
 // The files of checklist photos whose time is over (server#32), deleted by an Edge Function.
@@ -665,6 +669,7 @@ void started.then(async () => {
   }));
   if (supportMails) timers.push(every('support access mails', OWNER_MAIL_POLL_SECONDS, () => supportMails.run()));
   if (apiKeyMails) timers.push(every('API key mails', OWNER_MAIL_POLL_SECONDS, () => apiKeyMails.run()));
+  if (timetableEndMails) timers.push(every('timetable end mails', TIMETABLE_MAIL_POLL_SECONDS, () => timetableEndMails.run()));
   if (photoCleaner) timers.push(every('checklist photo cleanup', 3600, () => photoCleaner.run()));
   if (timetableFile) timers.push(every('timetable sync', config.timetables.syncS, async () => { await timetableFile.sync(); }));
 });
@@ -680,7 +685,7 @@ function shutdown(signal: string): void {
   const newsStopped = news?.stop() ?? Promise.resolve();
   for (const t of crewTimers) clearTimeout(t);
   const crewStopped = crewPushes?.stop() ?? Promise.resolve();
-  const mailsStopped = Promise.all([supportMails?.stop(), apiKeyMails?.stop()]);
+  const mailsStopped = Promise.all([supportMails?.stop(), apiKeyMails?.stop(), timetableEndMails?.stop()]);
   // Open SSE streams keep the server from closing: end them first (clients
   // reconnect to the next engine).
   replica?.close();

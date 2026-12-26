@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:5d9104e536a1450f4c2c32b0fce09d47cb8e65ad8dfb89025e662de3a5e30d36
+prose_version: threat-model.md@sha256:21c8f6ff4453116583f5e2c12f9e2c979bdc4001c21609873317e4d6d79ddb3b
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 682
+  documented: 684
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -1564,6 +1564,19 @@ entry_points:
     provenance:
       kind: documented
       source: supabase/migrations/20270308110000_api_keys.sql grants
+    obligation_id: ob-ac946a-trusted
+- component: database
+  id: private.queue_timetable_end_mails(), private.claim_timetable_end_mail(), private.finish_timetable_end_mail(id, state,
+    retry)
+  parameters:
+  - name: email id and state
+    attacker_controllable: false
+    control_kinds:
+    - data
+    caller_must_enforce: trusted
+    provenance:
+      kind: documented
+      source: supabase/migrations/20270325100000_timetable_ends_mail.sql grants
     obligation_id: ob-ac946a-trusted
 - component: database
   id: private.api_vehicles(), private.api_gtfs_routes()
@@ -3932,6 +3945,20 @@ outputs:
     provenance:
       kind: documented
       source: engine/README.md "Emails about API keys"
+- channel: emails about timetables that end soon (server#521)
+  component: engine-alerts
+  taint: constrained
+  taint_provenance:
+    kind: documented
+    source: engine/README.md "Emails about timetables that end soon"
+  invariants: []
+  downstream_must_not_assume:
+  - id: nma-emails-about-timetables-that-end-soon-server-521
+    statement: 'that every email arrives: at most once, a lost one is not sent again when the outcome is unknown; without
+      SMTP_* nobody is told by email'
+    provenance:
+      kind: documented
+      source: engine/README.md "Emails about timetables that end soon"
 - channel: results of create_api_key and replace_api_key
   component: database
   taint: constrained
@@ -5140,7 +5167,8 @@ build_flags:
     effect: narrows
   provenance:
     kind: documented
-    source: engine/README.md "Running", "Emails about support access", "Emails about API keys"
+    source: engine/README.md "Running", "Emails about support access", "Emails about API keys", "Emails about timetables that
+      end soon"
 - name: LOG_LEVEL=debug
   default: info
   security_relevant: true

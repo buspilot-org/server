@@ -1,4 +1,4 @@
-/** Emails to owners about support access (server#198) and keys of the public API (server#451): shared types. */
+/** Emails to owners about support access (server#198) keys of the public API (server#451) and timetables that end soon (server#521): shared types. */
 import type { I18nText } from '../alerts/types.ts';
 
 export type SupportMailKind = 'started' | 'extended' | 'changed' | 'ended' | 'expired';
@@ -65,6 +65,26 @@ export interface ApiKeyMailStore {
   claimApiKeyMail(): Promise<ApiKeyMail | null>;
   finishApiKeyMail(id: string, state: 'sent' | 'failed' | 'unknown'): Promise<void>;
   requeueApiKeyMail(id: string, afterS: number): Promise<void>;
+}
+
+/** A claimed row of private.timetable_end_mail (private.claim_timetable_end_mail). */
+export interface TimetableEndMail {
+  id: string;
+  /** Only for the log. */
+  kind: 'ending';
+  attempts: number;
+  email: string;
+  operatorName: I18nText;
+  /** By day: a route's last day (YYYY-MM-DD). whole: false when other trips of the route still run after it. */
+  ends: { route: I18nText; lastDay: string; whole: boolean }[];
+}
+
+export interface TimetableEndMailStore {
+  /** Queues mails about timetables that end within 30 days (private.queue_timetable_end_mails). */
+  queueTimetableEndMails(): Promise<void>;
+  claimTimetableEndMail(): Promise<TimetableEndMail | null>;
+  finishTimetableEndMail(id: string, state: 'sent' | 'failed' | 'unknown'): Promise<void>;
+  requeueTimetableEndMail(id: string, afterS: number): Promise<void>;
 }
 
 export interface MailMessage {
