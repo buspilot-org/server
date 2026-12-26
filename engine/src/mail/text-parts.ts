@@ -1,4 +1,4 @@
-/** Shared by the texts of the emails to owners (support-text.ts, api-key-text.ts). */
+/** Shared by the texts of the emails to owners (support-text.ts, api-key-text.ts, timetable-end-text.ts). */
 import type { I18nText } from '../alerts/types.ts';
 
 /** One line, without control characters. */
@@ -28,7 +28,16 @@ export function when(date: Date, timezone: string): { ja: string; en: string } {
   }
 }
 
-/** The operator's name for each half of the mail: its own language first, else any. */
+/** A date without a time, e.g. 2027年3月31日(水) / Wednesday 31 March 2027. Takes YYYY-MM-DD. */
+export function calendarDay(date: string): { ja: string; en: string } {
+  const d = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return { ja: '不明', en: 'unknown' }; // a text that throws would lose the mail
+  const part = (locale: string, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options }).format(d);
+  const day: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'long', day: 'numeric' };
+  return { ja: part('ja-JP', { ...day, weekday: 'short' }), en: `${part('en-GB', { weekday: 'long' })} ${part('en-GB', day)}` };
+}
+
+/** The name of an operator (or route) for each half of the mail: its own language first, else any. */
 export function operatorNames(name: I18nText): { ja: string | undefined; en: string | undefined } {
   const names = name as Record<string, string | undefined>;
   const anyName = clean(names.ja) ?? clean(names.en) ?? clean(Object.values(names).find((n) => clean(n)));

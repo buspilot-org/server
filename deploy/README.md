@@ -118,7 +118,7 @@ echo 'FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm.json' >> .env
 
 The file must exist before the engine starts; otherwise Docker creates an empty directory in its place and the engine stops with an error.
 
-**Emails about support access, optional** (server#198). Add the mail server to `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `OFFICE_URL`; the same values as the Edge Function secrets of these names, password in single quotes), then `docker compose up -d`. The engine logs a line at start when they are off or incomplete. The host must be allowed to reach the mail server's port: some hosting providers block outgoing mail ports. See [engine/README.md](../engine/README.md#emails-about-support-access-server198).
+**Emails to owners, optional** (support access, server#198; keys of the public API, server#451; timetables that end soon, server#521). Add the mail server to `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `OFFICE_URL`; the same values as the Edge Function secrets of these names, password in single quotes), then `docker compose up -d`. The engine logs a line at start when they are off or incomplete. The host must be allowed to reach the mail server's port: some hosting providers block outgoing mail ports. See [engine/README.md](../engine/README.md#emails-about-support-access-server198).
 
 ### 4. Start
 

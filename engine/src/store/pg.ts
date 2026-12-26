@@ -18,7 +18,7 @@
 import postgres from 'postgres';
 import type { AlertStore, CrewNoticePush, CrewPushStore, CrewShiftPush, NewsStore, PausePush, PostDelivery, RetentionStore, RetentionWarning, DeliveryClaim, DeviceTarget, FollowNotice, FollowSchedule, FollowScope, FollowSet, I18nText } from '../alerts/types.ts';
 import { NOTICE_PAGE } from '../alerts/types.ts';
-import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore } from '../mail/types.ts';
+import type { ApiKeyMail, ApiKeyMailKind, ApiKeyMailStore, SupportMail, SupportMailKind, SupportMailStore, TimetableEndMail, TimetableEndMailStore } from '../mail/types.ts';
 import type { RecentPositionWrite, StopState, TripStatus, VehiclePhase, VehicleStateWrite, Writes } from '../core/types.ts';
 import { ENDED_SHIFT_LATE_S, MAX_SHIFT_S, SHORT_STAY_S } from '../core/shifts.ts';
 import { offDutyState } from '../core/types.ts';
@@ -44,7 +44,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Follows read per batch (server#324). */
 const FOLLOW_BATCH = 5000;
 
-export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, LiveStore, StaffStore, ScanStore, PhoneHealthStore {
+export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, CrewPushStore, SupportMailStore, ApiKeyMailStore, TimetableEndMailStore, LiveStore, StaffStore, ScanStore, PhoneHealthStore {
   readonly sql: Sql;
 
   constructor(databaseUrl: string, options: { max?: number } = {}) {
@@ -1125,6 +1125,28 @@ export class PgStore implements Store, AlertStore, RetentionStore, NewsStore, Cr
 
   async requeueApiKeyMail(id: string, afterS: number): Promise<void> {
     await this.sql`select private.finish_api_key_mail(${id}::bigint, 'queued', make_interval(secs => ${afterS}::double precision))`;
+  }
+
+  /** Emails to owners about timetables that end soon (server#521, migration 20270325100000_timetable_ends_mail.sql). */
+  async queueTimetableEndMails(): Promise<void> {
+    await this.sql`select private.queue_timetable_end_mails()`;
+  }
+
+  async claimTimetableEndMail(): Promise<TimetableEndMail | null> {
+    const [r] = await this.sql<{ id: string; attempts: number; email: string; operator_name: I18nText; ends: { route: I18nText; last_day: string; whole: boolean }[] | null }[]>`
+      select id::text as id, attempts, email, operator_name, ends from private.claim_timetable_end_mail()`;
+    return r === undefined ? null : {
+      id: r.id, kind: 'ending', attempts: r.attempts, email: r.email, operatorName: r.operator_name,
+      ends: (r.ends ?? []).map((e) => ({ route: e.route, lastDay: e.last_day, whole: e.whole })),
+    };
+  }
+
+  async finishTimetableEndMail(id: string, state: 'sent' | 'failed' | 'unknown'): Promise<void> {
+    await this.sql`select private.finish_timetable_end_mail(${id}::bigint, ${state})`;
+  }
+
+  async requeueTimetableEndMail(id: string, afterS: number): Promise<void> {
+    await this.sql`select private.finish_timetable_end_mail(${id}::bigint, 'queued', make_interval(secs => ${afterS}::double precision))`;
   }
 
   /** Adds scan counts of printed sheets (migration 20261209100000_public_links); deleted sheets are skipped. */
