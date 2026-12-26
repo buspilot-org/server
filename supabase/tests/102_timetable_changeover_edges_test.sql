@@ -2,7 +2,7 @@
 -- shifts changed between two drafts, errors with one operator's data.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(31);
+select plan(47);
 
 create function pg_temp.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Tokyo')::date $$;
 create function pg_temp.at(p_days integer, p_time interval) returns timestamptz language sql stable as $$ select (pg_temp.today() + p_days + p_time) at time zone 'Asia/Tokyo' $$;
@@ -109,6 +109,62 @@ select is(jsonb_path_query_array(public.preview_timetable_draft(pg_temp.id('83')
 select pg_temp.as_job();
 rollback to applied_once;
 
+-- The 7:40 is taken from the first weekly shift, which keeps the old 7:32: it is the other shift's now.
+delete from public.weekly_shift_trip wt using public.trip t where t.id = wt.trip_id and t.operator_id = pg_temp.id('1') and t.start_time = 27600 and wt.weekly_shift_id <> (select id from made);
+select private.fill_planned_shifts(pg_temp.id('1'));
+select pg_temp.draft('84', '1', '[[["1", "8:10"], ["2", "8:30"], ["3", "8:50"], ["1", "9:10"]], [["1", "9:00"], ["2", "9:20"], ["3", "9:40"], ["1", "10:00"]],
+  [["1", "7:42"], ["2", "7:52"], ["4", "8:02"]], [["1", "14:00"], ["2", "14:10"], ["4", "14:20"]]]');
+select pg_temp.draft('85', '1', '[[["1", "8:10"], ["2", "8:30"], ["3", "8:50"], ["1", "9:10"]], [["1", "9:00"], ["2", "9:20"], ["3", "9:40"], ["1", "10:00"]],
+  [["1", "7:43"], ["2", "7:53"], ["4", "8:03"]], [["1", "14:00"], ["2", "14:10"], ["4", "14:20"]]]');
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('84'), null, 'corrected after a trip was given to another shift');
+select pg_temp.as_job();
+select is(pg_temp.weekly((select id from made)), '07:42', 'the other shift has the corrected trip');
+select is((select count(*) from public.weekly_shift_trip wt join public.trip t on t.id = wt.trip_id where t.operator_id = pg_temp.id('1') and t.start_time = 27720), 1::bigint, 'and only that one');
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('85'), null, 'corrected once more');
+select pg_temp.as_job();
+select is((select array_agg(wt.weekly_shift_id) from public.weekly_shift_trip wt join public.trip t on t.id = wt.trip_id where t.operator_id = pg_temp.id('1') and t.start_time = 27780), array[(select id from made)],
+  'still only that one');
+rollback to applied_once;
+-- A day of the shift made for the new timetable, changed by hand: the same trip as the shift, though 7:33 is nearer to the old one.
+update public.planned_shift set note = 'by hand' where operator_id = pg_temp.id('1') and service_date = pg_temp.today() + 9 and weekly_shift_id = (select id from made);
+select pg_temp.draft('86', '1', '[[["1", "8:10"], ["2", "8:30"], ["3", "8:50"], ["1", "9:10"]], [["1", "9:00"], ["2", "9:20"], ["3", "9:40"], ["1", "10:00"]],
+  [["1", "7:40"], ["2", "7:50"], ["4", "8:05"]], [["1", "7:33"], ["2", "7:43"], ["4", "7:53"]], [["1", "14:00"], ["2", "14:10"], ["4", "14:20"]]]');
+create function pg_temp.made_day() returns text language sql stable as $$
+  select string_agg(pg_temp.trip(tt.trip_id), ' ' order by pg_temp.trip(tt.trip_id)) from public.planned_shift ps join public.planned_shift_timetable_trip tt on tt.planned_shift_id = ps.id
+   where ps.weekly_shift_id = (select id from made) and ps.service_date = pg_temp.today() + 9 $$;
+savepoint by_hand;
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('86'), null, 'corrected with a trip in between');
+select pg_temp.as_job();
+select is(pg_temp.made_day() || ', ' || pg_temp.weekly((select id from made)), '07:40, 07:40', 'the day and its shift have the same trip');
+rollback to by_hand;
+select pg_temp.as_staff();
+select public.take_back_timetable_draft(pg_temp.id('81'));
+select pg_temp.as_job();
+select is(pg_temp.made_day(), null, 'taken back: it doesn''t get an old trip that another shift has');
+rollback to applied_once;
+
+-- Pairs: trips that only meet, and a loop the other way round -------------------------
+select pg_temp.as_staff();
+select public.take_back_timetable_draft(pg_temp.id('81'));
+select pg_temp.as_job();
+select pg_temp.draft('87', '1', '[[["2", "7:44"], ["4", "7:54"]], [["1", "7:40"], ["2", "7:50"], ["4", "8:00"]]]');
+select pg_temp.as_staff();
+select is((select x ->> 'trip' from jsonb_array_elements(public.preview_timetable_draft(pg_temp.id('87')) -> 'pairs') x where x ->> 'trip_id' = pg_temp.id('173')::text), '0', 'the nearest at the first shared stop, if they go on together');
+select pg_temp.as_job();
+update public.timetable_draft set content = jsonb_set(jsonb_set(content, '{trips,0,stops}', '[["2", "7:44"], ["3", "7:54"]]'), '{trips,0,direction}', '1') where id = pg_temp.id('87');
+select pg_temp.as_staff();
+select is((select x ->> 'trip' from jsonb_array_elements(public.preview_timetable_draft(pg_temp.id('87')) -> 'pairs') x where x ->> 'trip_id' = pg_temp.id('173')::text), '1', 'not trips that only meet at one stop');
+select pg_temp.as_job();
+select pg_temp.draft('88', '1', '[[["1", "8:02"], ["3", "8:22"], ["2", "8:42"], ["1", "9:02"]], [["1", "8:05"], ["2", "8:25"], ["3", "8:45"], ["1", "9:05"]]]');
+update public.timetable_draft set content = jsonb_set(jsonb_set(content, '{trips,0,direction}', 'null'), '{trips,1,direction}', 'null') where id = pg_temp.id('88');
+select pg_temp.as_staff();
+select is((select x ->> 'trip' from jsonb_array_elements(public.preview_timetable_draft(pg_temp.id('88')) -> 'pairs') x where x ->> 'trip_id' = pg_temp.id('171')::text), '1', 'without directions: the loop the same way round');
+select pg_temp.as_job();
+rollback to applied_once;
+
 -- Riders -----------------------------------------------------------------------------
 select pg_temp.as_rider('f1');
 select pg_temp.follow('121', '174');
@@ -122,6 +178,13 @@ select is((select to_char(send_at at time zone 'Asia/Tokyo', 'HH24:MI') from pri
   '04:45', 'a 5:30 bus that is gone: the rider hears 15 minutes before the alert that doesn''t come');
 select is((select to_char(send_at at time zone 'Asia/Tokyo', 'HH24:MI') from private.follow_notice_later where notice ->> 'stop_id' = pg_temp.id('122')::text),
   '07:00', 'but not for a day they don''t follow');
+rollback to riders;
+-- An editor pairs the 5:30 with the 8:10: the alert for the old one was due first.
+update public.timetable_draft set changes = jsonb_set(changes, '{pairs}', changes -> 'pairs' || jsonb_build_array(jsonb_build_object('from', pg_temp.id('174'), 'trip', 0, 'minutes', 160,
+  'to', (select t.id from public.trip t where t.operator_id = pg_temp.id('1') and t.start_time = 29400)))) where id = pg_temp.id('81');
+select private.move_timetable_follows(pg_temp.at(5, '0:05'));
+select is((select concat_ws(' ', notice ->> 'kind', to_char(send_at at time zone 'Asia/Tokyo', 'HH24:MI')) from private.follow_notice_later where notice ->> 'trip_id' = pg_temp.id('174')::text and notice ->> 'stop_id' = pg_temp.id('121')::text),
+  'moved 04:45', 'a much later bus takes over: told before the alert of the old one');
 rollback to riders;
 -- Late, in the second night.
 select private.move_timetable_follows(pg_temp.at(5, '12:00'));
@@ -196,6 +259,28 @@ select isnt(pg_temp.apply('93'), null, 'corrected');
 select pg_temp.as_job();
 select is(pg_temp.days2(), (select n from before), 'the shifts have the corrected trip on as many days');
 select is((select pg_temp.trip(trip_id) from public.weekly_shift_trip where operator_id = pg_temp.id('2')), '08:15', 'and the weekly shift too');
+
+-- Kinds of day with single dates only: a shift stays with its own.
+select pg_temp.as_staff();
+select public.take_back_timetable_draft(pg_temp.id('93'));
+select pg_temp.as_job();
+delete from public.weekly_shift where operator_id = pg_temp.id('2');
+select pg_temp.draft(d, '2', '[[["1", "16:00"], ["2", "16:20"], ["3", "16:40"]], [["1", "16:00"], ["2", "16:20"], ["3", "16:40"]]]') from unnest(array['94', '95']) d;
+update public.timetable_draft set content = jsonb_set(jsonb_set(jsonb_set(content, '{trips,1,days}', '"e"'), '{trips,1,stops,2,1}', case id when pg_temp.id('95') then '"16:42"' else '"16:40"' end::jsonb), '{days}', jsonb_build_array(
+    jsonb_build_object('key', 'd', 'name', 'お盆', 'weekdays', 0, 'holidays', 'weekday', 'extra', jsonb_build_array(jsonb_build_object('from', pg_temp.today() + 7, 'to', pg_temp.today() + 7))),
+    jsonb_build_object('key', 'e', 'name', '年末', 'weekdays', 0, 'holidays', 'weekday', 'extra', jsonb_build_array(jsonb_build_object('from', pg_temp.today() + 8, 'to', pg_temp.today() + 8)))))
+ where id in (pg_temp.id('94'), pg_temp.id('95'));
+create function pg_temp.dates2() returns text language sql stable as $$ select string_agg((ps.service_date - pg_temp.today())::text, ' ') from public.planned_shift ps join public.planned_shift_timetable_trip tt on tt.planned_shift_id = ps.id where ps.operator_id = pg_temp.id('2') $$;
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('94'), null, 'two kinds of day with single dates');
+select public.save_weekly_shift(pg_temp.id('2'), 127, 50400, 64800, p_trip_ids => array[(select t.id from public.trip t join public.service_calendar c on c.id = t.service_calendar_id where t.operator_id = pg_temp.id('2') and c.name = '年末')]);
+select pg_temp.as_job();
+select is(pg_temp.dates2(), '8', 'the shift has the trip of the second one');
+select pg_temp.as_staff();
+select isnt(pg_temp.apply('95'), null, 'corrected');
+select pg_temp.as_job();
+select is(pg_temp.dates2(), '8', 'and still that one');
+
 select ok(not has_function_privilege('authenticated', 'private.timetable_remembered(public.timetable_draft, uuid[])', 'execute'), 'not for clients');
 
 select * from finish();

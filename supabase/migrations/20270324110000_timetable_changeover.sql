@@ -4,9 +4,9 @@
 -- with the old timetable, and a weekly shift must not lose its trips.
 --
 --   Pairs   The plan of a draft pairs each ending trip with the one that takes
---           over: same route, direction and weekdays, nearest time at a stop
---           both serve, at most 15 minutes apart. Two ending trips may have
---           the same one. An editor changes a pair in timetable_draft.answers:
+--           over: same route, direction and weekdays, at least two stops
+--           in common, nearest time at the first of them, at most 15 minutes
+--           apart. Two ending trips may have the same one. An editor changes a pair in timetable_draft.answers:
 --           "pair:<ending trip's id>": <number of the trip in the document>,
 --           or null for none.
 --   Shifts  With "apply": weekly shifts get the new trip too (the calendars
@@ -201,9 +201,11 @@ begin
       join doc d on d.trip = x.trip
      -- The first stop both serve, not just any that is close in time.
      where not (o.stops[1:x.n - 1] && d.stops)
-       -- Without a direction on both sides: they pass two stops in the same order.
-       and (x.same_way or o.stops[x.n + 1:] && d.stops[x.doc_n + 1:])
-     order by x.id, abs(x.diff), x.holidays desc, x.diff, x.trip
+       -- And they go on together to another one: not trips that only meet.
+       and o.stops[x.n + 1:] && d.stops[x.doc_n + 1:]
+     -- Without a direction on both sides the same stops come first: a loop the
+     -- other way round passes them too.
+     order by x.id, x.same_way or o.stops = d.stops desc, abs(x.diff), x.holidays desc, x.diff, x.trip
   ),
   -- Changed by an editor: null for none.
   chosen as materialized (
@@ -390,7 +392,10 @@ language sql
 stable
 set search_path = ''
 as $$
-  select jsonb_build_object('route_id', p.route_id, 'direction', p.direction, 'start', t.start_time, 'weekdays', c.weekdays,
+  select jsonb_build_object('trip_id', t.id, 'route_id', p.route_id, 'direction', p.direction, 'start', t.start_time, 'weekdays', c.weekdays,
+           'holidays', case when c.skip_national_holidays then 'skip' when c.run_on_national_holidays then 'also' else 'weekday' end,
+           'dates', (select string_agg(concat_ws(',', e.start_date, e.end_date, e.type), ';' order by e.start_date, e.end_date, e.type::text)
+                       from public.calendar_exception e where e.calendar_id = c.id),
            'stops', (select jsonb_agg(ps.stop_id order by ps.stop_sequence) from public.pattern_stop ps where ps.pattern_id = p.id))
     from public.trip t
     join public.trip_pattern p on p.id = t.pattern_id
@@ -400,8 +405,9 @@ $$;
 
 -- Usual buses ("vehicle_id") and shifts ("weekly_shift", or "planned_shift"
 -- and "date") of the drafts this one takes back, each with "trip": the same
--- trip in this document, else the nearest from the same first stop at most 15
--- minutes away, else null.
+-- trip in this document, else the nearest of the same weekdays from the same
+-- first stop at most 15 minutes away, else null. Other stops count as five
+-- minutes more. A kind of day with single dates only has to be the same.
 create function private.timetable_remembered(p_draft public.timetable_draft, p_taken_back uuid[])
 returns jsonb
 language sql
@@ -410,7 +416,9 @@ set search_path = ''
 as $$
   with had as materialized (
     select row_number() over () as id, x.v, x.v ->> 'route_id' as route, (x.v ->> 'direction')::smallint as direction, (x.v ->> 'weekdays')::integer as weekdays,
-           (x.v ->> 'start')::integer as start, x.v -> 'stops' as stops
+           (x.v ->> 'start')::integer as start, x.v -> 'stops' as stops, x.v ->> 'holidays' as holidays, coalesce(x.v ->> 'dates', '') as dates,
+           -- Trips that are exactly alike: the first one goes to the first one.
+           dense_rank() over (partition by x.v - '{trip_id,vehicle_id,weekly_shift,planned_shift,date}'::text[] order by x.v ->> 'trip_id') as same
       from public.timetable_draft d
      cross join lateral jsonb_array_elements(coalesce(d.changes -> 'vehicles', '[]') || coalesce(d.changes -> 'shifts', '[]')) x (v)
      where d.id = any (p_taken_back)
@@ -418,12 +426,19 @@ as $$
   stops as materialized (
     select s.key, s.stop_id from private.timetable_stops(p_draft.operator_id, p_draft.content) s
   ),
+  days as materialized (
+    select d ->> 'key' as key, coalesce((d ->> 'weekdays')::integer, 0) as weekdays, d ->> 'holidays' as holidays,
+           coalesce((select string_agg(concat_ws(',', e ->> 'start_date', e ->> 'end_date', e ->> 'type'), ';' order by (e ->> 'start_date')::date, (e ->> 'end_date')::date, e ->> 'type')
+                       from jsonb_array_elements(private.timetable_day_exceptions(d, p_draft.valid_from, p_draft.valid_until)) e), '') as dates
+      from jsonb_array_elements(p_draft.content -> 'days') d
+     where exists (select 1 from had)
+  ),
   doc as materialized (
-    select t.n - 1 as trip, lower(r.v ->> 'route_id') as route, (t.v ->> 'direction')::smallint as direction, coalesce((d.v ->> 'weekdays')::integer, 0) as weekdays,
-           x.start, x.stops
+    select t.n - 1 as trip, lower(r.v ->> 'route_id') as route, (t.v ->> 'direction')::smallint as direction, d.weekdays, d.holidays, d.dates, x.start, x.stops,
+           row_number() over (partition by r.v ->> 'route_id', t.v -> 'direction', d.weekdays, d.holidays, d.dates, x.start, x.stops order by t.n) as same
       from jsonb_array_elements(p_draft.content -> 'trips') with ordinality t (v, n)
       join jsonb_array_elements(p_draft.content -> 'routes') r (v) on r.v ->> 'key' = t.v ->> 'route'
-      join jsonb_array_elements(p_draft.content -> 'days') d (v) on d.v ->> 'key' = t.v ->> 'days'
+      join days d on d.key = t.v ->> 'days'
       join (select m.trip, (array_agg(m.arrival order by m.seq))[1] as start, jsonb_agg(s.stop_id order by m.seq) as stops
               from private.timetable_stop_times(p_draft.content) m join stops s on s.key = m.stop_key group by 1) x on x.trip = t.n - 1
      where exists (select 1 from had)
@@ -434,7 +449,9 @@ as $$
       join (select d.*, d.start / 900 + q.q as quarter from doc d cross join (values (-1), (0), (1)) q (q)) d
         on d.route = h.route and d.weekdays = h.weekdays and d.quarter = h.start / 900 and d.stops -> 0 = h.stops -> 0
        and abs(d.start - h.start) <= 900 and (d.direction = h.direction or d.direction is null or h.direction is null)
-     order by h.id, abs(d.start - h.start), d.stops = h.stops desc, d.trip
+       and (d.weekdays <> 0 or d.dates = h.dates)
+     order by h.id, (d.holidays, d.dates) = (h.holidays, h.dates) desc, d.holidays = h.holidays desc,
+              abs(d.start - h.start) + case when d.stops = h.stops then 0 else 300 end, d.stops = h.stops desc, abs(d.same - h.same), d.trip
   )
   select coalesce(jsonb_agg(h.v || jsonb_build_object('trip', f.trip, 'seconds', f.seconds) order by h.id), '[]')
     from had h left join found f on f.id = h.id
@@ -455,6 +472,8 @@ declare
   v_vehicles jsonb;
   v_weekly jsonb;
   v_days jsonb;
+  v_back jsonb;
+  v_not_again jsonb;
 begin
   perform private.lock_weekly_shifts(p_draft.operator_id);
   -- The usual buses of its trips, for the draft that takes over.
@@ -467,6 +486,22 @@ begin
      and not exists (select 1 from jsonb_array_elements(p_draft.changes -> 'pairs') y
                        join public.weekly_shift_trip o on o.weekly_shift_id = wt.weekly_shift_id and o.trip_id = (y ->> 'from')::uuid
                       where (y ->> 'to')::uuid = wt.trip_id);
+  -- And those that somebody took the new trip from again: it doesn't come back
+  -- there with a draft that takes over.
+  select coalesce(p_draft.changes -> 'not_again', '[]') || coalesce(jsonb_agg(jsonb_build_object('shift', x -> 'shift', 'from', y -> 'from')), '[]') into v_not_again
+    from jsonb_array_elements(p_draft.changes -> 'weekly_shifts') x
+    join jsonb_array_elements(p_draft.changes -> 'pairs') y on y -> 'to' = x -> 'trip'
+   where not exists (select 1 from public.weekly_shift_trip wt where wt.weekly_shift_id = (x ->> 'shift')::uuid and wt.trip_id = (x ->> 'trip')::uuid);
+  -- Days that had an old trip, unless somebody took the new one from them since.
+  with still as materialized (
+    select d.planned_shift_id, d.trip_id
+      from private.timetable_shift_days(p_draft.operator_id, array(select (x ->> 'to')::uuid from jsonb_array_elements(p_draft.changes -> 'shift_days') x), p_draft.valid_from) d
+  )
+  select coalesce(jsonb_agg(x), '[]') into v_back
+    from jsonb_array_elements(p_draft.changes -> 'shift_days') x
+   where x ->> 'from' is not null
+     and (x ->> 'to' is null
+          or exists (select 1 from still d where d.planned_shift_id = (x ->> 'shift')::uuid and d.trip_id = (x ->> 'to')::uuid));
   -- Days changed by hand since: not known from applying it.
   select coalesce(jsonb_agg(jsonb_build_object('shift', d.planned_shift_id, 'date', d.service_date, 'trip', d.trip_id)), '[]') into v_days
     from private.timetable_shift_days(p_draft.operator_id, v_new, p_draft.valid_from) d
@@ -479,7 +514,7 @@ begin
    where (x ->> 'added')::boolean and tt.planned_shift_id = (x ->> 'shift')::uuid and tt.trip_id = (x ->> 'to')::uuid;
   insert into public.planned_shift_timetable_trip (operator_id, planned_shift_id, trip_id)
   select ps.operator_id, ps.id, t.id
-    from jsonb_array_elements(p_draft.changes -> 'shift_days') x
+    from jsonb_array_elements(v_back) x
     join public.planned_shift ps on ps.id = (x ->> 'shift')::uuid and ps.service_date = (x ->> 'date')::date
     join public.trip t on t.id = (x ->> 'from')::uuid
   on conflict do nothing;
@@ -504,24 +539,23 @@ begin
       perform private.set_timetable_calendar(v_id, v_change -> 'before');
     end if;
   end loop;
-  -- Those days get the old trips that the new one took over from: of the
-  -- weekly shift they belong to, if it has one of them. Without any, the trip
-  -- is remembered for a draft that takes over.
+  -- Those days get the old trips back that their weekly shift has. A shift made
+  -- for the new timetable has none: its trip is remembered for a draft that
+  -- takes over.
   with days as (
     select (x ->> 'shift')::uuid as shift, (x ->> 'date')::date as date, (x ->> 'trip')::uuid as trip_id from jsonb_array_elements(v_days) x
   ), old as materialized (
-    select d.shift, d.trip_id, t.id as old_id, wt.trip_id is not null as weekly
+    select d.shift, d.trip_id, t.id as old_id
       from days d
       join jsonb_array_elements(p_draft.changes -> 'pairs') y on (y ->> 'to')::uuid = d.trip_id
       join public.trip t on t.id = (y ->> 'from')::uuid
       join public.service_calendar c on c.id = t.service_calendar_id
       join public.planned_shift ps on ps.id = d.shift
-      left join public.weekly_shift_trip wt on wt.weekly_shift_id = ps.weekly_shift_id and wt.trip_id = t.id
+      join public.weekly_shift_trip wt on wt.weekly_shift_id = ps.weekly_shift_id and wt.trip_id = t.id
      where private.calendar_runs_on(c.id, c.weekdays, c.start_date, c.end_date, c.skip_national_holidays, c.run_on_national_holidays, d.date)
   ), back as (
     insert into public.planned_shift_timetable_trip (operator_id, planned_shift_id, trip_id)
     select distinct p_draft.operator_id, o.shift, o.old_id from old o
-     where o.weekly or not exists (select 1 from old w where w.shift = o.shift and w.trip_id = o.trip_id and w.weekly)
     on conflict do nothing
   )
   select coalesce(jsonb_agg(private.timetable_trip_mark(d.trip_id) || jsonb_build_object('planned_shift', d.shift, 'date', d.date)), '[]') into v_days
@@ -542,7 +576,7 @@ begin
      and p.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'patterns') v);
   delete from public.service_calendar c
    where c.operator_id = p_draft.operator_id and c.id in (select v::uuid from jsonb_array_elements_text(p_draft.changes -> 'calendars') v);
-  update public.timetable_draft d set status = 'taken_back', changes = d.changes || jsonb_build_object('vehicles', v_vehicles, 'shifts', v_weekly || v_days),
+  update public.timetable_draft d set status = 'taken_back', changes = d.changes || jsonb_build_object('vehicles', v_vehicles, 'shifts', v_weekly || v_days, 'not_again', v_not_again),
          closed_at = clock_timestamp(), closed_by = (select auth.uid())
    where d.id = p_draft.id;
 end;
@@ -573,6 +607,7 @@ declare
   v_weekly jsonb;
   v_shift_days jsonb;
   v_remembered jsonb := '[]';
+  v_not_again jsonb := '[]';
   v_change jsonb;
   v_days jsonb;
   v_before jsonb;
@@ -730,6 +765,8 @@ begin
   -- of the nearest trip it takes over from.
   if cardinality(v_p.takes_back) > 0 then
     v_remembered := private.timetable_remembered(v_draft, v_p.takes_back);
+    select coalesce(jsonb_agg(x), '[]') into v_not_again
+      from public.timetable_draft d cross join lateral jsonb_array_elements(d.changes -> 'not_again') x where d.id = any (v_p.takes_back);
   end if;
   update public.trip t set vehicle_id = x.vehicle_id
     from (select distinct on (u.id) u.id, u.vehicle_id
@@ -751,6 +788,7 @@ begin
     select distinct v_op, wt.weekly_shift_id, (y ->> 'to')::uuid
       from jsonb_array_elements(v_pairs) y
       join public.weekly_shift_trip wt on wt.operator_id = v_op and wt.trip_id = (y ->> 'from')::uuid
+     where not v_not_again @> jsonb_build_array(jsonb_build_object('shift', wt.weekly_shift_id, 'from', y -> 'from'))
     union
     select v_op, w.id, (v_trip_ids ->> (y ->> 'trip'))::uuid
       from jsonb_array_elements(v_remembered) y join public.weekly_shift w on w.id = (y ->> 'weekly_shift')::uuid
@@ -805,6 +843,7 @@ begin
     'pairs', v_pairs,
     'weekly_shifts', v_weekly,
     'shift_days', v_shift_days,
+    'not_again', v_not_again,
     'stops', (select coalesce(jsonb_agg(s.value), '[]') from jsonb_each(v_stops) s),
     'routes', (select coalesce(jsonb_agg(r.value), '[]') from jsonb_each(v_routes) r));
   v_changes := v_changes || jsonb_build_object('state', private.timetable_applied_state(v_op, v_changes));
@@ -993,8 +1032,8 @@ $$;
 -- still have sent a follow of the old trip.
 --
 -- The notice waits for 7:00, or for 15 minutes before the alert the rider
--- expects that morning if that is earlier: of the new trip, or of the old one
--- if nothing takes over. An error with one operator's data doesn't hold up the
+-- expects that morning if that is earlier: of the old trip or of the new one,
+-- whichever comes first. An error with one operator's data doesn't hold up the
 -- others.
 create function private.move_timetable_follows(p_now timestamptz default now())
 returns integer
@@ -1063,9 +1102,9 @@ begin
                -- What the rider expects this day, in seconds after midnight.
                case when s.schedule = 'weekdays' and (s.weekdays::integer >> (extract(isodow from v_x.day)::integer - 1)) & 1 = 0 then null
                     when s.schedule = 'once' and s.on_date <> v_x.day then null
-                    when st.at is not null then case when v_x.to_runs then st.at end
-                    when v_x.runs then (select min(ps.arrival_offset) + v_x.start_time from public.pattern_stop ps
-                                         where ps.pattern_id = v_x.pattern_id and ps.stop_id = s.stop_id) end as expects
+                    else least(case when v_x.to_runs then st.at end,
+                               case when v_x.runs then (select min(ps.arrival_offset) + v_x.start_time from public.pattern_stop ps
+                                                         where ps.pattern_id = v_x.pattern_id and ps.stop_id = s.stop_id) end) end as expects
           from public.subscription s
           left join lateral (select min(ps.arrival_offset) + v_x.to_start as at from public.pattern_stop ps
                               where ps.pattern_id = v_x.to_pattern and ps.stop_id = s.stop_id) st on true
@@ -1109,6 +1148,7 @@ begin
   end; end loop;
 
   -- Notices whose time has come; not about a follow the rider removed since.
+  delete from private.follow_notice_later l where l.send_at < p_now - interval '1 day';
   for v_x in select l.id, l.notice from private.follow_notice_later l where l.send_at <= p_now order by l.send_at, l.id for update skip locked loop
     begin
       delete from private.follow_notice_later l where l.id = v_x.id;
