@@ -47,6 +47,34 @@ describe('system check: trip', () => {
     assert.equal('trip' in r ? r.trip.instance.id : null, 'OWN');
   });
 
+  it('due: the nearest planned start, so a trip nobody drove does not hide the next one (server#533)', () => {
+    // Every 30 minutes, 25 minutes long: A at 0, B at 30, C at 60.
+    const trips = ['C', 'A', 'B'].map((id) => {
+      const start = { A: 0, B: 30, C: 60 }[id] ?? 0;
+      return trip(id, { startAt: min(start), endAt: min(start + 25) });
+    });
+    const at = (m: number): string | null => {
+      const r = tripCheck(trips, vehicle, min(m), TZ, t);
+      return 'trip' in r ? r.trip.instance.id : null;
+    };
+    assert.equal(at(10), 'A', 'a late bus still has its trip');
+    assert.equal(at(15), 'A', 'equally near: the earlier one');
+    assert.equal(at(16), 'B', 'A is due until 55');
+    assert.equal(at(44), 'B');
+    assert.equal(at(46), 'C');
+    // The kind still goes first.
+    const any = trip('ANY', { startAt: min(30), endAt: min(55) }, {}, null);
+    const r = tripCheck([any, trip('OWN', { startAt: min(0), endAt: min(25) })], vehicle, min(30), TZ, t);
+    assert.equal('trip' in r ? r.trip.instance.id : null, 'OWN');
+  });
+
+  it('due: live trips without a timetable stay earliest first', () => {
+    const live = (id: string, start: number): TripRuntime => trip(
+      id, { kind: 'live', tripId: null, startAt: min(start), endAt: min(start + 60) }, { vehicleId: 'v1' }, 'v1');
+    const r = tripCheck([live('SECOND', 30), live('FIRST', 0)], vehicle, min(30), TZ, t);
+    assert.equal('trip' in r ? r.trip.instance.id : null, 'FIRST', 'the engine starts this one');
+  });
+
   it('later: the next trip today whose window has not opened', () => {
     const r = tripCheck([trip('PM', { startAt: min(300), endAt: min(330) }), trip('NOON', { startAt: min(120), endAt: min(150) })], vehicle, min(0), TZ, t);
     assert.equal(r.status, 'later');

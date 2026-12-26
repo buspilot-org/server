@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { tripCheck } from '../../src/core/check.ts';
 import { serviceTime } from '../../src/core/time.ts';
 import type { VehicleStateWrite } from '../../src/core/types.ts';
 import type { XY } from '../../src/geo/plane.ts';
@@ -99,6 +100,35 @@ function run(s: Scenario, from: Date): Track {
   t.goTo({ x: 800, y: 480 }, 15);
   return t;
 }
+
+describe('a trip nobody drove (server#533)', () => {
+  it('does not hide the next one: the trip shown before departure is the one that starts', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' }, // due until 08:15
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    // What the crew app follows (the system check) and what is stored.
+    const shown = (phase: string, id: string, message: string): void => {
+      assert.equal(stored(s).phase, phase, message);
+      assert.equal(stored(s).tripInstanceId, id, message);
+      const vehicle = { id: VEHICLE, operatorId: OPERATOR, deviceId: null, signInRequired: false };
+      const check = tripCheck(s.engine.trips.values(), vehicle, s.clock.now(), TZ, s.thresholds);
+      assert.equal('trip' in check ? check.trip.instance.id : null, id, `${message} (check)`);
+    };
+    await at(s, local('07:44'), DEPOT, 20);
+    shown('before_start', missed, 'late for the first trip');
+    await at(s, local('07:46'), DEPOT, 20);
+    shown('before_start', next, 'nearer to the next one');
+    await at(s, local('08:02'), NEAR_FIRST_STOP);
+    shown('at_start_stop', next, 'at the first stop');
+    const t = new Track(s.shape, local('08:03'));
+    t.dwell(30);
+    t.drive(STOP_M[2] - 5, 30);
+    await s.feed(t.fixes);
+    shown('on_trip', next, 'and that one starts');
+  });
+});
 
 describe('privacy windows: a scheduled trip, phase by phase', () => {
   it('stores and shows the position only on the trip and until its window closes; before departure only the first stop', async () => {

@@ -151,6 +151,24 @@ export function startCandidates(trips: Iterable<TripRuntime>, vehicle: Vehicle, 
   return out;
 }
 
+/** A due trip and its kind: 0 the vehicle's own live trip without a timetable, 1 a trip set for the vehicle, 2 one any vehicle may run. */
+export interface DueTrip {
+  tr: TripRuntime;
+  rank: number;
+}
+
+/**
+ * Which due trip to name while none runs: by kind, then the one whose planned
+ * start is nearest to `at` (the earlier one if equally near), as chooseStart
+ * takes it when the bus leaves. So a trip nobody drove does not hide the next
+ * one until its window closes (server#533). Live trips without a timetable
+ * start earliest first, and are named so.
+ */
+export function compareDue(at: Date): (a: DueTrip, b: DueTrip) => number {
+  const off = (d: DueTrip): number => (d.rank === 0 ? 0 : Math.abs(secondsBetween(d.tr.instance.startAt, at)));
+  return (a, b) => a.rank - b.rank || off(a) - off(b) || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime();
+}
+
 /**
  * Planned live trips of this vehicle with an open window, earliest first
  * (those with a planned start on a pattern are startCandidates, rule 8).

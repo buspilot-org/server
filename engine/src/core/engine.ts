@@ -20,10 +20,10 @@ import type { RoadTimes } from '../routing/road-times.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
-import type { StartStreak } from './assigner.ts';
+import type { DueTrip, StartStreak } from './assigner.ts';
 import {
-  activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance, startCandidates,
-  takeoverEligible, tripWindow, windowOpen,
+  activeTrip, chooseStart, compareDue, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance,
+  startCandidates, takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
@@ -1268,11 +1268,11 @@ export class Engine {
   /**
    * Planned trips this vehicle may start now (window open): its own live
    * trips, then scheduled trips set for it (and its live trips with a planned
-   * start on a pattern), then scheduled trips any vehicle may run; earliest
-   * first within each.
+   * start on a pattern), then scheduled trips any vehicle may run; within
+   * each in the order of compareDue.
    */
   #dueTrips(vehicle: Vehicle, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime[] {
-    const ranked: { tr: TripRuntime; rank: number }[] = [];
+    const ranked: DueTrip[] = [];
     for (const tr of this.#trips.values()) {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
@@ -1289,7 +1289,7 @@ export class Engine {
       if (!windowOpen(p === tr.progress ? tr : { ...tr, progress: p }, at, this.#t)) continue;
       ranked.push({ tr, rank });
     }
-    ranked.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
+    ranked.sort(compareDue(at));
     return ranked.map((x) => x.tr);
   }
 
