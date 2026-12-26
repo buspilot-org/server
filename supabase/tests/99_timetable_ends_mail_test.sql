@@ -5,11 +5,11 @@
 -- engine/test/db/timetable-end-mail.test.ts.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(47);
+select plan(53);
 
 -- Nothing else may be told or claimed below.
 delete from private.timetable_end_mail;
-insert into private.timetable_end_told (calendar_id, end_date) select distinct calendar_id, end_date from private.timetable_ends() on conflict do nothing;
+update public.operator set source = 'import' where source = 'office';
 
 -- Trips in use cannot be archived; old data may still have some.
 alter table public.trip_pattern disable trigger user;
@@ -61,6 +61,19 @@ $$;
 create function pg_temp.queued() returns text language sql as $$
   select coalesce(string_agg(right(user_id::text, 2), ' ' order by user_id), '') from private.timetable_end_mail where state = 'queued'
 $$;
+-- Sends what is due, as the engine does: who got one.
+create function pg_temp.send() returns text language plpgsql as $$
+declare v_mail record; v_to text[] := '{}';
+begin
+  perform private.queue_timetable_end_mails();
+  loop
+    select * into v_mail from private.claim_timetable_end_mail();
+    exit when not found;
+    perform private.finish_timetable_end_mail(v_mail.id, 'sent');
+    v_to := v_to || split_part(v_mail.email, '@', 1);
+  end loop;
+  return array_to_string(array(select unnest(v_to) order by 1), ' ');
+end $$;
 
 -- =============================================================================
 -- Who may reach it
@@ -68,7 +81,7 @@ $$;
 
 select ok(not has_table_privilege('authenticated', 'private.timetable_end_mail', 'select') and not has_table_privilege('anon', 'private.timetable_end_mail', 'select'), 'nobody reads the outbox');
 select ok(not has_table_privilege('authenticated', 'private.timetable_end_told', 'select') and not has_table_privilege('anon', 'private.timetable_end_told', 'select'), 'nor what was told');
-select is((select count(*) from unnest(array['timetable_ends(uuid)', 'queue_timetable_end_mails()', 'claim_timetable_end_mail()', 'finish_timetable_end_mail(bigint, text, interval)', 'purge_timetable_end_mails()']) f
+select is((select count(*) from unnest(array['timetable_ends(uuid)', 'timetable_end_mail_hours(text)', 'queue_timetable_end_mails()', 'claim_timetable_end_mail()', 'finish_timetable_end_mail(bigint, text, interval)', 'purge_timetable_end_mails()']) f
   cross join unnest(array['anon', 'authenticated']) r where has_function_privilege(r, 'private.' || f, 'execute')), 0::bigint, 'staff and riders cannot call the functions');
 select is((select count(*) from unnest(array['queue_timetable_end_mails()', 'claim_timetable_end_mail()', 'finish_timetable_end_mail(bigint, text, interval)']) f
   where has_function_privilege('service_role', 'private.' || f, 'execute')), 3::bigint, 'the service role can');
@@ -134,27 +147,31 @@ delete from public.timetable_draft where id = pg_temp.id('f1');
 -- =============================================================================
 
 select private.queue_timetable_end_mails();
+select private.queue_timetable_end_mails();
 select is(pg_temp.queued(), 'a1 a2', 'every owner once; no editor, no driver');
-select private.queue_timetable_end_mails();
-select is(pg_temp.queued(), 'a1 a2', 'and only once');
-update private.timetable_end_mail set state = 'sent';
+select is(pg_temp.send(), 'a1 a2', 'and it is sent');
+select is(pg_temp.send(), '', 'only once');
 select pg_temp.calendar('d2', -100, 28, 96, 'c2');
-select private.queue_timetable_end_mails();
-select is(pg_temp.queued(), 'a1 a2', 'another one that ends: told too');
-select pg_temp.calendar('d3', -100, 29, 3, 'c2');
-select private.queue_timetable_end_mails();
-select is(pg_temp.queued(), 'a1 a2', 'no second email while the first still waits');
-delete from private.timetable_end_mail;
-
+select is(pg_temp.send(), 'a1 a2', 'another one that ends: told too');
 update public.service_calendar set end_date = pg_temp.today() + 25 where id = pg_temp.id('d1');
 select private.queue_timetable_end_mails();
-select is(pg_temp.queued(), 'a1 a2', 'another last day: told again');
-delete from private.timetable_end_mail;
+select pg_temp.calendar('d3', -100, 29, 3, 'c2');
+select private.queue_timetable_end_mails();
+select is(pg_temp.queued(), 'a1 a2', 'another last day: told again; no second email while the first still waits');
+select is(pg_temp.send(), 'a1 a2', 'that one names the newer end as well');
+select is(pg_temp.send(), '', 'so there is no other one for it');
+update public.staff_role set role = 'owner' where user_id = pg_temp.id('a3');
+select is(pg_temp.send(), 'a3', 'a new owner is told, the others not again');
+update public.staff_role set role = 'editor' where user_id = pg_temp.id('a3');
+
+select pg_temp.clear(), pg_temp.calendar('d1', -100, 20, 31, 'c1'), pg_temp.calendar('d2', -100, 20, 96, 'c1');
+update public.service_calendar set updated_at = now() where id = pg_temp.id('d2');
+select is(pg_temp.send(), '', 'not on the day somebody changed one of them');
+update public.service_calendar set updated_at = now() - interval '1 day' where id = pg_temp.id('d2');
+select is(pg_temp.send(), 'a1 a2', 'the next day, one email for both');
+select is(pg_temp.send(), '', 'and no second one');
 
 select pg_temp.clear(), pg_temp.calendar('d1', -100, 20, 31, 'c1');
-update public.service_calendar set updated_at = now() where id = pg_temp.id('d1');
-select private.queue_timetable_end_mails();
-select is(pg_temp.queued(), '', 'not on the day somebody changed it');
 update public.service_calendar set updated_at = now() - interval '1 day' where id = pg_temp.id('d1');
 update public.operator set timezone = pg_temp.zone(7) where id = pg_temp.op();
 update public.service_calendar set end_date = pg_temp.today() + 20 where id = pg_temp.id('d1');
@@ -166,10 +183,13 @@ select is(pg_temp.queued(), '', 'nor from 20:00');
 update public.operator set timezone = pg_temp.zone(8) where id = pg_temp.op();
 update public.staff_role set role = 'editor' where user_id in (pg_temp.id('a1'), pg_temp.id('a2'));
 select private.queue_timetable_end_mails();
-select is((select count(*) from private.timetable_end_told where calendar_id = pg_temp.id('d1')), 0::bigint, 'without an owner nobody counts as told');
+select is(pg_temp.queued(), '', 'nobody without an owner');
 update public.staff_role set role = 'owner' where user_id in (pg_temp.id('a1'), pg_temp.id('a2'));
 select private.queue_timetable_end_mails();
 select is(pg_temp.queued(), 'a1 a2', 'from 8:00, once there is an owner');
+update public.operator set timezone = pg_temp.zone(20) where id = pg_temp.op();
+update public.service_calendar set end_date = pg_temp.today() + 20 where id = pg_temp.id('d1');
+select is((select count(*) from private.claim_timetable_end_mail()), 0::bigint, 'one that still waits in the evening stays until the morning');
 
 -- =============================================================================
 -- Sending
@@ -204,7 +224,7 @@ update private.timetable_end_mail set event_at = now() - interval '8 days' where
 update private.timetable_end_told set end_date = current_date - 3 where calendar_id = pg_temp.id('d2');
 select private.purge_timetable_end_mails();
 select is((select string_agg(state, ' ') from private.timetable_end_mail), 'sent', 'emails after 7 days');
-select is((select string_agg(right(calendar_id::text, 2), ' ') from private.timetable_end_told where calendar_id in (pg_temp.id('d1'), pg_temp.id('d2'))), 'd1', 'what was told once the day is over');
+select is((select string_agg(distinct right(calendar_id::text, 2), ' ') from private.timetable_end_told where calendar_id in (pg_temp.id('d1'), pg_temp.id('d2'))), 'd1', 'what was told once the day is over');
 select is((select count(*) from cron.job where jobname = 'buspilot-purge-timetable-end-mails'), 1::bigint, 'every day');
 delete from public.trip where operator_id = pg_temp.op();
 select lives_ok($$ delete from public.service_calendar where operator_id = pg_temp.op() $$, 'a calendar that was told about can be deleted');

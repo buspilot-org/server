@@ -13,17 +13,21 @@
 --   days. What it says is read when it is claimed, not when it is queued: a
 --   timetable that was extended meanwhile is not in it, and with nothing left
 --   there is no email.
--- * Once per calendar and last day (private.timetable_end_told).
--- * Queued between 8:00 and 20:00 of the operator, and not on a day somebody
---   changed the calendar: they may still be at it.
+-- * Once per owner, calendar and last day (private.timetable_end_told),
+--   recorded for all that an email names at the moment it is claimed.
+-- * Between 8:00 and 20:00 of the operator, retries too, and none is queued
+--   on a day somebody changed one of these calendars: they may still be at it.
 
 create table private.timetable_end_told (
-  calendar_id uuid primary key references public.service_calendar (id) on delete cascade,
-  -- The last day the owners were told about. Another one is told again.
-  end_date date not null
+  calendar_id uuid not null references public.service_calendar (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  -- The last day this owner was told about. Another one is told again.
+  end_date date not null,
+  primary key (calendar_id, user_id)
 );
+create index timetable_end_told_user_id_idx on private.timetable_end_told (user_id);
 comment on table private.timetable_end_told is
-  'Calendars whose owners were told that they end soon, with the last day they were told (server#521). Deleted after that day.';
+  'Which owner was told that a calendar ends soon, and the last day they were told (server#521). Deleted after that day.';
 
 create table private.timetable_end_mail (
   id bigint generated always as identity primary key,
@@ -112,45 +116,55 @@ comment on function private.timetable_ends(uuid) is
 -- Queueing and sending (the engine)
 -- -----------------------------------------------------------------------------
 
--- One email per owner of each operator where a calendar's end was not told
--- yet. Safe with several engines: only one of them writes the "told" row.
+-- Whether emails about this operator's timetables may go out now.
+create function private.timetable_end_mail_hours(p_timezone text)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select extract(hour from now() at time zone p_timezone) between 8 and 19
+$$;
+
+-- One email per owner who was not told yet about one of the operator's
+-- calendars that end soon.
 create function private.queue_timetable_end_mails()
 returns void
-language sql
+language plpgsql
 volatile
 security definer
 set search_path = ''
 as $$
-  with due as (
-    select distinct e.operator_id, e.calendar_id, e.end_date
+begin
+  -- One engine at a time: the next one then sees these emails.
+  perform pg_advisory_xact_lock(hashtextextended('timetable_end_mail', 0));
+  insert into private.timetable_end_mail (operator_id, user_id)
+  with ends as materialized (
+    select distinct e.operator_id, e.calendar_id, e.end_date,
+           (c.updated_at at time zone o.timezone)::date >= (now() at time zone o.timezone)::date as changed_today
       from private.timetable_ends() e
       join public.operator o on o.id = e.operator_id
       join public.service_calendar c on c.id = e.calendar_id
-     where extract(hour from now() at time zone o.timezone) between 8 and 19
-       and (c.updated_at at time zone o.timezone)::date < (now() at time zone o.timezone)::date
-       and not exists (select 1 from private.timetable_end_told t where t.calendar_id = e.calendar_id and t.end_date = e.end_date)
-       and exists (select 1 from public.staff_role sr where sr.operator_id = e.operator_id and sr.role = 'owner')
-     order by e.calendar_id
-  ), told as (
-    insert into private.timetable_end_told as t (calendar_id, end_date)
-    select d.calendar_id, d.end_date from due d
-    on conflict (calendar_id) do update set end_date = excluded.end_date where t.end_date <> excluded.end_date
-    returning t.calendar_id
+     where private.timetable_end_mail_hours(o.timezone)
   )
-  insert into private.timetable_end_mail (operator_id, user_id)
-  select sr.operator_id, sr.user_id
-    from public.staff_role sr
-   where sr.role = 'owner'
-     and sr.operator_id in (select d.operator_id from due d join told t on t.calendar_id = d.calendar_id)
+  select distinct e.operator_id, sr.user_id
+    from ends e
+    join public.staff_role sr on sr.operator_id = e.operator_id and sr.role = 'owner'
+   where not exists (select 1 from ends x where x.operator_id = e.operator_id and x.changed_today)
+     and not exists (
+       select 1 from private.timetable_end_told t
+        where t.calendar_id = e.calendar_id and t.user_id = sr.user_id and t.end_date = e.end_date)
      -- One that still waits will name these too.
      and not exists (
        select 1 from private.timetable_end_mail m
-        where m.operator_id = sr.operator_id and m.user_id = sr.user_id and m.state = 'queued' and m.event_at > now() - interval '3 days')
+        where m.operator_id = sr.operator_id and m.user_id = sr.user_id and m.state = 'queued' and m.event_at > now() - interval '3 days');
+end;
 $$;
 
 -- Takes the next email to send and marks it as being sent; no row when there
 -- is none. Only for people who are still owners, not more than 3 days after
--- it was queued, and only while a timetable still ends.
+-- it was queued, during the day, and only while a timetable still ends. What
+-- it names counts as told from now on.
 create function private.claim_timetable_end_mail()
 returns table (
   id bigint, attempts integer, email text, operator_name jsonb,
@@ -166,7 +180,9 @@ as $$
   with next as (
     select m.id
       from private.timetable_end_mail m
+      join public.operator o on o.id = m.operator_id
      where m.state = 'queued'
+       and private.timetable_end_mail_hours(o.timezone)
        and m.event_at > now() - interval '3 days'
        and (m.not_before is null or m.not_before <= now())
        and exists (
@@ -183,6 +199,11 @@ as $$
       from next
      where m.id = next.id
     returning m.*
+  ), told as (
+    insert into private.timetable_end_told as d (calendar_id, user_id, end_date)
+    select distinct e.calendar_id, t.user_id, e.end_date
+      from taken t cross join lateral private.timetable_ends(t.operator_id) e
+    on conflict (calendar_id, user_id) do update set end_date = excluded.end_date where d.end_date <> excluded.end_date
   )
   select t.id, t.attempts, u.email::text, o.name,
          (select jsonb_agg(jsonb_build_object('route', x.name, 'last_day', x.end_date, 'whole', x.whole) order by x.end_date, x.sort_order, x.id)
@@ -224,6 +245,7 @@ $$;
 
 revoke execute on function
   private.timetable_ends(uuid),
+  private.timetable_end_mail_hours(text),
   private.queue_timetable_end_mails(),
   private.claim_timetable_end_mail(),
   private.finish_timetable_end_mail(bigint, text, interval),

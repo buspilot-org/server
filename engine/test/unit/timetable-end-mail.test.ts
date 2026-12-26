@@ -31,9 +31,9 @@ describe('timetable end mails: text', () => {
     assert.equal(subject, '時刻表がまもなく終わります / A timetable ends soon: Kitano Demo School');
     for (const part of [
       '「北野デモ国際学校」の時刻表が、まもなく終わります。', '\n- 北線: 2027年3月19日(金)（一部の便）\n- 南線: 2027年3月31日(水)\n',
-      'これらの便は走りません。', 'Buspilot Office（https://office.example.org）を開いてください。', '何もする必要はありません',
+      'これらの便は走りません。', 'Buspilot Office（https://office.example.org）の「今日の運行」か「時刻表」のページで延長してください。', '何もする必要はありません',
       'The timetable of Kitano Demo School ends soon.', '\n- North line: Friday 19 March 2027 (some trips)\n- 南線: Wednesday 31 March 2027\n',
-      'these trips no longer run', 'open Buspilot Office (https://office.example.org).', 'there is nothing to do', 'owner@example.org',
+      'these trips no longer run', 'in Buspilot Office (https://office.example.org), on the Today or the Schedule page.', 'there is nothing to do', 'owner@example.org',
     ]) assert.ok(text.includes(part), part);
     assert.ok(text.indexOf('終わります') < text.indexOf('ends soon'), 'Japanese first');
   });
