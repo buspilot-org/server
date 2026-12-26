@@ -7,7 +7,6 @@ create function pg_temp.today() returns date language sql stable as $$ select (n
 -- A moment: days from today and a clock time there.
 create function pg_temp.at(p_days integer, p_time interval) returns timestamptz language sql stable as $$ select (pg_temp.today() + p_days + p_time) at time zone 'Asia/Tokyo' $$;
 create function pg_temp.id(p text) returns uuid language sql immutable as $$ select ('d4870000-0000-4000-8000-' || lpad(p, 12, '0'))::uuid $$;
-create or replace function private.timetable_changeover_ready() returns boolean language sql immutable set search_path = '' as $$ select true $$;
 insert into public.national_holiday (date, name) values ('2099-01-01', '{"ja": "元日"}') on conflict do nothing;
 
 insert into auth.users (id, is_anonymous) values (pg_temp.id('e1'), false), (pg_temp.id('f1'), true), (pg_temp.id('f2'), true);
