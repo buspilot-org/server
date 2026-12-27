@@ -131,4 +131,10 @@ is "the name is gone" none "$(named deployed)"
 is "the running image gets its name back" v4 "$(named deployed)"
 publish v5 "touch /ok"; ./engine-update.sh
 is "and is the one to go back to after the next update" v4 "$(named previous)"
+
+docker compose stop --timeout 1 >/dev/null 2>&1
+docker image rm --force "$(docker image inspect --format '{{.Id}}' buspilot-engine:deployed)" >/dev/null
+is "a forced removal takes even a held image" none "$(named deployed)"
+./engine-update.sh
+is "and the next run fetches it again" v5 "$(runs)"
 echo "all passed"

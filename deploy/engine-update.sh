@@ -233,6 +233,7 @@ deploy() { # $1: what to run (see target_id)
   # First run after switching from the source build: the running image is
   # the one to go back to.
   [ -n "$cur_id" ] || cur_id=$(running_image)
+  [ -z "$cur_id" ] || cur_id=$(image_id "$cur_id") # a stopped engine's image may be gone
   old_prev_id=$(image_id "$PREVIOUS")
   # Before anything that can end this run: hold what is here, also when only
   # the running container still knew its image.
