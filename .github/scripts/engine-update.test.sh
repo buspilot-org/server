@@ -97,6 +97,19 @@ is "and the previous one is still the one before" v1 "$(named previous)"
 ./engine-update.sh
 is "and it is not tried again" v2 "$(runs)"
 
+docker ps -aq --filter label=buspilot-engine-keep | xargs -r docker rm >/dev/null
+./engine-update.sh
+clean_up
+./engine-update.sh
+is "both images are held again, also while the newest is skipped" "v2 v1" "$(named deployed) $(named previous)"
+
+# Notes that cannot be written: a folder in their place, as root fails there too.
+rm -f data/engine-update/image-* data/engine-update/failed
+mkdir -p data/engine-update/image-{deployed,previous}/x
+if ./engine-update.sh; then is "an unhealthy image" "a failure" "success"; fi
+is "without notes, an unhealthy image is still taken back" v2 "$(runs)"
+rm -rf data/engine-update/image-*
+
 publish v4 "touch /ok"; ./engine-update.sh
 is "a newer image runs" v4 "$(runs)"
 is "with the one before it" v2 "$(named previous)"
@@ -110,8 +123,10 @@ is "and it starts again" v4 "$(runs)"
 # A host whose names were lost before this script knew how to put them back.
 docker ps -aq --filter label=buspilot-engine-keep | xargs -r docker rm >/dev/null
 rm -f data/engine-update/image-*
-clean_up
-is "without the notes the names are lost" none "$(named deployed)"
+docker image rm buspilot-engine:previous >/dev/null
+docker tag buspilot-engine:deployed engine-update-test:other # Docker refuses to take the last name of an image in use
+docker image rm buspilot-engine:deployed >/dev/null
+is "the name is gone" none "$(named deployed)"
 ./engine-update.sh
 is "the running image gets its name back" v4 "$(named deployed)"
 publish v5 "touch /ok"; ./engine-update.sh

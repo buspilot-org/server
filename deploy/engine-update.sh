@@ -57,10 +57,15 @@ compose() { docker compose "$@"; }
 image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
 
 # Give an image one of the two names, and note its ID, so that restore_names
-# can put the name back.
+# can put the name back. A note that cannot be written (full disk) is only a
+# warning: it must never stop an update or the way back.
 set_name() { # $1: image ID, $2: $DEPLOYED or $PREVIOUS
+  local note="$STATE/image-${2##*:}"
   docker tag "$1" "$2"
-  printf '%s\n' "$1" > "$STATE/image-${2##*:}"
+  [ "$(cat "$note" 2>/dev/null || true)" != "$1" ] || return 0
+  # Replaced, not overwritten: also works when a run with sudo left the file.
+  { rm -f "$note.new" && printf '%s\n' "$1" > "$note.new" && mv -fT "$note.new" "$note"; } 2>/dev/null \
+    || log "warning: could not note the image of $2 in $note"
 }
 
 # A clean-up of unused images takes the names away even from an image that a
@@ -71,7 +76,7 @@ restore_names() {
     [ -z "$(image_id "$name")" ] || continue
     id=$(cat "$STATE/image-${name##*:}" 2>/dev/null || true)
     if [ -n "$id" ] && [ -n "$(image_id "$id")" ]; then
-      docker tag "$id" "$name"
+      docker tag "$id" "$name" || { log "warning: could not put the name $name back"; continue; }
       log "put the name $name back on $(describe "$id"): something on this host had removed it"
     fi
   done
@@ -223,18 +228,20 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
 deploy() { # $1: what to run (see target_id)
   local ref="$1" new_id cur_id old_prev_id
   check_auto_mode
-  new_id=$(target_id "$ref")
 
   cur_id=$(image_id "$DEPLOYED")
   # First run after switching from the source build: the running image is
   # the one to go back to.
   [ -n "$cur_id" ] || cur_id=$(running_image)
+  old_prev_id=$(image_id "$PREVIOUS")
+  # Before anything that can end this run: hold what is here, also when only
+  # the running container still knew its image.
+  [ -z "$cur_id" ] || set_name "$cur_id" "$DEPLOYED"
+  [ -z "$old_prev_id" ] || set_name "$old_prev_id" "$PREVIOUS"
+  keep_only "$cur_id" "$old_prev_id"
 
+  new_id=$(target_id "$ref")
   if [ "$new_id" = "$cur_id" ]; then
-    set_name "$cur_id" "$DEPLOYED" # also when only the running container still knew the image
-    old_prev_id=$(image_id "$PREVIOUS")
-    [ -z "$old_prev_id" ] || set_name "$old_prev_id" "$PREVIOUS"
-    keep_only "$cur_id" "$old_prev_id"
     [ "$(running_image)" = "$new_id" ] && return 0 # already running it: stay quiet, this runs every 5 minutes
     # Right image, but no engine running it (e.g. after `docker compose down`):
     # start it, and keep the tags as they are.
@@ -255,7 +262,6 @@ deploy() { # $1: what to run (see target_id)
   fi
 
   log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
-  old_prev_id=$(image_id "$PREVIOUS")
   keep_only "$new_id" "$cur_id" "$old_prev_id"
   if [ -n "$cur_id" ]; then set_name "$cur_id" "$PREVIOUS"; fi
   set_name "$new_id" "$DEPLOYED"
@@ -283,8 +289,8 @@ deploy() { # $1: what to run (see target_id)
   if [ -n "$old_prev_id" ]; then
     set_name "$old_prev_id" "$PREVIOUS"
   else
+    rm -f "$STATE/image-previous" || true
     docker image rm "$PREVIOUS" >/dev/null 2>&1 || true # drops only the tag
-    rm -f "$STATE/image-previous"
   fi
   keep_only "$cur_id" "$old_prev_id"
   if start_and_wait; then
