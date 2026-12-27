@@ -319,16 +319,16 @@ begin
     where (p.route_id, p.shape_id, p.name, p.direction, p.archived_at)
           is distinct from (excluded.route_id, excluded.shape_id, excluded.name, excluded.direction, null::timestamptz);
 
-  -- [stop, shape vertex, arrival offset s, departure offset s]: about
-  -- 20 km/h in town and a minute at each stop, 25 minutes round.
+  -- [stop, shape vertex, arrival offset s, departure offset s]: a city bus
+  -- (28 km/h between lights, half a minute at each stop), 18 minutes round.
   perform pg_temp.put_pattern_stops(c_op, c_pat, c_shape, jsonb_build_array(
     jsonb_build_array(c_stop_tokyo, 0, 0, 0),
-    jsonb_build_array(c_stop_my_plaza, 17, 120, 180),
-    jsonb_build_array(c_stop_hibiya, 25, 300, 360),
-    jsonb_build_array(c_stop_keishicho, 56, 480, 540),
-    jsonb_build_array(c_stop_miyakezaka, 100, 720, 780),
-    jsonb_build_array(c_stop_mainichi, 184, 1200, 1260),
-    jsonb_build_array(c_stop_tokyo, 233, 1500, 1500)));
+    jsonb_build_array(c_stop_my_plaza, 17, 120, 120),
+    jsonb_build_array(c_stop_hibiya, 25, 240, 240),
+    jsonb_build_array(c_stop_keishicho, 56, 360, 360),
+    jsonb_build_array(c_stop_miyakezaka, 100, 540, 540),
+    jsonb_build_array(c_stop_mainichi, 184, 840, 840),
+    jsonb_build_array(c_stop_tokyo, 233, 1080, 1080)));
 
   -- Every day, also on national holidays, so a demo works any day.
   insert into public.service_calendar as c (id, operator_id, gtfs_id, name, weekdays, start_date, end_date, skip_national_holidays)
@@ -350,9 +350,23 @@ begin
     where (v.name, v.capacity, v.active, v.sign_in_required, v.traccar_device_id)
           is distinct from (excluded.name, excluded.capacity, true, true, null::text);
 
-  -- Every 30 minutes round the clock, so the demo runs at any hour.
+  -- Every 20 minutes round the clock, so the demo runs at any hour: 18
+  -- minutes round and 2 at Tokyo Station, three laps an hour with one bus.
   perform pg_temp.put_trips('d3000000', c_op, 1, 1, 'loop', c_pat, c_cal_daily, c_bus,
-    '{"ja": "東京駅（皇居一周）", "en": "Tokyo Station (Imperial Palace Loop)"}', pg_temp.every('00:00', '23:30', 30));
+    '{"ja": "東京駅（皇居一周）", "en": "Tokyo Station (Imperial Palace Loop)"}', pg_temp.every('00:00', '23:40', 20));
+  -- Trips of an earlier timetable go, with their days; one that runs now
+  -- stays (run this again after it).
+  delete from public.trip t
+   where t.operator_id = c_op and t.pattern_id = c_pat
+     and to_char(make_interval(secs => t.start_time), 'HH24:MI') <> all (pg_temp.every('00:00', '23:40', 20))
+     and not exists (select 1 from public.trip_instance ti where ti.trip_id = t.id and ti.status = 'active');
+  if exists (
+    select 1 from public.trip t
+     where t.operator_id = c_op and t.pattern_id = c_pat
+       and to_char(make_interval(secs => t.start_time), 'HH24:MI') <> all (pg_temp.every('00:00', '23:40', 20))
+  ) then
+    raise notice 'A trip of the earlier timetable runs now: run this again after it.';
+  end if;
 
   perform pg_temp.put_staff(c_op, c_owner, 'yamamoto@imperial-palace-loop-demo.invalid', 'owner', '山本');
   perform pg_temp.put_staff(c_op, c_driver, 'takahashi@imperial-palace-loop-demo.invalid', 'driver', '高橋');
