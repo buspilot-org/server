@@ -19,6 +19,9 @@
 # log). It then pulls exactly the digest it checked; an image without that
 # signature is never pulled. A rollback runs a local image, checked when it
 # was pulled.
+# It keeps both images safe from a clean-up of unused images on the host: a
+# container that never starts holds each one (see keep_only), and lost names
+# are put back.
 #
 # Needs: Docker Engine with Compose v2, flock (util-linux), cosign (v3,
 # ./install-cosign.sh), and
@@ -30,6 +33,7 @@ set -euo pipefail
 REMOTE="${ENGINE_REMOTE:-ghcr.io/buspilot-org/buspilot-engine}"
 DEPLOYED="buspilot-engine:deployed"
 PREVIOUS="buspilot-engine:previous"
+KEEP="buspilot-engine-keep" # name prefix and label of the containers that hold images
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 # Who must have signed the image: the workflow that builds it, on main.
 SIGNER="${ENGINE_SIGNER:-https://github.com/buspilot-org/server/.github/workflows/engine-image.yml@refs/heads/main}"
@@ -51,6 +55,46 @@ die() { log "error: $*"; exit 1; }
 compose() { docker compose "$@"; }
 
 image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# Give an image one of the two names, and note its ID, so that restore_names
+# can put the name back.
+set_name() { # $1: image ID, $2: $DEPLOYED or $PREVIOUS
+  docker tag "$1" "$2"
+  printf '%s\n' "$1" > "$STATE/image-${2##*:}"
+}
+
+# A clean-up of unused images takes the names away even from an image that a
+# container uses (it only cannot delete the image itself).
+restore_names() {
+  local name id
+  for name in "$DEPLOYED" "$PREVIOUS"; do
+    [ -z "$(image_id "$name")" ] || continue
+    id=$(cat "$STATE/image-${name##*:}" 2>/dev/null || true)
+    if [ -n "$id" ] && [ -n "$(image_id "$id")" ]; then
+      docker tag "$id" "$name"
+      log "put the name $name back on $(describe "$id"): something on this host had removed it"
+    fi
+  done
+}
+
+# Hold exactly these images (IDs; empty ones are ignored): Docker does not
+# delete an image a container uses, also when that container never started.
+# A failure is only a warning: the engine matters more than its way back.
+keep_only() {
+  local id name wanted=" " have
+  for id in "$@"; do
+    [ -n "$id" ] || continue
+    name="$KEEP-$(cut -c8-19 <<<"$id")"
+    wanted+="$name "
+    docker container inspect "$name" >/dev/null 2>&1 && continue
+    docker create --name "$name" --label "$KEEP=1" --network none --restart no "$id" >/dev/null \
+      || log "warning: could not hold $(describe "$id"): a clean-up of unused images may delete it"
+  done
+  have=$(docker ps --all --filter "label=$KEEP" --format '{{.Names}}') || return 0
+  for name in $have; do
+    [[ "$wanted" == *" $name "* ]] || docker rm "$name" >/dev/null || true
+  done
+}
 
 # The git commit an image was built from (label set by the workflow).
 revision() {
@@ -187,6 +231,10 @@ deploy() { # $1: what to run (see target_id)
   [ -n "$cur_id" ] || cur_id=$(running_image)
 
   if [ "$new_id" = "$cur_id" ]; then
+    set_name "$cur_id" "$DEPLOYED" # also when only the running container still knew the image
+    old_prev_id=$(image_id "$PREVIOUS")
+    [ -z "$old_prev_id" ] || set_name "$old_prev_id" "$PREVIOUS"
+    keep_only "$cur_id" "$old_prev_id"
     [ "$(running_image)" = "$new_id" ] && return 0 # already running it: stay quiet, this runs every 5 minutes
     # Right image, but no engine running it (e.g. after `docker compose down`):
     # start it, and keep the tags as they are.
@@ -208,12 +256,14 @@ deploy() { # $1: what to run (see target_id)
 
   log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
   old_prev_id=$(image_id "$PREVIOUS")
-  if [ -n "$cur_id" ]; then docker tag "$cur_id" "$PREVIOUS"; fi
-  docker tag "$new_id" "$DEPLOYED"
+  keep_only "$new_id" "$cur_id" "$old_prev_id"
+  if [ -n "$cur_id" ]; then set_name "$cur_id" "$PREVIOUS"; fi
+  set_name "$new_id" "$DEPLOYED"
 
   if start_and_wait; then
     rm -f "$STATE/failed"
     log "engine healthy on $(describe "$DEPLOYED"); previous: $(describe "$PREVIOUS")"
+    keep_only "$new_id" "$cur_id"
     # Remove the image from two updates ago if nothing else uses it. Only
     # this one image ID, never a prune: other projects' images stay.
     if [ -n "$old_prev_id" ] && [ "$old_prev_id" != "$cur_id" ] && [ "$old_prev_id" != "$new_id" ]; then
@@ -229,12 +279,14 @@ deploy() { # $1: what to run (see target_id)
   fi
 
   log "rolling back to $(describe "$cur_id")"
-  docker tag "$cur_id" "$DEPLOYED"
+  set_name "$cur_id" "$DEPLOYED"
   if [ -n "$old_prev_id" ]; then
-    docker tag "$old_prev_id" "$PREVIOUS"
+    set_name "$old_prev_id" "$PREVIOUS"
   else
     docker image rm "$PREVIOUS" >/dev/null 2>&1 || true # drops only the tag
+    rm -f "$STATE/image-previous"
   fi
+  keep_only "$cur_id" "$old_prev_id"
   if start_and_wait; then
     printf '%s\n' "$new_id" > "$STATE/failed"
     die "rolled back; the engine is healthy on $(describe "$cur_id"). $(describe "$new_id") is skipped until a newer image is published (or: pin it)."
@@ -266,6 +318,8 @@ HOST_PLATFORM=$(host_platform) || die "cannot ask Docker for the host's platform
 # One run at a time (timer and manual commands).
 exec 9>"$STATE/lock"
 flock --nonblock 9 || { log "another run is in progress; nothing done"; exit 0; }
+
+restore_names
 
 case "${1:-follow}" in
   follow)
