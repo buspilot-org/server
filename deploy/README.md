@@ -205,6 +205,8 @@ host, every 5 min: engine-update.sh ─▶ signature ok? ─▶ docker pull that
 
 The engine is unreachable for a few seconds during the restart (cloudflared answers `502`), as with a manual update. A run takes a lock, so the timer and a manual command never overlap. Everything is logged to the journal: `journalctl -u buspilot-engine-update`.
 
+**Clean-ups on the host.** Some hosts delete unused Docker images regularly, and the previous image is one of them. So the script holds the running and the previous image each with a container that never starts (`docker ps -a` shows them as `buspilot-engine-keep-<image ID>`, status *Created*): Docker does not delete an image that a container uses. A clean-up can still take the names `buspilot-engine:deployed` and `buspilot-engine:previous` away; the next run puts them back. A forced removal (`docker image rm -f`) gets past this, and so does `docker container prune` or `docker system prune` followed by an image clean-up: then go back with `pin`.
+
 What stays manual: changes to `deploy/` itself (`compose.yaml`, this script, the unit files) and to `.env` still need `git pull` (and, for the unit files, the copy below). In automatic mode, don't run `docker compose up -d --build`: it would build from the clone and replace the published image until the next update.
 
 #### One-time setup on the host
@@ -281,6 +283,8 @@ sudo systemctl disable --now buspilot-engine-update.timer
 sed -i '/^ENGINE_IMAGE=/d' .env
 git pull
 docker compose up -d --build              # builds buspilot-engine:local again
+docker ps -aq --filter label=buspilot-engine-keep | xargs -r docker rm   # no longer hold the published images
+rm -f data/engine-update/image-*
 ```
 
 To remove the timer for good: `sudo rm /etc/systemd/system/buspilot-engine-update.{service,timer} && sudo systemctl daemon-reload`. Old images: `docker image rm buspilot-engine:deployed buspilot-engine:previous` and the `ghcr.io/buspilot-org/buspilot-engine` ones in `docker image ls`.
