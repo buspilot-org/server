@@ -46,6 +46,8 @@ What the containers get, compared with a plain `docker run`:
 
 To raise the limit, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. The engine warns before that: it logs `memory high` and, with the uptime check in `checks/` on, an email says so; another email follows when it started again after being killed (server#342). At the limit, the engine is killed and restarted again and again. `docker inspect --format '{{.RestartCount}} {{.State.OOMKilled}}' $(docker compose ps -q engine)` shows the restarts. `journalctl -k | grep -i oom` shows the kills in the kernel log, which is more reliable than `OOMKilled`, since that flag may be reset when the container is started again.
 
+Does [Coolify](https://coolify.io) run the containers on your host? Then also read [`coolify/README.md`](coolify/README.md).
+
 ## First installation
 
 Wait until [server#17](https://github.com/buspilot-org/server/issues/17) (privacy windows) is merged, so the deployed engine stores no positions outside trip windows.

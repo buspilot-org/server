@@ -59,7 +59,7 @@ services:
 
   gtfs:
     # Signed by gtfs-image.yml. To update, see README.md in this folder.
-    image: @GTFS@
+    image: ghcr.io/buspilot-org/buspilot-gtfs@sha256:0000000000000000000000000000000000000000000000000000000000000000
     env_file: [/srv/buspilot-engine/deploy/gtfs.env]
     networks: [default]
     depends_on:
@@ -79,7 +79,7 @@ services:
 
   # Reads files from elsewhere: no network, no settings.
   gtfs-validator:
-    image: @GTFS@
+    image: ghcr.io/buspilot-org/buspilot-gtfs@sha256:0000000000000000000000000000000000000000000000000000000000000000
     command: ["node", "src/validator.ts"]
     network_mode: none
     healthcheck:

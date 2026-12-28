@@ -22,7 +22,9 @@ on:
       - "deploy/*.sh"
       - "deploy/valhalla/*.sh"
       - "deploy/coolify/**"
+      - "deploy/valhalla/relay.py"
       - ".github/scripts/coolify-stand-in.mjs"
+      - ".github/scripts/relay.test.py"
       - "deploy/compose*.yaml"
 
 permissions: {}
@@ -51,6 +53,8 @@ jobs:
       # Updates, a rollback and clean-ups of unused images, on a real Docker.
       - run: .github/scripts/engine-update.test.sh
       - run: .github/scripts/engine-update.test.sh coolify
+      # The way to valhalla in Coolify's setup.
+      - run: python3 .github/scripts/relay.test.py
       # Docker Compose v2, as on a host: every profile, alone and with the
       # example of the host's additions.
       - name: Check the Compose files
@@ -58,6 +62,9 @@ jobs:
           cp .env.example .env && cp gtfs.env.example gtfs.env
           docker compose -f compose.yaml --profile '*' config --quiet
           docker compose -f compose.yaml -f compose.override.example.yaml --profile '*' config --quiet
+          sed "s#/srv/buspilot-engine/deploy#$PWD#g" coolify/compose.yaml > coolify/check.yaml
+          ./coolify/settings.sh
+          docker compose -f coolify/check.yaml config --quiet
         working-directory: deploy
         env:
           DATABASE_URL: postgres://example
