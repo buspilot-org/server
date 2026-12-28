@@ -170,7 +170,7 @@ services:
     logging: *logging
 
   cloudflared:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     command: tunnel --no-autoupdate --loglevel info --config /etc/cloudflared/config.yml run
     networks: [default]
     volumes: ["/srv/buspilot-engine/deploy/data/cloudflared:/etc/cloudflared:ro"]
