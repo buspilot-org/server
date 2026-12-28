@@ -9,6 +9,9 @@
 # way as engine-image.yml. There is no `main` tag: nothing follows this image
 # by itself. A host names one build by its digest, which the run's summary
 # shows, and moves on when a person changes it.
+#
+# GHCR makes a new package private: after the first run, make it public once
+# (package settings), or hosts cannot fetch it.
 
 name: GTFS image
 
@@ -50,7 +53,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Same release as the Dockerfile's base image.
-          node-version: 26.14.0
+          node-version: 26.15.0
       - run: npm ci --ignore-scripts
       - run: npm run check
 
