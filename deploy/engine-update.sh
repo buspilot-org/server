@@ -23,6 +23,9 @@
 # container that never starts holds each one (see keep_only), and lost names
 # are put back.
 #
+# Where Coolify runs the containers (coolify/README.md), the same script asks
+# Coolify to start the engine again, with the settings in coolify/update.env.
+#
 # Needs: Docker Engine with Compose v2, flock (util-linux), cosign (v3,
 # ./install-cosign.sh), and
 # ENGINE_IMAGE=buspilot-engine:deployed in .env (see README.md, "Automatic
@@ -53,6 +56,32 @@ log() { printf '%s engine-update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&
 die() { log "error: $*"; exit 1; }
 
 compose() { docker compose "$@"; }
+
+# Coolify instead of Compose, if this file is there (coolify/README.md):
+#   COOLIFY_URL      e.g. https://app.coolify.io
+#   COOLIFY_TOKEN    may only deploy, and only this service
+#   COOLIFY_SERVICE  the service's ID, also the end of its containers' names
+#   COOLIFY_ENGINE   the ID of the engine in it, COOLIFY_DEMO that of demo-drive (optional)
+COOLIFY=""
+if [ -e coolify/update.env ]; then
+  # shellcheck source=/dev/null
+  . coolify/update.env
+  for name in COOLIFY_URL COOLIFY_TOKEN COOLIFY_SERVICE COOLIFY_ENGINE; do
+    [ -n "${!name:-}" ] || die "$name is missing in coolify/update.env"
+  done
+  COOLIFY=on
+fi
+
+# Ask Coolify to create one container again, from the image its name in the
+# setup points to now. It only queues that and answers at once.
+coolify_start() { # $1: the ID of the engine or of demo-drive
+  local out
+  # The token goes in through stdin: arguments are visible to others on the host.
+  out=$(printf 'header = "Authorization: Bearer %s"\n' "$COOLIFY_TOKEN" \
+    | curl --silent --show-error --fail --max-time 30 --config - --request POST \
+      "$COOLIFY_URL/api/v1/services/$COOLIFY_SERVICE/applications/$1/start" 2>&1) \
+    || { log "error: Coolify did not take the order: $(tail -n 1 <<<"$out" | cut -c1-200)"; return 1; }
+}
 
 image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
 
@@ -125,7 +154,13 @@ describe() { # image ref or ID → "sha-abc1234 (sha256:0123456789ab)"
   printf 'sha-%s (%s)' "$(revision "$1")" "${id:0:19}"
 }
 
-engine_container() { compose ps --all --quiet engine 2>/dev/null | head -n 1; }
+engine_container() {
+  if [ -n "$COOLIFY" ]; then
+    docker ps --all --quiet --no-trunc --filter "name=^engine-$COOLIFY_SERVICE\$"
+  else
+    compose ps --all --quiet engine 2>/dev/null | head -n 1
+  fi
+}
 
 running_image() {
   local cid
@@ -135,25 +170,38 @@ running_image() {
 }
 
 uses_deployed() { # Compose's engine image is $DEPLOYED (no pipe into grep -q: SIGPIPE under pipefail)
-  local images
+  local images cid
+  if [ -n "$COOLIFY" ]; then
+    cid=$(engine_container)
+    # Coolify's file cannot be read here; without a container it shows at the start.
+    [ -z "$cid" ] || [ "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$DEPLOYED" ]
+    return
+  fi
   images=$(compose config --images 2>/dev/null) || return 1
   grep -x "$DEPLOYED" <<<"$images" >/dev/null
 }
 
 check_auto_mode() {
   uses_deployed \
-    || die "the engine service does not use $DEPLOYED. Set ENGINE_IMAGE=$DEPLOYED in .env first (README.md, \"Automatic updates\")."
+    || die "the engine service does not use $DEPLOYED. ${COOLIFY:+In Coolify: use coolify/compose.yaml. With Compose: }Set ENGINE_IMAGE=$DEPLOYED in .env first (README.md, \"Automatic updates\")."
 }
 
 # Restart only the engine (no dependencies, no build, no pull) on whatever
 # $DEPLOYED points to now, and wait until Docker reports it healthy.
 start_and_wait() {
-  compose up --detach --no-deps --no-build --pull never --force-recreate engine || return 1
-  local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) cid health
+  local deadline cid health
+  if [ -n "$COOLIFY" ]; then
+    coolify_start "$COOLIFY_ENGINE" || return 1
+  else
+    compose up --detach --no-deps --no-build --pull never --force-recreate engine || return 1
+  fi
+  deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 3
     cid=$(engine_container)
     [ -n "$cid" ] || continue
+    # Coolify works from a queue: until it is our turn, the old engine runs on.
+    [ -z "$COOLIFY" ] || [ "$(running_image)" = "$(image_id "$DEPLOYED")" ] || continue
     health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)
     if [ "$health" = "healthy" ]; then follow_demo_drive; return 0; fi
   done
@@ -163,6 +211,11 @@ start_and_wait() {
 # The demo-drive service (profile `demo`, server#225) runs the engine's image:
 # if it runs, restart it on the same image. Its failure doesn't fail the update.
 follow_demo_drive() {
+  if [ -n "$COOLIFY" ]; then
+    [ -n "${COOLIFY_DEMO:-}" ] && [ -n "$(docker ps --quiet --filter "name=^demo-drive-$COOLIFY_SERVICE\$")" ] || return 0
+    coolify_start "$COOLIFY_DEMO" || log "warning: demo-drive not restarted on the new image (it follows at the next engine update)"
+    return 0
+  fi
   [ -n "$(compose --profile demo ps --quiet demo-drive 2>/dev/null)" ] || return 0
   local out
   out=$(compose --profile demo up --detach --no-deps --no-build --pull never --force-recreate demo-drive 2>&1) \
@@ -170,6 +223,12 @@ follow_demo_drive() {
 }
 
 show_logs() {
+  local cid
+  if [ -n "$COOLIFY" ]; then
+    cid=$(engine_container)
+    [ -z "$cid" ] || docker logs --tail 20 "$cid" 2>&1 | sed 's/^/    /' || true
+    return 0
+  fi
   compose logs --no-color --tail 20 engine 2>&1 | sed 's/^/    /' || true
 }
 
@@ -226,7 +285,7 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
 }
 
 deploy() { # $1: what to run (see target_id)
-  local ref="$1" new_id cur_id old_prev_id
+  local ref="$1" new_id cur_id old_prev_id cur_cid
   check_auto_mode
 
   cur_id=$(image_id "$DEPLOYED")
@@ -264,6 +323,7 @@ deploy() { # $1: what to run (see target_id)
 
   log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
   keep_only "$new_id" "$cur_id" "$old_prev_id"
+  cur_cid=$(engine_container)
   if [ -n "$cur_id" ]; then set_name "$cur_id" "$PREVIOUS"; fi
   set_name "$new_id" "$DEPLOYED"
 
@@ -294,6 +354,11 @@ deploy() { # $1: what to run (see target_id)
     docker image rm "$PREVIOUS" >/dev/null 2>&1 || true # drops only the tag
   fi
   keep_only "$cur_id" "$old_prev_id"
+  # Coolify never got to it (not reachable, or its queue is stuck): the engine
+  # was not touched, and the image is not at fault.
+  if [ -n "$COOLIFY" ] && [ -n "$cur_cid" ] && [ "$(engine_container)" = "$cur_cid" ] && [ "$(running_image)" = "$cur_id" ]; then
+    die "Coolify did not start the new image; the engine still runs on $(describe "$cur_id"). The next run tries again."
+  fi
   if start_and_wait; then
     printf '%s\n' "$new_id" > "$STATE/failed"
     die "rolled back; the engine is healthy on $(describe "$cur_id"). $(describe "$new_id") is skipped until a newer image is published (or: pin it)."
@@ -363,7 +428,7 @@ case "${1:-follow}" in
     if [ -s "$STATE/pin" ]; then echo "pinned:   $(cut -c1-25 "$STATE/pin") (follow main again: $0 unpin)"; else echo "follows:  $REMOTE:main"; fi
     if [ -s "$STATE/failed" ]; then echo "skipped:  $(cut -c1-19 "$STATE/failed") was refused (health check or platform; try it again: rm $STATE/failed)"; fi
     if uses_deployed; then
-      echo "mode:     automatic (ENGINE_IMAGE=$DEPLOYED)"
+      echo "mode:     automatic (${COOLIFY:+Coolify, }ENGINE_IMAGE=$DEPLOYED)"
     else
       echo "mode:     manual (git pull && docker compose up -d --build); engine-update.sh does nothing"
     fi

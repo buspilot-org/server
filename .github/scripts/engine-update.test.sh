@@ -6,11 +6,16 @@
 # It removes images and containers named buspilot-engine, so only on a machine
 # made for it: a CI runner, or a throwaway Docker with ALLOW_TEST=1.
 # Signatures are not tested here (ENGINE_VERIFY=off).
+#
+#   engine-update.test.sh            the engine runs with Docker Compose
+#   engine-update.test.sh coolify    the same, with a stand-in for Coolify
 
 set -euo pipefail
 
 [ "${CI:-}" = "true" ] || [ "${ALLOW_TEST:-}" = "1" ] || { echo "only on a throwaway Docker: see the first lines of $0" >&2; exit 2; }
 
+MODE="${1:-compose}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/deploy/engine-update.sh"
 BASE="alpine:3.24"
 REGISTRY="registry:3"
@@ -27,9 +32,18 @@ services:
     healthcheck: { test: ["CMD", "test", "-e", "/ok"], interval: 1s, retries: 3 }
 YAML
 echo "ENGINE_IMAGE=buspilot-engine:deployed" > .env
+if [ "$MODE" = "coolify" ]; then
+  echo "    container_name: engine-abc123" >> compose.yaml
+  mkdir coolify
+  printf 'COOLIFY_URL=http://127.0.0.1:5056\nCOOLIFY_TOKEN=made-up\nCOOLIFY_SERVICE=abc123\nCOOLIFY_ENGINE=eng1\n' > coolify/update.env
+fi
+coolify_on() { node "$HERE/coolify-stand-in.mjs" 5056 made-up & standin=$!; sleep 1; }
+coolify_off() { kill "$standin" && wait "$standin" 2>/dev/null || true; }
+standin=""
 export ENGINE_REMOTE="$REPO" ENGINE_VERIFY=off HEALTH_TIMEOUT=12
 
 finish() {
+  [ -z "$standin" ] || kill "$standin" 2>/dev/null || true
   docker compose down --timeout 1 >/dev/null 2>&1 || true
   docker ps -aq --filter label=buspilot-engine-keep | xargs -r docker rm >/dev/null || true
   docker rm -f engine-update-registry >/dev/null 2>&1 || true
@@ -69,6 +83,8 @@ held() { docker ps -aq --filter label=buspilot-engine-keep | wc -l | tr -d ' '; 
 docker run --detach --name engine-update-registry --publish 127.0.0.1:5055:5000 "$REGISTRY" >/dev/null
 for _ in $(seq 30); do wget -qO- http://127.0.0.1:5055/v2/ >/dev/null 2>&1 && break; sleep 1; done
 
+[ "$MODE" != "coolify" ] || coolify_on
+[ "$MODE" != "coolify" ] || docker pull --quiet "$BASE" >/dev/null
 publish v1 "touch /ok"; ./engine-update.sh
 is "the first image runs" v1 "$(runs)"
 publish v2 "touch /ok"; ./engine-update.sh
@@ -89,6 +105,26 @@ is "and stays there" v1 "$(runs)"
 is "with the newer image kept" v2 "$(named previous)"
 ./engine-update.sh unpin
 is "unpin follows main again" v2 "$(runs)"
+
+if [ "$MODE" = "coolify" ]; then
+  coolify_off
+  before=$(docker inspect --format '{{.Id}}' engine-abc123)
+  publish v2b "touch /ok"
+  if ./engine-update.sh; then is "an update without Coolify" "a failure" "success"; fi
+  is "without Coolify, the engine is not touched" "$before" "$(docker inspect --format '{{.Id}}' engine-abc123)"
+  is "and keeps its name" v2 "$(named deployed)"
+  STAND_IN_STUCK=1 coolify_on
+  if ./engine-update.sh; then is "an update with a stuck queue" "a failure" "success"; fi
+  is "with a stuck queue, the engine is not touched" "$before" "$(docker inspect --format '{{.Id}}' engine-abc123)"
+  is "and the new image is not blamed" "" "$(cat data/engine-update/failed 2>/dev/null || true)"
+  coolify_off; coolify_on
+  ./engine-update.sh
+  is "with Coolify back, the next run updates" v2b "$(runs)"
+  publish v2 "touch /ok"; ./engine-update.sh
+  publish v1 "touch /ok" # as in the other mode: v2 runs, v1 is the one before
+  ./engine-update.sh; publish v2 "touch /ok"; ./engine-update.sh
+  is "ready for the rest" "v2 v1" "$(runs) $(named previous)"
+fi
 
 publish v3 "true"
 if ./engine-update.sh; then is "an unhealthy image" "a failure" "success"; fi
