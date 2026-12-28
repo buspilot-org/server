@@ -12,7 +12,7 @@ For a host where [Coolify](https://coolify.io) runs the containers. [`compose.ya
 
 This changes nothing that runs. A new host starts with Docker Compose too: the script's one-time setup starts the engine there. So every host does both parts, this one and the move.
 
-1. The host has a clone with `.env`, and `gtfs.env` for the gtfs service, as in [`../README.md`](../README.md), and the script's one-time setup is done ("Automatic updates"). `./engine-update.sh status` names a deployed image.
+1. The host has a clone with `.env`, and `gtfs.env` for the gtfs service, as in [`../README.md`](../README.md), and the script's one-time setup is done ("Automatic updates"). `./engine-update.sh status` names a deployed image. If that setup is older than this folder, copy `buspilot-engine-update.service` once more as described there, because the script may now take longer.
 2. Write the settings files of the demo drive and of Centrifugo. The command prints names only:
 
    ```bash

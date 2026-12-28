@@ -124,16 +124,20 @@ single_engine() {
 
 image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
 
-# Give an image one of the two names, and note its ID, so that restore_names
-# can put the name back. A note that cannot be written (full disk) is only a
-# warning: it must never stop an update or the way back.
-set_name() { # $1: image ID, $2: $DEPLOYED or $PREVIOUS
-  local note="$STATE/image-${2##*:}"
-  docker tag "$1" "$2"
-  [ "$(cat "$note" 2>/dev/null || true)" != "$1" ] || return 0
+# Note an image's ID in a file. A note that cannot be written (full disk) is
+# only a warning: it must never stop an update or the way back.
+note() { # $1: file, $2: image ID
   # Replaced, not overwritten: also works when a run with sudo left the file.
-  { rm -f "$note.new" && printf '%s\n' "$1" > "$note.new" && mv -fT "$note.new" "$note"; } 2>/dev/null \
-    || log "warning: could not note the image of $2 in $note"
+  { rm -f "$1.new" && printf '%s\n' "$2" > "$1.new" && mv -fT "$1.new" "$1"; } 2>/dev/null \
+    || log "warning: could not write the note $1"
+}
+
+# Give an image one of the two names, and note its ID, so that restore_names
+# can put the name back.
+set_name() { # $1: image ID, $2: $DEPLOYED or $PREVIOUS
+  local file="$STATE/image-${2##*:}"
+  docker tag "$1" "$2"
+  [ "$(cat "$file" 2>/dev/null || true)" = "$1" ] || note "$file" "$1"
 }
 
 # A clean-up of unused images takes the names away even from an image that a
@@ -323,7 +327,7 @@ target_id() { # $1: sha-<7 hex>, image:<id> or main
 }
 
 deploy() { # $1: what to run (see target_id)
-  local ref="$1" new_id cur_id old_prev_id code
+  local ref="$1" new_id cur_id old_prev_id code before now failed_id
   check_auto_mode
   single_engine
 
@@ -339,6 +343,13 @@ deploy() { # $1: what to run (see target_id)
   [ -z "$old_prev_id" ] || set_name "$old_prev_id" "$PREVIOUS"
   keep_only "$cur_id" "$old_prev_id"
 
+  # A way back that Coolify did not finish comes first: it needs no download.
+  failed_id=$(cat "$STATE/failed" 2>/dev/null || true)
+  if [ -n "$COOLIFY" ] && [ -n "$failed_id" ] && [ -n "$cur_id" ] && [ "$failed_id" != "$cur_id" ] && [ "$(running_image)" != "$cur_id" ]; then
+    log "the way back to $(describe "$cur_id") is not finished: starting it"
+    go_back "$cur_id" "$failed_id"
+  fi
+
   new_id=$(target_id "$ref")
   if [ "$new_id" = "$cur_id" ]; then
     [ "$(running_image)" = "$new_id" ] && return 0 # already running it: stay quiet, this runs every 5 minutes
@@ -352,29 +363,25 @@ deploy() { # $1: what to run (see target_id)
     show_logs
     die "engine not healthy on $(describe "$new_id"): check the database and .env"
   fi
-  if [ "$new_id" = "$(cat "$STATE/failed" 2>/dev/null || true)" ]; then
-    # Failed its health check or the platform check before; wait for a newer
-    # image (status shows it). But finish a way back that Coolify did not do.
-    [ -n "$COOLIFY" ] && [ -n "$cur_id" ] && [ "$(running_image)" != "$cur_id" ] || return 0
-    log "the way back to $(describe "$cur_id") is not finished: starting it"
-    go_back "$cur_id" "$new_id"
-    return
+  if [ "$new_id" = "$failed_id" ]; then
+    return 0 # failed its health check or the platform check before; wait for a newer image (status shows it)
   fi
   # Nothing is touched yet. A refused image is recorded like a failed one,
   # so the timer reports it once and then waits for a newer image.
   if ! platform_ok "$new_id"; then
-    printf '%s\n' "$new_id" > "$STATE/failed"
+    note "$STATE/failed" "$new_id"
     die "$ref is built for $(image_platform "$new_id" || true), this host runs $HOST_PLATFORM; the engine was not touched. It is skipped until a newer image is published (README.md, \"The image\")."
   fi
 
   log "updating the engine: $(describe "$cur_id") → $(describe "$new_id") ($ref)"
   keep_only "$new_id" "$cur_id" "$old_prev_id"
+  before=$(running_image)
   if [ -n "$cur_id" ]; then set_name "$cur_id" "$PREVIOUS"; fi
   set_name "$new_id" "$DEPLOYED"
 
   code=0; start_and_wait "$new_id" || code=$?
   if [ "$code" -eq 0 ]; then
-    rm -f "$STATE/failed"
+    rm -f "$STATE/failed" || true
     log "engine healthy on $(describe "$DEPLOYED"); previous: $(describe "$PREVIOUS")"
     keep_only "$new_id" "$cur_id"
     # Remove the image from two updates ago if nothing else uses it. Only
@@ -403,9 +410,14 @@ deploy() { # $1: what to run (see target_id)
     docker image rm "$PREVIOUS" >/dev/null 2>&1 || true # drops only the tag
   fi
   keep_only "$cur_id" "$old_prev_id"
-  # Coolify never got to it (not reachable, or its queue is stuck): the image
-  # is not at fault. If it still gets to it later, the names are back by then.
-  [ "$code" -ne 2 ] || die "Coolify did not start the new image; the engine runs on $(describe "$(running_image)"). The next run tries again."
+  # If Coolify never got to it (not reachable, or its queue is stuck), the image
+  # is not at fault, and if it still gets to it later, the names are back by
+  # then. But a container that was replaced and does not run needs the way back.
+  if [ "$code" -eq 2 ]; then
+    now=$(running_image)
+    [ "$now" != "$before" ] || die "Coolify did not start the new image; the engine stays on $(describe "$now"). The next run tries again."
+    log "error: the engine does not start on $(describe "$new_id"); going back to $(describe "$cur_id")"
+  fi
   go_back "$cur_id" "$new_id"
 }
 
@@ -413,15 +425,15 @@ deploy() { # $1: what to run (see target_id)
 go_back() { # $1: the image to go back to, $2: the one that was not healthy
   local code=0
   # Noted first: if this run ends here, the next one does not try $2 again.
-  printf '%s\n' "$2" > "$STATE/failed"
+  note "$STATE/failed" "$2"
   start_and_wait "$1" || code=$?
   case "$code" in
     0) die "rolled back; the engine is healthy on $(describe "$1"). $(describe "$2") is skipped until a newer image is published (or: pin it)." ;;
-    2) die "Coolify did not start the previous image: the engine still runs on $(describe "$(running_image)"), which is not healthy. The next run tries again to go back. By hand: start the engine in Coolify." ;;
+    2) die "Coolify did not start the previous image: the engine is on $(describe "$(running_image)") and not healthy. The next run tries again to go back. By hand: start the engine in Coolify." ;;
   esac
   # The old image fails too, so the new one is probably not at fault (database
   # or settings): don't mark it, and let the next run try again.
-  rm -f "$STATE/failed"
+  rm -f "$STATE/failed" || true
   die "the previous image is not healthy either: check the database and .env. The next run tries the update again."
 }
 
@@ -468,6 +480,11 @@ case "${1:-follow}" in
     # build too.
     prev_id=$(image_id "$PREVIOUS")
     [ -n "$prev_id" ] || die "no previous image on this host; use: $0 pin sha-<commit>"
+    # While a way back is not finished, the image to go back to has its name already.
+    now_id=$(running_image)
+    if [ -n "$COOLIFY" ] && [ -n "$now_id" ] && [ -n "$(image_id "$DEPLOYED")" ] && [ "$now_id" != "$(image_id "$DEPLOYED")" ]; then
+      prev_id=$(image_id "$DEPLOYED")
+    fi
     printf 'image:%s\n' "$prev_id" > "$STATE/pin"
     rm -f "$STATE/failed"
     log "rolling back to $(describe "$prev_id") and pinning it; follow main again with: $0 unpin"

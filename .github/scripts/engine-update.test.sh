@@ -51,11 +51,11 @@ finish() {
 }
 trap finish EXIT
 
-publish() { # $1: version, $2: a command that makes it healthy, or not
+publish() { # $1: version, $2: a command that makes it healthy, or not, $3: another program to run
   docker build --quiet --label "org.opencontainers.image.revision=$1" --tag "$REPO:main" - >/dev/null <<DOCKER
 FROM $BASE
 RUN $2 && echo $1 > /version
-CMD ["sleep", "1000000"]
+CMD ["${3:-sleep}", "1000000"]
 DOCKER
   docker push --quiet "$REPO:main" >/dev/null
   docker image rm "$REPO:main" >/dev/null # the host has only what the script pulls
@@ -130,10 +130,27 @@ if [ "$MODE" = "coolify" ]; then
   is "without Coolify for the way back, the unhealthy image still runs" v2c "$(runs)"
   is "and the names are back" v2b "$(named deployed)"
   echo ok > stand-in
+  docker stop --time 1 engine-update-registry >/dev/null
   if ./engine-update.sh; then is "the way back" "a failure" "success"; fi
+  docker start engine-update-registry >/dev/null; sleep 2
   is "the next run finishes the way back" v2b "$(runs)"
   ./engine-update.sh
   is "and leaves the unhealthy image alone" v2b "$(runs)"
+
+  before=$(named previous)
+  publish v2e "true"; echo "ok busy" > stand-in
+  if ./engine-update.sh; then is "an unhealthy image" "a failure" "success"; fi
+  echo ok > stand-in
+  ./engine-update.sh rollback
+  is "a rollback then goes back one image, not two" "v2b $before" "$(runs) $(named previous)"
+  rm data/engine-update/pin
+
+  publish v2f "touch /ok" /nope
+  if ./engine-update.sh; then is "an image that cannot start" "a failure" "success"; fi
+  is "an image that cannot start is taken back" v2b "$(runs)"
+  is "and is noted" v2f "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(cat data/engine-update/failed)")"
+  ./engine-update.sh
+  is "and is not tried again" v2b "$(runs)"
 
   docker run --detach --name second --label com.docker.compose.project=buspilot-engine --label com.docker.compose.service=engine "$BASE" sleep 1000 >/dev/null
   publish v2d "touch /ok"
@@ -161,10 +178,10 @@ is "both images are held again, also while the newest is skipped" "v2 v1" "$(nam
 
 # Notes that cannot be written: a folder in their place, as root fails there too.
 rm -f data/engine-update/image-* data/engine-update/failed
-mkdir -p data/engine-update/image-{deployed,previous}/x
+mkdir -p data/engine-update/{image-deployed,image-previous,failed}/x
 if ./engine-update.sh; then is "an unhealthy image" "a failure" "success"; fi
 is "without notes, an unhealthy image is still taken back" v2 "$(runs)"
-rm -rf data/engine-update/image-*
+rm -rf data/engine-update/image-* data/engine-update/failed
 
 publish v4 "touch /ok"; ./engine-update.sh
 is "a newer image runs" v4 "$(runs)"
