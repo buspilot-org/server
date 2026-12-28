@@ -11,7 +11,7 @@
 #
 # Docker: one PR for both Dockerfiles. Dependabot does not touch the
 # workflows, so before merging a docker PR set `node-version` in engine.yml,
-# engine-image.yml and gtfs.yml to the same release. It keeps the -alpine
+# engine-image.yml, gtfs.yml and gtfs-image.yml to the same release. It keeps the -alpine
 # suffix, so Alpine moves stay manual. Majors of node, @types/node and
 # typescript are skipped: Node stays on the LTS line, and typescript-eslint
 # doesn't support TypeScript 7 yet (#140).
