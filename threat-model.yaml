@@ -1,11 +1,11 @@
 # threat-model.yaml — derived index; the prose threat model (threat-model.md) is canonical.
 schema: threat-model-sidecar/v2
 project: buspilot-server
-prose_version: threat-model.md@sha256:b19bd858f529bcecccca3abbec9f82b98b49c3b9336cf31f3a162077bcb237dc
+prose_version: threat-model.md@sha256:a27b7b303df762c8cc600dac66f846d7e438e71fb263d690b925e7a25c041deb
 model_status: accepted
 triage_policy: strict
 confidence:
-  documented: 684
+  documented: 685
   maintainer: 86
   inferred: 0
   assumption: 0
@@ -4901,6 +4901,18 @@ dependencies:
   provenance:
     kind: documented
     source: deploy/README.md "Tunnel and DNS"
+- name: coolify
+  relied_on_for: starting only the setup pasted into it; it has full control of the host, so it can start any image and read
+    every setting there. The updater checks the signature before it gives an image the name Coolify starts
+  relied_on_properties: []
+  caller_obligations_acknowledged: []
+  adversary_capabilities_forwarded: []
+  outputs_consumed: []
+  covered_here: false
+  violation_disposition: 'OUT-OF-MODEL: dependency-contract'
+  provenance:
+    kind: documented
+    source: deploy/coolify/README.md
 - name: valhalla
   relied_on_for: plausible drive times; keeping no request
   relied_on_properties: []
@@ -7386,13 +7398,13 @@ downstream_responsibilities:
   statement: 'with ROUTING_URL set, name only the operator''s own routing service, on a network that only the Engine shares
     with it, and keep that service from logging requests: it gets positions of buses. The deploy setup does this when followed
     as written: the valhalla service publishes no port, is only on the Compose network routing, which has no way out, and
-    discards its access log. The Engine refuses all but private addresses and names, but cannot tell where a private name
-    or a proxy leads.'
+    discards its access log. In Coolify the service has no network; the other services of the setup can ask it through routing-door.
+    The Engine refuses all but private addresses and names, but cannot tell where a private name or a proxy leads.'
   enforces:
   - P-LOGS-NO-POSITIONS
   provenance:
     kind: documented
-    source: engine/README.md "Drive times by road"; deploy/README.md "valhalla service"
+    source: engine/README.md "Drive times by road"; deploy/README.md "valhalla service"; deploy/coolify/compose.yaml comments
 - id: R-CENTRIFUGO-PRIVATE
   component: deploy-host
   statement: 'with Centrifugo on, keep its server API (CENTRIFUGO_API_URL) reachable only from the Engine, and keep CENTRIFUGO_API_KEY

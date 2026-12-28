@@ -1,0 +1,208 @@
+# The same services as ../compose.yaml, for Coolify: paste this file there as a
+# "Docker Compose" service. See README.md in this folder before you do.
+#
+# What is different here, and why:
+# - No setting is in this file or in Coolify. Coolify gives every variable it
+#   finds to every container, so the validators and Centrifugo would get the
+#   database's password. Each container reads its own file on the host.
+# - valhalla has no network. Coolify adds a network of its own, with a way out
+#   to the internet, to every service that has one.
+# - The engine's image is a local name. engine-update.sh gives it only to an
+#   image whose signature it checked, so Coolify can never start another one.
+# - Paths are absolute: the clone of this repository stays on the host.
+services:
+  engine:
+    image: buspilot-engine:deployed
+    pull_policy: never
+    env_file: [/srv/buspilot-engine/deploy/.env]
+    # By name: otherwise Coolify leaves this network out, and IPv6 with it.
+    networks: [default]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    stop_grace_period: 15s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    volumes:
+      - engine-timetables:/var/lib/buspilot/timetables
+      # Only if you use them (see ../compose.override.example.yaml).
+      - /etc/buspilot/fcm.json:/run/secrets/fcm.json:ro
+      - /etc/buspilot/supabase-ca.crt:/run/secrets/supabase-ca.crt:ro
+    mem_limit: 384m
+    logging: &logging
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  # engine-update.sh starts it again after each update of the engine. No
+  # depends_on: starting this one must never touch the engine.
+  demo-drive:
+    image: buspilot-engine:deployed
+    pull_policy: never
+    command: ["node", "tools/demo-drive.ts"]
+    env_file: [/srv/buspilot-engine/deploy/coolify/demo.env]
+    networks: [default]
+    healthcheck: {disable: true}
+    stop_grace_period: 15s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    logging: *logging
+
+  gtfs:
+    # Signed by gtfs-image.yml. To update, see README.md in this folder.
+    image: ghcr.io/buspilot-org/buspilot-gtfs@sha256:68ab9254da9fcf2c51572e84fd59f6fcbdd6b68a4401c72edf73826ae7b900d0
+    env_file: [/srv/buspilot-engine/deploy/gtfs.env]
+    networks: [default]
+    depends_on:
+      gtfs-validator:
+        condition: service_healthy
+    stop_grace_period: 15s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=512m"]
+    volumes:
+      - gtfs-work:/var/lib/buspilot-gtfs/work
+      - gtfs-validator-socket:/run/validator:ro
+    mem_limit: 2g
+    logging: *logging
+
+  # Reads files from elsewhere: no network, no settings.
+  gtfs-validator:
+    image: ghcr.io/buspilot-org/buspilot-gtfs@sha256:68ab9254da9fcf2c51572e84fd59f6fcbdd6b68a4401c72edf73826ae7b900d0
+    command: ["node", "src/validator.ts"]
+    network_mode: none
+    healthcheck:
+      test: ["CMD", "validator-ready.sh"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    stop_grace_period: 5s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=512m"]
+    volumes: ["gtfs-validator-socket:/run/validator"]
+    pids_limit: 256
+    mem_limit: 2g
+    logging: *logging
+
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.6
+    command: ["centrifugo", "--config", "/centrifugo/config.json"]
+    env_file: [/srv/buspilot-engine/deploy/coolify/centrifugo.env]
+    environment:
+      GOMEMLIMIT: 200MiB
+    networks: [default]
+    volumes: ["/srv/buspilot-engine/deploy/centrifugo/config.json:/centrifugo/config.json:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    stop_grace_period: 15s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging: *logging
+
+  # No network. Requests come through a socket file, see ../valhalla/serve.sh.
+  valhalla:
+    image: ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
+    command: ["/opt/buspilot/serve.sh"]
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      ROUTING_SOCKET: /run/routing/valhalla.sock
+    volumes:
+      - /srv/buspilot-engine/deploy/valhalla:/opt/buspilot:ro
+      - valhalla-data:/data:ro
+      - routing-socket:/run/routing
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -m 4 --unix-socket /run/routing/valhalla.sock http://valhalla/status | grep -q '\"tileset_last_modified\":[1-9]' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    stop_grace_period: 10s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 1g
+    logging: *logging
+
+  # The engine's way to valhalla: ROUTING_URL=http://routing-door:8002
+  routing-door:
+    image: ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
+    command: ["/opt/buspilot/relay.py", "0.0.0.0:8002", "/run/routing/valhalla.sock"]
+    init: true
+    user: "1000:1000"
+    networks: [default]
+    volumes:
+      - /srv/buspilot-engine/deploy/valhalla/relay.py:/opt/buspilot/relay.py:ro
+      - routing-socket:/run/routing:ro
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 64
+    logging: *logging
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    command: tunnel --no-autoupdate --loglevel info --config /etc/cloudflared/config.yml run
+    networks: [default]
+    volumes: ["/srv/buspilot-engine/deploy/data/cloudflared:/etc/cloudflared:ro"]
+    depends_on:
+      engine:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    logging: *logging
+
+networks:
+  default: {}
+
+volumes:
+  # Kept from ../compose.yaml, with the names Docker Compose gave them there.
+  # On a new host, create them first (README.md).
+  engine-timetables:
+    external: true
+    name: buspilot-engine_engine-timetables
+  gtfs-work:
+    external: true
+    name: buspilot-engine_gtfs-work
+  valhalla-data:
+    external: true
+    name: buspilot-engine_valhalla-data
+  # Sockets only: in memory and small.
+  gtfs-validator-socket:
+    driver: local
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=64k,uid=1000,gid=1000,mode=0700"}
+  routing-socket:
+    driver: local
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=64k,uid=1000,gid=1000,mode=0700"}

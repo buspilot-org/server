@@ -46,6 +46,8 @@ What the containers get, compared with a plain `docker run`:
 
 To raise the limit, set `mem_limit` for `engine` in `compose.override.yaml`, then run `docker compose up -d engine`. The engine warns before that: it logs `memory high` and, with the uptime check in `checks/` on, an email says so; another email follows when it started again after being killed (server#342). At the limit, the engine is killed and restarted again and again. `docker inspect --format '{{.RestartCount}} {{.State.OOMKilled}}' $(docker compose ps -q engine)` shows the restarts. `journalctl -k | grep -i oom` shows the kills in the kernel log, which is more reliable than `OOMKilled`, since that flag may be reset when the container is started again.
 
+Does [Coolify](https://coolify.io) run the containers on your host? Then also read [`coolify/README.md`](coolify/README.md).
+
 ## First installation
 
 Wait until [server#17](https://github.com/buspilot-org/server/issues/17) (privacy windows) is merged, so the deployed engine stores no positions outside trip windows.
@@ -442,7 +444,7 @@ docker compose --profile routing restart valhalla
 
 **Build elsewhere, serve here.** The service needs only the folder that `current` points to (`tiles.tar` and `BUILD`), so another machine with the same Valhalla version can build it. Copy the folder into the volume `valhalla-data`, with a name that contains `-valhalla-`, owned by root and readable for all (`chown -R 0:0`, `chmod -R a+rX`; otherwise later builds cannot remove it), and set `current` as above.
 
-**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine is on that network too; nothing else should be. It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
+**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine is on that network too; nothing else should be. (In Coolify it has no network at all; there every service on the default network can ask it through `routing-door`.) It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
 
 **No log of coordinates.** Valhalla's own log is off, and its access log, which would hold the whole request for `GET`, is discarded ([`serve.sh`](valhalla/serve.sh)). So `docker compose logs valhalla` shows only errors at start.
 
