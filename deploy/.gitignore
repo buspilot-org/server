@@ -6,4 +6,4 @@ data/*
 !data/cloudflared/
 data/cloudflared/*
 !data/cloudflared/config.example.yml
-coolify/*.env
+coolify/*.env*

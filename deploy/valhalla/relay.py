@@ -23,7 +23,12 @@ async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
 
 
 async def main(listen: str, to: str) -> None:
+    open_now = set()  # asyncio itself does not hold on to its tasks
+
     async def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        open_now.add(task)
+        task.add_done_callback(open_now.discard)
         other = None
         try:
             if to.startswith("/"):

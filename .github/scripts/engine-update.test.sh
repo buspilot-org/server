@@ -37,16 +37,16 @@ if [ "$MODE" = "coolify" ]; then
   mkdir coolify
   printf 'COOLIFY_URL=http://127.0.0.1:5056\nCOOLIFY_TOKEN=made-up\nCOOLIFY_SERVICE=abc123\nCOOLIFY_ENGINE=eng1\n' > coolify/update.env
 fi
-coolify_on() { node "$HERE/coolify-stand-in.mjs" 5056 made-up & standin=$!; sleep 1; }
+coolify_on() { echo ok > stand-in; node "$HERE/coolify-stand-in.mjs" 5056 made-up & standin=$!; sleep 1; }
 coolify_off() { kill "$standin" && wait "$standin" 2>/dev/null || true; }
 standin=""
-export ENGINE_REMOTE="$REPO" ENGINE_VERIFY=off HEALTH_TIMEOUT=12
+export ENGINE_REMOTE="$REPO" ENGINE_VERIFY=off HEALTH_TIMEOUT=12 COOLIFY_TIMEOUT=22
 
 finish() {
   [ -z "$standin" ] || kill "$standin" 2>/dev/null || true
   docker compose down --timeout 1 >/dev/null 2>&1 || true
   docker ps -aq --filter label=buspilot-engine-keep | xargs -r docker rm >/dev/null || true
-  docker rm -f engine-update-registry >/dev/null 2>&1 || true
+  docker rm -f engine-update-registry second >/dev/null 2>&1 || true
   rm -rf "$dir"
 }
 trap finish EXIT
@@ -113,13 +113,33 @@ if [ "$MODE" = "coolify" ]; then
   if ./engine-update.sh; then is "an update without Coolify" "a failure" "success"; fi
   is "without Coolify, the engine is not touched" "$before" "$(docker inspect --format '{{.Id}}' engine-abc123)"
   is "and keeps its name" v2 "$(named deployed)"
-  STAND_IN_STUCK=1 coolify_on
+  coolify_on
+  echo moved > stand-in
+  if ./engine-update.sh; then is "an order sent elsewhere" "a failure" "success"; fi
+  is "an answer that is no yes is not taken as one" "$before" "$(docker inspect --format '{{.Id}}' engine-abc123)"
+  echo stuck > stand-in
   if ./engine-update.sh; then is "an update with a stuck queue" "a failure" "success"; fi
   is "with a stuck queue, the engine is not touched" "$before" "$(docker inspect --format '{{.Id}}' engine-abc123)"
   is "and the new image is not blamed" "" "$(cat data/engine-update/failed 2>/dev/null || true)"
-  coolify_off; coolify_on
+  echo "busy slow ok" > stand-in
+  COOLIFY_TIMEOUT=60 ./engine-update.sh
+  is "a busy and slow Coolify is waited for, longer than for the health check" v2b "$(runs)"
+
+  publish v2c "true"; echo "ok busy" > stand-in
+  if ./engine-update.sh; then is "an unhealthy image" "a failure" "success"; fi
+  is "without Coolify for the way back, the unhealthy image still runs" v2c "$(runs)"
+  is "and the names are back" v2b "$(named deployed)"
+  echo ok > stand-in
+  if ./engine-update.sh; then is "the way back" "a failure" "success"; fi
+  is "the next run finishes the way back" v2b "$(runs)"
   ./engine-update.sh
-  is "with Coolify back, the next run updates" v2b "$(runs)"
+  is "and leaves the unhealthy image alone" v2b "$(runs)"
+
+  docker run --detach --name second --label com.docker.compose.project=buspilot-engine --label com.docker.compose.service=engine "$BASE" sleep 1000 >/dev/null
+  publish v2d "touch /ok"
+  if ./engine-update.sh; then is "a second engine" "a failure" "success"; fi
+  is "next to an engine of Docker Compose nothing is started" v2b "$(runs)"
+  docker rm --force second >/dev/null
   publish v2 "touch /ok"; ./engine-update.sh
   publish v1 "touch /ok" # as in the other mode: v2 runs, v1 is the one before
   ./engine-update.sh; publish v2 "touch /ok"; ./engine-update.sh

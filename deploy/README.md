@@ -444,7 +444,7 @@ docker compose --profile routing restart valhalla
 
 **Build elsewhere, serve here.** The service needs only the folder that `current` points to (`tiles.tar` and `BUILD`), so another machine with the same Valhalla version can build it. Copy the folder into the volume `valhalla-data`, with a name that contains `-valhalla-`, owned by root and readable for all (`chown -R 0:0`, `chmod -R a+rX`; otherwise later builds cannot remove it), and set `current` as above.
 
-**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine is on that network too; nothing else should be. It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
+**What it can reach and who can reach it:** it publishes no port and is only on the Compose network `routing`, which has no way out. The engine is on that network too; nothing else should be. (In Coolify it has no network at all; there every service on the default network can ask it through `routing-door`.) It runs as uid 1000 on a read-only file system with no capabilities, and reads the tiles read-only. Only the build needs the internet.
 
 **No log of coordinates.** Valhalla's own log is off, and its access log, which would hold the whole request for `GET`, is discarded ([`serve.sh`](valhalla/serve.sh)). So `docker compose logs valhalla` shows only errors at start.
 
