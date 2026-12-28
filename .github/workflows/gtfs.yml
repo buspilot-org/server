@@ -1,8 +1,8 @@
 # Checks the gtfs service (server#46) on every pull request and push to main
 # that changes gtfs/: lint, typecheck, unit tests, and that the image builds
 # (with both validators) and keeps the validators in their own container, as
-# deploy/compose.yaml sets it up. No image is published yet: the service is built on
-# the host (deploy/compose.yaml, profile gtfs) until it runs in production.
+# deploy/compose.yaml sets it up. gtfs-image.yml publishes the image from main;
+# deploy/compose.yaml still builds it on the host (profile gtfs).
 
 name: gtfs service
 
