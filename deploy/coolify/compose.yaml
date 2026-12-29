@@ -10,6 +10,7 @@
 # - The engine's image is a local name. engine-update.sh gives it only to an
 #   image whose signature it checked, so Coolify can never start another one.
 # - Paths are absolute: the clone of this repository stays on the host.
+# - IPv6 is on for the network of the containers; there it is a choice.
 services:
   engine:
     image: buspilot-engine:deployed
@@ -187,7 +188,8 @@ services:
 networks:
   default:
     # The change log's direct connection to the database (../README.md, "A direct
-    # connection") often has an IPv6 address only.
+    # connection") often has an IPv6 address only. Needs Docker Engine 27 or
+    # later; without the change log you can leave this line out.
     enable_ipv6: true
 
 volumes:

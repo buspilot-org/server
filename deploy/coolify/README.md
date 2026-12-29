@@ -33,7 +33,7 @@ This changes nothing that runs. A new host starts with Docker Compose too: the s
 
    Build Valhalla's tiles as in [`../README.md`](../README.md), "valhalla service".
 4. In Coolify, create a service of the kind *Docker Compose Empty* and paste `compose.yaml`. Leave out the services and files you do not use. If you have a `compose.override.yaml`, compare it line by line: Coolify does not read it. Do not start the service yet.
-5. In Coolify, create an API token with only the permission **deploy**, for **this one service**. Note when it expires: after that the script cannot update the engine any more, but the engine keeps running. On the host, write `coolify/update.env.off` in an editor, readable only for you (`chmod 600`):
+5. In Coolify, create an API token with only the permission **deploy** (it can also stop the service), for **this one service**. Note when it expires: after that the script cannot update the engine any more, but the engine keeps running. On the host, write `coolify/update.env.off` in an editor, readable only for you (`chmod 600`):
 
    ```bash
    COOLIFY_URL=https://app.coolify.io
