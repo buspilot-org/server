@@ -185,7 +185,10 @@ services:
     logging: *logging
 
 networks:
-  default: {}
+  default:
+    # The change log's direct connection to the database (../README.md, "A direct
+    # connection") often has an IPv6 address only.
+    enable_ipv6: true
 
 volumes:
   # Kept from ../compose.yaml, with the names Docker Compose gave them there.
