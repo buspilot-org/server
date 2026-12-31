@@ -109,12 +109,14 @@ export function exampleRun(s: Scenario, tripId: string, opts: { lateS?: number }
 }
 
 /**
- * The seed's demo route 朝便A (supabase/seed.sql, pattern …0301), in the
+ * The seed's demo route 朝便A as it was until #552 (pattern …0301), in the
  * harness plane: Shin-Kobe, Kitano-zaka, Sannomiya, Motomachi, Kitano-zaka
  * again, and the end of the loop. Straight lines through the stops; the
  * turn at Motomachi is sharp (34°), so the way back towards Kitano-zaka runs
- * within 50 m of the way in for the last 90 m before Motomachi. Offsets as
- * in the seed's trips (minutes 0, 3, 6, 10, 14, 16).
+ * within 50 m of the way in for the last 90 m before Motomachi. Kept as it
+ * was, with times of its own: the recorded drive of server#57
+ * (fixtures/emulator-drive-57.ts) follows this line. The seed's line follows
+ * the roads now (supabase/seed.sql).
  */
 export const ASABIN_A_LONLAT = [
   [135.1953, 34.7067], [135.1915, 34.6995], [135.1956, 34.6947], [135.1866, 34.6897], [135.1915, 34.6995], [135.1880, 34.7020],

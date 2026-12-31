@@ -31,18 +31,19 @@ values (
   1
 );
 
--- Stops. Kitano-zaka is served twice by the loop (stop_sequence 2 and 5).
+-- Stops, at the kerb where the bus stops (Japan drives on the left). Kitano-zaka
+-- is served twice by the loop (stop_sequence 2 and 5), both times westbound.
 insert into public.stop (id, operator_id, gtfs_id, slug, name, location) values
   ('d0000000-0000-4000-8000-000000000201', 'd0000000-0000-4000-8000-000000000001', 'shin-kobe', 'shin-kobe',
-   '{"en": "Shin-Kobe Station", "ja": "新神戸駅"}', 'SRID=4326;POINT(135.1953 34.7067)'),
+   '{"en": "Shin-Kobe Station", "ja": "新神戸駅"}', 'SRID=4326;POINT(135.196690 34.704912)'),
   ('d0000000-0000-4000-8000-000000000202', 'd0000000-0000-4000-8000-000000000001', 'kitano-zaka', 'kitano-zaka',
-   '{"en": "Kitano-zaka", "ja": "北野坂"}', 'SRID=4326;POINT(135.1915 34.6995)'),
+   '{"en": "Kitano-zaka", "ja": "北野坂"}', 'SRID=4326;POINT(135.190305 34.699262)'),
   ('d0000000-0000-4000-8000-000000000203', 'd0000000-0000-4000-8000-000000000001', 'sannomiya', 'sannomiya',
-   '{"en": "Sannomiya", "ja": "三宮"}', 'SRID=4326;POINT(135.1956 34.6947)'),
+   '{"en": "Sannomiya", "ja": "三宮"}', 'SRID=4326;POINT(135.193969 34.695250)'),
   ('d0000000-0000-4000-8000-000000000204', 'd0000000-0000-4000-8000-000000000001', 'motomachi', 'motomachi',
-   '{"en": "Motomachi", "ja": "元町"}', 'SRID=4326;POINT(135.1866 34.6897)'),
+   '{"en": "Motomachi", "ja": "元町"}', 'SRID=4326;POINT(135.186605 34.689693)'),
   ('d0000000-0000-4000-8000-000000000205', 'd0000000-0000-4000-8000-000000000001', 'school', 'school',
-   '{"en": "School", "ja": "学校"}', 'SRID=4326;POINT(135.1880 34.7020)');
+   '{"en": "School", "ja": "学校"}', 'SRID=4326;POINT(135.188050 34.701758)');
 
 insert into public.route (id, operator_id, gtfs_id, slug, name, short_name, color, text_color)
 values (
@@ -50,12 +51,29 @@ values (
   '{"en": "Morning route A", "ja": "朝便A"}', 'A', '1E6FD9', 'FFFFFF'
 );
 
--- Shape: straight lines through the stops in order (a real shape follows the
--- roads; this one is enough for the demo).
+-- Shape: along real roads, in the driving direction (from an OSM-based router,
+-- © OpenStreetMap contributors, ODbL). On the hosted demo project it is put in
+-- place with supabase/scripts/demo-kobe-route.sql: keep both the same.
 insert into public.shape (id, operator_id, gtfs_id, geom, source)
 values (
   'd0000000-0000-4000-8000-000000000401', 'd0000000-0000-4000-8000-000000000001', 'morning-a-loop',
-  'SRID=4326;LINESTRING(135.1953 34.7067, 135.1915 34.6995, 135.1956 34.6947, 135.1866 34.6897, 135.1915 34.6995, 135.1880 34.7020)',
+  'SRID=4326;LINESTRING(
+    135.196651 34.704896, 135.196872 34.704536, 135.196999 34.704368, 135.196615 34.704233, 135.195900 34.704023, 135.195740 34.703934,
+    135.195617 34.703838, 135.195546 34.703762, 135.195506 34.703685, 135.195162 34.702691, 135.194047 34.699710, 135.194006 34.698445,
+    135.193984 34.698296, 135.193849 34.698157, 135.193749 34.698073, 135.192031 34.696894, 135.191885 34.697095, 135.191658 34.697510,
+    135.190653 34.699443, 135.190285 34.699294, 135.189755 34.699075, 135.189883 34.698921, 135.189976 34.698684, 135.190146 34.698382,
+    135.191028 34.698700, 135.191658 34.697510, 135.191942 34.697008, 135.192487 34.697395, 135.192725 34.697533, 135.193766 34.698236,
+    135.194006 34.698445, 135.193984 34.698296, 135.193956 34.697511, 135.193925 34.695250, 135.193923 34.694704, 135.193952 34.694409,
+    135.193997 34.694285, 135.194597 34.693207, 135.193536 34.692783, 135.191938 34.691929, 135.189725 34.690598, 135.189043 34.690165,
+    135.188922 34.690063, 135.188382 34.689740, 135.187800 34.689450, 135.187068 34.689208, 135.186088 34.688964, 135.185399 34.688724,
+    135.184836 34.688470, 135.184625 34.688357, 135.184239 34.688125, 135.183818 34.687831, 135.183758 34.687860, 135.183593 34.688016,
+    135.183583 34.688103, 135.184083 34.688441, 135.184284 34.688556, 135.184808 34.688821, 135.186039 34.689366, 135.186628 34.689663,
+    135.186757 34.689730, 135.188290 34.690387, 135.188541 34.690520, 135.187985 34.691171, 135.187529 34.691755, 135.187258 34.692065,
+    135.186929 34.692495, 135.186718 34.693079, 135.186357 34.693942, 135.190265 34.696055, 135.191149 34.696502, 135.191942 34.697008,
+    135.191658 34.697510, 135.191028 34.698700, 135.190653 34.699443, 135.190285 34.699294, 135.189568 34.699000, 135.189389 34.699332,
+    135.189374 34.699449, 135.189393 34.699577, 135.189337 34.699729, 135.189281 34.699736, 135.188895 34.700163, 135.188722 34.700485,
+    135.188623 34.700604, 135.188691 34.700799, 135.188784 34.700891, 135.188692 34.701074, 135.188687 34.701212, 135.188832 34.701443,
+    135.188806 34.701529, 135.188770 34.701556, 135.188445 34.701690, 135.188257 34.701698, 135.188072 34.701789)',
   'drawn'
 );
 
@@ -66,32 +84,18 @@ values (
   'Morning loop', 0
 );
 
--- dist_along_shape: cumulative distance between consecutive stops (the shape
--- vertices are the stops). ST_LineLocatePoint would put both Kitano-zaka
--- visits at the first one, which is exactly the loop problem.
-with seq (stop_sequence, stop_id, arrival_offset, departure_offset) as (
-  values
-    (1, 'd0000000-0000-4000-8000-000000000201'::uuid,    0,   60),
-    (2, 'd0000000-0000-4000-8000-000000000202'::uuid,  300,  330),
-    (3, 'd0000000-0000-4000-8000-000000000203'::uuid,  540,  600),
-    (4, 'd0000000-0000-4000-8000-000000000204'::uuid,  900,  930),
-    (5, 'd0000000-0000-4000-8000-000000000202'::uuid, 1260, 1290),
-    (6, 'd0000000-0000-4000-8000-000000000205'::uuid, 1500, 1500)
-),
-legs as (
-  select seq.*,
-         coalesce(
-           extensions.st_distance(s.location, lag(s.location) over (order by seq.stop_sequence)),
-           0
-         ) as leg_m
-  from seq
-  join public.stop s on s.id = seq.stop_id
-)
+-- dist_along_shape: metres along the line above. ST_LineLocatePoint would put
+-- both Kitano-zaka visits at the first one, which is exactly the loop problem.
 insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset, dist_along_shape)
-select 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000301',
-       stop_sequence, stop_id, arrival_offset, departure_offset,
-       round(sum(leg_m) over (order by stop_sequence)::numeric, 1)
-from legs;
+select 'd0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000301', v.*
+from (values
+  (1, 'd0000000-0000-4000-8000-000000000201'::uuid,    0,   60,      0),
+  (2, 'd0000000-0000-4000-8000-000000000202'::uuid,  300,  330, 1430.4),
+  (3, 'd0000000-0000-4000-8000-000000000203'::uuid,  540,  600, 2466.0),
+  (4, 'd0000000-0000-4000-8000-000000000204'::uuid,  900,  930, 4235.5),
+  (5, 'd0000000-0000-4000-8000-000000000202'::uuid, 1260, 1290, 5815.4),
+  (6, 'd0000000-0000-4000-8000-000000000205'::uuid, 1500, 1500, 6279.9)
+) as v (stop_sequence, stop_id, arrival_offset, departure_offset, dist_along_shape);
 
 -- School days: Monday–Friday (bits 0–4), school year 2026/27, no national
 -- holidays, winter break removed.
