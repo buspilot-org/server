@@ -2,7 +2,7 @@
 -- Uses the demo operator from seed.sql.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(26);
 
 -- Every table in public has RLS; anon has no write privileges.
 select is_empty(
@@ -27,6 +27,29 @@ select is(
     where pattern_id = 'd0000000-0000-4000-8000-000000000301'),
   1::bigint,
   'seed pattern serves one stop twice'
+);
+
+-- Seed: the loop follows roads, and every stop is at its place on the line.
+select cmp_ok(
+  (select extensions.st_npoints(geom::extensions.geometry) from public.shape
+    where id = 'd0000000-0000-4000-8000-000000000401'),
+  '>', 50, 'the seed line is more than straight pieces between the stops'
+);
+select is_empty(
+  $$ with point as (
+       select n, extensions.st_pointn(g, n)::extensions.geography as place,
+              case when n = 1 then 0 else extensions.st_length(extensions.st_makeline(array(
+                select extensions.st_pointn(g, i) from generate_series(1, n) i))::extensions.geography) end as m
+         from (select geom::extensions.geometry as g from public.shape
+                where id = 'd0000000-0000-4000-8000-000000000401') line,
+              generate_series(1, extensions.st_npoints(g)) n
+     )
+     select ps.stop_sequence
+       from public.pattern_stop ps join public.stop s on s.id = ps.stop_id
+      where ps.pattern_id = 'd0000000-0000-4000-8000-000000000301'
+        and not exists (select 1 from point p
+                         where abs(p.m - ps.dist_along_shape) < 1 and extensions.st_distance(p.place, s.location) < 8) $$,
+  'every seed stop is beside the line at its dist_along_shape'
 );
 
 -- trip_instance: unique (service_date, trip_id); route and pattern from the trip.
