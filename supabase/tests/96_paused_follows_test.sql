@@ -40,8 +40,9 @@ insert into public.trip_pattern (id, operator_id, route_id, name) values
 insert into public.pattern_stop (operator_id, pattern_id, stop_sequence, stop_id, arrival_offset, departure_offset) values
   (pg_temp.id('01'), pg_temp.id('31'), 1, pg_temp.id('21'), 0, 0), (pg_temp.id('01'), pg_temp.id('31'), 2, pg_temp.id('23'), 1800, 1800),
   (pg_temp.id('01'), pg_temp.id('32'), 1, pg_temp.id('22'), 0, 0), (pg_temp.id('01'), pg_temp.id('32'), 2, pg_temp.id('23'), 1800, 1800);
-insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
-  (pg_temp.id('41'), pg_temp.id('01'), 'Daily', 127, pg_temp.day(-10), pg_temp.day(200));
+-- Also on national holidays: the days here are counted from today.
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays) values
+  (pg_temp.id('41'), pg_temp.id('01'), 'Daily', 127, pg_temp.day(-10), pg_temp.day(200), false);
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time) values
   (pg_temp.id('51'), pg_temp.id('01'), pg_temp.id('31'), pg_temp.id('41'), 8 * 3600);
 insert into auth.users (id) values (pg_temp.id('a0')), (pg_temp.id('b0')), (pg_temp.id('c0'));
@@ -179,8 +180,8 @@ select is(pg_temp.noted(), 'a1 a2', 'a route for members: only for a device that
 rollback to savepoint told;
 
 -- Follows of one device that pause at different hours: one push.
-insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date) values
-  (pg_temp.id('42'), pg_temp.id('01'), 'Later', 127, pg_temp.day(-10), pg_temp.day(200));
+insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays) values
+  (pg_temp.id('42'), pg_temp.id('01'), 'Later', 127, pg_temp.day(-10), pg_temp.day(200), false);
 insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time) values
   (pg_temp.id('52'), pg_temp.id('01'), pg_temp.id('32'), pg_temp.id('42'), 17 * 3600);
 update public.subscription set pause_push_requested_at = null where id = pg_temp.id('c2');
