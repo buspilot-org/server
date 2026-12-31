@@ -1,5 +1,6 @@
 /**
- * Emulator drive of the demo route 朝便A (seed pattern …0301) on 2026-11-30,
+ * Emulator drive of the demo route 朝便A (seed pattern …0301, on
+ * its straight line of before #552) on 2026-11-30,
  * as the engine stored it (recent_position, server#57): `adb emu geo fix`
  * along the shape at 30 km/h, standing about 20 s at each stop. The
  * emulator reported a GPS course of about 0° (north) whatever the direction

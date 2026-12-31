@@ -17,8 +17,18 @@
 -- map shows them on the new line.
 --
 -- One statement (a DO block): it writes all or nothing. Safe to run again: a
--- second run changes nothing. It stops, without writing, while a trip runs on
--- the line, and where the line, a stop or a stop list was changed in Office.
+-- second run changes nothing. It stops, without writing, while a trip with one
+-- of these stops runs, and where the line, a stop or a stop list was changed in
+-- Office. Run it when no trip is about to start.
+--
+-- `db query` does not show notices. To see the result (95 points, and the
+-- distances 0, 1430.4, 2466, 4235.5, 5815.4, 6279.9 for each pattern):
+--   npx supabase db query --remote --read-only "select p.name,
+--     extensions.st_npoints(s.geom::extensions.geometry) as points,
+--     array_agg(ps.dist_along_shape order by ps.stop_sequence) as distances
+--     from public.shape s join public.trip_pattern p on p.shape_id = s.id
+--     join public.pattern_stop ps on ps.pattern_id = p.id
+--    where s.id = 'd0000000-0000-4000-8000-000000000401' group by p.id, s.id"
 --
 -- Line from an OSM-based router, © OpenStreetMap contributors (ODbL). The same
 -- line, places and distances are in seed.sql: keep both the same.
@@ -64,14 +74,6 @@ begin
     raise exception 'The line of the Morning loop was changed: check it by hand.';
   end if;
 
-  if exists (
-    select 1 from public.trip_instance ti
-      join public.trip_pattern p on p.id = ti.pattern_id
-     where p.shape_id = c_shape and ti.status = 'active'
-  ) then
-    raise exception 'A trip runs on this line now: run this again after it has ended.';
-  end if;
-
   create temporary table kobe_stop on commit drop as
     select * from (values
       ('d0000000-0000-4000-8000-000000000201'::uuid, 'SRID=4326;POINT(135.1953 34.7067)'::extensions.geography, 'SRID=4326;POINT(135.196690 34.704912)'::extensions.geography),
@@ -89,6 +91,17 @@ begin
       (5, 'd0000000-0000-4000-8000-000000000202'::uuid, 5815.4::double precision),
       (6, 'd0000000-0000-4000-8000-000000000205'::uuid, 6279.9::double precision)
     ) as v (stop_sequence, stop_id, dist);
+
+  if exists (
+    select 1 from public.trip_instance ti
+     where ti.operator_id = c_operator and ti.status = 'active'
+       and (exists (select 1 from public.pattern_stop ps join kobe_stop k on k.id = ps.stop_id
+                     where ps.pattern_id = ti.pattern_id)
+         or exists (select 1 from public.trip_instance_stop ts join kobe_stop k on k.id = ts.stop_id
+                     where ts.trip_instance_id = ti.id))
+  ) then
+    raise exception 'A trip with one of these stops runs now: run this again after it has ended.';
+  end if;
 
   select string_agg(k.id::text, ', ') into v_bad
     from kobe_stop k left join public.stop s on s.id = k.id and s.operator_id = c_operator
