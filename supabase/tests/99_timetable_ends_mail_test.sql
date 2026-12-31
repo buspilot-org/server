@@ -198,6 +198,8 @@ select is((select count(*) from private.claim_timetable_end_mail()), 0::bigint, 
 update public.operator set timezone = pg_temp.zone(12) where id = pg_temp.op();
 select pg_temp.clear(), pg_temp.calendar('d1', -100, 20, 31, 'c1', 'c2'), pg_temp.calendar('d2', -100, 20, 96, 'c1'), pg_temp.calendar('d3', -100, 200, 96, 'c2');
 select private.queue_timetable_end_mails();
+-- Both owners' emails are queued at the same moment, in no fixed order: here a1 comes first.
+update private.timetable_end_mail set event_at = event_at - interval '1 second' where user_id = pg_temp.id('a1');
 update public.service_calendar set end_date = pg_temp.today() + 200 where id in (pg_temp.id('d1'), pg_temp.id('d2'));
 select is((select count(*) from private.claim_timetable_end_mail()), 0::bigint, 'nothing to send once it was extended');
 update public.service_calendar set end_date = pg_temp.today() + 20 where id in (pg_temp.id('d1'), pg_temp.id('d2'));
