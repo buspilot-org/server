@@ -94,13 +94,13 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
     assert.equal(s.store.instance('T1').status, 'completed');
   });
 
-  it('leaving soon, or late: half a minute is enough', async () => {
+  it('leaving soon, or late: a minute is enough', async () => {
     for (const start of ['08:07', '08:03']) {
       const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', start)]));
       const t = await runFirst(s);
-      await stand(s, t, plus(t.time, 40 * S));
+      await stand(s, t, plus(t.time, 70 * S));
       const after = endedAfterS(s);
-      assert.ok(after >= 30 && after <= 45, `${start}: ended after ${String(after)} s`);
+      assert.ok(after >= 60 && after <= 75, `${start}: ended after ${String(after)} s`);
     }
   });
 
@@ -119,9 +119,10 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
     assert.deepEqual(s.transitions('T2'), ['1:arrived', '1:departed']);
   });
 
-  const stays = async (name: string, def: RouteDef, prepare?: (s: Scenario) => Promise<void>): Promise<void> => {
+  const stays = async (name: string, def: RouteDef, prepare?: (s: Scenario) => void): Promise<void> => {
     const s = await Scenario.create(def);
-    await prepare?.(s);
+    prepare?.(s);
+    await s.reload();
     const t = await runFirst(s);
     await stand(s, t, plus(t.time, 6 * MIN));
     assert.equal(s.store.instance('T1').status, 'active', name);
@@ -139,10 +140,9 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
   });
 
   it('a trip nobody drove before this one is not the next one', async () => {
-    await stays('missed', block([trip('T0', '07:50'), trip('T1', '08:00')]), async (s) => {
+    await stays('missed', block([trip('T0', '07:50'), trip('T1', '08:00')]), (s) => {
       // T0 was given to this bus and never started: it is still due at 08:10.
       assert.equal(s.store.instance('T0').status, 'planned');
-      await Promise.resolve();
     });
   });
 
@@ -182,6 +182,68 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
     assert.equal(s.store.rows.shifts.length, 1);
   });
 
+  it('the phone pauses during the wait: the bus counts as at the first stop as soon as the finished trip ends', async () => {
+    const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:25')]));
+    const t = await runFirst(s);
+    // No position any more from a few minutes before the next trip is due.
+    await stand(s, t, plus(s.tripStart('T2'), -16 * MIN));
+    await s.tickAt(plus(s.tripStart('T2'), -14 * MIN));
+    assert.equal(s.store.instance('T1').status, 'completed');
+    const shown = s.engine.atStartStop('T2');
+    assert.equal(shown?.sequence, 1);
+    assert.equal(shown.since.getTime(), arrivedAt(s, 'T1', 3).getTime());
+  });
+
+  it('moving up to a bay, or off to the depot: the next trip does not start long before its time', async () => {
+    for (const [waitS, upM] of [[20, 120], [180, 45], [20, 60], [180, 120]] as const) {
+      const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20')]));
+      const at = await stand(s, await runFirst(s), plus(s.clock.now(), waitS * S));
+      const up = new Track(s.shape, at.time);
+      up.drive(upM, 15).dwell(60);
+      await s.feed(up.fixes, { tickEveryS: 10 });
+      assert.equal(s.store.instance('T2').status, 'planned', `${String(upM)} m after ${String(waitS)} s`);
+
+      // And it does start from there, on time.
+      const left = new Track(s.shape, s.tripStart('T2'), { startM: upM });
+      left.drive(upM + 200, 25);
+      await s.feed(left.fixes, { tickEveryS: 10 });
+      const next = s.store.instance('T2');
+      assert.ok(next.startedAt && next.startedAt.getTime() - s.tripStart('T2').getTime() <= 30 * S, 'starts on time from the bay');
+      assert.equal(s.transitions('T2')[0], '1:arrived');
+    }
+  });
+
+  it('leaving early for good: the next trip starts after 150 m', async () => {
+    const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20')]));
+    const t = await stand(s, await runFirst(s), plus(s.clock.now(), 3 * MIN));
+    const left = new Track(s.shape, t.time);
+    left.drive(500, 25);
+    await s.feed(left.fixes, { tickEveryS: 10 });
+    assert.equal(s.store.instance('T2').status, 'active');
+  });
+
+  it('a live trip with planned times is the next one: it goes first, and the finished trip stays open', async () => {
+    await stays('live trip elsewhere', block([trip('T1', '08:00'), trip('T2', '08:20')]), (s) => {
+      s.addLiveTrip({
+        id: 'L', serviceDate: DATE,
+        stops: [{ sequence: 1, at: { x: 5000, y: 0 }, plannedDeparture: new Date(`${DATE}T08:20:00+09:00`) }, { sequence: 2, at: { x: 9000, y: 0 } }],
+      });
+    });
+  });
+
+  it('a restart while the bus leaves: the queued positions tell when the trip ended', async () => {
+    const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20')]));
+    const t = await runFirst(s);
+    s.clock.set(plus(t.time, 4 * MIN));
+    await s.restart();
+    await s.tickAt(plus(t.time, 4 * MIN + 5 * S));
+    assert.equal(s.store.instance('T1').status, 'active');
+    const left = new Track(s.shape, t.time);
+    left.drive(600, 25);
+    await s.feed(left.fixes, { tickEveryS: 10, latencyS: 250 });
+    assert.equal(s.transitions('T1').at(-1), '3:departed');
+  });
+
   it('two shifts on the bus: nothing ends while it is open whose phone is the bus', async () => {
     const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20')]));
     s.store.rows.vehicles = s.store.rows.vehicles.map((v) => ({ ...v, deviceId: null, signInRequired: true }));
@@ -212,6 +274,9 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
       { ...first, instance: { ...first.instance, ...instance }, progress: { ...first.progress, ...progress } }, [second], plus(t.time, 5 * MIN), s.thresholds,
     );
     assert.equal(next({}), second);
+    // The bus's next trip starts elsewhere; the one after it, from here, does not count.
+    const elsewhere = { ...second, instance: { ...second.instance, startAt: plus(second.instance.startAt, -8 * MIN), pattern: second.instance.pattern && { ...second.instance.pattern, stops: second.instance.pattern.stops.slice(1) } } };
+    assert.equal(nextTripFromFinalStop(first, [second, elsewhere], plus(t.time, 3 * MIN), s.thresholds), undefined);
     assert.equal(next({ finalLeaveCount: 1 }), undefined);
     assert.equal(next({ stops: first.progress.stops.map((x) => (x.sequence === 2 ? { ...x, state: 'upcoming' } : x)) }), undefined);
     assert.equal(next({}, { recording: true }), undefined);

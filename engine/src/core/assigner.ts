@@ -305,12 +305,15 @@ export function nextTripFromFinalStop(tr: TripRuntime, own: readonly TripRuntime
   // A drive that records a line goes on until the crew end it.
   if (!atFinalStop(p) || p.finalLeaveCount > 0 || arrivedAt === null || xy === null || tr.instance.recording === true) return undefined;
   const stoodS = secondsBetween(arrivedAt, now);
-  return own.find((next) => {
-    const first = next.instance.pattern?.stops[0];
-    if (first === undefined || distance(xy, first.point) > t.atStartStopM || next.instance.startAt <= scheduleStart(tr)) return false;
-    const soon = secondsBetween(now, next.instance.startAt) <= t.finalStopNextTripS;
-    return stoodS >= (soon ? t.finalStopNextTripSoonS : t.finalStopNextTripS);
-  });
+  // The one the bus would be named for now (compareDue), wherever it starts.
+  const [due] = own
+    .filter((x) => x.instance.startAt > scheduleStart(tr))
+    .map((x): DueTrip => ({ tr: x, rank: 1 }))
+    .sort(compareDue(now));
+  const first = due?.tr.instance.pattern?.stops[0];
+  if (due === undefined || first === undefined || distance(xy, first.point) > t.atStartStopM) return undefined;
+  const soon = secondsBetween(now, due.tr.instance.startAt) <= t.finalStopNextTripS;
+  return stoodS >= (soon ? t.finalStopNextTripSoonS : t.finalStopNextTripS) ? due.tr : undefined;
 }
 
 /** A vehicle's streak of fixes towards starting one trip (kept per vehicle and trip, outside the trip's state). */
@@ -347,6 +350,8 @@ export function evaluateStart(
   at: Date,
   speedKmh: number,
   t: Thresholds,
+  /** The trip the vehicle has just ended. */
+  before?: TripRuntime,
 ): StartEvaluation {
   const pattern = tr.instance.pattern;
   if (pattern === null) return { streak: null, startM: null };
@@ -363,7 +368,12 @@ export function evaluateStart(
       }
     : { startM: proj.m, lastM: proj.m, count: 1, atFirstStopSince: atFirstStop ? at : null };
   const moving = speedKmh >= t.arrivedMaxSpeedKmh;
-  if (moving && streak.count >= t.autoStartConfirmFixes && proj.m - streak.startM >= t.autoStartMinAdvanceM) {
+  // Where the trip before ended, a bus also moves without leaving for this one (server#551).
+  const end = before?.instance.pattern?.stops.at(-1);
+  const early = end !== undefined && first !== undefined && distance(end.point, first.point) <= t.atStartStopM
+    && secondsBetween(at, tr.instance.startAt) > t.earlyStartS;
+  const advanceM = early ? t.earlyStartMinAdvanceM : t.autoStartMinAdvanceM;
+  if (moving && streak.count >= t.autoStartConfirmFixes && proj.m - streak.startM >= advanceM) {
     return { streak, startM: proj.m };
   }
   return { streak, startM: null };
