@@ -147,6 +147,14 @@ export interface Thresholds {
    */
   atStartStopStayS: number;
 
+  /**
+   * At its last stop, a trip ends after this long (s) when the bus's next
+   * trip starts there (nextTripFromFinalStop): time to let everybody off.
+   */
+  finalStopNextTripS: number;
+  /** …and after this long (s) when that trip leaves within finalStopNextTripS, or should have left. */
+  finalStopNextTripSoonS: number;
+
   /** ETA lower bound: the remaining distance at this speed (km/h). */
   etaMaxSpeedKmh: number;
   /** Only write an ETA when it moved by at least this much (s). */
@@ -200,6 +208,8 @@ export const defaultThresholds: Thresholds = {
   atStartStopM: 75,
   atStartStopPausedS: 17 * 60,
   atStartStopStayS: 4 * 60,
+  finalStopNextTripS: 120,
+  finalStopNextTripSoonS: 30,
   etaMaxSpeedKmh: 60,
   etaWriteThresholdS: 30,
   maxFutureFixS: 300,

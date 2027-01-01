@@ -77,23 +77,21 @@ describe('replay: a loop ending on its starting street (server#230)', () => {
     assert.ok(arrived && arrived.at.getTime() - first.back.getTime() <= 30_000, 'arrived within 30 s of getting back');
 
     // Waiting at the hotel for the 08:40 trip, then the next loop.
+    for (const min of [1, 2, 3]) await s.tickAt(new Date(t.time.getTime() + min * MIN));
     const t2 = new Track(s.shape, t.time);
     const second = loop(s, t2, s.tripStart('T0840'));
     t2.dwell(5 * 60);
     await s.feed(t2.fixes, { tickEveryS: 30 });
 
-    assert.deepEqual(s.transitions('T0820'), FULL_RUN);
+    // Ended at the last stop: it is not seen leaving it.
+    assert.deepEqual(s.transitions('T0820'), FULL_RUN.slice(0, -1));
     const done = s.store.instance('T0820');
     assert.equal(done.status, 'completed');
-    assert.ok(done.endedAt && done.endedAt.getTime() - s.tripStart('T0840').getTime() <= MIN, 'ended when the bus pulled away for the next trip');
+    assert.ok(done.endedAt && done.endedAt.getTime() - arrived.at.getTime() <= 3 * MIN, 'ended while the bus waited for the next trip (server#551)');
 
     const next = s.store.instance('T0840');
     assert.ok(next.startedAt && Math.abs(next.startedAt.getTime() - s.tripStart('T0840').getTime()) <= MIN, 'the next trip started on schedule');
-    // The bus waited at the hotel while the 08:20 trip was still running
-    // (parked at its last stop), so the 08:40 trip does not know it stood
-    // at its first stop: passed, not arrived (back-to-back trips, a known
-    // limit apart from server#230).
-    assert.deepEqual(s.transitions('T0840'), ['1:passed', '2:arrived', '2:departed', '3:arrived']);
+    assert.deepEqual(s.transitions('T0840'), ['1:arrived', '1:departed', '2:arrived', '2:departed', '3:arrived']);
     const arrived2 = s.store.transitions.find((x) => x.tripInstanceId === 'T0840' && x.sequence === 3 && x.state === 'arrived');
     assert.ok(arrived2 && arrived2.at.getTime() - second.back.getTime() <= 30_000, 'the next trip arrives back too');
     assert.equal(next.status, 'active', 'parked at its last stop until the bus leaves');

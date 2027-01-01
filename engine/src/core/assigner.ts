@@ -58,7 +58,7 @@ import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
 import { scheduledOffsetAt } from './eta.ts';
 import { addSeconds, secondsBetween } from './time.ts';
-import { hasTimetable } from './types.ts';
+import { hasTimetable, isFinalStopState } from './types.ts';
 import type { TripInstance, TripProgress, TripRuntime, Vehicle } from './types.ts';
 
 /**
@@ -281,6 +281,36 @@ export function ownScheduledDue(
   refused: (tr: TripRuntime) => boolean = () => false,
 ): TripRuntime[] {
   return startCandidates(trips, vehicle, at, t).filter((tr) => (tr.progress.vehicleId ?? tr.scheduledVehicleId) === vehicle.id && !refused(tr));
+}
+
+/** The bus has arrived at the trip's last stop, no other stop is open, and it is not known to have left. */
+export function atFinalStop(p: TripProgress): boolean {
+  const last = p.stops[p.stops.length - 1];
+  return p.status === 'active' && last?.state === 'arrived'
+    && p.stops.every((s) => s === last || isFinalStopState(s.state));
+}
+
+/**
+ * The bus's next trip, if it starts where this one ended and the bus has
+ * stood there long enough to let everybody off (server#551). The finished
+ * trip ends then: otherwise it would stay open until the bus leaves, and hide
+ * the next departure for the whole wait (a loop). `own`: the due trips of this
+ * vehicle (ownScheduledDue); one any vehicle may run is not known to be its
+ * next. Nor is one planned before this trip: nobody drove that one.
+ */
+export function nextTripFromFinalStop(tr: TripRuntime, own: readonly TripRuntime[], now: Date, t: Thresholds): TripRuntime | undefined {
+  const p = tr.progress;
+  const arrivedAt = p.stops[p.stops.length - 1]?.arrivedAt ?? null;
+  const xy = p.lastFixXY;
+  // A drive that records a line goes on until the crew end it.
+  if (!atFinalStop(p) || p.finalLeaveCount > 0 || arrivedAt === null || xy === null || tr.instance.recording === true) return undefined;
+  const stoodS = secondsBetween(arrivedAt, now);
+  return own.find((next) => {
+    const first = next.instance.pattern?.stops[0];
+    if (first === undefined || distance(xy, first.point) > t.atStartStopM || next.instance.startAt <= scheduleStart(tr)) return false;
+    const soon = secondsBetween(now, next.instance.startAt) <= t.finalStopNextTripS;
+    return stoodS >= (soon ? t.finalStopNextTripSoonS : t.finalStopNextTripS);
+  });
 }
 
 /** A vehicle's streak of fixes towards starting one trip (kept per vehicle and trip, outside the trip's state). */
