@@ -213,6 +213,28 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
     }
   });
 
+  it('a trip nobody drove does not start in place of the one that is still too early', async () => {
+    // 07:50 never driven, the bus moves up at 08:12.
+    let s = await Scenario.create(block([trip('T0', '07:50'), trip('T1', '08:00'), trip('T2', '08:20')]));
+    let t = await stand(s, await runFirst(s), plus(s.tripStart('T1'), 12 * MIN));
+    await s.feed(new Track(s.shape, t.time).drive(60, 15).dwell(30).fixes, { tickEveryS: 10 });
+    assert.deepEqual(['T0', 'T2'].map((id) => s.store.instance(id).status), ['planned', 'planned']);
+
+    // The bus stays for the 08:20, and leaves for the 08:40 a few minutes early.
+    s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20'), trip('T3', '08:40')]));
+    t = await stand(s, await runFirst(s), plus(s.tripStart('T3'), -4 * MIN));
+    await s.feed(new Track(s.shape, t.time).drive(600, 25).fixes, { tickEveryS: 10 });
+    assert.deepEqual(['T2', 'T3'].map((id) => s.store.instance(id).status), ['planned', 'active']);
+  });
+
+  it('the last position before the silence shows the bus moving: it does not count as waiting', async () => {
+    const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:25')]));
+    const t = await stand(s, await runFirst(s), plus(s.tripStart('T2'), -16 * MIN));
+    await s.feed([{ t: plus(t.time, 5 * S), xy: { x: 40, y: 0 }, speedKmh: 20 }]);
+    await s.tickAt(plus(s.tripStart('T2'), -13 * MIN));
+    assert.equal(s.engine.atStartStop('T2'), undefined);
+  });
+
   it('leaving early for good: the next trip starts after 150 m', async () => {
     const s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20')]));
     const t = await stand(s, await runFirst(s), plus(s.clock.now(), 3 * MIN));

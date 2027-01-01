@@ -350,8 +350,6 @@ export function evaluateStart(
   at: Date,
   speedKmh: number,
   t: Thresholds,
-  /** The trip the vehicle has just ended. */
-  before?: TripRuntime,
 ): StartEvaluation {
   const pattern = tr.instance.pattern;
   if (pattern === null) return { streak: null, startM: null };
@@ -368,15 +366,25 @@ export function evaluateStart(
       }
     : { startM: proj.m, lastM: proj.m, count: 1, atFirstStopSince: atFirstStop ? at : null };
   const moving = speedKmh >= t.arrivedMaxSpeedKmh;
-  // Where the trip before ended, a bus also moves without leaving for this one (server#551).
-  const end = before?.instance.pattern?.stops.at(-1);
-  const early = end !== undefined && first !== undefined && distance(end.point, first.point) <= t.atStartStopM
-    && secondsBetween(at, tr.instance.startAt) > t.earlyStartS;
-  const advanceM = early ? t.earlyStartMinAdvanceM : t.autoStartMinAdvanceM;
-  if (moving && streak.count >= t.autoStartConfirmFixes && proj.m - streak.startM >= advanceM) {
+  if (moving && streak.count >= t.autoStartConfirmFixes && proj.m - streak.startM >= t.autoStartMinAdvanceM) {
     return { streak, startM: proj.m };
   }
   return { streak, startM: null };
+}
+
+/**
+ * Whether the bus may only be moving up to a bay or driving off to the depot
+ * (server#551): `before`, the trip it ended last, ended where this one starts,
+ * this one is not due for a while, and the bus has not come far along its
+ * route. Asked of the trip chooseStart took: a missed one must not start
+ * in its place.
+ */
+export function startsTooEarly(chosen: { trip: TripRuntime; startM: number; streak: StartStreak | null }, before: TripRuntime | undefined, at: Date, t: Thresholds): boolean {
+  const end = before?.instance.pattern?.stops.at(-1);
+  const first = chosen.trip.instance.pattern?.stops[0];
+  return end !== undefined && first !== undefined && chosen.streak !== null && distance(end.point, first.point) <= t.atStartStopM
+    && secondsBetween(at, chosen.trip.instance.startAt) > t.earlyStartS
+    && chosen.startM - chosen.streak.startM < t.earlyStartMinAdvanceM;
 }
 
 /**
