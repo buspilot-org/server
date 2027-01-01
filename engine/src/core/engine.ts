@@ -22,7 +22,7 @@ import { errorMessage } from '../log.ts';
 import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
 import type { DueTrip, StartStreak } from './assigner.ts';
 import {
-  activeTrip, atFinalStop, chooseStart, compareDue, evaluateStart, liveStartCandidates, nextTripFromFinalStop, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance,
+  activeTrip, atFinalStop, chooseStart, compareDue, evaluateStart, liveStartCandidates, nextTripFromFinalStop, ownScheduledDue, ownTimedLiveDue, plannedAfter, releasedProgress, scheduledInstance,
   startCandidates, startsTooEarly, takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
@@ -1628,7 +1628,7 @@ export class Engine {
       // next trip, so that one starts as soon as the bus pulls away (server#551).
       if (atFinalStop(before) && !justStarted) {
         streaks = new Map();
-        this.#evaluateStarts(this.#ownDue(vehicle, at), this.#streaks.get(vehicle.id), streaks, xy, at, p.speedKmh);
+        this.#evaluateStarts(plannedAfter(trip, this.#ownDue(vehicle, at)), this.#streaks.get(vehicle.id), streaks, xy, at, p.speedKmh);
       }
 
       updates.set(trip, { base: before, next: progress });

@@ -283,6 +283,11 @@ export function ownScheduledDue(
   return startCandidates(trips, vehicle, at, t).filter((tr) => (tr.progress.vehicleId ?? tr.scheduledVehicleId) === vehicle.id && !refused(tr));
 }
 
+/** Of these trips, those planned after `tr`: one planned before it, nobody drove. */
+export function plannedAfter(tr: TripRuntime, trips: readonly TripRuntime[]): TripRuntime[] {
+  return trips.filter((x) => x.instance.startAt > scheduleStart(tr));
+}
+
 /** The bus has arrived at the trip's last stop, no other stop is open, and it is not known to have left. */
 export function atFinalStop(p: TripProgress): boolean {
   const last = p.stops[p.stops.length - 1];
@@ -306,8 +311,7 @@ export function nextTripFromFinalStop(tr: TripRuntime, own: readonly TripRuntime
   if (!atFinalStop(p) || p.finalLeaveCount > 0 || arrivedAt === null || xy === null || tr.instance.recording === true) return undefined;
   const stoodS = secondsBetween(arrivedAt, now);
   // The one the bus would be named for now (compareDue), wherever it starts.
-  const [due] = own
-    .filter((x) => x.instance.startAt > scheduleStart(tr))
+  const [due] = plannedAfter(tr, own)
     .map((x): DueTrip => ({ tr: x, rank: 1 }))
     .sort(compareDue(now));
   const first = due?.tr.instance.pattern?.stops[0];

@@ -220,6 +220,12 @@ describe('replay: the next departure at the last stop of a loop (server#551)', (
     await s.feed(new Track(s.shape, t.time).drive(60, 15).dwell(30).fixes, { tickEveryS: 10 });
     assert.deepEqual(['T0', 'T2'].map((id) => s.store.instance(id).status), ['planned', 'planned']);
 
+    // The same while the next one is not due yet.
+    s = await Scenario.create(block([trip('T0', '07:50'), trip('T1', '08:00'), trip('T2', '08:40')]));
+    t = await stand(s, await runFirst(s), plus(s.tripStart('T1'), 12 * MIN));
+    await s.feed(new Track(s.shape, t.time).drive(120, 15).dwell(30).fixes, { tickEveryS: 10 });
+    assert.deepEqual(['T0', 'T2'].map((id) => s.store.instance(id).status), ['planned', 'planned']);
+
     // The bus stays for the 08:20, and leaves for the 08:40 a few minutes early.
     s = await Scenario.create(block([trip('T1', '08:00'), trip('T2', '08:20'), trip('T3', '08:40')]));
     t = await stand(s, await runFirst(s), plus(s.tripStart('T3'), -4 * MIN));
