@@ -17,10 +17,10 @@
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
+    "@hono/node-server": "^2.1.13",
     "@modelcontextprotocol/server": "^2.6.0",
     "aws4fetch": "1.0.20",
-    "hono": "^5.0.2",
+    "hono": "^5.0.3",
     "nodemailer": "10.6.10",
     "postgres": "^4.3.0",
     "zod": "^4.6.7"
@@ -34,6 +34,6 @@
     "eslint": "^10.17.0",
     "gtfs-realtime-bindings": "3.0.0",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.75.0"
+    "typescript-eslint": "^8.76.0"
   }
 }
