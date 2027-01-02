@@ -135,7 +135,6 @@ select lives_ok($$ select private.end_follows_of_ended_patterns(pg_temp.noon(0))
 select is((select count(*) from public.follow_notice where device_id = pg_temp.id('f1')), 3::bigint, 'without telling twice');
 
 -- Drafts set the dates --------------------------------------------------------------
-create or replace function private.timetable_changeover_ready() returns boolean language sql immutable set search_path = '' as $$ select true $$;
 insert into public.national_holiday (date, name) values ('2099-01-01', '{"ja": "元日"}') on conflict do nothing;
 update public.trip_pattern set valid_from = null, valid_until = null where operator_id = pg_temp.id('1');
 update public.service_calendar set end_date = pg_temp.today() + 100 where id = pg_temp.id('51');

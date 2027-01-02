@@ -6,7 +6,7 @@
 -- first day on it must be the draft, and on other routes nothing may change.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(112);
+select plan(113);
 
 insert into auth.users (id, email, is_anonymous) values
   ('ed486000-0000-4000-8000-0000000000e1', 'editor-draft@example.test', false),
@@ -177,12 +177,14 @@ create function pg_temp.next_doc() returns jsonb language sql as $$
                                   jsonb_build_object('from', pg_temp.today() + 80, 'to', pg_temp.today() + 200)))),
     'r|wk|a 8:00, b 8:10 8:12, c 8:20', 'r|wk|a 9:05, b 9:15 9:17, c 9:25', 'r|wk|a 11:00, b 11:12, c 11:30', 'r|wk|a 12:00, d 12:20')
 $$;
+select is(private.timetable_changeover_ready(), true, 'a route that already runs may get a new timetable (server#523)');
+-- Switched off again: refused.
+create or replace function private.timetable_changeover_ready() returns boolean language sql immutable set search_path = '' as $$ select false $$;
 select pg_temp.act_as('e1');
 select pg_temp.draft(2, 5, 90, pg_temp.next_doc());
-select is(pg_temp.codes(2, 'must_fix'), 'running_route_not_yet', 'a route that runs waits for the changeover (server#487, server#485)');
+select is(pg_temp.codes(2, 'must_fix'), 'running_route_not_yet', 'switched off, a route that runs is refused');
 select throws_ok($$ select public.apply_timetable_draft(pg_temp.id(2), 'x') $$, '23514', null, 'and is not applied');
 reset role;
--- From here on as if those two were built.
 create or replace function private.timetable_changeover_ready() returns boolean language sql immutable set search_path = '' as $$ select true $$;
 
 select pg_temp.keep('before2', 'select * from pg_temp.service(0, 120)');
