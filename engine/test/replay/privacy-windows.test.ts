@@ -100,6 +100,96 @@ function run(s: Scenario, from: Date): Track {
   return t;
 }
 
+/** The trip the system check names, which the crew app follows. */
+function checked(s: Scenario): string | null {
+  const vehicle = s.engine.vehiclesOf(OPERATOR).find((v) => v.id === VEHICLE);
+  assert.ok(vehicle);
+  const r = s.engine.vehicleCheck(vehicle, null);
+  return r && 'trip' in r.trip ? r.trip.trip.instance.id : null;
+}
+
+describe('a trip nobody drove (server#533)', () => {
+  it('does not hide the next one: the trip shown before departure is the one that starts', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' }, // due until 08:15
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    // What the crew app follows (the system check) and what is stored.
+    const shown = (phase: string, id: string, message: string): void => {
+      assert.equal(stored(s).phase, phase, message);
+      assert.equal(stored(s).tripInstanceId, id, message);
+      assert.equal(checked(s), id, `${message} (check)`);
+    };
+    await at(s, local('07:44'), DEPOT, 20);
+    shown('before_start', missed, 'late for the first trip');
+    await at(s, local('07:46'), DEPOT, 20);
+    shown('before_start', next, 'nearer to the next one');
+    await at(s, local('08:02'), NEAR_FIRST_STOP);
+    shown('at_start_stop', next, 'at the first stop');
+    const t = new Track(s.shape, local('08:03'));
+    t.dwell(30);
+    t.drive(STOP_M[2] - 5, 30);
+    await s.feed(t.fixes);
+    shown('on_trip', next, 'and that one starts');
+  });
+
+  it('a bus that waits at the first stop meanwhile moves on to the next trip and stays "there since" its arrival', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' },
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    await at(s, local('07:44'), NEAR_FIRST_STOP);
+    assert.ok(s.engine.atStartStop(missed));
+    // 90 m away: outside the 75 m, inside the margin for leaving.
+    await at(s, local('07:46'), { x: 0, y: 90 });
+    assert.equal(s.engine.atStartStop(missed), undefined);
+    assert.equal(s.engine.atStartStop(next)?.since.getTime(), local('07:44').getTime());
+    assert.equal(checked(s), next);
+  });
+
+  it('a phone that paused at the first stop does not keep the crew app on the missed trip', async () => {
+    const [missed, next] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: missed, serviceDate: DATE, start: '07:30' },
+      { id: next, serviceDate: DATE, start: '08:00' },
+    ]));
+    for (const m of ['07:38', '07:40', '07:43']) await at(s, local(m), NEAR_FIRST_STOP);
+    assert.equal(checked(s), missed);
+    await s.tickAt(local('07:50')); // no position since: the bus still counts as waiting there
+    assert.ok(s.engine.atStartStop(missed));
+    assert.equal(checked(s), next);
+  });
+
+  it('out and back: the crew app keeps the trip from the stop where the late bus waits', async () => {
+    const [out, back] = ['00000000-0000-4000-8000-0000000007d1', '00000000-0000-4000-8000-0000000007d2'];
+    const s = await Scenario.create(germanSchool([
+      { id: out, serviceDate: DATE, start: '07:30' },
+      { id: back, serviceDate: DATE, start: '07:40' },
+    ]));
+    // The way back: the same line from its other end.
+    const { shapes, patterns, patternStops, instances } = s.store.rows;
+    const [shape, pattern] = [shapes[0], patterns[0]];
+    assert.ok(shape && pattern);
+    const last = Math.max(...patternStops.map((p) => p.sequence));
+    s.store.rows.shapes = [...shapes, { ...shape, id: 'shape-back', coordinates: [...shape.coordinates].reverse() }];
+    s.store.rows.patterns = [...patterns, { ...pattern, id: 'pattern-back', shapeId: 'shape-back' }];
+    s.store.rows.patternStops = [...patternStops, ...patternStops.map((p) => ({
+      ...p, patternId: 'pattern-back', sequence: last + 1 - p.sequence, distAlongShape: null,
+      arrivalOffsetS: (last - p.sequence) * 120, departureOffsetS: (last - p.sequence) * 120,
+    }))];
+    s.store.rows.instances = instances.map((i) => (i.id === back ? { ...i, patternId: 'pattern-back' } : i));
+    await s.restart();
+
+    await at(s, local('07:36'), DEPOT);
+    assert.equal(checked(s), back, 'elsewhere: the nearest start');
+    await at(s, local('07:37'), NEAR_FIRST_STOP);
+    assert.equal(stored(s).tripInstanceId, out);
+    assert.equal(checked(s), out);
+  });
+});
+
 describe('privacy windows: a scheduled trip, phase by phase', () => {
   it('stores and shows the position only on the trip and until its window closes; before departure only the first stop', async () => {
     const t = await setup();

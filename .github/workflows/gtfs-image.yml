@@ -1,0 +1,169 @@
+# Builds the image of the gtfs service and its validators on every push to main
+# that changes it, and publishes it to GHCR (public, no credentials needed to
+# pull):
+#
+#   ghcr.io/buspilot-org/buspilot-gtfs:sha-<7 hex>   one per commit (a manual
+#                                                    rebuild replaces it)
+#
+# For linux/amd64 and linux/arm64, signed keyless with cosign, both the same
+# way as engine-image.yml. There is no `main` tag: nothing follows this image
+# by itself. A host names one build by its digest, which the run's summary
+# shows, and moves on when a person changes it.
+#
+# GHCR makes a new package private: after the first run, make it public once
+# (package settings), or hosts cannot fetch it.
+
+name: GTFS image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "gtfs/**"
+      - "!gtfs/test/**"
+      - "!gtfs/**.md"
+      - ".github/workflows/gtfs-image.yml"
+  # Rebuild by hand (e.g. for a base image fix). Publishes only from main, see `if`.
+  workflow_dispatch:
+
+permissions: {}
+
+# Runs on main queue instead of overlapping.
+concurrency:
+  group: gtfs-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/buspilot-org/buspilot-gtfs
+
+jobs:
+  check:
+    name: Lint, typecheck, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: gtfs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Same release as the Dockerfile's base image.
+          node-version: 26.15.0
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read  # checkout
+      packages: write # pushing to GHCR
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          docker build --pull --platform "linux/${ARCH}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
+            --label "org.opencontainers.image.title=buspilot-gtfs" \
+            --tag "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}" \
+            gtfs
+          # A runner of the wrong kind would build the wrong platform silently.
+          built=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}")
+          [ "$built" = "linux/${ARCH}" ] || { echo "::error::built ${built}, expected linux/${ARCH}"; exit 1; }
+
+      - name: Validators start, without network
+        run: |
+          docker run --rm --network none "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}" gtfs-jp --version
+          docker run --rm --network none "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}" java -jar /opt/gtfs-validator/gtfs-validator-cli.jar --help > /dev/null
+
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push
+        run: docker push "${IMAGE}:sha-${GITHUB_SHA::7}-${ARCH}"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io
+
+  image:
+    name: Publish
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read  # deploy/cosign.env
+      packages: write # pushing to GHCR, and the signatures next to the image
+      id-token: write # keyless signing: the workflow's identity, no key to keep
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: deploy
+
+      # One place for the version: deploy/cosign.env, as on the host.
+      - name: cosign version
+        id: cosign
+        run: |
+          version=$(sed -n 's/^COSIGN_VERSION=//p' deploy/cosign.env)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no cosign version in deploy/cosign.env"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ steps.cosign.outputs.version }}
+
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # One tag for both platforms: a manifest list pointing at the two
+      # images pushed above (put together in the registry, nothing is rebuilt).
+      - name: Push sha tag
+        run: |
+          docker buildx imagetools create --tag "${IMAGE}:sha-${GITHUB_SHA::7}" \
+            "${IMAGE}:sha-${GITHUB_SHA::7}-amd64" "${IMAGE}:sha-${GITHUB_SHA::7}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA::7}"
+
+      # Signs the multi-platform digest. Each platform image is part of it.
+      - name: Sign sha tag
+        run: |
+          digest=$(docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA::7}" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for sha-${GITHUB_SHA::7}"; exit 1; }
+          cosign sign --yes "${IMAGE}@${digest}"
+          echo "SIGNED_DIGEST=${digest}" >> "$GITHUB_ENV"
+
+      - name: Say what to pin
+        run: |
+          echo "Signed: \`${IMAGE}:sha-${GITHUB_SHA::7}@${SIGNED_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out
+        if: always()
+        run: docker logout ghcr.io

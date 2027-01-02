@@ -6,6 +6,7 @@ import type { ApiKey, ApiKeyRequests, ApiKeyStore, ApiNames } from '../../src/ap
 import { ApiKeys } from '../../src/api/keys.ts';
 import type { LogFields, Logger } from '../../src/log.ts';
 import { FakeClock } from '../replay/harness.ts';
+import { atEveryStep } from '../replay/steps.ts';
 
 const text = (n: number): string => `bpk_0000000${String(n)}_${String(n).repeat(48)}`;
 const row = (n: number, over: Partial<ApiKey> = {}): ApiKey => ({
@@ -248,5 +249,20 @@ describe('keys of the public API in memory (server#452)', () => {
     await Promise.all([keys.flush(), keys.flush()]);
     assert.deepEqual(store.written, [[{ key: 'key-1', requests: 2 }, { key: 'key-2', requests: 2 }]]);
     assert.ok(logged.length > 0 && !logged.join().includes('bpk_'));
+  });
+});
+
+describe('a reload of the keys that is asked for during another', () => {
+  it('is never lost, at whatever moment it comes', async () => {
+    const { store, keys } = setup();
+    await atEveryStep({
+      start: () => keys.reload(),
+      ask: async (steps) => {
+        const n = steps % 2 + 1;
+        store.keys = [row(n)];
+        await keys.reload();
+        assert.ok(keys.find(text(n)), `after ${String(steps)} steps`);
+      },
+    });
   });
 });

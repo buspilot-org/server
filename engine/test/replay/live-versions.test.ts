@@ -13,6 +13,7 @@ import { silentLogger } from '../../src/log.ts';
 import { OPERATOR, ROUTE, Scenario } from './harness.ts';
 import { AUDIENCE, MemoryLiveStore, TokenSigner, type LiveExtras } from './live.ts';
 import { germanSchool } from './routes.ts';
+import { atEveryStep } from './steps.ts';
 
 const MEMBER = '0f000000-0000-4000-8000-00000000000a';
 const OTHER = '0f000000-0000-4000-8000-00000000000b';
@@ -204,5 +205,30 @@ describe('live API: catalog versions (server#253)', () => {
     assert.equal(t.hub.fresh, true);
     assert.equal((await t.get(`/v1/live/routes/${ROUTE}`)).status, 200);
     assert.equal((await t.get(PATH)).status, 503, 'versions 1300 s old, over 300 + 900');
+  });
+});
+
+describe('a reload of the live directory that is asked for during another', () => {
+  it('is never lost, at whatever moment it comes', async () => {
+    const t = await setup();
+    await atEveryStep({
+      start: () => t.hub.reload(['versions']),
+      ask: async (steps) => {
+        t.live.extras.catalogVersions = [{ operatorId: OPERATOR, timetable: steps + 1, places: 0, posts: 0 }];
+        await t.hub.reload(['versions']);
+        assert.equal((await body(await t.get(PATH))).operators[OPERATOR]?.timetable, steps + 1);
+        assert.equal(t.hub.versionsBehindSince, null);
+      },
+    });
+    await t.hub.close();
+  });
+
+  it('one with nothing to load does not stop those after it', async () => {
+    const t = await setup();
+    await t.hub.reload([]);
+    t.live.partsLoaded = [];
+    await t.hub.reload(['versions']);
+    assert.deepEqual(t.live.partsLoaded, [['versions']]);
+    await t.hub.close();
   });
 });

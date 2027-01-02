@@ -197,7 +197,10 @@ export class LiveHub implements TripObserver {
   /** As `#staffReloads`, for `messages`. */
   #messageReloads = 0;
   readonly #staffListeners = new Set<StaffListener>();
+  /** The running reload, or the last one. */
   #reloading: Promise<void> | null = null;
+  /** Whether it runs. Not told by the promise: a reload with nothing to load is over before there is one. */
+  #isReloading = false;
   /** Parts asked for and not loaded yet. */
   readonly #queued = new Set<LivePart>();
   /** Trip instances notified and not loaded yet (server#241); dropped when the whole trips part is loaded. */
@@ -540,8 +543,14 @@ export class LiveHub implements TripObserver {
     // the change log's first sync did not bring (server#324).
     for (const p of LIVE_PARTS) if (!this.#partLoadedAt.has(p)) this.#queued.add(p);
     if (this.#queued.has('versions')) this.#versionsBehindSince ??= this.#clock.now();
-    if (this.#reloading) return this.#reloading;
-    this.#reloading = (async () => {
+    if (this.#isReloading && this.#reloading) return this.#reloading;
+    this.#reloading = this.#loadQueued();
+    return this.#reloading;
+  }
+
+  async #loadQueued(): Promise<void> {
+    this.#isReloading = true;
+    try {
       while (this.#queued.size > 0 || this.#queuedInstances.size > 0) {
         const all = [...LIVE_PARTS.filter((p) => !this.#partLoadedAt.has(p)), ...this.#queued];
         // Versions are loaded on their own: their failure must not fail the other parts (server#253).
@@ -597,8 +606,10 @@ export class LiveHub implements TripObserver {
         this.#capInstances();
         if (!more) throw failure;
       }
-    })().finally(() => { this.#reloading = null; });
-    return this.#reloading;
+    } finally {
+      // In the same step as the last look at the queue: a call right after it must start a new reload, not join this one.
+      this.#isReloading = false;
+    }
   }
 
   async #loadParts(parts: readonly LivePart[]): Promise<void> {

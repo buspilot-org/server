@@ -20,10 +20,10 @@ import type { RoadTimes } from '../routing/road-times.ts';
 import type { Logger } from '../log.ts';
 import { errorMessage } from '../log.ts';
 import type { InstanceRow, PersistResult, Store, VehicleDeviceRow } from '../store/store.ts';
-import type { StartStreak } from './assigner.ts';
+import type { DueTrip, StartStreak } from './assigner.ts';
 import {
-  activeTrip, chooseStart, evaluateStart, liveStartCandidates, ownScheduledDue, ownTimedLiveDue, releasedProgress, scheduledInstance, startCandidates,
-  takeoverEligible, tripWindow, windowOpen,
+  activeTrip, atFinalStop, chooseStart, compareDue, evaluateStart, liveStartCandidates, nextTripFromFinalStop, ownScheduledDue, ownTimedLiveDue, plannedAfter, releasedProgress, scheduledInstance,
+  startCandidates, startsTooEarly, takeoverEligible, tripWindow, windowOpen,
 } from './assigner.ts';
 import type { Cache } from './cache.ts';
 import type { PositionCheck, Received, TripCheck } from './check.ts';
@@ -53,7 +53,7 @@ import type {
   VehicleStateWrite,
   Writes,
 } from './types.ts';
-import { hasTimetable, isEmpty, phaseHasPosition } from './types.ts';
+import { firstStop, hasTimetable, isEmpty, phaseHasPosition } from './types.ts';
 import { MIN_DEVICE_ID_LENGTH } from '../osmand.ts';
 
 export interface Clock {
@@ -114,6 +114,8 @@ export interface AtStartStop {
 
 /** A vehicle at a first stop, with what decides how long its silence may count as a paused phone (#stillAtStart). */
 interface WaitingVehicle extends AtStartStop {
+  /** That first stop: a loop's next trip starts at the same one. */
+  stopId: string | undefined;
   /** The device that sent the latest fix. */
   deviceId: string;
   /** At the latest fix it had stood long enough for the phone to pause (atStartStopStayS). */
@@ -127,6 +129,8 @@ interface Stay {
   at: Date;
   xy: XY;
   deviceId: string;
+  /** At that fix it stood, and had been there long enough for the phone to pause (atStartStopStayS). */
+  mayPause: boolean;
 }
 
 /** The vehicle's phase for one position (privacy windows). */
@@ -134,6 +138,8 @@ interface PhaseOf {
   phase: VehiclePhase;
   tripInstanceId: string | null;
   atStopSequence: number | null;
+  /** at_start_stop: that stop. */
+  stopId?: string;
 }
 
 /** A position kept back while two shifts share the bus. */
@@ -186,6 +192,8 @@ export class Engine {
   /** Vehicles whose held positions are being processed. */
   readonly #draining = new Map<string, Promise<void>>();
   readonly #startedAt: Date;
+  /** When the first load was through (it can take a while): positions are taken from then on. */
+  #loadedAt: Date | null = null;
   /** Vehicles whose newest position arrived after its shift had ended, or was overtaken: known for the history, not live. */
   readonly #notLive = new Set<string>();
   /** The shift that sent the vehicle's last processed position. */
@@ -313,8 +321,13 @@ export class Engine {
     if (this.#reloading) return this.#reloading;
     const hooks = this.reloadHooks;
     hooks?.started();
+    this.#reloading = this.#reloadAll(hooks);
+    return this.#reloading;
+  }
+
+  async #reloadAll(hooks: Engine['reloadHooks']): Promise<void> {
     let ok = false;
-    this.#reloading = (async () => {
+    try {
       for (;;) {
         const seen = this.#reloadRequests;
         await this.#gate.run(() => this.#reloadOnce());
@@ -322,11 +335,11 @@ export class Engine {
         ok = true;
         if (this.#reloadRequests === seen) break;
       }
-    })().finally(() => {
+    } finally {
+      // In the same step as the last look at the requests: a call right after it must start a new reload, not join this one.
       this.#reloading = null;
       hooks?.finished(ok);
-    });
-    return this.#reloading;
+    }
   }
 
   async #reloadOnce(): Promise<void> {
@@ -392,6 +405,7 @@ export class Engine {
     this.#releaseRefused.clear();
     this.#pendingTakeover.clear();
     this.#cache = cache;
+    this.#loadedAt ??= this.#clock.now();
     this.#rows = loadedRows;
     if (load > this.#shiftLoadApplied) this.#leftBuses = left;
     this.#applyShifts(load, cache.shifts);
@@ -910,9 +924,11 @@ export class Engine {
     const timezone = this.operatorTimezone(vehicle.operatorId);
     if (timezone === undefined) return null;
     const now = this.#clock.now();
+    const waiting = this.#atStart.get(vehicle.id);
+    const waitingAt = waiting && this.#stillAtStart(waiting, now) ? waiting.stopId : undefined;
     return {
       position: positionCheck((openShiftId === null ? undefined : this.#receivedByShift.get(openShiftId)) ?? this.#received.get(vehicle.id), openShiftId, now, this.#t.staleAfterS),
-      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t),
+      trip: tripCheck(this.#trips.values(), vehicle, now, timezone, this.#t, waitingAt),
     };
   }
 
@@ -1047,15 +1063,17 @@ export class Engine {
   /**
    * Periodic job: completes active trips whose window has closed (engine.md,
    * "Close stale trip instances"), even if their vehicle stopped sending,
-   * and trips at their final stop whose drive has ended (server#235).
+   * and trips at their final stop whose drive has ended (server#235) or
+   * where the bus waits for its next trip (server#551).
    */
   async tick(): Promise<void> {
     const now = this.#clock.now();
     const jobs: Promise<unknown>[] = [];
-    const closeReason = (tr: TripRuntime): 'window_closed' | 'drive_ended_at_final_stop' | null => {
+    const closeReason = (tr: TripRuntime): 'window_closed' | 'drive_ended_at_final_stop' | 'next_trip_from_final_stop' | null => {
       if (tr.progress.status !== 'active' || tr.progress.vehicleId === null) return null;
       if (!windowOpen(tr, now, this.#t)) return this.#catchingUp(tr, now) ? null : 'window_closed';
-      return this.#driveEndedAtFinalStop(tr) ? 'drive_ended_at_final_stop' : null;
+      if (this.#driveEndedAtFinalStop(tr)) return 'drive_ended_at_final_stop';
+      return this.#nextFromFinalStop(tr, now) ? 'next_trip_from_final_stop' : null;
     };
     for (const tr of this.#trips.values()) {
       const vehicleId = tr.progress.vehicleId;
@@ -1064,6 +1082,7 @@ export class Engine {
         const base = tr.progress;
         const reason = closeReason(tr);
         if (reason === null) return;
+        const following = reason === 'next_trip_from_final_stop' ? this.#nextFromFinalStop(tr, now) : undefined;
         const next = complete(base, now);
         const res = await this.#store.persist({ vehicleId, release: null, vehicleState: null, trip: tripWrite(tr, next), stopEvents: [], etas: [] });
         if (!res.tripApplied) {
@@ -1073,6 +1092,7 @@ export class Engine {
         }
         this.#commit(tr, { base, next });
         this.#log.info('trip completed', { tripInstanceId: tr.instance.id, reason });
+        if (following) this.#waitFromFinalStop(vehicleId, following, base.stops.at(-1)?.arrivedAt ?? null, now);
       }));
     }
     // Privacy windows: a vehicle whose windows all closed without a new
@@ -1173,6 +1193,46 @@ export class Engine {
     return !this.#shifts.some((s) => s.vehicleId === p.vehicleId && hadVehicleSince(s, this.#leftBuses).getTime() <= reachedAt);
   }
 
+  /** The bus's next trip, if the bus stands at this trip's final stop and that one starts there (nextTripFromFinalStop). */
+  #nextFromFinalStop(tr: TripRuntime, now: Date): TripRuntime | undefined {
+    if (!atFinalStop(tr.progress)) return undefined;
+    const vehicle = this.#vehicleById(tr.progress.vehicleId ?? '');
+    // Two shifts on the bus: nobody knows yet which phone is the bus's.
+    if (!vehicle || this.withheld(vehicle.id) || this.#held.has(vehicle.id)) return undefined;
+    // Positions kept without signal, or while the engine was down, still come in: the bus may have left long ago, they will tell.
+    const arrived = this.#arrived.get(vehicle.id);
+    const last = this.#lastFix.get(vehicle.id);
+    if (arrived === undefined && secondsBetween(this.#loadedAt ?? now, now) < CATCHING_UP_S) return undefined;
+    if (arrived && last && secondsBetween(arrived, now) < CATCHING_UP_S && secondsBetween(last, arrived) > this.#t.staleAfterS) return undefined;
+    // A live trip with planned times goes first, and would start at once wherever the bus is.
+    if (ownTimedLiveDue(this.#trips.values(), vehicle, now, this.#t, (x) => this.#refused.has(`${vehicle.id}:${x.instance.id}`)).length > 0) return undefined;
+    return nextTripFromFinalStop(tr, this.#ownDue(vehicle, now), now, this.#t);
+  }
+
+  /**
+   * The finished trip is over, and the bus waits where it ended: "at the
+   * first stop" of its next trip from now on, not only with the next
+   * position. A paused phone sends that one up to 15 minutes later.
+   */
+  #waitFromFinalStop(vehicleId: string, next: TripRuntime, arrivedAt: Date | null, now: Date): void {
+    const stay = this.#stays.get(vehicleId);
+    const first = firstStop(next.instance);
+    // A second shift may have come onto the bus while this was written (#hideVehicle).
+    if (!stay || !first || this.withheld(vehicleId)) return;
+    const waiting: WaitingVehicle = {
+      tripInstanceId: next.instance.id, vehicleId, sequence: first.sequence, stopId: first.stopId, since: arrivedAt ?? stay.since, at: stay.at,
+      deviceId: stay.deviceId, mayPause: stay.mayPause,
+    };
+    if (!this.#stillAtStart(waiting, now)) return;
+    this.#atStart.set(vehicleId, waiting);
+    this.#notifyAtStart(next.instance.id);
+  }
+
+  /** The due scheduled trips of this vehicle, without those the database refused it. */
+  #ownDue(vehicle: Vehicle, at: Date): TripRuntime[] {
+    return ownScheduledDue(this.#trips.values(), vehicle, at, this.#t, (x) => this.#refused.has(`${vehicle.id}:${x.instance.id}`));
+  }
+
   /** The vehicle's phone is sending what it kept without signal, and has not come to the end of the trip's window yet. */
   #catchingUp(tr: TripRuntime, now: Date): boolean {
     const vehicleId = tr.progress.vehicleId ?? '';
@@ -1263,11 +1323,11 @@ export class Engine {
   /**
    * Planned trips this vehicle may start now (window open): its own live
    * trips, then scheduled trips set for it (and its live trips with a planned
-   * start on a pattern), then scheduled trips any vehicle may run; earliest
-   * first within each.
+   * start on a pattern), then scheduled trips any vehicle may run; within
+   * each in the order of compareDue.
    */
   #dueTrips(vehicle: Vehicle, at: Date, updates: ReadonlyMap<TripRuntime, PendingUpdate>): TripRuntime[] {
-    const ranked: { tr: TripRuntime; rank: number }[] = [];
+    const ranked: DueTrip[] = [];
     for (const tr of this.#trips.values()) {
       const p = updates.get(tr)?.next ?? tr.progress;
       if (p.status !== 'planned' || tr.instance.operatorId !== vehicle.operatorId) continue;
@@ -1284,7 +1344,7 @@ export class Engine {
       if (!windowOpen(p === tr.progress ? tr : { ...tr, progress: p }, at, this.#t)) continue;
       ranked.push({ tr, rank });
     }
-    ranked.sort((a, b) => a.rank - b.rank || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime());
+    ranked.sort(compareDue(at));
     return ranked.map((x) => x.tr);
   }
 
@@ -1315,11 +1375,12 @@ export class Engine {
     const due = this.#dueTrips(vehicle, at, updates);
     const waiting = this.#atStart.get(vehicle.id);
     for (const tr of due) {
-      const first = firstStop(tr);
+      const first = firstStop(tr.instance);
+      if (!first) continue;
       // Leaving takes AT_START_EXIT_MARGIN_M more (GPS jitter at the edge of the radius).
-      const radius = this.#t.atStartStopM + (waiting?.tripInstanceId === tr.instance.id ? AT_START_EXIT_MARGIN_M : 0);
-      if (first && distance(xy, first.point) <= radius) {
-        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence };
+      const radius = this.#t.atStartStopM + (waiting !== undefined && waiting.stopId === first.stopId ? AT_START_EXIT_MARGIN_M : 0);
+      if (distance(xy, first.point) <= radius) {
+        return { phase: 'at_start_stop', tripInstanceId: tr.instance.id, atStopSequence: first.sequence, stopId: first.stopId };
       }
     }
     const ended = this.#endedTrip(vehicle.id, at, updates);
@@ -1464,7 +1525,7 @@ export class Engine {
     let takeover: StartOption | undefined;
     let takeoverStreaks: Map<string, StartStreak> | null = null;
     if (trip && !this.#releaseRefused.has(trip.instance.id) && takeoverEligible(trip)) {
-      const own = ownScheduledDue(this.#trips.values(), vehicle, at, t, (x) => this.#refused.has(`${vehicle.id}:${x.instance.id}`));
+      const own = this.#ownDue(vehicle, at);
       const pending = this.#pendingTakeover.get(trip.instance.id);
       if (pending !== undefined && pending.trip.progress.status === 'planned') {
         takeover = pending;
@@ -1561,6 +1622,13 @@ export class Engine {
           writes.etas.push({ tripInstanceId: trip.instance.id, sequence: s.sequence, eta });
           return { ...s, eta };
         });
+      }
+
+      // At the last stop: notes that the bus stands at the first stop of its
+      // next trip, so that one starts as soon as the bus pulls away (server#551).
+      if (atFinalStop(before) && !justStarted) {
+        streaks = new Map();
+        this.#evaluateStarts(plannedAfter(trip, this.#ownDue(vehicle, at)), this.#streaks.get(vehicle.id), streaks, xy, at, p.speedKmh);
       }
 
       updates.set(trip, { base: before, next: progress });
@@ -1764,9 +1832,10 @@ export class Engine {
     const prev = this.#stays.get(vehicleId);
     const stay: Stay = prev?.deviceId === p.deviceId && distance(prev.xy, xy) <= STAY_RADIUS_M
       ? { ...prev, at: p.fixTime }
-      : { since: p.fixTime, at: p.fixTime, xy, deviceId: p.deviceId };
+      : { since: p.fixTime, at: p.fixTime, xy, deviceId: p.deviceId, mayPause: false };
+    stay.mayPause = p.speedKmh < this.#t.arrivedMaxSpeedKmh && secondsBetween(stay.since, p.fixTime) >= this.#t.atStartStopStayS;
     this.#stays.set(vehicleId, stay);
-    return p.speedKmh < this.#t.arrivedMaxSpeedKmh && secondsBetween(stay.since, p.fixTime) >= this.#t.atStartStopStayS;
+    return stay.mayPause;
   }
 
   /** Keeps the "at the first stop" state of a vehicle; tells observers when it starts, ends or moves to another trip. */
@@ -1782,7 +1851,8 @@ export class Engine {
     const now = this.#clock.now();
     const counted = prev !== undefined && this.#stillAtStart(prev, now);
     const next: WaitingVehicle = {
-      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, since: same ? prev.since : at, at, deviceId, mayPause,
+      tripInstanceId: ph.tripInstanceId, vehicleId, sequence: ph.atStopSequence, stopId: ph.stopId,
+      since: prev !== undefined && prev.stopId === ph.stopId ? prev.since : at, at, deviceId, mayPause,
     };
     this.#atStart.set(vehicleId, next);
     // A fix after a gap in which it no longer counted (or late fixes that show a long stay) shows it again: tell listeners then too.
@@ -1794,11 +1864,12 @@ export class Engine {
 
   /**
    * Which of the candidates the bus starts with this position, if any.
-   * Records each candidate's start streak in `streaks`.
+   * Records each candidate's start streak in `streaks`. `before`: the trip the
+   * vehicle has just ended, if any (startsTooEarly).
    */
   #evaluateStarts(
     cands: readonly TripRuntime[], prevStreaks: ReadonlyMap<string, StartStreak> | undefined, streaks: Map<string, StartStreak>,
-    xy: XY, at: Date, speedKmh: number,
+    xy: XY, at: Date, speedKmh: number, before?: TripRuntime,
   ): StartOption | undefined {
     const options: StartOption[] = [];
     for (const cand of cands) {
@@ -1812,7 +1883,9 @@ export class Engine {
     }
     // Trips on a schedule: the nearest planned time; other live trips: the earliest due (candidates come sorted).
     const first = options[0];
-    return first && !hasTimetable(first.trip.instance) ? first : chooseStart(options, at);
+    if (first && !hasTimetable(first.trip.instance)) return first;
+    const chosen = chooseStart(options, at);
+    return chosen && startsTooEarly(chosen, before, at, this.#t) ? undefined : chosen;
   }
 
   /**
@@ -1832,8 +1905,9 @@ export class Engine {
     const prevStreaks = this.#streaks.get(vehicle.id);
     const streaks = new Map<string, StartStreak>();
     const refused = (tr: TripRuntime): boolean => this.#refused.has(`${vehicle.id}:${tr.instance.id}`);
+    const before = this.#endedTrip(vehicle.id, at, new Map());
     const evaluate = (cands: TripRuntime[]): StartOption | undefined =>
-      this.#evaluateStarts(cands.filter((c) => !refused(c)), prevStreaks, streaks, xy, at, speedKmh);
+      this.#evaluateStarts(cands.filter((c) => !refused(c)), prevStreaks, streaks, xy, at, speedKmh, before);
     // A takeover starts the scheduled trip it detected (assigner.ts rule 5).
     const chosen = takeover
       ?? evaluate(liveStartCandidates(this.#trips.values(), vehicle, at, t, refused))
@@ -2008,12 +2082,6 @@ const STAY_RADIUS_M = 100;
 
 /** A stay is forgotten this long after its last fix (s): a paused phone's next position may come late, a later visit is a new stay. */
 const STAY_KEPT_S = 3600;
-
-/** The first stop of a trip with a pattern or planned stops; none for a position-only live trip. */
-function firstStop(tr: TripRuntime): { sequence: number; point: XY } | undefined {
-  const s = tr.instance.pattern?.stops[0] ?? tr.instance.itinerary?.stops[0];
-  return s ? { sequence: s.sequence, point: s.point } : undefined;
-}
 
 function complete(progress: TripProgress, at: Date): TripProgress {
   return { ...progress, status: 'completed', endedAt: at, pendingJump: null };

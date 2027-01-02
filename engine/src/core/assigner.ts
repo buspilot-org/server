@@ -58,7 +58,7 @@ import type { XY } from '../geo/plane.ts';
 import { distance } from '../geo/plane.ts';
 import { scheduledOffsetAt } from './eta.ts';
 import { addSeconds, secondsBetween } from './time.ts';
-import { hasTimetable } from './types.ts';
+import { hasTimetable, isFinalStopState } from './types.ts';
 import type { TripInstance, TripProgress, TripRuntime, Vehicle } from './types.ts';
 
 /**
@@ -149,6 +149,25 @@ export function startCandidates(trips: Iterable<TripRuntime>, vehicle: Vehicle, 
     if (windowOpen(tr, at, t)) out.push(tr);
   }
   return out;
+}
+
+/** A due trip and its kind: 0 the vehicle's own live trip without a timetable, 1 a trip set for the vehicle, 2 one any vehicle may run. */
+export interface DueTrip {
+  tr: TripRuntime;
+  rank: number;
+}
+
+/**
+ * Which due trip to name while none runs: by kind, then the one whose planned
+ * start is nearest to `at` (the earlier one if equally near). For trips of one
+ * kind from the same first stop that is the one chooseStart takes when the bus
+ * leaves. So a trip nobody drove does not hide the next
+ * one until its window closes (server#533). Live trips without a timetable
+ * start earliest first, and are named so.
+ */
+export function compareDue(at: Date): (a: DueTrip, b: DueTrip) => number {
+  const off = (d: DueTrip): number => (d.rank === 0 ? 0 : Math.abs(secondsBetween(d.tr.instance.startAt, at)));
+  return (a, b) => a.rank - b.rank || off(a) - off(b) || a.tr.instance.startAt.getTime() - b.tr.instance.startAt.getTime();
 }
 
 /**
@@ -264,6 +283,43 @@ export function ownScheduledDue(
   return startCandidates(trips, vehicle, at, t).filter((tr) => (tr.progress.vehicleId ?? tr.scheduledVehicleId) === vehicle.id && !refused(tr));
 }
 
+/** Of these trips, those planned after `tr`: one planned before it, nobody drove. */
+export function plannedAfter(tr: TripRuntime, trips: readonly TripRuntime[]): TripRuntime[] {
+  return trips.filter((x) => x.instance.startAt > scheduleStart(tr));
+}
+
+/** The bus has arrived at the trip's last stop, no other stop is open, and it is not known to have left. */
+export function atFinalStop(p: TripProgress): boolean {
+  const last = p.stops[p.stops.length - 1];
+  return p.status === 'active' && last?.state === 'arrived'
+    && p.stops.every((s) => s === last || isFinalStopState(s.state));
+}
+
+/**
+ * The bus's next trip, if it starts where this one ended and the bus has
+ * stood there long enough to let everybody off (server#551). The finished
+ * trip ends then: otherwise it would stay open until the bus leaves, and hide
+ * the next departure for the whole wait (a loop). `own`: the due trips of this
+ * vehicle (ownScheduledDue); one any vehicle may run is not known to be its
+ * next. Nor is one planned before this trip: nobody drove that one.
+ */
+export function nextTripFromFinalStop(tr: TripRuntime, own: readonly TripRuntime[], now: Date, t: Thresholds): TripRuntime | undefined {
+  const p = tr.progress;
+  const arrivedAt = p.stops[p.stops.length - 1]?.arrivedAt ?? null;
+  const xy = p.lastFixXY;
+  // A drive that records a line goes on until the crew end it.
+  if (!atFinalStop(p) || p.finalLeaveCount > 0 || arrivedAt === null || xy === null || tr.instance.recording === true) return undefined;
+  const stoodS = secondsBetween(arrivedAt, now);
+  // The one the bus would be named for now (compareDue), wherever it starts.
+  const [due] = plannedAfter(tr, own)
+    .map((x): DueTrip => ({ tr: x, rank: 1 }))
+    .sort(compareDue(now));
+  const first = due?.tr.instance.pattern?.stops[0];
+  if (due === undefined || first === undefined || distance(xy, first.point) > t.atStartStopM) return undefined;
+  const soon = secondsBetween(now, due.tr.instance.startAt) <= t.finalStopNextTripS;
+  return stoodS >= (soon ? t.finalStopNextTripSoonS : t.finalStopNextTripS) ? due.tr : undefined;
+}
+
 /** A vehicle's streak of fixes towards starting one trip (kept per vehicle and trip, outside the trip's state). */
 export interface StartStreak {
   /** Progress at the start of the streak. */
@@ -318,6 +374,21 @@ export function evaluateStart(
     return { streak, startM: proj.m };
   }
   return { streak, startM: null };
+}
+
+/**
+ * Whether the bus may only be moving up to a bay or driving off to the depot
+ * (server#551): `before`, the trip it ended last, ended where this one starts,
+ * this one is not due for a while, and the bus has not come far along its
+ * route. Asked of the trip chooseStart took: a missed one must not start
+ * in its place.
+ */
+export function startsTooEarly(chosen: { trip: TripRuntime; startM: number; streak: StartStreak | null }, before: TripRuntime | undefined, at: Date, t: Thresholds): boolean {
+  const end = before?.instance.pattern?.stops.at(-1);
+  const first = chosen.trip.instance.pattern?.stops[0];
+  return end !== undefined && first !== undefined && chosen.streak !== null && distance(end.point, first.point) <= t.atStartStopM
+    && secondsBetween(at, chosen.trip.instance.startAt) > t.earlyStartS
+    && chosen.startM - chosen.streak.startM < t.earlyStartMinAdvanceM;
 }
 
 /**

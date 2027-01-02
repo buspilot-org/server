@@ -54,7 +54,7 @@ Public routes of operators that work in Office, when the operator switched on "l
 | Catalogue | `GET <engine>/v1/public/listed-areas` |
 | Area file | the catalogue's `url`: `/v1/public/listed-areas/<id>/<version>.json` |
 | Who | Anyone, no token |
-| Contents | Active `public` routes of operators with `listed_in_search`, except routes with `hide_from_search`; their stops, patterns in use, calendars and trips. One definition, in the database: `private.search_scope()` |
+| Contents | Active `public` routes of operators with `listed_in_search`, except routes with `hide_from_search`; their stops, patterns in use, calendars and trips, until the day after a calendar's last day. One definition, in the database: `private.search_scope()` |
 
 What is different from the open files:
 

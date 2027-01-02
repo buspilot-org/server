@@ -12,8 +12,9 @@ Type=oneshot
 User=@USER@
 WorkingDirectory=/srv/buspilot-engine/deploy
 ExecStart=/srv/buspilot-engine/deploy/engine-update.sh
-# Pull, restart and up to two health waits of 180 s each.
-TimeoutStartSec=15min
+# Pull, restart and up to two health waits of 180 s each; with Coolify, also
+# up to two waits of 240 s for its queue.
+TimeoutStartSec=20min
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

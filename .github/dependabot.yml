@@ -2,7 +2,8 @@
 # - github-actions: the SHA-pinned actions in .github/workflows
 # - npm: the Supabase CLI (root), the engine and the gtfs service
 # - docker: the Node base images of the engine and gtfs Dockerfiles
-# - docker-compose: the pinned images in deploy/compose.yaml (cloudflared);
+# - docker-compose: the pinned images in deploy/compose.yaml and
+#   deploy/coolify/compose.yaml (not the gtfs image: deploy/coolify/README.md);
 #   set the `cfd` helper in deploy/README.md to the same release by hand
 #
 # Patch and minor updates come as one grouped PR per ecosystem and directory;
@@ -11,7 +12,7 @@
 #
 # Docker: one PR for both Dockerfiles. Dependabot does not touch the
 # workflows, so before merging a docker PR set `node-version` in engine.yml,
-# engine-image.yml and gtfs.yml to the same release. It keeps the -alpine
+# engine-image.yml, gtfs.yml and gtfs-image.yml to the same release. It keeps the -alpine
 # suffix, so Alpine moves stay manual. Majors of node, @types/node and
 # typescript are skipped: Node stays on the LTS line, and typescript-eslint
 # doesn't support TypeScript 7 yet (#140).
@@ -96,7 +97,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: docker-compose
-    directory: /deploy
+    directories: [/deploy, /deploy/coolify]
     schedule:
       interval: weekly
       day: monday

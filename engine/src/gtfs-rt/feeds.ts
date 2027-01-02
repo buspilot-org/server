@@ -157,13 +157,20 @@ export class PublishedFeeds {
   /** Reads what changed. A call during a load makes it read once more after it. */
   reload(): Promise<void> {
     if (this.#loading) { this.#again = true; return this.#loading; }
-    this.#loading = (async () => {
+    this.#loading = this.#loadAll();
+    return this.#loading;
+  }
+
+  async #loadAll(): Promise<void> {
+    try {
       do {
         this.#again = false;
         await this.#load();
       } while (this.#again as boolean);
-    })().finally(() => { this.#loading = null; });
-    return this.#loading;
+    } finally {
+      // In the same step as the last look at #again: a call right after it must start a new run, not join this one.
+      this.#loading = null;
+    }
   }
 
   async #load(): Promise<void> {

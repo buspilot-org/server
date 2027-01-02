@@ -26,6 +26,8 @@ export interface ListedTrip { id: string; patternId: string; calendarId: string;
 /** One operator with everything of it that is listed. */
 export interface ListedOperator {
   id: string; slug: string; name: I18nText; timezone: string;
+  /** When the first of its trips leaves the scope because its timetable is over (ms); no row changes then (server#525). */
+  shownUntil: number;
   routes: ListedRoute[]; stops: ListedStop[]; patterns: ListedPattern[]; calendars: ListedCalendar[]; trips: ListedTrip[];
 }
 
@@ -58,8 +60,9 @@ export async function loadListedOperators(sql: postgres.Sql, operatorIds: readon
       select o.id, o.slug, o.name, o.timezone from public.operator o
        where o.source = 'office' and o.listed_in_search ${only} order by o.id`;
     if (operators.length === 0) return [];
-    const trips = await tx<{ operator_id: string; id: string; pattern_id: string; route_id: string; calendar_id: string; start_time: number; headsign: I18nText | null }[]>`
-      select o.id as operator_id, t.id, s.pattern_id, s.route_id, s.calendar_id, t.start_time, t.headsign
+    const trips = await tx<{ operator_id: string; id: string; pattern_id: string; route_id: string; calendar_id: string; start_time: number; headsign: I18nText | null; shown_until: number }[]>`
+      select o.id as operator_id, t.id, s.pattern_id, s.route_id, s.calendar_id, t.start_time, t.headsign,
+             extract(epoch from s.shown_until)::float8 * 1000 as shown_until
         from unnest(${operators.map((o) => o.id)}::uuid[]) o(id)
        cross join lateral private.search_scope(o.id) s
         join public.trip t on t.id = s.trip_id`;
@@ -102,6 +105,7 @@ export async function loadListedOperators(sql: postgres.Sql, operatorIds: readon
       const stopIds = new Set(served.flatMap((p) => p.stops.map((s) => s.stopId)));
       return [{
         id: o.id, slug: o.slug, name: o.name, timezone: o.timezone,
+        shownUntil: own.reduce((first, t) => Math.min(first, t.shown_until), Infinity),
         routes: routesOf.get(o.id) ?? [], patterns: served, calendars: calendarsOf.get(o.id) ?? [],
         stops: [...stopIds].flatMap((id) => stopById.get(id) ?? []),
         trips: own.map((t) => ({ id: t.id, patternId: t.pattern_id, calendarId: t.calendar_id, startS: t.start_time, headsign: t.headsign })),

@@ -99,13 +99,20 @@ export class CrewPusher {
       this.#again = true;
       return this.#running;
     }
-    this.#running = (async () => {
+    this.#running = this.#runAll();
+    return this.#running;
+  }
+
+  async #runAll(): Promise<void> {
+    try {
       do {
         this.#again = false;
         await this.#run();
       } while (this.#askedAgain());
-    })().finally(() => { this.#running = null; });
-    return this.#running;
+    } finally {
+      // In the same step as the last look at #again: a call right after it must start a new run, not join this one.
+      this.#running = null;
+    }
   }
 
   async stop(): Promise<void> {

@@ -53,6 +53,7 @@ import { SupportMailer } from './mail/support.ts';
 import { TimetableEndMailer } from './mail/timetable-end.ts';
 import { MemoryWatch } from './memory.ts';
 import { Lifecycle } from './lifecycle.ts';
+import { sharedRun } from './shared-run.ts';
 
 /** When this process started (server#342: the uptime check tells a restart from it). */
 const STARTED_AT = new Date().toISOString();
@@ -483,20 +484,7 @@ timers.push(every('live reload', config.live.reloadS, async () => {
 // not set up, or after a failed reload (also of the snapshot after a device
 // change), it is tried again after SHIFT_RETRY_MS, not only by the timer.
 const SHIFT_RETRY_MS = 30_000;
-let shiftReload: Promise<void> | null = null;
-let shiftRequests = 0;
-function reloadShifts(): Promise<void> {
-  shiftRequests++;
-  if (shiftReload) return shiftReload;
-  shiftReload = (async () => {
-    for (;;) {
-      const seen = shiftRequests;
-      await engine.reloadShifts();
-      if (shiftRequests === seen) break;
-    }
-  })().finally(() => { shiftReload = null; });
-  return shiftReload;
-}
+const reloadShifts = sharedRun(() => engine.reloadShifts());
 let unlistenShifts: (() => Promise<void>) | null = null;
 async function listenShifts(): Promise<void> {
   if (unlistenShifts || stopping) return;

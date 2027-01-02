@@ -114,7 +114,7 @@ describe('listed area files against the local database', () => {
         await tx`insert into public.pattern_stop (operator_id, pattern_id, stop_id, stop_sequence, arrival_offset, departure_offset) values
           (${r.op}, ${id(3, r.n)}, ${id(2, r.n * 10 + 1)}, 1, 0, 0), (${r.op}, ${id(3, r.n)}, ${id(2, r.n * 10 + 2)}, 2, 300, 300)`;
         await tx`insert into public.service_calendar (id, operator_id, name, weekdays, start_date, end_date, skip_national_holidays) values
-          (${id(4, r.n)}, ${r.op}, ${`C${String(r.n)}`}, 127, '2027-01-01', '2027-03-31', true)`;
+          (${id(4, r.n)}, ${r.op}, ${`C${String(r.n)}`}, 127, '2027-01-01', '2099-12-31', true)`;
         await tx`insert into public.trip (id, operator_id, pattern_id, service_calendar_id, start_time) values (${id(5, r.n)}, ${r.op}, ${id(3, r.n)}, ${id(4, r.n)}, 28800)`;
       }
     });
@@ -197,6 +197,27 @@ describe('listed area files against the local database', () => {
       (await published()).files.map(parse).filter((f) => f.routes.some((r) => r.id === id(1, 7))).flatMap((f) => f.calendars.flatMap((c) => (c.added ?? []).map((r) => r[0] ?? '')));
     for (let i = 0; i < 100 && !(await added()).includes('2027-01-11'); i++) await new Promise((r) => setTimeout(r, 30));
     assert.ok((await added()).includes('2027-01-11'), 'Coming of Age Day');
+  });
+
+  it('a timetable that is over leaves the files, one that starts later is in them', async () => {
+    const today = sql`(now() at time zone 'Asia/Tokyo')::date`;
+    await sql`update public.service_calendar set start_date = ${today} - 30, end_date = ${today} - 2 where id = ${id(4, 1)}`;
+    await sql`update public.service_calendar set start_date = ${today} + 30 where id = ${id(4, 2)}`;
+    await expectRoutes([2, 7], 'over');
+    await sql`update public.service_calendar set end_date = ${today} - 1 where id = ${id(4, 1)}`;
+    await expectRoutes([1, 2, 7], 'its last day was yesterday');
+    const [town] = await loadListedOperators(sql, [TOWN]);
+    const [row] = await sql<{ at: Date }[]>`select (${today} + 1)::timestamp at time zone 'Asia/Tokyo' as at`;
+    assert.equal(town?.shownUntil, row?.at.getTime(), 'until the next midnight there');
+    await sql`update public.service_calendar set end_date = '2099-12-31' where id = ${id(4, 1)}`;
+  });
+
+  it('a time zone or date that makes no sense does not stop the read for the others', async () => {
+    await sql`update public.operator set timezone = 'Nowhere/Town' where id = ${TOWN}`;
+    await sql`update public.service_calendar set end_date = '5000000-01-01' where id = ${id(4, 1)}`;
+    assert.deepEqual((await loadListedOperators(sql, null)).map((o) => o.id).filter((o) => OPERATORS.includes(o)).sort(), [TOWN, SCHOOL]);
+    await sql`update public.service_calendar set end_date = '2099-12-31' where id = ${id(4, 1)}`;
+    await sql`update public.operator set timezone = 'Asia/Tokyo' where id = ${TOWN}`;
   });
 
   it('a deleted operator is gone', async () => {
