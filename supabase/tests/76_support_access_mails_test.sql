@@ -95,6 +95,8 @@ select private.queue_expired_support_mails();
 select is(pg_temp.queued(), 'a1:ended a2:ended', 'a grant that ended early never "runs out"');
 
 -- What the engine gets.
+-- Both owners' emails are queued at the same moment, in no fixed order: here a1 comes first.
+update private.support_mail set event_at = event_at - interval '1 second' where user_id = 'e1980000-0000-4000-8000-0000000000a1';
 select results_eq(
   $$ select kind, email, operator_name ->> 'ja', timezone, actor, ended_at = now() from private.claim_support_mail() $$,
   $$ values ('ended', 'a1@example.org', '北野', 'Asia/Tokyo', 'a2@example.org', true) $$,
@@ -134,6 +136,8 @@ set local role authenticated;
 select public.grant_support_access('e1980000-0000-4000-8000-000000000001', 7);
 reset role;
 select is(pg_temp.queued(), 'a1:expired a2:expired a1:started a2:started', 'a new grant after one ran out: "expired" and "started"');
+-- Both owners' emails are queued at the same moment, in no fixed order: here a1 comes first.
+update private.support_mail set event_at = event_at - interval '1 second' where kind = 'expired' and user_id = 'e1980000-0000-4000-8000-0000000000a1';
 select results_eq($$ select kind, email from private.claim_support_mail() $$, $$ values ('expired', 'a1@example.org') $$, 'the older mails go first');
 select results_eq($$ select kind, email from private.claim_support_mail() $$, $$ values ('expired', 'a2@example.org') $$, 'to everyone');
 select is((select count(*) from private.claim_support_mail()), 0::bigint, 'the later ones wait while the older are being sent');
