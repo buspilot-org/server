@@ -75,6 +75,8 @@ describe('support access mails against the database', () => {
 
   it('extended: one mail each; a failed one is sent at the retry, not twice', async () => {
     await asOwner('grant30');
+    // Both are queued at the same moment, in no fixed order: here `one` comes first.
+    await sql`update private.support_mail set event_at = event_at - interval '1 second' where user_id = ${OWNERS[0]}`;
     sender.next = [{ outcome: 'retry', code: 'ECONNECTION CONN' }];
     await mailer(a).run();
     await mailer(a).run();
