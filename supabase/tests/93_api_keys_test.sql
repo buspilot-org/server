@@ -352,6 +352,8 @@ set local role authenticated;
 select pg_temp.as_user('a1');
 insert into made select 'k8', public.replace_api_key(pg_temp.key_id('k7'), false, now() + interval '1 year');
 reset role;
+-- Both owners' emails are queued at the same moment, in no fixed order: here a1 comes first.
+update private.api_key_mail set event_at = event_at - interval '1 second' where user_id = 'e4510000-0000-4000-8000-0000000000a1';
 select results_eq(
   $$ select kind, added, attempts, email, operator_name ->> 'en', timezone, actor, key_name, key_prefix, permissions, all_routes, expires_at, ended_at, old_key_until from private.claim_api_key_mail() $$,
   $$ select 'replaced', null::text[], 1, 'a1@example.org', 'Kitano', 'Asia/Tokyo', '山田 花子', 'Hotel', left(r ->> 'key', 12), array['trips:read'], true, now() + interval '1 year', null::timestamptz, now() + interval '7 days'
